@@ -301,6 +301,7 @@ describe("the agents' page (29.6)", () => {
 			fallbacks: [],
 			role: "implementer",
 			brief: "You build udl.",
+			max_open_tasks: 3,
 			manages: { assign: false, answer: false, review: false, plan: false },
 		});
 		// (Saved, it puts the form away and reads the tree again.)

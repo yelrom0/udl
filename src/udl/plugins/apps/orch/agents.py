@@ -132,6 +132,7 @@ class SessionState(StrEnum):
     STARTING = "starting"
     RUNNING = "running"
     IDLE = "idle"  # it answered a turn and waits for the next
+    WAITING = "waiting"  # set aside: the agent works another task, or it waits on time (63.3)
     LIMITED = "limited"  # its harness is out of quota (see limited_until)
     FAILED = "failed"  # its harness failed (a question is raised, 27.7)
     ENDED = "ended"  # it is over
@@ -212,6 +213,8 @@ class Agent(_Model):
     """What it is told of itself, as markdown, added to its instructions."""
     max_nudges: PositiveInt = 3
     """How many times it may be nudged towards finishing a task before a person is asked."""
+    max_open_tasks: int = Field(default=3, ge=1, le=10)
+    """How many tasks it may have in progress at once (63.3): more wait on its queue."""
     enabled: bool = True
     """Whether udl starts sessions for it at all."""
     paused: bool = False
@@ -257,7 +260,7 @@ class Agent(_Model):
             )
         if session.state in (SessionState.STARTING, SessionState.RUNNING):
             return AgentStatus.WORKING
-        if session.state in (SessionState.IDLE, SessionState.FAILED):
+        if session.state in (SessionState.IDLE, SessionState.FAILED, SessionState.WAITING):
             return AgentStatus.WAITING
         return AgentStatus.IDLE  # (ended: it has nothing running)
 
@@ -458,6 +461,8 @@ class SetAgentRequest(_Model):
     """What it is told of itself, as markdown."""
     max_nudges: PositiveInt | None = None
     """How many times it may be nudged before a person is asked."""
+    max_open_tasks: Annotated[PositiveInt, Field(le=10)] | None = None
+    """How many tasks it may have in progress at once (63.3), 1 to 10."""
     enabled: bool | None = None
     """Whether udl starts sessions for it at all."""
     paused: bool | None = None

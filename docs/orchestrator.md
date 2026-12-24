@@ -26,8 +26,9 @@ progress).
 A project has a title, its **ground rules** (markdown, given to every agent on it), its merge policy,
 an optional review bot, optional promotion branches, and one or more repos. A repo is a GitHub
 repository (`yelrom0/udl`), the github account udl reaches it through (`github:work`), the branch its
-pull requests go into, its **gate** (the argv run before a push, `make check` in udl's own), and the
-path of its main checkout on each host.
+pull requests go into, its **gate** (the argv run before a push, `make check` in udl's own), any
+**named checks** beside it (`checks`: name → argv, e.g. `{"e2e": ["make", "e2e"]}`; `gate` is the
+gate), and the path of its main checkout on each host.
 
 An agent's worktree is made beside the main checkout, on the host the agent runs on, and taken away
 when the task's session ends (a task the agent merged itself included).
@@ -203,6 +204,7 @@ never sees the token).
 udl orch projects set --name udl --title udl --merge human --review-bot 'claude[bot]'
 udl orch repos set --project udl --name udl --github yelrom0/udl --account github:work \
   --base-branch main --gate '["make", "check"]' \
+  --checks '{"e2e": ["make", "e2e"]}' \
   --checkouts '{"local": "~/Documents/code/udl"}'
 ```
 
@@ -266,6 +268,11 @@ the pull request, and the gate's result), follows the pull's checks with `orch_p
 `orch_ready` when it is green. Readiness is then what decides: the checks, the review bot's verdict
 on this head, the tasks it needed, and its manager's review. A pull found ready publishes
 `orch.task.ready`, and it is on Ready to merge.
+
+A repo's named checks run with `orch_run_checks` (`--check e2e`): in the task's worktree, as a gate
+job with the same caps and lane as a push's gate, and only by the task's own agent or someone with
+`orch.write`. A push whose head already has a passed `gate` job on the same host and base uses that
+result instead of running the gate again; any other check never counts as the gate.
 
 ```sh
 udl orch inbox                    # Ready to merge: 12.1 — yelrom0/udl#42
@@ -339,7 +346,7 @@ trouble.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `max_agents_running` | 4 | How many agents may be mid-turn at once |
-| `gate_minutes` | 60 | How long one push's gate run gets before it is stopped |
+| `gate_minutes` | 60 | How long one gate or check run gets before it is stopped |
 | `wait_minutes` | 60 | How long `udl orch pr-status --wait` holds |
 | `gates_per_host` | 1 | How many gate runs one host does at once |
 | `gate_memory` | 4 GiB | A gate's memory cap (`null`: none) |

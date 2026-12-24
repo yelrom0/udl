@@ -206,6 +206,20 @@ async def test_setting_a_repo_again_edits_what_is_given(service: UDLService) -> 
     assert edited.gate == ["make", "check"]
 
 
+async def test_a_repo_keeps_its_named_checks_and_its_gate(service: UDLService) -> None:
+    made = await a_repo(
+        service,
+        name="udl",
+        checks={"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]},
+    )
+    assert made.checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
+    assert made.gate == ["make", "check"]
+    read = ProjectInfo.model_validate(await service.call("orch_get_project", {"name": "udl"}))
+    assert read.repos[0].checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
+    kept = await a_repo(service, name="udl", base_branch="rc")
+    assert kept.checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
+
+
 async def test_a_repo_of_a_project_that_is_not_there_is_refused(service: UDLService) -> None:
     with pytest.raises(DoesNotExist, match=r"liively"):
         await a_repo(service, project="liively", name="udl", github="x/y", account="github:yelrom0")

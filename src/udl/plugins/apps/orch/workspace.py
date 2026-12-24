@@ -46,7 +46,16 @@ from udl.plugins.apps.orch.models import (
 from udl.plugins.apps.orch.records import LinkRecords, Task, TaskRecords
 from udl.process import ProcessResult
 
-__all__ = ["GateLane", "Worktree", "prepare", "push", "remove", "session_folder"]
+__all__ = [
+    "GateLane",
+    "Worktree",
+    "check_checks",
+    "check_push",
+    "prepare",
+    "push",
+    "remove",
+    "session_folder",
+]
 
 GATE_MARGIN: Final = timedelta(minutes=10)
 """How long a gate's lane lease outlasts the gate itself, so a lane never runs out while the
@@ -70,6 +79,7 @@ class RepoLike(Protocol):
     github: str
     base_branch: str
     gate: list[str]
+    checks: dict[str, list[str]]
     checkouts: dict[str, str]
     branch_pattern: str
 
@@ -336,6 +346,8 @@ class PushCheck:
     """Origin's tip of the branch when we looked ("" when the branch is not there yet)."""
     sha: str
     """The head after any rebase: what the gate must run on and what a push sends."""
+    base: str = ""
+    """The commit the branch is built on when we looked (63.2: a passed gate's base)."""
 
 
 async def check_push(
@@ -380,7 +392,37 @@ async def check_push(
     if not await _contains(shell, path, onto):
         await _rebase(shell, path, onto, key=task.key)
     sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
-    return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha)
+    base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
+    return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha, base=base)
+
+
+async def check_checks(
+    task: Task,
+    *,
+    repo: RepoLike,
+    shell: HostShell,
+    records: AppRecords,
+) -> PushCheck:
+    """Check `task` is ready for a named check (63.2): its worktree, its branch, no uncommitted
+    work, and the head and base commit the check belongs to."""
+    if not task.worktree or not task.branch:
+        raise NotAllowed(
+            f"{task.key!r} has no worktree yet",
+            hint="The dispatcher makes one before an agent works on it (27.7).",
+        )
+    path, branch = task.worktree, task.branch
+    dirty = await _git(shell, ["-C", path, "status", "--porcelain"], within=GIT_QUIET)
+    if dirty:
+        raise NotAllowed(
+            f"{task.key!r} has uncommitted work",
+            hint=_summary(dirty),
+        )
+    await _git(shell, ["-C", path, "fetch", "origin"])
+    origin_sha = await _sha_of(shell, path, f"origin/{branch}")
+    onto = await _built_on(task, repo=repo, records=records)
+    base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
+    sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
+    return PushCheck(path=path, branch=branch, origin_sha=origin_sha, sha=sha, base=base)
 
 
 async def worktree_problem(
@@ -431,6 +473,7 @@ async def run_gate(
     unit: str | None = None,
     holder: str | None = None,
     lane: GateLane | None = None,
+    argv: Sequence[str] | None = None,
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
 
@@ -448,10 +491,12 @@ async def run_gate(
     limits = ResourceLimits(memory=memory) if memory else None
     started = service.clock.now()
 
+    chosen_argv = list(argv) if argv is not None else repo.gate
+
     async def run() -> ProcessResult:
         return await _gate(
             shell,
-            repo.gate,
+            chosen_argv,
             task.worktree or "",
             within=within,
             key=task.key,
@@ -473,6 +518,7 @@ async def run_gate(
         exit_code=gate.returncode,
         output=output,
         seconds=round((service.clock.now() - started).total_seconds(), 1),
+        ended_at=service.clock.now(),
     )
     if capped is not None:
         raise NotAllowed(

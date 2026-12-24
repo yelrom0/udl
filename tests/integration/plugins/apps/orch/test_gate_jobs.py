@@ -362,6 +362,12 @@ def _job(
     origin_sha: str = "b" * 40,
     queued_at: datetime | None = None,
     started_at: datetime | None = None,
+    base: str = "",
+    purpose: GatePurpose = GatePurpose.PUSH,
+    check: str = "gate",
+    ended_at: datetime | None = None,
+    exit_code: int | None = None,
+    output: str = "",
 ) -> GateJob:
     now = datetime.now(UTC)
     return GateJob(
@@ -370,15 +376,19 @@ def _job(
         task=task,
         agent=agent,
         host=host,
-        purpose=GatePurpose.PUSH,
-        check="gate",
+        purpose=purpose,
+        check=check,
         sha=sha,
         origin_sha=origin_sha,
+        base=base,
         state=state,
         title="It",
         body="",
         queued_at=now if queued_at is None else queued_at,
         started_at=started_at,
+        ended_at=ended_at,
+        exit_code=exit_code,
+        output=output,
     )
 
 
@@ -397,7 +407,9 @@ async def test_a_push_from_the_cli_while_a_udl_serves_stores_the_job(
     script.write_text("sleep 0.2\n")
     await set_gate(service, ["sh", str(script)])
     # Another udl (the CLI) has no worker, but a live lease says a udl serves.
-    other = Orch(OrchSettings(), clock=service.clock, records=AppRecords(service.db))
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    other = Orch(app.settings, clock=service.clock, records=AppRecords(service.db))
     other.service = service
     await service.db.upsert_record(
         LeaseRecord(
@@ -1070,6 +1082,7 @@ async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
         unit: str | None = None,
         holder: str | None = None,
         lane: workspace.GateLane | None = None,
+        argv: Sequence[str] | None = None,
     ) -> GateRun:
         result = await original(
             task,
@@ -1084,6 +1097,7 @@ async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
             unit=unit,
             holder=holder,
             lane=lane,
+            argv=argv,
         )
         current = await GateJobRecords(AppRecords(service.db)).job(job.id)
         assert current is not None
@@ -1348,13 +1362,13 @@ async def test_dispatcher_gives_no_turn_while_the_job_runs_and_tells_a_failure(
 
         async def _what_changed(
             self, task: Task, session: AgentSession, telling: Telling
-        ) -> tuple[str | None, AgentSession, WaitKind | None]:
+        ) -> tuple[str | None, AgentSession, WaitKind | None, bool]:
             return await super()._what_changed(task, session, telling)
 
     fake: FakeDispatcher = FakeDispatcher()
     active = _job(service, state=GateState.RUNNING, started_at=datetime.now(UTC))
     active = await GateJobRecords(records).save(active)
-    said, _session, waiting = await what_changed(fake, task, session, Telling())
+    said, _session, waiting, _new = await what_changed(fake, task, session, Telling())
     assert said is None
     assert waiting == "tests"
     prompt, _session, kind, waiting = await next_prompt(fake, task, session, Telling())
@@ -1381,7 +1395,7 @@ async def test_dispatcher_gives_no_turn_while_the_job_runs_and_tells_a_failure(
         ),
     )
     telling = Telling()
-    said, _session, waiting = await what_changed(fake, task, session, telling)
+    said, _session, waiting, _new = await what_changed(fake, task, session, telling)
     assert said is not None
     assert "its gate job" in said
     assert "failed" in said
@@ -1412,6 +1426,209 @@ async def test_orch_push_answers_before_the_gate_and_gates_show_gives_the_result
     shown = GateInfo.model_validate(await service.call("orch_get_gate", {"job": job.id}))
     assert shown.state is GateState.PASSED
     assert shown.pull == job.pull
+
+
+# ---------------------------------------------------------------------------------------------
+# Named checks (63.2)
+# ---------------------------------------------------------------------------------------------
+
+
+async def set_checks(service: UDLService, checks: dict[str, list[str]]) -> None:
+    repos = RepoRecords(AppRecords(service.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    await repos.save_repo(repo.model_copy(update={"checks": checks}))
+
+
+def counting_script(home: Path, name: str, counter: Path, *, code: int = 0) -> list[str]:
+    script = home / f"{name}.sh"
+    script.write_text(f"echo ran >> {counter}\nexit {code}\n")
+    return ["sh", str(script)]
+
+
+async def test_run_checks_runs_a_named_check_in_the_task_worktree(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    out = home / "check-out.txt"
+    script = home / "unit.sh"
+    script.write_text(f"pwd > {out}\necho the check ran\nexit 0\n")
+    await set_checks(service, {"unit": ["sh", str(script)]})
+
+    result = PushResult.model_validate(
+        await service.call("orch_run_checks", {"key": "F-1.1", "check": "unit"})
+    )
+    assert result.job is not None
+    job = await _ended(service, result.job, (GateState.PASSED,))
+
+    assert job.purpose is GatePurpose.CHECKS
+    assert job.check == "unit"
+    shown = GateInfo.model_validate(await service.call("orch_get_gate", {"job": job.id}))
+    assert shown.state is GateState.PASSED
+    assert "the check ran" in (shown.output or "")
+    assert out.read_text().strip() == str(worktree)
+
+
+async def test_run_checks_refuses_an_unknown_check_and_names_the_repos_checks(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    await set_checks(
+        service,
+        {"unit": counting_script(home, "unit", home / "count"), "e2e": ["true"]},
+    )
+
+    with pytest.raises(NotAllowed, match=r"unit") as asked:
+        await service.call("orch_run_checks", {"key": "F-1.1", "check": "nope"})
+
+    assert "e2e" in str(asked.value)
+    assert await GateJobRecords(AppRecords(service.db)).latest("udl", "F-1.1") is None
+
+
+async def test_a_check_named_gate_is_refused_in_a_repos_settings(service: UDLService) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as raised:
+        await service.call(
+            "orch_set_repo",
+            {
+                "project": "udl",
+                "name": "udl",
+                "github": "yelrom0/udl",
+                "account": "github:yelrom0",
+                "checks": {"gate": ["true"]},
+            },
+        )
+
+    assert "is taken" in str(raised.value)
+
+
+async def test_an_agent_cannot_run_checks_on_another_agents_task(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    records = AppRecords(service.db)
+    await AgentRecords(records).save_agent(
+        Agent(name="other-agent", title="Other", runner="opencode", host="local")
+    )
+    tasks = TaskRecords(records)
+    task = await tasks.task("udl", "F-1.1")
+    assert task is not None
+    await tasks.save_task(task.model_copy(update={"assignee": "other-agent"}))
+    await set_checks(service, {"unit": ["true"]})
+
+    with pytest.raises(NotAllowed, match=r"other-agent") as asked:
+        await service.call("orch_run_checks", {"key": "F-1.1", "check": "unit"})
+
+    assert "own task" in (asked.value.hint or "")
+
+
+async def test_run_checks_refuses_uncommitted_work(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    await set_checks(service, {"unit": ["true"]})
+    (worktree / "uncommitted.txt").write_text("not committed\n")
+
+    with pytest.raises(NotAllowed, match=r"uncommitted"):
+        await service.call("orch_run_checks", {"key": "F-1.1", "check": "unit"})
+
+
+async def test_a_push_uses_a_passed_gate_for_the_same_head_and_base(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    counter = home / "count"
+    await set_gate(service, counting_script(home, "gate", counter))
+    ran = PushResult.model_validate(await service.call("orch_run_checks", {"key": "F-1.1"}))
+    assert ran.job is not None
+    job = await _ended(service, ran.job, (GateState.PASSED,))
+
+    result = await pushed(service, key="F-1.1", title="It")
+
+    assert result.gate is not None
+    assert result.gate.exit_code == 0
+    assert result.gate.ended_at == job.ended_at
+    assert counter.read_text().splitlines() == ["ran"]
+
+
+async def test_a_push_runs_the_gate_again_after_a_new_commit(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    counter = home / "count"
+    await set_gate(service, counting_script(home, "gate", counter))
+    ran = PushResult.model_validate(await service.call("orch_run_checks", {"key": "F-1.1"}))
+    assert ran.job is not None
+    await _ended(service, ran.job, (GateState.PASSED,))
+    (worktree / "more.txt").write_text("more work\n")
+    git("add", "more.txt", cwd=worktree)
+    git("commit", "-m", "feat: more", cwd=worktree)
+
+    result = await pushed(service, key="F-1.1", title="It")
+    assert result.job is not None
+    await _ended(service, result.job, (GateState.PASSED,))
+    assert counter.read_text().splitlines() == ["ran", "ran"]
+
+
+async def test_a_push_runs_the_gate_again_after_the_base_moved(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    counter = home / "count"
+    await set_gate(service, counting_script(home, "gate", counter))
+    ran = PushResult.model_validate(await service.call("orch_run_checks", {"key": "F-1.1"}))
+    assert ran.job is not None
+    await _ended(service, ran.job, (GateState.PASSED,))
+    checkout = home / "checkout"
+    (checkout / "base.txt").write_text("moved\n")
+    git("add", "base.txt", cwd=checkout)
+    git("commit", "-m", "base moved", cwd=checkout)
+    git("push", "origin", "main", cwd=checkout)
+
+    result = await pushed(service, key="F-1.1", title="It")
+    assert result.job is not None
+    await _ended(service, result.job, (GateState.PASSED,))
+    assert counter.read_text().splitlines() == ["ran", "ran"]
+
+
+async def test_a_push_runs_the_gate_again_when_the_passed_gate_was_on_another_host(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    counter = home / "count"
+    await set_gate(service, counting_script(home, "gate", counter))
+    head = git("rev-parse", "HEAD", cwd=worktree).strip()
+    base = git("rev-parse", "origin/main", cwd=worktree).strip()
+    now = datetime.now(UTC)
+    await GateJobRecords(AppRecords(service.db)).save(
+        _job(
+            service,
+            state=GateState.PASSED,
+            host="other-host",
+            sha=head,
+            base=base,
+            purpose=GatePurpose.CHECKS,
+            check="gate",
+            started_at=now,
+            ended_at=now,
+            exit_code=0,
+            output="ok",
+        )
+    )
+
+    result = await pushed(service, key="F-1.1", title="It")
+    assert result.job is not None
+    await _ended(service, result.job, (GateState.PASSED,))
+    assert counter.read_text().splitlines() == ["ran"]
+
+
+async def test_a_push_runs_the_gate_again_after_a_failed_run(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    counter = home / "count"
+    await set_gate(service, counting_script(home, "gate", counter, code=1))
+    failed = PushResult.model_validate(await service.call("orch_run_checks", {"key": "F-1.1"}))
+    assert failed.job is not None
+    await _ended(service, failed.job, (GateState.FAILED,))
+    await set_gate(service, counting_script(home, "gate-ok", counter, code=0))
+
+    result = await pushed(service, key="F-1.1", title="It")
+    assert result.job is not None
+    await _ended(service, result.job, (GateState.PASSED,))
+    assert counter.read_text().splitlines() == ["ran", "ran"]
 
 
 async def test_a_gate_that_prints_failure_words_is_failed_not_missing(

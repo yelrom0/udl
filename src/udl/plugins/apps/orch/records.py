@@ -228,6 +228,8 @@ class Repo(Record):
     """The branch PRs go into."""
     gate: Gate = Field(default_factory=lambda: ["make", "check"])
     """The argv that is its gate, run before a push (e.g. ["make", "check"])."""
+    checks: dict[Name, Gate] = Field(default_factory=dict)
+    """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
     gate_cleanup: Gate | None = None
     """An argv run in the worktree after a gate that was stopped (27.12)."""
     checkouts: dict[HostName, str] = Field(default_factory=dict)
@@ -244,6 +246,7 @@ class Repo(Record):
             account="github:yelrom0",
             base_branch="main",
             gate=["make", "check"],
+            checks={"unit": ["make", "test-unit"]},
             checkouts={"local": "~/Documents/code/udl"},
             branch_pattern="{type}/{key}-{slug}",
         )
@@ -764,6 +767,8 @@ class Agent(Record):
     projects: list[Name] = Field(default_factory=list)
     brief: str = ""
     max_nudges: PositiveInt = 3
+    max_open_tasks: int = Field(default=3, ge=1, le=10)
+    """How many tasks it may have in progress at once (63.3): more wait on its queue."""
     enabled: bool = True
     paused: bool = False
     offline: bool = False
@@ -805,6 +810,7 @@ class Agent(Record):
             projects=["udl"],
             brief="Build the task on your queue, test-first.",
             max_nudges=3,
+            max_open_tasks=3,
             enabled=True,
             paused=False,
         )
@@ -890,6 +896,8 @@ class GateJob(Record):
     """The commit the job runs on."""
     origin_sha: str = ""
     """Origin's tip of the branch when we looked ("" when it is not there yet)."""
+    base: str = ""
+    """The commit the branch was built on when the job was queued (63.2)."""
     state: GateState = GateState.WAITING
     """Where it is."""
     title: str = ""
@@ -926,6 +934,7 @@ class GateJob(Record):
             check="gate",
             sha="0123456789abcdef0123456789abcdef01234567",
             origin_sha="fedcba9876543210fedcba9876543210fedcba98",
+            base="1111111111111111111111111111111111111111",
             state=GateState.PASSED,
             title="It",
             body="What it says.",
@@ -2117,11 +2126,18 @@ class WaitRecords:
 
     async def opening(self, task: UUID, kind: WaitKind, *, at: datetime) -> Wait:
         """The wait of `kind` `task` is in, opened at `at` when it has none: what the dispatcher
-        calls each tick while the agent holds no turn."""
-        for wait in await self.open_for(task):
+        calls each tick while the agent holds no turn.
+
+        Only one wait is open at a time: opening a different kind closes the old one in the same
+        write, so the hours a task took are never counted twice (27.10, 63.3)."""
+        open_ones = await self.open_for(task)
+        for wait in open_ones:
             if wait.wait_kind == kind:
                 return wait
-        return await self._records.save(Wait(task=task, wait_kind=kind, start=at))
+        closed = [one.model_copy(update={"end": at}) for one in open_ones]
+        opened = Wait(task=task, wait_kind=kind, start=at)
+        saved = await self._records.save_all([*closed, opened])
+        return saved[-1]
 
     async def closing(self, task: UUID, *, at: datetime) -> list[Wait]:
         """Every wait of `task` that is still open, closed at `at`: what the dispatcher calls
@@ -2499,11 +2515,35 @@ class SessionRecords:
         return sorted(found, key=lambda one: one.created_at, reverse=True)
 
     async def current(self, agent: str) -> AgentSession | None:
-        """The session `agent` is in: its newest one that has not ended, or None when it has
-        none (so it is idle)."""
+        """The session whose turn it is for `agent`: its newest one that is neither ended nor
+        set aside, or None when it has none."""
         for found in await self.sessions(agent):
-            if found.state is not SessionState.ENDED:
+            if found.state not in (SessionState.ENDED, SessionState.WAITING):
                 return found
+        return None
+
+    async def waiting(self, agent: str) -> list[AgentSession]:
+        """The sessions of `agent` that are set aside (`WAITING`), newest first (63.3)."""
+        return [one for one in await self.sessions(agent) if one.state is SessionState.WAITING]
+
+    async def current_or_waiting(self, agent: str) -> AgentSession | None:
+        """The session whose turn it is, or else the newest set-aside one (63.3)."""
+        current = await self.current(agent)
+        if current is not None:
+            return current
+        waiting = await self.waiting(agent)
+        return waiting[0] if waiting else None
+
+    async def of_task(self, agent: str, task: str, project: str) -> AgentSession | None:
+        """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3).
+        A session recorded before projects were kept (empty `project`) belongs to any."""
+        for one in await self.sessions(agent):
+            if (
+                one.task == task
+                and one.project in ("", project)
+                and one.state is not SessionState.ENDED
+            ):
+                return one
         return None
 
     async def save_event(self, event: SessionEvent) -> SessionEvent:
