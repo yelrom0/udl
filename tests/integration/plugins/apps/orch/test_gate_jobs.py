@@ -3,7 +3,7 @@
 # System Imports
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -362,7 +362,7 @@ async def test_two_calls_at_once_leave_no_lock_behind(
     check = await workspace.check_push(
         found, repo=repo, shell=await service.hosts.shell("local"), records=AppRecords(service.db)
     )
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "project": "udl",
         "task": "F-1.1",
         "agent": AGENT,
@@ -376,8 +376,8 @@ async def test_two_calls_at_once_leave_no_lock_behind(
     }
     one, two = await asyncio.gather(gates.submit(**kwargs), gates.submit(**kwargs))
     assert one.id == two.id
-    assert gates._locks == {}
-    assert gates._lock_waiters == {}
+    assert gates._locks == {}  # pyright: ignore[reportPrivateUsage]
+    assert gates._lock_waiters == {}  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_submit_updates_an_existing_waiting_job_and_retries_an_ended_head(
@@ -391,7 +391,7 @@ async def test_submit_updates_an_existing_waiting_job_and_retries_an_ended_head(
     check = await workspace.check_push(
         found, repo=repo, shell=await service.hosts.shell("local"), records=AppRecords(service.db)
     )
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "project": "udl",
         "task": "F-1.1",
         "agent": AGENT,
@@ -404,7 +404,8 @@ async def test_submit_updates_an_existing_waiting_job_and_retries_an_ended_head(
         "body": "",
     }
     first = await gates.submit(**kwargs)
-    again = await gates.submit(**{**kwargs, "title": "New title", "body": "new body"})
+    changed: dict[str, Any] = {**kwargs, "title": "New title", "body": "new body"}
+    again = await gates.submit(**changed)
     assert again.id == first.id
     assert again.title == "New title"
     assert again.body == "new body"
@@ -427,7 +428,7 @@ async def test_submit_returns_the_job_that_ends_while_it_is_being_swapped(
     check = await workspace.check_push(
         found, repo=repo, shell=await service.hosts.shell("local"), records=AppRecords(service.db)
     )
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "project": "udl",
         "task": "F-1.1",
         "agent": AGENT,
@@ -440,20 +441,21 @@ async def test_submit_returns_the_job_that_ends_while_it_is_being_swapped(
         "body": "",
     }
     first = await gates.submit(**kwargs)
-    original = gates._records.swap
+    original = gates._records.swap  # pyright: ignore[reportPrivateUsage]
     swapped = {"n": 0}
 
     async def swap(before: Any, after: Any) -> bool:
         if swapped["n"] == 0 and before.id == first.id and before.state is GateState.WAITING:
             swapped["n"] += 1
-            await gates._end(first, state=GateState.FAILED, why="it ended during the call")
+            await gates._end(first, state=GateState.FAILED, why="it ended during the call")  # pyright: ignore[reportPrivateUsage]
             return False
         return await original(before, after)
 
     monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(gates._records, "swap", swap)
+    monkeypatch.setattr(gates._records, "swap", swap)  # pyright: ignore[reportPrivateUsage]
     try:
-        ended = await gates.submit(**{**kwargs, "title": "New title"})
+        changed: dict[str, Any] = {**kwargs, "title": "New title"}
+        ended = await gates.submit(**changed)
     finally:
         monkeypatch.undo()
     assert ended.id == first.id
@@ -475,7 +477,7 @@ async def test_wait_holds_while_waiting_and_counts_its_limit_from_started_at(
 
     async def stop_later() -> None:
         await asyncio.sleep(0.15)
-        await gates._end(waiting, state=GateState.STOPPED, why="stopped")
+        await gates._end(waiting, state=GateState.STOPPED, why="stopped")  # pyright: ignore[reportPrivateUsage]
 
     stopper = asyncio.create_task(stop_later())
     found = await gates.wait(waiting.id, within=timedelta(seconds=0.05))
@@ -519,7 +521,7 @@ async def test_wait_times_out_and_answers_missing_jobs(
 
     async def stop_later() -> None:
         await asyncio.sleep(0.05)
-        await gates._end(waiting, state=GateState.STOPPED, why="stop")
+        await gates._end(waiting, state=GateState.STOPPED, why="stop")  # pyright: ignore[reportPrivateUsage]
 
     stopper = asyncio.create_task(stop_later())
     one, two = await asyncio.gather(
@@ -529,8 +531,8 @@ async def test_wait_times_out_and_answers_missing_jobs(
     await stopper
     assert one is not None
     assert two is not None
-    assert gates._events_by_job == {}
-    assert gates._waiters == {}
+    assert gates._events_by_job == {}  # pyright: ignore[reportPrivateUsage]
+    assert gates._waiters == {}  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_ahead_counts_older_active_jobs_only(
@@ -556,7 +558,7 @@ async def test_submit_stops_an_older_different_head_and_resolves_duplicates(
     check = await workspace.check_push(
         found, repo=repo, shell=await service.hosts.shell("local"), records=AppRecords(service.db)
     )
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "project": "udl",
         "task": "F-1.1",
         "agent": AGENT,
@@ -569,7 +571,8 @@ async def test_submit_stops_an_older_different_head_and_resolves_duplicates(
         "body": "",
     }
     first = await gates.submit(**kwargs)
-    second = await gates.submit(**{**kwargs, "sha": "c" * 40})
+    changed: dict[str, Any] = {**kwargs, "sha": "c" * 40}
+    second = await gates.submit(**changed)
     assert second.id != first.id
     old = await GateJobRecords(AppRecords(service.db)).job(first.id)
     assert old is not None
@@ -578,7 +581,7 @@ async def test_submit_stops_an_older_different_head_and_resolves_duplicates(
     # A second active job appears as the new one is saved: the older wins, the new is stopped.
     older = _job(service, sha="d" * 40, queued_at=datetime.now(UTC) - timedelta(minutes=5))
     await GateJobRecords(AppRecords(service.db)).save(older)
-    original = gates._jobs.active_jobs
+    original = gates._jobs.active_jobs  # pyright: ignore[reportPrivateUsage]
     calls = {"n": 0}
 
     async def active_jobs(*, project: str, task: str) -> list[GateJob]:
@@ -587,8 +590,9 @@ async def test_submit_stops_an_older_different_head_and_resolves_duplicates(
             return [older, second]
         return await original(project=project, task=task)
 
-    monkeypatch.setattr(gates._jobs, "active_jobs", active_jobs)
-    third = await gates.submit(**{**kwargs, "sha": "e" * 40})
+    monkeypatch.setattr(gates._jobs, "active_jobs", active_jobs)  # pyright: ignore[reportPrivateUsage]
+    changed: dict[str, Any] = {**kwargs, "sha": "e" * 40}
+    third = await gates.submit(**changed)
     assert third.id == older.id
 
 
@@ -597,14 +601,14 @@ async def test_stopping_a_missing_task_and_a_bad_unit_is_safe(
 ) -> None:
     gates = _gates(service)
     job = _job(service, task="missing", started_at=datetime.now(UTC))
-    await gates._stop_unit_for(job)
+    await gates._stop_unit_for(job)  # pyright: ignore[reportPrivateUsage]
     job2 = _job(service, started_at=datetime.now(UTC))
 
     async def broken(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("cannot stop")
 
     monkeypatch.setattr(workspace, "stop_gate_unit", broken)
-    await gates._stop_unit_for(job2)
+    await gates._stop_unit_for(job2)  # pyright: ignore[reportPrivateUsage]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -625,35 +629,35 @@ async def test_held_hosts_and_full_slots_keep_jobs_waiting(
         return True
 
     held = _gates(service, held=yes)
-    await held._schedule()
-    assert held._tasks == {}
+    await held._schedule()  # pyright: ignore[reportPrivateUsage]
+    assert held._tasks == {}  # pyright: ignore[reportPrivateUsage]
 
     async def boom(host: str) -> bool:
         raise RuntimeError("held?")
 
     broken = _gates(service, held=boom)
-    await broken._schedule()
-    assert len(broken._tasks) == 1
+    await broken._schedule()  # pyright: ignore[reportPrivateUsage]
+    assert len(broken._tasks) == 1  # pyright: ignore[reportPrivateUsage]
     # A second schedule while the first task is in the table does not start it twice.
-    await broken._schedule()
-    assert len(broken._tasks) == 1
-    for task in broken._tasks.values():
+    await broken._schedule()  # pyright: ignore[reportPrivateUsage]
+    assert len(broken._tasks) == 1  # pyright: ignore[reportPrivateUsage]
+    for task in broken._tasks.values():  # pyright: ignore[reportPrivateUsage]
         task.cancel()
-    await asyncio.gather(*broken._tasks.values(), return_exceptions=True)
+    await asyncio.gather(*broken._tasks.values(), return_exceptions=True)  # pyright: ignore[reportPrivateUsage]
     # One slot, two waiting jobs: only one runs.
     one_slot = _gates(service, settings_=OrchSettings(gates_per_host=1))
-    await one_slot._schedule()
-    assert len(one_slot._tasks) == 1
-    for task in one_slot._tasks.values():
+    await one_slot._schedule()  # pyright: ignore[reportPrivateUsage]
+    assert len(one_slot._tasks) == 1  # pyright: ignore[reportPrivateUsage]
+    for task in one_slot._tasks.values():  # pyright: ignore[reportPrivateUsage]
         task.cancel()
-    await asyncio.gather(*one_slot._tasks.values(), return_exceptions=True)
+    await asyncio.gather(*one_slot._tasks.values(), return_exceptions=True)  # pyright: ignore[reportPrivateUsage]
     # Two slots: both run.
     two_slots = _gates(service, settings_=OrchSettings(gates_per_host=2))
-    await two_slots._schedule()
-    assert len(two_slots._tasks) == 2
-    for task in two_slots._tasks.values():
+    await two_slots._schedule()  # pyright: ignore[reportPrivateUsage]
+    assert len(two_slots._tasks) == 2  # pyright: ignore[reportPrivateUsage]
+    for task in two_slots._tasks.values():  # pyright: ignore[reportPrivateUsage]
         task.cancel()
-    await asyncio.gather(*two_slots._tasks.values(), return_exceptions=True)
+    await asyncio.gather(*two_slots._tasks.values(), return_exceptions=True)  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_reap_stops_missing_and_moved_tasks(
@@ -665,7 +669,7 @@ async def test_reap_stops_missing_and_moved_tasks(
     await records.save(missing)
     await records.save(moved)
     gates = _gates(service)
-    assert await gates._reap_changed() is True
+    assert await gates._reap_changed() is True  # pyright: ignore[reportPrivateUsage]
     one = await records.job(missing.id)
     two = await records.job(moved.id)
     assert one is not None
@@ -680,13 +684,13 @@ async def test_forget_ignores_another_task_and_watch_without_events(
     gates = _gates(service)
     job_id = uuid4()
     other = asyncio.create_task(asyncio.sleep(0))
-    gates._tasks[job_id] = other
-    gates._forget(job_id, asyncio.create_task(asyncio.sleep(0)))
-    assert job_id in gates._tasks
+    gates._tasks[job_id] = other  # pyright: ignore[reportPrivateUsage]
+    gates._forget(job_id, asyncio.create_task(asyncio.sleep(0)))  # pyright: ignore[reportPrivateUsage]
+    assert job_id in gates._tasks  # pyright: ignore[reportPrivateUsage]
     await other
-    gates._forget(job_id, other)
-    assert job_id not in gates._tasks
-    await gates._watch_tasks()
+    gates._forget(job_id, other)  # pyright: ignore[reportPrivateUsage]
+    assert job_id not in gates._tasks  # pyright: ignore[reportPrivateUsage]
+    await gates._watch_tasks()  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_watch_tasks_wakes_on_task_change_and_survives_a_broken_bus(
@@ -698,7 +702,7 @@ async def test_watch_tasks_wakes_on_task_change_and_survives_a_broken_bus(
 
         def subscribe(self, pattern: str) -> Any:
             @contextlib.asynccontextmanager
-            async def made() -> AsyncIterator[Any]:
+            async def made() -> AsyncGenerator[Any]:
                 if self.broken:
                     raise RuntimeError("bus down")
 
@@ -711,19 +715,19 @@ async def test_watch_tasks_wakes_on_task_change_and_survives_a_broken_bus(
 
     events = AppEvents(service.bus, "orch", Orch.event_types())
     gates = _gates(service, events=events)
-    gate = asyncio.create_task(gates._watch_tasks())
+    gate = asyncio.create_task(gates._watch_tasks())  # pyright: ignore[reportPrivateUsage]
     await asyncio.sleep(0.05)
     gate.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await gate
 
-    broken = _gates(service, events=Events(broken=True))  # type: ignore[arg-type]
-    await broken._watch_tasks()
+    broken = _gates(service, events=Events(broken=True))
+    await broken._watch_tasks()  # pyright: ignore[reportPrivateUsage]
 
     class WakingEvents(Events):
         def subscribe(self, pattern: str) -> Any:
             @contextlib.asynccontextmanager
-            async def made() -> AsyncIterator[Any]:
+            async def made() -> AsyncGenerator[Any]:
                 async def items() -> AsyncIterator[str]:
                     await asyncio.sleep(0)
                     yield "changed"
@@ -733,8 +737,8 @@ async def test_watch_tasks_wakes_on_task_change_and_survives_a_broken_bus(
 
             return made()
 
-    waking = _gates(service, events=WakingEvents())  # type: ignore[arg-type]
-    watch = asyncio.create_task(waking._watch_tasks())
+    waking = _gates(service, events=WakingEvents())
+    watch = asyncio.create_task(waking._watch_tasks())  # pyright: ignore[reportPrivateUsage]
     await asyncio.sleep(0.05)
     watch.cancel()
     with contextlib.suppress(asyncio.CancelledError):
@@ -748,7 +752,7 @@ async def test_run_retries_a_broken_recover_and_scheduling(
     gates = _gates(service)
     calls = {"recover": 0, "reap": 0}
     original_recover = gates.recover
-    original_reap = gates._reap_changed
+    original_reap = gates._reap_changed  # pyright: ignore[reportPrivateUsage]
 
     async def recover() -> None:
         calls["recover"] += 1
@@ -762,7 +766,7 @@ async def test_run_retries_a_broken_recover_and_scheduling(
             raise RuntimeError("db down")
         return await original_reap()
 
-    gates.recover = recover  # type: ignore[method-assign]
+    gates.recover = recover
     gates._reap_changed = reap  # type: ignore[method-assign]
     stop = asyncio.Event()
     running = asyncio.create_task(gates.run(stop))
@@ -819,7 +823,7 @@ async def test_external_stop_cancels_a_running_job(
     app = await service.apps.get("orch")
     assert isinstance(app, Orch)
     assert app.gate_jobs is not None
-    assert queued.job not in app.gate_jobs._tasks
+    assert queued.job not in app.gate_jobs._tasks  # pyright: ignore[reportPrivateUsage]
     job = await _ended(service, queued.job, (GateState.STOPPED,))
     assert job.why == "cli stop"
 
@@ -850,7 +854,7 @@ async def test_a_gate_that_passes_then_finishes_push_uses_the_tested_commit(
         return said
 
     monkeypatch.setattr(workspace, "worktree_problem", problem)
-    await gates._execute(job)
+    await gates._execute(job)  # pyright: ignore[reportPrivateUsage]
     ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
     assert ended is not None
     assert ended.state is GateState.PASSED
@@ -880,8 +884,8 @@ async def test_secrets_in_gate_output_and_stop_reason_are_masked(
     # A masked stop reason in the CLI branch too.
     app = await service.apps.get("orch")
     assert isinstance(app, Orch)
-    saved = app._gates
-    app._gates = None
+    saved = app._gates  # pyright: ignore[reportPrivateUsage]
+    app._gates = None  # pyright: ignore[reportPrivateUsage]
     try:
         waiting = _job(service)
         await GateJobRecords(AppRecords(service.db)).save(waiting)
@@ -895,7 +899,7 @@ async def test_secrets_in_gate_output_and_stop_reason_are_masked(
         assert secret not in getattr(stopped, "why", "")
         assert "***" in getattr(stopped, "why", "")
     finally:
-        app._gates = saved
+        app._gates = saved  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_worker_errors_become_failed_jobs_and_event_failures_are_safe(
@@ -909,7 +913,7 @@ async def test_worker_errors_become_failed_jobs_and_event_failures_are_safe(
         raise NotAllowed("no repo for you")
 
     monkeypatch.setattr(gates, "_repo_of", refused)
-    await gates._execute(job)
+    await gates._execute(job)  # pyright: ignore[reportPrivateUsage]
     found = await GateJobRecords(AppRecords(service.db)).job(job.id)
     assert found is not None
     assert found.state is GateState.FAILED
@@ -922,7 +926,7 @@ async def test_worker_errors_become_failed_jobs_and_event_failures_are_safe(
     monkeypatch.setattr(gates, "_repo_of", boom)
     job2 = _job(service, sha="c" * 40, origin_sha="d" * 40)
     await GateJobRecords(AppRecords(service.db)).save(job2)
-    await gates._execute(job2)
+    await gates._execute(job2)  # pyright: ignore[reportPrivateUsage]
     found2 = await GateJobRecords(AppRecords(service.db)).job(job2.id)
     assert found2 is not None
     assert found2.state is GateState.FAILED
@@ -933,11 +937,11 @@ async def test_worker_errors_become_failed_jobs_and_event_failures_are_safe(
         async def emit(self, *args: Any, **kwargs: Any) -> None:
             raise RuntimeError("event bus down")
 
-    bad = _gates(service, events=BadEvents())  # type: ignore[arg-type]
-    await bad._emit_started(job)
-    await bad._emit_ended(job)
-    await _gates(service)._emit_started(job)
-    await _gates(service)._emit_ended(job)
+    bad = _gates(service, events=BadEvents())
+    await bad._emit_started(job)  # pyright: ignore[reportPrivateUsage]
+    await bad._emit_ended(job)  # pyright: ignore[reportPrivateUsage]
+    await _gates(service)._emit_started(job)  # pyright: ignore[reportPrivateUsage]
+    await _gates(service)._emit_ended(job)  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_execute_handles_missing_job_and_unswappable_job(
@@ -945,20 +949,20 @@ async def test_execute_handles_missing_job_and_unswappable_job(
 ) -> None:
     gates = _gates(service)
     missing = _job(service)
-    await gates._execute(missing)
+    await gates._execute(missing)  # pyright: ignore[reportPrivateUsage]
     job = _job(service)
     await GateJobRecords(AppRecords(service.db)).save(job)
-    original = gates._records.swap
+    original = gates._records.swap  # pyright: ignore[reportPrivateUsage]
 
     async def never(*args: Any, **kwargs: Any) -> bool:
         return False
 
-    monkeypatch.setattr(gates._records, "swap", never)
-    await gates._execute(job)
+    monkeypatch.setattr(gates._records, "swap", never)  # pyright: ignore[reportPrivateUsage]
+    await gates._execute(job)  # pyright: ignore[reportPrivateUsage]
     found = await GateJobRecords(AppRecords(service.db)).job(job.id)
     assert found is not None
     assert found.state is GateState.WAITING
-    monkeypatch.setattr(gates._records, "swap", original)
+    monkeypatch.setattr(gates._records, "swap", original)  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_end_handles_a_missing_record_and_swap_races(
@@ -968,36 +972,36 @@ async def test_end_handles_a_missing_record_and_swap_races(
     job = _job(service)
     await GateJobRecords(AppRecords(service.db)).save(job)
     # A record already ended is left as it is.
-    stopped = await gates._end(job, state=GateState.STOPPED, why="first")
-    again = await gates._end(job, state=GateState.FAILED, why="second")
+    stopped = await gates._end(job, state=GateState.STOPPED, why="first")  # pyright: ignore[reportPrivateUsage]
+    again = await gates._end(job, state=GateState.FAILED, why="second")  # pyright: ignore[reportPrivateUsage]
     assert stopped.state is GateState.STOPPED
     assert again.state is GateState.STOPPED
     # Swap fails, then fresh record is gone.
     job2 = _job(service)
     await GateJobRecords(AppRecords(service.db)).save(job2)
-    original = gates._records.swap
+    original = gates._records.swap  # pyright: ignore[reportPrivateUsage]
     calls = {"n": 0}
 
     async def gone(*args: Any, **kwargs: Any) -> bool:
         calls["n"] += 1
-        await gates._records.delete(GateJob, job2.id)
+        await gates._records.delete(GateJob, job2.id)  # pyright: ignore[reportPrivateUsage]
         return False
 
-    monkeypatch.setattr(gates._records, "swap", gone)
-    ended = await gates._end(job2, state=GateState.PASSED)
+    monkeypatch.setattr(gates._records, "swap", gone)  # pyright: ignore[reportPrivateUsage]
+    ended = await gates._end(job2, state=GateState.PASSED)  # pyright: ignore[reportPrivateUsage]
     assert ended.state is GateState.PASSED
     # Swap fails, fresh record ended by someone else.
     job3 = _job(service)
     await GateJobRecords(AppRecords(service.db)).save(job3)
 
     async def ended_elsewhere(old: GateJob, new: GateJob) -> bool:
-        await gates._jobs.save(
+        await gates._jobs.save(  # pyright: ignore[reportPrivateUsage]
             old.model_copy(update={"state": GateState.STOPPED, "why": "someone else"})
         )
         return False
 
-    monkeypatch.setattr(gates._records, "swap", ended_elsewhere)
-    ended3 = await gates._end(job3, state=GateState.PASSED)
+    monkeypatch.setattr(gates._records, "swap", ended_elsewhere)  # pyright: ignore[reportPrivateUsage]
+    ended3 = await gates._end(job3, state=GateState.PASSED)  # pyright: ignore[reportPrivateUsage]
     assert ended3.state is GateState.STOPPED
     # Swap keeps failing while the record is still active.
     job4 = _job(service)
@@ -1006,13 +1010,13 @@ async def test_end_handles_a_missing_record_and_swap_races(
     async def never(old: GateJob, new: GateJob) -> bool:
         return False
 
-    monkeypatch.setattr(gates._records, "swap", never)
-    ended4 = await gates._end(job4, state=GateState.PASSED)
+    monkeypatch.setattr(gates._records, "swap", never)  # pyright: ignore[reportPrivateUsage]
+    ended4 = await gates._end(job4, state=GateState.PASSED)  # pyright: ignore[reportPrivateUsage]
     assert ended4.state is GateState.WAITING
     # Missing record.
     job5 = _job(service)
-    monkeypatch.setattr(gates._records, "swap", original)
-    ended5 = await gates._end(job5, state=GateState.PASSED)
+    monkeypatch.setattr(gates._records, "swap", original)  # pyright: ignore[reportPrivateUsage]
+    ended5 = await gates._end(job5, state=GateState.PASSED)  # pyright: ignore[reportPrivateUsage]
     assert ended5.id == job5.id
 
 
@@ -1042,7 +1046,7 @@ async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
         return result
 
     monkeypatch.setattr(workspace, "run_gate", stopped_after)
-    await gates._execute(job)
+    await gates._execute(job)  # pyright: ignore[reportPrivateUsage]
     ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
     assert ended is not None
     assert ended.state is GateState.STOPPED
@@ -1058,14 +1062,14 @@ async def test_run_running_voids_when_task_is_gone_and_stops_tasks_on_shutdown(
     # A job whose sha is not the worktree's HEAD is void before running the gate.
     wrong = _job(service, sha="a" * 40, origin_sha="b" * 40)
     await GateJobRecords(AppRecords(service.db)).save(wrong)
-    await gates._execute(wrong)
+    await gates._execute(wrong)  # pyright: ignore[reportPrivateUsage]
     ended_wrong = await GateJobRecords(AppRecords(service.db)).job(wrong.id)
     assert ended_wrong is not None
     assert ended_wrong.state is GateState.VOID
     job = _job(service, task="missing", state=GateState.RUNNING, started_at=datetime.now(UTC))
     await GateJobRecords(AppRecords(service.db)).save(job)
     lane = workspace.GateLane(service.db, host="local", holder="x", clock=service.clock, slots=1)
-    await gates._run_running(job, lane, timedelta(minutes=1))
+    await gates._run_running(job, lane, timedelta(minutes=1))  # pyright: ignore[reportPrivateUsage]
     found = await GateJobRecords(AppRecords(service.db)).job(job.id)
     assert found is not None
     assert found.state is GateState.VOID
@@ -1075,7 +1079,7 @@ async def test_run_running_voids_when_task_is_gone_and_stops_tasks_on_shutdown(
     running = asyncio.create_task(gates.run(stop))
     await asyncio.sleep(0.05)
     sleeper = asyncio.create_task(asyncio.sleep(60))
-    gates._tasks[uuid4()] = sleeper
+    gates._tasks[uuid4()] = sleeper  # pyright: ignore[reportPrivateUsage]
     stop.set()
     await asyncio.wait_for(running, timeout=5)
     assert sleeper.cancelled()
@@ -1099,21 +1103,21 @@ async def test_two_jobs_on_one_slot_run_in_turn_and_on_two_together(
 
     one = _gates(service, settings_=OrchSettings(gates_per_host=1))
     one._execute = hold  # type: ignore[method-assign]
-    await one._schedule()
+    await one._schedule()  # pyright: ignore[reportPrivateUsage]
     await asyncio.sleep(0)
     assert started == [first.id]
     releases[first.id].set()
-    await asyncio.gather(*list(one._tasks.values()))
+    await asyncio.gather(*list(one._tasks.values()))  # pyright: ignore[reportPrivateUsage]
     stored = await records.job(first.id)
     assert stored is not None
     await records.save(stored.model_copy(update={"state": GateState.PASSED}))
-    one._tasks.clear()
-    one._task_hosts.clear()
-    await one._schedule()
+    one._tasks.clear()  # pyright: ignore[reportPrivateUsage]
+    one._task_hosts.clear()  # pyright: ignore[reportPrivateUsage]
+    await one._schedule()  # pyright: ignore[reportPrivateUsage]
     await asyncio.sleep(0)
     assert started == [first.id, second.id]
     releases[second.id].set()
-    await asyncio.gather(*list(one._tasks.values()))
+    await asyncio.gather(*list(one._tasks.values()))  # pyright: ignore[reportPrivateUsage]
     stored = await records.job(second.id)
     assert stored is not None
     await records.save(stored.model_copy(update={"state": GateState.PASSED}))
@@ -1126,12 +1130,12 @@ async def test_two_jobs_on_one_slot_run_in_turn_and_on_two_together(
     await records.save(fourth)
     two = _gates(service, settings_=OrchSettings(gates_per_host=2))
     two._execute = hold  # type: ignore[method-assign]
-    await two._schedule()
+    await two._schedule()  # pyright: ignore[reportPrivateUsage]
     await asyncio.sleep(0)
     assert set(started) == {third.id, fourth.id}
     for release in releases.values():
         release.set()
-    await asyncio.gather(*list(two._tasks.values()))
+    await asyncio.gather(*list(two._tasks.values()))  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_a_host_that_cannot_be_reached_fails_the_job(
@@ -1140,7 +1144,7 @@ async def test_a_host_that_cannot_be_reached_fails_the_job(
     gates = _gates(service)
     job = _job(service, host="nowhere", sha="a" * 40, origin_sha="b" * 40)
     await GateJobRecords(AppRecords(service.db)).save(job)
-    await gates._execute(job)
+    await gates._execute(job)  # pyright: ignore[reportPrivateUsage]
     ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
     assert ended is not None
     assert ended.state is GateState.FAILED
@@ -1179,7 +1183,7 @@ async def test_a_gate_that_is_not_installed_fails_the_job(
     gates = _gates(service)
     job = _job(service, sha=check.sha, origin_sha=check.origin_sha)
     await GateJobRecords(AppRecords(service.db)).save(job)
-    await gates._execute(job)
+    await gates._execute(job)  # pyright: ignore[reportPrivateUsage]
     ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
     assert ended is not None
     assert ended.state is GateState.FAILED
@@ -1210,7 +1214,7 @@ async def test_time_and_memory_caps_fail_the_job_with_their_words(
             return _shell(real_shell, m)
 
         monkeypatch.setattr(service.hosts, "shell", capped)
-        await gates._execute(job)
+        await gates._execute(job)  # pyright: ignore[reportPrivateUsage]
         ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
         assert ended is not None
         assert ended.state is GateState.FAILED
@@ -1232,7 +1236,7 @@ async def test_a_cancelled_or_blocked_task_stops_its_job(
     job = _job(service)
     await GateJobRecords(AppRecords(service.db)).save(job)
     gates = _gates(service)
-    await gates._reap_changed()
+    await gates._reap_changed()  # pyright: ignore[reportPrivateUsage]
     ended = await GateJobRecords(AppRecords(service.db)).job(job.id)
     assert ended is not None
     assert ended.state is GateState.STOPPED
@@ -1254,9 +1258,12 @@ async def test_dispatcher_gives_no_turn_while_the_job_runs_and_tells_a_failure(
         state=SessionState.RUNNING,
     )
 
-    class FakeDispatcher:
+    class FakeDispatcher(Dispatcher):
         _records = records
         _service = service
+
+        def __init__(self) -> None:
+            pass
 
         async def _answers(self, task: Task, session: AgentSession, telling: Telling) -> str:
             return await Dispatcher._answers(self, task, session, telling)
@@ -1269,10 +1276,10 @@ async def test_dispatcher_gives_no_turn_while_the_job_runs_and_tells_a_failure(
     fake: Any = FakeDispatcher()
     active = _job(service, state=GateState.RUNNING, started_at=datetime.now(UTC))
     active = await GateJobRecords(records).save(active)
-    said, _session, waiting = await Dispatcher._what_changed(fake, task, session, Telling())
+    said, _session, waiting = await Dispatcher._what_changed(fake, task, session, Telling())  # pyright: ignore[reportPrivateUsage]
     assert said is None
     assert waiting == "tests"
-    prompt, _session, kind, waiting = await Dispatcher._next_prompt(fake, task, session, Telling())
+    prompt, _session, kind, waiting = await Dispatcher._next_prompt(fake, task, session, Telling())  # pyright: ignore[reportPrivateUsage]
     assert prompt is None
     assert kind == "waiting"
     assert waiting == "tests"
@@ -1281,7 +1288,7 @@ async def test_dispatcher_gives_no_turn_while_the_job_runs_and_tells_a_failure(
         return "Your question was answered: yes"
 
     fake._answers = answered
-    prompt, _session, kind, waiting = await Dispatcher._next_prompt(fake, task, session, Telling())
+    prompt, _session, kind, waiting = await Dispatcher._next_prompt(fake, task, session, Telling())  # pyright: ignore[reportPrivateUsage]
     assert prompt is not None
     assert "Your question was answered: yes" in prompt
     assert kind == "changed"
@@ -1299,7 +1306,7 @@ async def test_dispatcher_gives_no_turn_while_the_job_runs_and_tells_a_failure(
         ),
     )
     telling = Telling()
-    said, _session, waiting = await Dispatcher._what_changed(fake, task, session, telling)
+    said, _session, waiting = await Dispatcher._what_changed(fake, task, session, telling)  # pyright: ignore[reportPrivateUsage]
     assert said is not None
     assert "its gate job" in said
     assert "failed" in said
