@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import os
 import subprocess
+import sys
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -1773,6 +1774,41 @@ async def test_the_reaper_reports_a_test_udl_did_not_start_without_ending_it(
     finally:
         process.kill()
         await process.wait()
+
+
+async def test_a_persons_own_pytest_in_the_worktree_is_reported_and_keeps_running(
+    service: UDLService, worktree: Path
+) -> None:
+    test_file = worktree / "test_person_sleep.py"
+    test_file.write_text("import time\n\ndef test_sleep():\n    time.sleep(60)\n")
+    await set_tests(
+        service,
+        {"own": RepoTest(argv=[sys.executable, "-m", "pytest", str(test_file)], minutes=1)},
+    )
+    process = subprocess.Popen(  # noqa: S603, ASYNC220
+        [sys.executable, "-m", "pytest", str(test_file)],
+        cwd=worktree,
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(50):
+            if await asyncio.to_thread(Path(f"/proc/{process.pid}").exists):
+                break
+            await asyncio.sleep(0.1)
+        now = datetime.now(UTC) + timedelta(minutes=2)
+        found = await reaper.unstarted(service, AppRecords(service.db), now)
+        assert [one.pid for one in found] == [process.pid]
+        await reaper.find_found(service, AppRecords(service.db), now)
+        assert process.poll() is None
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
 
 async def test_a_gate_that_prints_failure_words_is_failed_not_missing(
