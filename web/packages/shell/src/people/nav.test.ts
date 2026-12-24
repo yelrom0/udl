@@ -333,6 +333,63 @@ describe("the menu and its hidden entries (45.8)", () => {
 	});
 });
 
+describe("the page you start on (45.9)", () => {
+	const START_PAGES: readonly NavEntry[] = [
+		{ plugin: UDL, title: "Dashboard", to: "/", area: "downloads" },
+		{ plugin: UDL, title: "Downloads", to: "/downloads", area: "downloads" },
+		{ plugin: UDL, title: "Chains", to: "/chains", area: "downloads" },
+		{ plugin: UDL, title: "Events", to: "/events", area: "events" },
+		{ plugin: UDL, title: "Settings", to: "/settings", area: "settings", section: "settings" },
+	];
+
+	it("lands on a chosen page the person may open, including a settings page or Account", () => {
+		expect(landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: "/chains" })).toBe(
+			"/chains",
+		);
+		expect(
+			landingPath(START_PAGES, [], ["downloads", "settings"], false, true, [], { to: "/settings" }),
+		).toBe("/settings");
+		expect(landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: "/account" })).toBe(
+			"/account",
+		);
+	});
+
+	it("falls back to today's rule when the chosen page is no longer allowed, gone, or another site", () => {
+		expect(landingPath(START_PAGES, [], ["events"], false, true, [], { to: "/chains" })).toBe(
+			"/events",
+		);
+		expect(landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: "/gone" })).toBe("/");
+		expect(
+			landingPath(START_PAGES, [], ["downloads"], false, true, [], {
+				to: "https://evil.example/ui/x",
+			}),
+		).toBe("/");
+		expect(
+			landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: "//evil.example/x" }),
+		).toBe("/");
+		expect(landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: 3 })).toBe("/");
+	});
+
+	it("treats Automatic as today's rule", () => {
+		expect(landingPath(START_PAGES, [], ["downloads"], false, true, [], null)).toBe("/");
+		expect(landingPath(START_PAGES, [], ["events"], false, true, [], null)).toBe("/events");
+	});
+
+	it("lets next beat the chosen page", () => {
+		expect(
+			landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: "/chains" }, "/authorize"),
+		).toBe("/authorize");
+	});
+
+	it("gives the owner a chosen page, else the dashboard", () => {
+		expect(landingPath(START_PAGES, [], [], false, false, [], { to: "/chains" })).toBe("/chains");
+		expect(landingPath(START_PAGES, [], [], false, false, [], null)).toBe("/");
+		expect(landingPath(START_PAGES, [], [], false, false, [], { to: "https://evil.example" })).toBe(
+			"/",
+		);
+	});
+});
+
 describe("the Settings list (45.7)", () => {
 	const HUB_SETTINGS: readonly NavEntry[] = [
 		{

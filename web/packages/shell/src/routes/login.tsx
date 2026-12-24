@@ -37,18 +37,29 @@ export function safeNext(next: string | undefined): string | null {
 	}
 }
 
-/** Where this person's navigation says to go now: the dashboard if readable, else the first
- * page they may read, else Account. Waits for the one plugin-list request and the one
- * generated-pages request the page started, so a plugin's page is in the navigation; a list
- * that cannot be read leaves the shell's own pages. */
-async function landing(): Promise<string> {
+/** Where this person's navigation says to go now: `next` when asked to go on, else their
+ * chosen start page, else the dashboard if readable, else the first page they may read, else
+ * Account. Waits for the one plugin-list request, the one generated-pages request and the
+ * preferences, so a plugin's page and the start page are known; a list that cannot be read
+ * leaves the shell's own pages. */
+export async function landing(next: string | null = null): Promise<string> {
 	await Promise.all([
 		loadPluginsOnce().catch(() => {}),
 		loadGeneratedAfterSignIn().catch(() => {}),
+		preferences.getState().load(),
 	]);
 	const { viewer, reads, manages, hubAdmin } = usePeople.getState();
 	const { nav, manifests } = plugins.getState();
-	return landingPath(nav, manifests, reads, hubAdmin, viewer === "person", manages);
+	return landingPath(
+		nav,
+		manifests,
+		reads,
+		hubAdmin,
+		viewer === "person",
+		manages,
+		preferences.getState().values.start_page,
+		next,
+	);
 }
 
 export const Route = createFileRoute("/login")({
@@ -79,7 +90,7 @@ function PairingHelp() {
 	);
 }
 
-function ApiKeyForm({ onDone }: { onDone: () => void }) {
+function ApiKeyForm({ onDone }: { onDone: () => void | Promise<void> }) {
 	const [key, setKey] = useState("");
 	const [refused, setRefused] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -94,7 +105,7 @@ function ApiKeyForm({ onDone }: { onDone: () => void }) {
 				void signIn(key)
 					.then(async () => {
 						await usePeople.getState().identify();
-						onDone();
+						await onDone();
 					})
 					.catch((error: unknown) => {
 						setRefused(error instanceof SignInError ? error.message : String(error));
@@ -135,13 +146,19 @@ function nextPath(next: string | undefined): string | null {
 	return path.startsWith("/") ? path : `/${path}`;
 }
 
-function goOnAfter(navigate: ReturnType<typeof useNavigate>, next: string | undefined): void {
+async function goOnAfter(
+	navigate: ReturnType<typeof useNavigate>,
+	next: string | undefined,
+): Promise<void> {
 	const target = nextPath(next);
+	await usePeople.getState().identify();
+	await preferences.getState().load();
+	const destination = await landing(target);
 	if (target !== null) {
-		goTo(target);
+		goTo(destination);
 		return;
 	}
-	void navigate({ to: "/" });
+	void navigate({ to: destination });
 }
 
 function StandaloneLogin({ next }: { next: string | undefined }) {
@@ -181,15 +198,14 @@ function HubLogin({ next, notice }: { next: string | undefined; notice: string |
 
 	const goOn = async () => {
 		const target = nextPath(next);
-		if (target !== null) {
-			await usePeople.getState().identify();
-			await preferences.getState().load();
-			goTo(target);
-			return;
-		}
 		await usePeople.getState().identify();
 		await preferences.getState().load();
-		void navigate({ to: await landing() });
+		const destination = await landing(target);
+		if (target !== null) {
+			goTo(destination);
+			return;
+		}
+		void navigate({ to: destination });
 	};
 
 	const signInWithPassword = () => {

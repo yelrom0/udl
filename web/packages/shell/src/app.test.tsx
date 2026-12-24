@@ -357,6 +357,39 @@ describe("the shell", () => {
 		expect(window.location.hash).toBe("");
 	});
 
+	it("pairs this browser and lands on the chosen start page", async () => {
+		window.history.replaceState({}, "", "/ui/pair#code-start");
+		let paired = false;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL) => {
+				if (input === "/session") {
+					paired = true;
+					return Promise.resolve(new Response(null, { status: 204 }));
+				}
+				const path = pathOf(input);
+				if (path === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
+				}
+				if (path === "/session/preferences") {
+					return Promise.resolve(answer(200, { start_page: { to: "/downloads" } }));
+				}
+				if (!paired) {
+					return Promise.resolve(
+						answer(401, { code: "unauthorized", message: "This udl server needs its API key" }),
+					);
+				}
+				return Promise.resolve(answer(200, path === "/downloads" ? { downloads: [] } : EMPTY));
+			}),
+		);
+		draw("/ui/pair");
+
+		await waitFor(() => {
+			expect(session.getState().state).toBe("signed-in");
+		});
+		expect(await screen.findByRole("heading", { level: 1, name: "Downloads" })).toBeTruthy();
+	});
+
 	it("says a pairing code was spent, expired or unknown", async () => {
 		window.history.replaceState({}, "", "/ui/pair#spent");
 		vi.stubGlobal(
@@ -417,6 +450,37 @@ describe("the shell", () => {
 		await waitFor(() => {
 			expect(session.getState().state).toBe("signed-in");
 		});
+	});
+
+	it("signs in with the key and lands on the chosen start page", async () => {
+		let signedIn = false;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL) => {
+				if (input === "/session") {
+					signedIn = true;
+					return Promise.resolve(new Response(null, { status: 204 }));
+				}
+				const path = pathOf(input);
+				if (path === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
+				}
+				if (path === "/session/preferences") {
+					return Promise.resolve(answer(200, { start_page: { to: "/downloads" } }));
+				}
+				if (path === "/sites" && !signedIn) {
+					return Promise.resolve(answer(401, { message: "Sign in required" }));
+				}
+				return Promise.resolve(answer(200, path === "/downloads" ? { downloads: [] } : EMPTY));
+			}),
+		);
+		draw("/ui/login");
+		fireEvent.click(await screen.findByRole("button", { name: "Use the API key instead" }));
+		const key = await screen.findByLabelText("API key");
+		fireEvent.change(key, { target: { value: "s3cret" } });
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		expect(await screen.findByRole("heading", { level: 1, name: "Downloads" })).toBeTruthy();
 	});
 
 	it("goes to the login page when the session is lost mid-visit", async () => {

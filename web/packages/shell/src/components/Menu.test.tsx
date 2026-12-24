@@ -179,4 +179,52 @@ describe("the main menu", () => {
 		fireEvent.click(await screen.findByRole("link", { name: "Dashboard" }));
 		expect(navigated).toHaveBeenCalledTimes(1);
 	});
+
+	it("chooses a start page while editing the menu and saves it, with Automatic clearing it", async () => {
+		const calls: Array<{ method: string; url: string; body: unknown }> = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+				const url =
+					typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+				calls.push({
+					method: init?.method ?? "GET",
+					url,
+					body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+				});
+				return Promise.resolve(new Response(null, { status: 204 }));
+			}),
+		);
+		draw();
+		fireEvent.click(await screen.findByRole("button", { name: "Edit menu" }));
+		const select = screen.getByLabelText("Start page");
+		expect(within(select).getByRole("option", { name: "Automatic" })).toBeTruthy();
+		expect(within(select).getByRole("option", { name: "Events" })).toBeTruthy();
+		expect(within(select).getByRole("option", { name: "General" })).toBeTruthy();
+		fireEvent.change(select, { target: { value: "/events" } });
+		await waitFor(() =>
+			expect(calls.at(-1)).toEqual({
+				method: "PUT",
+				url: "/session/preferences/start_page",
+				body: { value: { to: "/events" } },
+			}),
+		);
+		expect((select as HTMLSelectElement).value).toBe("/events");
+		fireEvent.change(select, { target: { value: "" } });
+		await waitFor(() =>
+			expect(calls.at(-1)).toEqual({
+				method: "DELETE",
+				url: "/session/preferences/start_page",
+				body: null,
+			}),
+		);
+	});
+
+	it("shows Automatic for a saved start page that is no longer in the menu, keeping it saved", async () => {
+		preferences.setState({ values: { start_page: { to: "/gone" } } });
+		draw();
+		fireEvent.click(await screen.findByRole("button", { name: "Edit menu" }));
+		expect((screen.getByLabelText("Start page") as HTMLSelectElement).value).toBe("");
+		expect(preferences.getState().values.start_page).toEqual({ to: "/gone" });
+	});
 });

@@ -11,6 +11,7 @@ import { cleanPath, hiddenOf, type MenuEntry, menuEntries, menuOf } from "../peo
 import type { NavEntry } from "../plugins/registry";
 import { preferences, usePreferences } from "../stores/preferences";
 import { Icon } from "./Icon";
+import { StartPageSelect } from "./StartPageSelect";
 
 function Count({ count }: { count: number | undefined }) {
 	if (count === undefined || count <= 0) {
@@ -141,6 +142,9 @@ export function Menu({
 							</li>
 						);
 					})}
+					<li className="px-2 py-1">
+						<StartPageSelect pages={pages} />
+					</li>
 					<li>
 						<button type="button" className="btn btn-sm" onClick={showAll}>
 							Show all

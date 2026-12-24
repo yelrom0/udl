@@ -6,7 +6,10 @@
 
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { usePeople } from "../people/store";
+import { preferences } from "../stores/preferences";
 import { pair, SignInError } from "../stores/session";
+import { landing } from "./login";
 
 export const Route = createFileRoute("/pair")({
 	component: PairPage,
@@ -31,7 +34,11 @@ function PairPage() {
 		// secret, and a screenshot or a copied link should not carry it.)
 		window.history.replaceState(null, "", window.location.pathname + window.location.search);
 		void pair(code)
-			.then(() => navigate({ to: "/" }))
+			.then(async () => {
+				await usePeople.getState().identify();
+				await preferences.getState().load();
+				void navigate({ to: await landing() });
+			})
 			.catch((error: unknown) => {
 				setRefused(error instanceof SignInError ? error.message : String(error));
 			});

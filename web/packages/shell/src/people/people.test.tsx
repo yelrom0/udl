@@ -13,6 +13,7 @@ import { answerConfirmation, confirmations } from "../stores/confirmation";
 import { setGenerated } from "../stores/generated";
 import { clear } from "../stores/live";
 import { plugins, setPlugins, type UIPluginInfo } from "../stores/plugins";
+import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
 import { QuietEventSource, startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import type { Account } from "./api";
@@ -156,6 +157,7 @@ beforeEach(() => {
 	window.history.replaceState({}, "", "/");
 	session.setState({ state: "unknown" });
 	resetPeopleForTests();
+	preferences.getState().clear();
 	clear();
 	localStorage.clear();
 	registerPlugins([]);
@@ -350,6 +352,76 @@ describe("signing in to a hub", () => {
 			code: "123456",
 		});
 		expect(session.getState().state).toBe("signed-in");
+	});
+
+	it("lands on the chosen start page after a password sign-in", async () => {
+		let signedIn = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/sign-in") {
+				signedIn = true;
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/session/preferences" && call.method === "GET") {
+				return answer(200, { start_page: { to: "/downloads" } });
+			}
+			if (call.path === "/sites" && !signedIn) {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/login");
+
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		expect(await screen.findByRole("heading", { level: 1, name: "Downloads" })).toBeTruthy();
+	});
+
+	it("lands on the chosen start page after a passkey sign-in", async () => {
+		const keys = fakePasskeys();
+		let signedIn = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/passkeys/sign-in/options") {
+				return answer(200, { challenge: "x" });
+			}
+			if (call.path === "/auth/passkeys/sign-in/verify") {
+				signedIn = true;
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/session/preferences" && call.method === "GET") {
+				return answer(200, { start_page: { to: "/downloads" } });
+			}
+			if (call.path === "/sites" && !signedIn) {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/login");
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Use a passkey" }));
+
+		expect(await screen.findByRole("heading", { level: 1, name: "Downloads" })).toBeTruthy();
+		expect(keys.get).toHaveBeenCalled();
 	});
 
 	it("lands a guest without the dashboard on their first readable page", async () => {
@@ -1535,6 +1607,47 @@ describe("the account page", () => {
 			return answer(200, EMPTY);
 		});
 	}
+
+	it("chooses a start page on the account page, including settings pages", async () => {
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["downloads", "events", "settings"] }));
+			}
+			if (call.path === "/session/preferences" && call.method === "GET") {
+				return answer(200, { start_page: { to: "/events" } });
+			}
+			if (call.path === "/session/preferences/start_page" && call.method === "PUT") {
+				return new Response(null, { status: 204 });
+			}
+			if (call.path === "/sites") {
+				return answer(200, EMPTY);
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		usePeople.setState({
+			available: true,
+			viewer: "person",
+			hubAdmin: false,
+			reads: ["downloads", "events", "settings"],
+		});
+		draw("/ui/account");
+		const select = (await screen.findByLabelText("Start page")) as HTMLSelectElement;
+		expect(select.value).toBe("/events");
+		expect(within(select).getByRole("option", { name: "General" })).toBeTruthy();
+		expect(within(select).getByRole("option", { name: "Account" })).toBeTruthy();
+		fireEvent.change(select, { target: { value: "/chains" } });
+		await waitFor(() =>
+			expect(
+				calls.find(
+					(call) => call.path === "/session/preferences/start_page" && call.method === "PUT",
+				)?.body,
+			).toEqual({ value: { to: "/chains" } }),
+		);
+	});
 
 	it("says plainly that the API key has no account page", async () => {
 		serve((call) => {
@@ -4623,6 +4736,9 @@ describe("returning to a next page after signing in", () => {
 			}
 			if (call.path === "/auth/account") {
 				return answer(200, account());
+			}
+			if (call.path === "/session/preferences" && call.method === "GET") {
+				return answer(200, { start_page: { to: "/events" } });
 			}
 			if (call.path === "/sites") {
 				return answer(401, { message: "Sign in required" });

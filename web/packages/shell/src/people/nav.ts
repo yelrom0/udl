@@ -73,8 +73,20 @@ export function visiblePages(
 	];
 }
 
-/** Where a person goes after signing in (or from /login while already signed in): the dashboard
- * if they may read it, otherwise the first page in their navigation, otherwise Account. */
+/** The saved start page's address, or null when the preference has none (45.9). */
+export function startPageOf(value: unknown): string | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return null;
+	}
+	const to = Reflect.get(value, "to");
+	return typeof to === "string" && to !== "" ? to : null;
+}
+
+/** Where a person goes after signing in (or from /login while already signed in): `next` when
+ * asked to go on, then the chosen start page when it is still one of their pages, then the
+ * dashboard if they may read it, otherwise the first page in their navigation, otherwise
+ * Account. A saved address is only compared with their own entries and never followed as it
+ * stands (45.9). */
 export function landingPath(
 	pages: readonly NavEntry[],
 	manifests: readonly UIPluginInfo[],
@@ -82,7 +94,21 @@ export function landingPath(
 	hubAdmin: boolean,
 	isPerson: boolean,
 	manages: readonly string[] = [],
+	startPage: unknown = null,
+	next: string | null = null,
 ): string {
+	if (next !== null && next !== "" && next.startsWith("/") && !next.startsWith("//")) {
+		return next;
+	}
+	const shown = visiblePages(pages, reads, hubAdmin, isPerson, manages);
+	const chosen = startPageOf(startPage);
+	if (chosen !== null) {
+		const clean = cleanPath(chosen);
+		const match = shown.find((page) => cleanPath(page.to) === clean);
+		if (match !== undefined) {
+			return match.to;
+		}
+	}
 	if (!isPerson) {
 		return "/";
 	}
@@ -93,7 +119,7 @@ export function landingPath(
 	) {
 		return "/";
 	}
-	const first = visiblePages(pages, reads, hubAdmin, isPerson, manages)[0];
+	const first = shown[0];
 	return first?.to ?? "/account";
 }
 
