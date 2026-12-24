@@ -10,8 +10,8 @@ Matrix, and one made for each operation a plugin adds: udl.interfaces.adapters),
 
 udl's errors are answered as ErrorInfo, with a status that fits (404 for what does not exist,
 400 for a tool or options that cannot work...). When api.api_key is set, every route but the
-docs (/docs, /openapi.json) and OAuth's /accounts/callback (checked by its one-time state) needs
-it, in the X-API-Key header, /mcp too. Served on localhost (the
+docs (/docs, /redoc, /api-docs/*, /openapi.json) and OAuth's /accounts/callback (checked by its
+one-time state) needs it, in the X-API-Key header, /mcp too. Served on localhost (the
 default), it answers only requests for localhost: a web page that points its own name at
 127.0.0.1 (DNS rebinding) sends that name as the Host, and is refused.
 """
