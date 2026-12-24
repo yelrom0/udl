@@ -507,6 +507,33 @@ async def test_a_hanging_workspace_does_not_hold_up_entering_or_the_others(
         await services.hub.close()
 
 
+async def test_the_runtimes_clean_up_old_hub_records(tmp_path: Path, clock: FakeClock) -> None:
+    from uuid import uuid4
+
+    from udl.people.records import AccessNotice, AccessNoticeKind
+
+    found = plugins()
+    hub = hub_settings(tmp_path)
+    services = WorkspaceServices(settings_for(tmp_path, hub), found, clock=clock)
+    await seed_workspaces(services, Workspace(name="a", status=WorkspaceStatus.SUSPENDED))
+    notice = AccessNotice(
+        user_id=uuid4(),
+        what=AccessNoticeKind.MEMBER_ADDED,
+        workspace="a",
+        by="owner",
+        at=clock.now(),
+    )
+    await services.hub.upsert_record(notice)
+    await clock.advance(timedelta(days=400))
+    runtimes = WorkspaceRuntimes(services)
+    try:
+        await runtimes.reconcile()
+        assert await services.hub.list_records(AccessNotice, RecordQuery()) == []
+    finally:
+        await services.close_all()
+        await services.hub.close()
+
+
 async def test_a_hanging_workspace_times_out_and_a_later_suspension_still_applies(
     tmp_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

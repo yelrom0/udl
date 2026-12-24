@@ -27,6 +27,7 @@ __all__ = [
     "list_access_notices",
     "make_access_notice",
     "mark_access_notices_seen",
+    "prune_access_notices",
     "record_access_notice",
 ]
 
@@ -82,21 +83,25 @@ async def record_access_notice(
     by: Principal | None = None,
 ) -> AccessNotice | None:
     """Write a notice for `user` when somebody else made the change (None when they did)."""
-    notice = make_access_notice(
-        user=user, user_id=user_id, what=what, workspace=workspace, by=by
-    )
+    notice = make_access_notice(user=user, user_id=user_id, what=what, workspace=workspace, by=by)
     if notice is None:
         return None
     return await hub.upsert_record(notice)
 
 
+async def prune_access_notices(hub: DBManager, *, now: datetime | None = None) -> int:
+    """Remove access notices older than a year; returns how many were removed."""
+    moment = now or utcnow()
+    return await hub.prune_records(AccessNotice, moment - ACCESS_NOTICE_KEEP)
+
+
 async def list_access_notices(
     hub: DBManager, user_id: UUID, *, now: datetime | None = None
 ) -> list[AccessNotice]:
-    """A person's own access notices, newest first; notices older than a year are dropped."""
+    """A person's own access notices from the last year, newest first."""
     moment = now or utcnow()
-    await hub.prune_records(AccessNotice, moment - ACCESS_NOTICE_KEEP)
     found = await hub.list_records(AccessNotice, RecordQuery(where={"user_id": user_id}))
+    found = [notice for notice in found if notice.at >= moment - ACCESS_NOTICE_KEEP]
     found.sort(key=lambda notice: (notice.at, notice.id), reverse=True)
     return found
 
@@ -116,4 +121,3 @@ async def mark_access_notices_seen(
     marked = [notice.model_copy(update={"seen_at": moment}) for notice in unseen]
     await hub.upsert_records(marked)
     return len(marked)
-

@@ -1706,11 +1706,11 @@ async def test_the_unseen_count_goes_when_the_notices_are_seen(hub: Hub) -> None
     ).marked == 0
 
 
-async def test_notices_are_kept_for_a_year(hub: Hub) -> None:
+async def test_listing_notices_keeps_old_ones_for_the_hubs_cleanup(hub: Hub) -> None:
     from udl.people.notices import list_access_notices, record_access_notice
 
     bob = await add_user(hub, "bob")
-    await record_access_notice(
+    notice = await record_access_notice(
         hub.db,
         user="bob",
         user_id=bob.id,
@@ -1718,8 +1718,15 @@ async def test_notices_are_kept_for_a_year(hub: Hub) -> None:
         workspace="a",
         by=OWNER,
     )
-    later = hub.clock.now() + timedelta(days=366)
+    assert notice is not None
+    await hub.db.upsert_record(notice.model_copy(update={"at": hub.clock.now()}))
+    await hub.clock.advance(timedelta(days=366))
+    later = hub.clock.now()
     assert await list_access_notices(hub.db, bob.id, now=later) == []
+    assert len(await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))) == 1
+    assert hub.services is not None
+    await hub.services.clean_up(now=later)
+    assert await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id})) == []
 
 
 async def test_a_notice_is_in_the_same_write_as_the_change(
@@ -1870,9 +1877,7 @@ async def test_marking_seen_counts_a_notice_that_arrived_meanwhile(
     )
     original = notices.mark_access_notices_seen
 
-    async def mark_and_add(
-        hub_db: DBManager, user_id: UUID, *, now: datetime | None = None
-    ) -> int:
+    async def mark_and_add(hub_db: DBManager, user_id: UUID, *, now: datetime | None = None) -> int:
         marked = await original(hub_db, user_id, now=now)
         await notices.record_access_notice(
             hub_db,
