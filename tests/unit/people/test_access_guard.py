@@ -15,7 +15,7 @@ from pathlib import Path
 
 # Local Imports
 from support.orch import orch_registry
-from udl.core.operations import OperationRegistry
+from udl.core.operations import OperationMethod, OperationRegistry
 from udl.hub.operations import hub_operations
 
 _RECORDS = {"Membership", "GroupMember", "CustomRole", "RoleBinding", "AccessRule", "Invite"}
@@ -73,8 +73,8 @@ def _calls_access_writer(node: ast.AST) -> bool:
     return False
 
 
-def _operations():
-    found: list[tuple[str, object]] = []
+def _operations() -> list[tuple[str, OperationMethod]]:
+    found: list[tuple[str, OperationMethod]] = []
     for op in OperationRegistry.discover(orch_registry()):
         found.append((op.name, op.method))
     for name, op in hub_operations().items():
@@ -87,7 +87,7 @@ def test_every_operation_that_can_write_access_records_calls_ensure_may_change()
     for name, method in _operations():
         try:
             source = inspect.getsource(method)
-        except (OSError, TypeError):
+        except OSError, TypeError:
             continue
         tree = ast.parse(textwrap.dedent(source))
         names = _call_names(tree)

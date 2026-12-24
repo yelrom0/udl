@@ -2027,8 +2027,8 @@ async def test_nobody_gives_what_they_do_not_have(hub: Hub) -> None:
 
 def test_the_cli_reviewer_role_merges_in_one_project_and_nowhere_else(tmp_path: Path) -> None:
     from udl.people.grants import statements_for
-    from udl.people.principals import Principal, PrincipalKind
     from udl.people.policy import evaluate
+    from udl.people.principals import Principal, PrincipalKind
 
     runner = CliRunner()
     config = write_config(tmp_path)
@@ -2215,7 +2215,6 @@ async def test_a_person_cannot_raise_their_own_base_role_or_invite_a_role_they_l
     hub: Hub,
 ) -> None:
     async with hub.client() as c:
-        a = {"X-UDL-Workspace": "a"}
         bob = await _bob_only_people_admin(c, c)
         key = c.headers.pop("X-API-Key")
         try:
