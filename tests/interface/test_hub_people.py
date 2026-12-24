@@ -1579,6 +1579,87 @@ async def test_deleting_an_agent_failing_after_the_group_step_leaves_less_and_a_
         assert await agents.agent("bot") is None
 
 
+async def test_removing_a_member_says_group_changed_once_per_group_with_names_only(
+    hub: Hub,
+) -> None:
+    from udl.automations.events import EventRecord
+
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        for group in ("editors", "writers"):
+            assert (await client.put(f"/groups/{group}", json={}, headers=a)).status_code == 200
+            assert (
+                await client.post(
+                    f"/groups/{group}/members", json={"member": "user:alice"}, headers=a
+                )
+            ).status_code in (200, 201)
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("a")
+        before = {
+            event.id
+            for event in await service.db.list_records(
+                EventRecord, RecordQuery(where={"type": "people.group.changed"})
+            )
+        }
+        removed = await client.delete("/hub/members/alice", params={"workspace": "a"})
+        assert removed.status_code == 200, removed.text
+        after = await service.db.list_records(
+            EventRecord, RecordQuery(where={"type": "people.group.changed"})
+        )
+        new = [event for event in after if event.id not in before]
+        assert sorted(
+            (event.data["group"], event.data["added"], event.data["removed"]) for event in new
+        ) == [
+            ("editors", [], ["user:alice"]),
+            ("writers", [], ["user:alice"]),
+        ]
+        assert all(event.data["workspace"] == "a" for event in new)
+        assert all(set(event.data) == {"workspace", "group", "added", "removed"} for event in new)
+
+
+async def test_deleting_an_agent_says_group_changed_once_per_group_with_names_only(
+    hub: Hub,
+) -> None:
+    from udl.automations.events import EventRecord
+
+    hub.registry.register(APPS, Orch)
+    async with hub.client() as client:
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("default")
+        agents = AgentRecords(AppRecords(service.db))
+        await agents.save_agent(
+            AgentRecord.model_validate({"name": "bot", "title": "Bot", "runner": "fake"})
+        )
+        for group in ("editors", "writers"):
+            assert (await client.put(f"/groups/{group}", json={})).status_code == 200
+            assert (
+                await client.post(f"/groups/{group}/members", json={"member": "agent:bot"})
+            ).status_code in (200, 201)
+        before = {
+            event.id
+            for event in await service.db.list_records(
+                EventRecord, RecordQuery(where={"type": "people.group.changed"})
+            )
+        }
+        deleted = await service.call("orch_delete_agent", {"name": "bot"})
+        assert isinstance(deleted, Deleted)
+        assert deleted.deleted is True
+        after = await service.db.list_records(
+            EventRecord, RecordQuery(where={"type": "people.group.changed"})
+        )
+        new = [event for event in after if event.id not in before]
+        assert sorted(
+            (event.data["group"], event.data["added"], event.data["removed"]) for event in new
+        ) == [
+            ("editors", [], ["agent:bot"]),
+            ("writers", [], ["agent:bot"]),
+        ]
+        assert all(event.data["workspace"] == "default" for event in new)
+        assert all(set(event.data) == {"workspace", "group", "added", "removed"} for event in new)
+
+
 async def test_deleting_an_agent_takes_it_out_of_groups(hub: Hub) -> None:
     hub.registry.register(APPS, Orch)
     async with hub.client() as client:
