@@ -31,6 +31,27 @@ describe("waitWords", () => {
 		expect(waitWords(task({ state: "set_aside", since: "2026-12-25T02:59:00Z" }), NOW)).toBe(
 			"set aside, 1 min",
 		);
+		for (const [waits, words] of [
+			["tests", "local tests"],
+			["ci", "GitHub's checks"],
+			["bot", "the review"],
+			["manager", "its manager"],
+			["answer", "an answer"],
+			["limit", "its quota"],
+			[null, "waiting"],
+		] as const) {
+			expect(waitWords(task({ waits_for: waits, since: "2026-12-25T02:56:00Z" }), NOW)).toBe(
+				`${words}, 4 min`,
+			);
+		}
+		expect(waitWords(task({ waits_for: "ci", since: "2026-12-25T00:00:00Z" }), NOW)).toBe(
+			"GitHub's checks, 3 h",
+		);
+		expect(waitWords(task({ waits_for: "ci", since: "2026-12-23T00:00:00Z" }), NOW)).toBe(
+			"GitHub's checks, 2 d",
+		);
+		expect(waitWords(task({ since: "not a date" }), NOW)).toBe("local tests");
+		expect(waitWords(task({ since: "2026-12-25T02:59:30Z" }), NOW)).toBe("local tests, 1 min");
 	});
 });
 
