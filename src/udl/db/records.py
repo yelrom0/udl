@@ -80,6 +80,7 @@ RECORD_KINDS: Final[dict[str, type[Record]]] = {}
 # The modules that define udl's own kinds (each kind registers itself as it is defined), loaded
 # as soon as the kinds are asked for, so a database knows them all.
 _UDL_KINDS: Final = (
+    "udl.audit.models",
     "udl.automations.events",
     "udl.automations.subscriptions",
     "udl.plugins.actions.base",
@@ -124,6 +125,9 @@ class Record(SQLModel):
     unique: ClassVar[tuple[tuple[str, ...], ...]] = ()
     scope: ClassVar[RecordScope] = RecordScope.CONFIG
     sync: ClassVar[SyncRule] = SyncRule.ALWAYS
+    # An append-only kind's records may be stored once and never overwritten or deleted (except
+    # by a prune past keep_until); the manager and the SQL triggers both refuse it.
+    append_only: ClassVar[bool] = False
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4)
     created_at: AwareDatetime = Field(default_factory=utcnow)

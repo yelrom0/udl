@@ -439,6 +439,8 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 return False
             if not self._indexes_current(conn, table, existing.get(table.name, _Existing())):
                 return False
+            if kind.append_only and not self._append_only_triggers_current(conn, table):
+                return False
         return True
 
     def _migrate(self, conn: Connection) -> None:
@@ -489,6 +491,8 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 self._update_record_table(
                     conn, kind, table, present, existing.get(table.name, _Existing())
                 )
+            if kind.append_only:
+                self._ensure_append_only_triggers(conn, table)
         self._record_tables.update(kind.kind for kind in kinds)
 
     def _update_record_table(
@@ -619,7 +623,9 @@ class SQLAlchemyDatabase(DatabasePlugin):
         present = columns.get(table.name)
         if present is None or any(column.name not in present for column in table.columns):
             return False
-        return self._indexes_current(conn, table, existing.get(table.name, _Existing()))
+        if not self._indexes_current(conn, table, existing.get(table.name, _Existing())):
+            return False
+        return not kind.append_only or self._append_only_triggers_current(conn, table)
 
     def _indexes_current(self, conn: Connection, table: Table, existing: _Existing) -> bool:
         for index in table.indexes:
@@ -645,6 +651,85 @@ class SQLAlchemyDatabase(DatabasePlugin):
             ):
                 return False
         return True
+
+    def _append_only_triggers_current(self, conn: Connection, table: Table) -> bool:
+        """Whether `table` has the triggers that refuse an update or an early delete on
+        PostgreSQL and MySQL; SQLite relies on DBManager's checks."""
+        name = conn.dialect.name
+        schema = _current_schema(conn)
+        if name == "postgresql":
+            found = conn.execute(
+                sa.text(
+                    "SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE c.relname = :table AND n.nspname = :schema AND t.tgname = :trigger "
+                    "AND NOT t.tgisinternal"
+                ),
+                {"table": table.name, "schema": schema, "trigger": _trigger_name(table)},
+            ).first()
+            return found is not None
+        if name in ("mysql", "mariadb"):
+            found = conn.execute(
+                sa.text(
+                    "SELECT 1 FROM information_schema.triggers WHERE trigger_schema = :schema "
+                    "AND trigger_name IN (:update_name, :delete_name)"
+                ),
+                {
+                    "schema": schema,
+                    "update_name": _trigger_name(table),
+                    "delete_name": f"{_trigger_name(table)}_delete",
+                },
+            ).first()
+            return found is not None
+        return True
+
+    def _ensure_append_only_triggers(self, conn: Connection, table: Table) -> None:
+        """Install (or replace) the triggers that refuse an update or an early delete on
+        PostgreSQL and MySQL."""
+        name = conn.dialect.name
+        if name not in ("postgresql", "mysql", "mariadb"):
+            return
+        preparer = conn.dialect.identifier_preparer
+        table_sql = preparer.quote(table.name)
+        trigger = _trigger_name(table)
+        trigger_sql = preparer.quote(trigger)
+        if name == "postgresql":
+            conn.exec_driver_sql(
+                """
+                CREATE OR REPLACE FUNCTION udl_append_only_guard() RETURNS trigger
+                LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF TG_OP = 'UPDATE' THEN
+                        RAISE EXCEPTION 'audit records are append-only'
+                            USING ERRCODE = 'check_violation';
+                    END IF;
+                    IF OLD.keep_until IS NULL OR OLD.keep_until > now() THEN
+                        RAISE EXCEPTION 'audit record is kept'
+                            USING ERRCODE = 'check_violation';
+                    END IF;
+                    RETURN OLD;
+                END;
+                $$
+                """
+            )
+            conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger_sql} ON {table_sql}")
+            conn.exec_driver_sql(
+                f"CREATE TRIGGER {trigger_sql} BEFORE UPDATE OR DELETE ON {table_sql} "
+                "FOR EACH ROW EXECUTE FUNCTION udl_append_only_guard()"
+            )
+        else:
+            delete_trigger_sql = preparer.quote(f"{trigger}_delete")
+            conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger_sql}")
+            conn.exec_driver_sql(
+                f"CREATE TRIGGER {trigger_sql} BEFORE UPDATE ON {table_sql} FOR EACH ROW "  # noqa: S608
+                "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit records are append-only'"
+            )
+            conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {delete_trigger_sql}")
+            conn.exec_driver_sql(
+                f"CREATE TRIGGER {delete_trigger_sql} BEFORE DELETE ON {table_sql} FOR EACH ROW "
+                "IF OLD.keep_until IS NULL OR OLD.keep_until > NOW() THEN "
+                "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit record is kept'"
+            )
 
     def _index_present(
         self,
@@ -1096,6 +1181,11 @@ def _sqlite_existing(
             if re.search(rf"\b{re.escape(name)}\b", sql):
                 existing[table.name].names.add(name)
     return existing
+
+
+def _trigger_name(table: Table) -> str:
+    """The name of the append-only trigger of `table` (short enough for PostgreSQL and MySQL)."""
+    return f"udl_{table.name}_append_only"
 
 
 def _unique(kind: type[Record]) -> str:

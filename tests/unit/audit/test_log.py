@@ -1,0 +1,150 @@
+"""Audit log: records, append-only rules and the hash chain."""
+
+# System Imports
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+# Package Imports
+import pytest
+
+# Local Imports
+from support.clock import FakeClock
+from support.engine import connection, registry, settings
+from udl.audit.log import AuditLog, entry_hash
+from udl.audit.models import AuditEntry, AuditOutcome, AuditVia, DecidedBy
+from udl.config import DBConnectionConfig
+from udl.db.manager import DBManager
+from udl.db.records import RecordQuery
+from udl.db.sync import sync
+from udl.errors import Conflict, DuplicateKey, NotAllowed
+from udl.plugins.databases.memory import MemoryDatabase
+from udl.plugins.databases.sqlite import SQLitePlugin
+
+T0 = datetime(2026, 1, 2, tzinfo=UTC)
+
+
+def an_entry(**fields: object) -> AuditEntry:
+    values: dict[str, object] = {
+        "log": "hub",
+        "at": T0,
+        "actor": "user:alice",
+        "via": AuditVia.WEB,
+        "action": "orch_set_task",
+        "outcome": AuditOutcome.OK,
+        "by": DecidedBy.HUMAN,
+    }
+    values.update(fields)
+    return AuditEntry.model_validate(values)
+
+
+@pytest.fixture(params=("memory", "sqlite"))
+def plugin(request: pytest.FixtureRequest) -> str:
+    return request.param
+
+
+async def a_manager(plugin: str, tmp_path: Path) -> DBManager:
+    if plugin == "memory":
+        connection = DBConnectionConfig(
+            name="local", plugin="memory", url="memory://", primary=True
+        )
+        plugins = registry()
+    else:
+        url = f"sqlite:///{tmp_path}/audit.db"
+        connection = DBConnectionConfig(name="local", plugin="sqlite", url=url, primary=True)
+        plugins = registry(databases=(SQLitePlugin,))
+    return DBManager(settings(tmp_path, connections=[connection]).db, plugins, clock=FakeClock(T0))
+
+
+async def test_append_numbers_entries_and_chains_them(plugin: str, tmp_path: Path) -> None:
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        first = await log.append(an_entry())
+        second = await log.append(an_entry(action="orch_get_task"))
+
+        assert (first.log, first.seq, first.prev_hash) == ("hub", 1, "")
+        assert first.hash == entry_hash(first)
+        assert (second.log, second.seq, second.prev_hash) == ("hub", 2, first.hash)
+        assert second.hash == entry_hash(second)
+        assert [one.id for one in await log.entries()] == [first.id, second.id]
+
+
+def test_the_hash_covers_asked_and_answered() -> None:
+    base = an_entry()
+    asked = base.model_copy(update={"asked": "a" * 64})
+    answered = base.model_copy(update={"answered": "b" * 64})
+    assert entry_hash(base) != entry_hash(asked)
+    assert entry_hash(base) != entry_hash(answered)
+    assert entry_hash(asked) != entry_hash(answered)
+
+
+async def test_concurrent_appends_do_not_fork_the_chain(plugin: str, tmp_path: Path) -> None:
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        stored = await asyncio.gather(*(log.append(an_entry(action=f"act-{n}")) for n in range(8)))
+
+        by_seq = sorted(stored, key=lambda entry: entry.seq)
+        assert [entry.seq for entry in by_seq] == list(range(1, 9))
+        assert [entry.prev_hash for entry in by_seq[1:]] == [entry.hash for entry in by_seq[:-1]]
+
+
+async def test_an_append_never_overwrites_or_deletes_an_entry(plugin: str, tmp_path: Path) -> None:
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        first = await log.append(an_entry())
+
+        with pytest.raises(Conflict):
+            await db.upsert_record(first.model_copy(update={"action": "changed"}))
+        with pytest.raises(Conflict):
+            await db.upsert_record(an_entry(seq=1))
+        with pytest.raises(Conflict):
+            await db.update_record(first.model_copy(update={"action": "changed"}))
+        with pytest.raises(Conflict):
+            await db.swap_record(first, first.model_copy(update={"action": "changed"}))
+        with pytest.raises(NotAllowed):
+            await db.delete_record(AuditEntry, first.id)
+        with pytest.raises(NotAllowed):
+            await db.prune_records(AuditEntry, T0 + timedelta(days=1))
+
+        assert await db.get_record(AuditEntry, first.id) == first
+        assert await log.entries() == [first]
+
+
+async def test_a_duplicate_key_from_the_plugin_is_a_conflict(plugin: str, tmp_path: Path) -> None:
+    async with await a_manager(plugin, tmp_path) as db:
+        log = AuditLog(db, "hub")
+        first = await log.append(an_entry())
+        # A plugin may report the unique key rather than let the manager see it first.
+        with pytest.raises((Conflict, DuplicateKey)):
+            await db.upsert_record(first.model_copy(update={"id": AuditEntry.example().id}))
+
+
+async def test_a_record_of_another_log_is_separate(plugin: str, tmp_path: Path) -> None:
+    async with await a_manager(plugin, tmp_path) as db:
+        hub = await AuditLog(db, "hub").append(an_entry())
+        workspace = await AuditLog(db, "acme").append(an_entry(log="acme"))
+
+        assert (hub.log, hub.seq) == ("hub", 1)
+        assert (workspace.log, workspace.seq) == ("acme", 1)
+        assert await db.list_records(AuditEntry, RecordQuery(where={"log": "hub"})) == [hub]
+
+
+def test_audit_entry_is_runtime_never_synced_and_append_only() -> None:
+    from udl.db.records import RecordScope, SyncRule
+
+    assert AuditEntry.scope is RecordScope.RUNTIME
+    assert AuditEntry.sync is SyncRule.NEVER
+    assert AuditEntry.append_only is True
+    assert AuditEntry.example().model_dump(mode="json")["by"] == "human"
+
+
+async def test_sync_leaves_audit_entries_where_they_are() -> None:
+    async with (
+        MemoryDatabase(connection("source")) as source,
+        MemoryDatabase(connection("target")) as target,
+    ):
+        stored = await source.upsert_record(an_entry(seq=1))
+        result = await sync(source, target)
+        assert "audit_entry" not in result.records
+        assert await target.list_records(AuditEntry, RecordQuery()) == []
+        assert await source.list_records(AuditEntry, RecordQuery()) == [stored]

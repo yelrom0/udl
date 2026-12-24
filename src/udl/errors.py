@@ -24,6 +24,7 @@ class ErrorCode(StrEnum):
     OVER_CAP = "over_cap"
     DATABASE_ERROR = "database_error"
     DUPLICATE_KEY = "duplicate_key"
+    CONFLICT = "conflict"
     DOWNLOAD_ERROR = "download_error"
     UNSUPPORTED_URL = "unsupported_url"
     EXTRACTION_FAILED = "extraction_failed"
@@ -131,6 +132,13 @@ class DuplicateKey(DatabaseError):
     """A record has a unique key (e.g. a name) that another record of its kind already has."""
 
     code = ErrorCode.DUPLICATE_KEY
+
+
+class Conflict(DatabaseError):
+    """A write would overwrite a record that may not be overwritten (an append-only audit
+    entry), or would reuse one of its keys."""
+
+    code = ErrorCode.CONFLICT
 
 
 class DownloadError(UDLError):

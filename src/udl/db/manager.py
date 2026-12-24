@@ -33,7 +33,7 @@ from udl.db.models import (
     strategy_order,
 )
 from udl.db.records import Lease, Record, RecordQuery, RecordScope, newest_first
-from udl.errors import DatabaseError, DoesNotExist
+from udl.errors import Conflict, DatabaseError, DoesNotExist, DuplicateKey, NotAllowed
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
 
@@ -372,17 +372,72 @@ class DBManager:
         self._check_workspace_data("Downloads")
         await self._write(lambda db: db.update_download(record))
 
+    async def _check_append_only_new(self, records: Sequence[Record]) -> None:
+        """Refuse an append-only write that would overwrite an existing record or reuse one of
+        its keys."""
+        kind = type(records[0])
+        seen_ids: set[UUID] = set()
+        seen_keys: set[tuple[tuple[str, ...], tuple[object, ...]]] = set()
+        for record in records:
+            if record.id in seen_ids:
+                raise Conflict(
+                    f"Audit entry {record.id} appears twice in one write; audit entries are "
+                    "append-only",
+                    hint="Write a new entry instead of storing an existing one again.",
+                )
+            seen_ids.add(record.id)
+            if await self.get_record(kind, record.id) is not None:
+                raise Conflict(
+                    f"Audit entry {record.id} is already stored; audit entries are append-only",
+                    hint="Write a new entry instead of storing an existing one again.",
+                )
+            for together in kind.unique:
+                values = tuple(getattr(record, field) for field in together)
+                if any(value is None for value in values):
+                    continue
+                key = (together, values)
+                if key in seen_keys:
+                    raise Conflict(
+                        "Another audit entry in this write already uses "
+                        f"{dict(zip(together, values, strict=True))}",
+                        hint="Write a new entry instead.",
+                    )
+                seen_keys.add(key)
+                where = {field: getattr(record, field) for field in together}
+                if await self.list_records(kind, RecordQuery(where=where, limit=1)):
+                    raise Conflict(
+                        "An audit entry with "
+                        f"{dict(zip(together, values, strict=True))} already exists",
+                        hint="Write a new entry instead.",
+                    )
+
     async def upsert_record[R: Record](self, record: R) -> R:
         """Store a record, stamped with the clock's time (a stored one keeps its created_at)."""
+        self._check_scope(type(record))
+        if type(record).append_only:
+            await self._check_append_only_new([record])
         now = self._clock.now()
         stamped = record.model_copy(update={"created_at": now, "updated_at": now})
-        return await self._record_write(type(record), lambda db: db.upsert_record(stamped))
+        try:
+            return await self._record_write(type(record), lambda db: db.upsert_record(stamped))
+        except DuplicateKey as e:
+            if type(record).append_only:
+                raise Conflict(
+                    "That audit entry already exists; audit entries are append-only",
+                    hint="Write a new entry instead of storing an existing one again.",
+                ) from e
+            raise
 
     async def update_record(self, record: Record) -> bool:
         """Replace a record only when it is still stored, stamped with the clock's time in
         updated_at (its created_at is the caller's, as it was read). Returns whether it was.
         This is for runtime-scoped records (a session's): on a replicated kind, a secondary
         that is missing the record is left without it (unlike upsert_record)."""
+        if type(record).append_only:
+            raise Conflict(
+                "Audit entries are append-only and cannot be updated",
+                hint="Write a new entry instead.",
+            )
         now = self._clock.now()
         stamped = record.model_copy(update={"updated_at": now})
         return await self._record_write(type(record), lambda db: db.update_record(stamped))
@@ -401,11 +456,21 @@ class DBManager:
                 "connection"
             )
         self._check_scope(type(records[0]))
+        if type(records[0]).append_only:
+            await self._check_append_only_new(records)
         now = self._clock.now()
         stamped = [
             record.model_copy(update={"created_at": now, "updated_at": now}) for record in records
         ]
-        return await self._record_write(type(records[0]), lambda db: db.upsert_records(stamped))
+        try:
+            return await self._record_write(type(records[0]), lambda db: db.upsert_records(stamped))
+        except DuplicateKey as e:
+            if type(records[0]).append_only:
+                raise Conflict(
+                    "An audit entry in that write already exists; audit entries are append-only",
+                    hint="Write new entries instead.",
+                ) from e
+            raise
 
     async def swap_record[R: Record](self, old: R, new: R) -> bool:
         """Replace `old` with `new` only if the stored record still has `old`'s id, created_at
@@ -415,15 +480,30 @@ class DBManager:
             raise TypeError("swap_record needs records of the same kind")
         if new.id != old.id:
             raise ValueError("swap_record needs records with the same id")
+        if type(old).append_only:
+            raise Conflict(
+                "Audit entries are append-only and cannot be updated",
+                hint="Write a new entry instead.",
+            )
         now = self._clock.now()
         updated_at = now if now > old.updated_at else old.updated_at + timedelta(microseconds=1)
         stamped = new.model_copy(update={"created_at": old.created_at, "updated_at": updated_at})
         return await self._record_write(type(old), lambda db: db.swap_record(old, stamped))
 
     async def delete_record(self, kind: type[Record], record_id: UUID) -> bool:
+        if kind.append_only:
+            raise NotAllowed(
+                "Audit entries are append-only and cannot be deleted",
+                hint="Entries expire only when their keep_until time has passed.",
+            )
         return await self._record_write(kind, lambda db: db.delete_record(kind, record_id))
 
     async def prune_records(self, kind: type[Record], before: datetime) -> int:
+        if kind.append_only:
+            raise NotAllowed(
+                "Audit entries are append-only and cannot be pruned by record age",
+                hint="Entries expire only when their keep_until time has passed.",
+            )
         return await self._record_write(kind, lambda db: db.prune_records(kind, before))
 
     async def _record_write[T](
