@@ -563,7 +563,7 @@ async def test_a_running_mcp_write_finishes_but_its_answer_is_not_sent(
         assert "result" not in stream.text()
 
 
-_ACCESS_KINDS: Final = (
+_ACCESS_WAY_KINDS: Final = (
     "AccessToken",
     "OAuthGrant",
     "PersonSession",
@@ -573,10 +573,9 @@ _ACCESS_KINDS: Final = (
     "ChatToken",
     "ProjectMember",
     "User",
-    # Named like access records but not credentials or memberships: an agent's run and its log.
-    "AgentSession",
-    "SessionEvent",
 )
+# Named like access records but not credentials or memberships: an agent's run and its log.
+_ACCESS_KINDS: Final = (*_ACCESS_WAY_KINDS, "AgentSession", "SessionEvent")
 _RECORD_CALLS: Final = {"delete_record", "delete", "swap_record", "swap", "upsert_record", "save"}
 # Places that remove an already-expired record, so no live access ends there.
 _EXPIRY_SWEEPS: Final = {
@@ -609,7 +608,7 @@ def test_every_access_record_change_is_in_a_function_that_signals() -> None:
                 if inner.func.attr not in _RECORD_CALLS or not inner.args:
                     continue
                 first = inner.args[0]
-                if not (isinstance(first, ast.Name) and first.id in _ACCESS_KINDS):
+                if not (isinstance(first, ast.Name) and first.id in _ACCESS_WAY_KINDS):
                     continue
                 if "notify_access_changed" in body or "_notify_user" in body:
                     continue
