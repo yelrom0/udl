@@ -59,9 +59,9 @@ from udl.errors import DoesNotExist, PluginError, UDLError
 from udl.hosts.models import HostRequest
 from udl.hosts.shell import unit_name
 from udl.plugins.apps.base import AppContext, AppEvent, AppEvents, AppRecords
+from udl.plugins.apps.orch import choosing, managers, names
 from udl.plugins.apps.orch import fallback as models
 from udl.plugins.apps.orch import health as healths
-from udl.plugins.apps.orch import managers
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
@@ -79,6 +79,7 @@ from udl.plugins.apps.orch.models import (
     MERGED,
     QUEUED,
     READY,
+    GatePurpose,
     GateState,
     MergeList,
     MergeRow,
@@ -137,6 +138,15 @@ type Releasing = Callable[[stored.Task], Awaitable[stored.Task]]
 app's own `released`, so the dispatcher needs no repo of its own."""
 
 
+@dataclass(frozen=True)
+class WorkResult:
+    """How one `_work` call ended: whether its news was told, and whether the step should
+    choose again at once (another task has news, or this one now waits)."""
+
+    spoke: bool = False
+    again: bool = False
+
+
 class Outcome(StrEnum):
     """How a turn ended, as far as the dispatcher's loop cares (the card's 6)."""
 
@@ -166,7 +176,7 @@ def _waiting_kind(pending: Sequence[PendingKind]) -> WaitKind:
     return "ci" if {"checks", "mergeable"} & set(pending) else "bot"
 
 
-def first_prompt(task: stored.Task, *, answers: str = "") -> str:
+def first_prompt(task: stored.Task, *, answers: str = "", beside: str = "") -> str:
     """What a session is sent first: which task it is on, where to read it (the card's 2), and
     what was answered while it waited (28.1: the answer is delivered into the session)."""
     said = (
@@ -176,6 +186,8 @@ def first_prompt(task: stored.Task, *, answers: str = "") -> str:
         "done with `orch_ready` (or `orch_block`, with the reason, when it is not yours to "
         "settle)."
     )
+    if beside:
+        said = f"{said}\n\n{beside}"
     return f"{said}\n\n{answers}" if answers else said
 
 
@@ -692,14 +704,22 @@ class Dispatcher:
             current = await self._ready_again(agent, current)
             if current is None:
                 return
-        if current is not None and current.state is SessionState.RUNNING:
+        running = next(
+            (
+                one
+                for one in await sessions.sessions(agent.name)
+                if one.state is SessionState.RUNNING
+            ),
+            current if current is not None and current.state is SessionState.RUNNING else None,
+        )
+        if running is not None:
             # (udl restarted mid-turn: the harness still has the session, the card's 7.)
             self._idle.discard(agent.name)
-            task = await self._task_of(current)
+            task = await self._task_of(running)
             if task is None:
-                await self._end(agent, current)
+                await self._end(agent, running)
                 return
-            await self._work(agent, task, current, resume=True)
+            await self._work(agent, task, running, resume=True)
             return
         # (A host in trouble holds what would *start* here: a turn the harness is still running
         # is resumed above, since the card holds new turns and lets what runs finish.)
@@ -719,16 +739,19 @@ class Dispatcher:
             return
         if await self._merging(agent):
             return
-        task = await self._pick(agent)
-        if task is None:
-            await self._idle_told(agent)
-            return
-        self._idle.discard(agent.name)
-        task = await self._started(agent, task)
-        session = await self._session_for(agent, task)
-        if session is None or session.state in (SessionState.FAILED, SessionState.LIMITED):
-            return
-        await self._work(agent, task, session, resume=False)
+        while True:
+            task = await self._pick(agent)
+            if task is None:
+                await self._idle_told(agent)
+                return
+            self._idle.discard(agent.name)
+            task = await self._started(agent, task)
+            session = await self._session_for(agent, task)
+            if session is None or session.state in (SessionState.FAILED, SessionState.LIMITED):
+                return
+            result = await self._work(agent, task, session, resume=False)
+            if not result.again:
+                return
 
     async def _idle_told(self, agent: stored.Agent) -> None:
         """Say that `agent` has nothing on its queue (28.5), once per idle stretch: the loop
@@ -778,8 +801,10 @@ class Dispatcher:
         session = await self._session_for(agent, task)
         if session is None:
             return False
-        spoke = await self._work(agent, task, session, resume=session.state is SessionState.RUNNING)
-        if spoke:
+        result = await self._work(
+            agent, task, session, resume=session.state is SessionState.RUNNING
+        )
+        if result.spoke:
             # (Only what the manager was actually told is remembered: a turn whose runner never
             # started said nothing, and the next tick says it again, 27.8.)
             await self._told(agent, news)
@@ -1074,27 +1099,129 @@ class Dispatcher:
         agent = await stored.AgentRecords(self._records).agent(session.agent)
         return agent.host if agent is not None else "local"
 
+    async def _session_on(self, agent_name: str, task: stored.Task) -> stored.AgentSession | None:
+        """The agent's newest session on `task` that has not ended."""
+        sessions = stored.SessionRecords(self._records)
+        for one in await sessions.sessions(agent_name):
+            if (
+                one.project == task.project
+                and one.task == task.key
+                and one.state is not SessionState.ENDED
+            ):
+                return one
+        return None
+
+    async def _waiting_of(
+        self, task: stored.Task, session: stored.AgentSession | None
+    ) -> WaitKind | None:
+        """What `task` waits on, or None when its session may go on."""
+        jobs = stored.GateJobRecords(self._records)
+        if await jobs.active(task.project, task.key) is not None:
+            return "tests"
+        waits = await stored.WaitRecords(self._records).open_for(task.id)
+        if waits:
+            latest = max(waits, key=lambda one: (one.start, one.created_at))
+            return latest.wait_kind
+        if session is not None:
+            if session.state is SessionState.LIMITED:
+                return "limit"
+            if session.state in (SessionState.WAITING, SessionState.FAILED):
+                return "other"
+        return None
+
+    @staticmethod
+    def _person_author(author: str) -> bool:
+        return author == "human" or names.is_person(author)
+
+    async def _person_messages(
+        self, task: stored.Task, session: stored.AgentSession
+    ) -> list[tuple[stored.Question, stored.Message]]:
+        """Messages a person wrote on `task`'s questions since the session last turned."""
+        questions = stored.QuestionRecords(self._records)
+        found: list[tuple[stored.Question, stored.Message]] = []
+        for question in await questions.questions(task.project, state=None, task=task.key):
+            for message in await questions.thread(question):
+                if self._person_author(message.author) and message.at > session.updated_at:
+                    found.append((question, message))
+        return found
+
+    async def _news_at(
+        self, task: stored.Task, session: stored.AgentSession | None
+    ) -> datetime | None:
+        """When the newest thing this task's session has not been told happened, or None."""
+        times: list[datetime] = []
+        jobs = stored.GateJobRecords(self._records)
+        latest = await jobs.latest(task.project, task.key)
+        if (
+            latest is not None
+            and latest.state
+            in (GateState.PASSED, GateState.FAILED, GateState.STOPPED, GateState.VOID)
+            and not latest.told
+        ):
+            times.append(latest.ended_at or latest.updated_at)
+        if session is not None:
+            questions = stored.QuestionRecords(self._records)
+            answered_ones = await questions.questions(
+                task.project, state=QuestionState.ANSWERED, to=None, task=task.key
+            )
+            for one in answered_ones:
+                if one.answer and one.asked_by == session.agent and not one.delivered:
+                    times.append(one.updated_at)
+            for _, message in await self._person_messages(task, session):
+                times.append(message.at)
+        return max(times) if times else None
+
+    async def _open_entries(
+        self, agent: stored.Agent, projects: Sequence[str]
+    ) -> tuple[list[choosing.OpenTask], dict[tuple[str, str], stored.Task]]:
+        tasks = stored.TaskRecords(self._records)
+        entries: list[choosing.OpenTask] = []
+        by_key: dict[tuple[str, str], stored.Task] = {}
+        for project in projects:
+            for task in await tasks.tasks(project, assignee=agent.name, state=IN_PROGRESS):
+                if task.task_kind in ("review", "merge"):
+                    continue
+                session = await self._session_on(agent.name, task)
+                waiting = await self._waiting_of(task, session)
+                news_at = await self._news_at(task, session)
+                entries.append(
+                    choosing.OpenTask(
+                        project=task.project,
+                        key=task.key,
+                        position=task.position,
+                        waiting=waiting in ("tests", "limit", "other"),
+                        news_at=news_at,
+                        last_on_at=None if session is None else session.updated_at,
+                    )
+                )
+                by_key[(task.project, task.key)] = task
+        return entries, by_key
+
     async def _pick(self, agent: stored.Agent) -> stored.Task | None:
-        """The task the agent is on: its first `in_progress` one, else the first on its queue
-        whose `needs` are done (the card's 1)."""
+        """The task the agent works next (63.3): news first, then the task it was last on, then
+        another open one not waiting, then the first queued one its needs allow while under its
+        open limit."""
         tasks = stored.TaskRecords(self._records)
         projects = await self._projects_of(agent)
-        working: list[stored.Task] = []
-        for project in projects:  # (an agent works one task at a time, in any of its projects)
-            working.extend(await tasks.tasks(project, assignee=agent.name, state=IN_PROGRESS))
-        if working:
-            return sorted(
-                working, key=lambda one: (one.position is None, one.position or 0, one.key)
-            )[0]
+        entries, by_key = await self._open_entries(agent, projects)
+        queued: list[choosing.QueuedTask] = []
         for project in projects:
             for one in await queues.queue_of(tasks, project=project, agent=agent.name):
-                # (A manager's standing task is not work to pick: its turn is `_managing`'s, and
-                # picking it would move it to `in_progress` and leave it there, 27.8.)
                 if one.task_kind in ("review", "merge"):
                     continue
-                if await self._allowed(tasks, one):
-                    return one
-        return None
+                queued.append(
+                    choosing.QueuedTask(
+                        project=one.project,
+                        key=one.key,
+                        position=one.position,
+                        allowed=await self._allowed(tasks, one),
+                    )
+                )
+                by_key.setdefault((one.project, one.key), one)
+        choice = choosing.choose(entries, queued, max_open=agent.max_open_tasks)
+        if choice.task is None:
+            return None
+        return by_key.get(choice.task)
 
     async def _projects_of(self, agent: stored.Agent) -> list[str]:
         """The projects an agent works: its own, or every one when it names none."""
@@ -1161,17 +1288,16 @@ class Dispatcher:
         models are out or spent: 44.1)."""
         sessions = stored.SessionRecords(self._records)
         current = await sessions.current(agent.name)
-        if (
-            model is None
-            and current is not None
-            and current.task == task.key
-            and current.state
-            not in (
-                SessionState.ENDED,
-                SessionState.FAILED,
-            )
-        ):
-            return current
+        if model is None:
+            existing = await self._session_on(agent.name, task)
+            if existing is not None:
+                if end_current and current is not None and current.id != existing.id:
+                    await self._put_aside(agent, current, beside=task)
+                if existing.state is SessionState.WAITING:
+                    existing = await sessions.save_session(
+                        existing.model_copy(update={"state": SessionState.IDLE})
+                    )
+                return existing
         chosen = model
         if chosen is None:
             picked = await self._choose_model(agent)
@@ -1180,7 +1306,10 @@ class Dispatcher:
                 return None
             chosen = picked.model
         if end_current and current is not None:
-            await self._end(agent, current)
+            if task.task_kind in ("review", "merge"):
+                await self._end(agent, current)
+            else:
+                await self._put_aside(agent, current, beside=task)
         project = await self._project_of(task)
         spec = SessionSpec(
             # (A manager's or merger's standing task has no worktree: its session works in a
@@ -1223,6 +1352,28 @@ class Dispatcher:
             dedupe=str(made.id),
         )
         return made
+
+    async def _put_aside(
+        self, agent: stored.Agent, session: stored.AgentSession, *, beside: stored.Task
+    ) -> None:
+        """Leave `session`'s task waiting while the agent takes up `beside` (63.3): its session
+        stays (harness, folder, history), set `waiting`, and its task opens an `other` wait so
+        the hours the agent works elsewhere are not counted on it."""
+        task = await self._task_of(session)
+        if task is None or task.state != IN_PROGRESS:
+            await self._end(agent, session)
+            return
+        if task.project == beside.project and task.key == beside.key:
+            return
+        sessions = stored.SessionRecords(self._records)
+        found = await sessions.session(session.id) or session
+        if found.state is SessionState.ENDED:
+            return
+        if found.state is not SessionState.WAITING:
+            found = await sessions.save_session(
+                found.model_copy(update={"state": SessionState.WAITING})
+            )
+        await stored.WaitRecords(self._records).opening(task.id, "other", at=self._clock.now())
 
     async def _choose_model(
         self, agent: stored.Agent, *, current_model: str | None = None
@@ -1435,9 +1586,18 @@ class Dispatcher:
 
     # -- a task's working session --------------------------------------------------------------
 
+    async def _other_news(self, agent: stored.Agent, task: stored.Task) -> bool:
+        """Whether any other open task of `agent` has news for it (63.3)."""
+        projects = await self._projects_of(agent)
+        entries, _ = await self._open_entries(agent, projects)
+        return any(
+            (one.project, one.key) != (task.project, task.key) and one.news_at is not None
+            for one in entries
+        )
+
     async def _work(
         self, agent: stored.Agent, task: stored.Task, session: stored.AgentSession, *, resume: bool
-    ) -> bool:
+    ) -> WorkResult:
         """Work a task until it moves on, the session is limited or failed, or it stalls: the
         first turn says which task it is (or that udl restarted), and each one after it what
         changed — or, with nothing new, a nudge.
@@ -1458,42 +1618,43 @@ class Dispatcher:
             items = await self._needs(agent, reports)
             session, note, usable = await self._ensure_session_model(agent, task, session)
             if not usable:
-                return False
+                return WorkResult()
             prompt = manager_prompt(agent, reports, items)
             if note is not None:
                 prompt = handover(task, note, prompt=prompt)
             ran = await self._turn(agent, session, prompt)
             if ran is None:
-                return False  # (another holder had its turn: nothing told, nothing failed)
+                return WorkResult()  # (another holder had its turn: nothing told, nothing failed)
             outcome = ran.outcome
             session = await sessions.session(session.id) or session
             if outcome is Outcome.STOPPED:
-                return False  # (a person stopped it: its news was not told)
+                return WorkResult()  # (a person stopped it: its news was not told)
             if outcome is Outcome.RETRY:
                 await self._retried(agent, session, session.last_error)
             elif outcome is Outcome.SWITCH:
                 await self._switch(agent, task, session)
-                return False
+                return WorkResult()
             await self._end(agent, session)
             # (Only a turn that ended done carried the news: a limit or a failure said
             # something, but the manager did not hear what it was to, 27.8.)
-            return outcome is Outcome.DONE
+            return WorkResult(spoke=outcome is Outcome.DONE)
         telling = Telling()
         if resume:
             said = await self._answers(task, session, telling)
             base = "udl restarted; continue where you were."
             prompt = f"{base}\n\n{said}" if said else base
         elif session.turns == 0:
-            prompt = first_prompt(task, answers=await self._answers(task, session, telling))
+            beside = await self._beside(agent, task)
+            prompt = first_prompt(
+                task, answers=await self._answers(task, session, telling), beside=beside
+            )
         else:
             next_prompt, session, kind, waiting = await self._next_prompt(task, session, telling)
             if next_prompt is None:
                 # (its pull is only waiting on time: the event wakes it, and how long it waited
                 # is a `Wait` — 27.10's, so a checks' hour is not the agent's work.)
-                await stored.WaitRecords(self._records).opening(
-                    task.id, waiting or "ci", at=self._clock.now()
-                )
-                return True
+                await self._set_waiting(agent, session, task, waiting or "ci")
+                return WorkResult()
             prompt = next_prompt
         spoke = False
         first = True
@@ -1504,13 +1665,15 @@ class Dispatcher:
             first = False
             session, note, usable = await self._ensure_session_model(agent, task, session)
             if not usable:
-                return spoke
+                return WorkResult(spoke=spoke)
             if note is not None:
                 prompt = handover(task, note, prompt=prompt)
                 kind = "changed"
             ran = await self._turn(agent, session, prompt)
             if ran is None:
-                return spoke  # (another holder had its turn: nothing told, not this one's to fail)
+                return WorkResult(
+                    spoke=spoke
+                )  # (another holder had its turn: nothing told, not this one's to fail)
             if ran.started:
                 await self._wrote(telling, session)
                 await stored.WaitRecords(self._records).closing(task.id, at=began)
@@ -1518,46 +1681,73 @@ class Dispatcher:
             outcome, spoke = ran.outcome, ran.spoke
             session = await sessions.session(session.id) or session
             if outcome is Outcome.STOPPED:
-                return spoke  # (a person stopped it: it stays ended)
+                return WorkResult(spoke=spoke)  # (a person stopped it: it stays ended)
             if outcome in (Outcome.LIMITED, Outcome.FAILED):
-                return spoke
+                return WorkResult(spoke=spoke)
             if outcome is Outcome.SWITCH:
                 made, note = await self._switch(agent, task, session)
                 if made is None or note is None:
-                    return spoke
+                    return WorkResult(spoke=spoke)
                 session = made
                 prompt = handover(task, note, prompt=prompt)
                 kind = "changed"
                 continue
             if outcome is Outcome.RETRY:
                 if not await self._retried(agent, session, session.last_error):
-                    return spoke
+                    return WorkResult(spoke=spoke)
                 session = await sessions.session(session.id) or session
                 continue
             now = await self._task_of(session)
             if now is None or now.state != IN_PROGRESS:
                 await self._end(agent, session)
-                return spoke
+                return WorkResult(spoke=spoke, again=await self._other_news(agent, task))
+            if await self._other_news(agent, now):
+                return WorkResult(spoke=spoke, again=True)
             # (`nudges` counts the turns that brought nothing new: a turn that told the session
             # what changed is progress, and starts the count again.)
             nudges = 0 if kind == "changed" else session.nudges + 1
             session = await sessions.save_session(session.model_copy(update={"nudges": nudges}))
             if nudges >= agent.max_nudges:
                 await self._stalled(agent, now, session)
-                return spoke
+                return WorkResult(spoke=spoke)
             next_prompt, session, kind, waiting = await self._next_prompt(now, session, telling)
             if next_prompt is None:
                 # (only time stands in the way: no turn until the pull changes)
-                await stored.WaitRecords(self._records).opening(
-                    now.id, waiting or "ci", at=self._clock.now()
-                )
-                return spoke
+                await self._set_waiting(agent, session, now, waiting or "ci")
+                return WorkResult(spoke=spoke, again=True)
             if kind == "nudge":
                 # (A nudge waits for the next tick or event: a runner whose turns end at once
                 # must not spend every nudge in one step before udl's own view of the task has
                 # had a chance to catch up — a push the GitHub watcher has not polled yet, say.)
-                return spoke
+                return WorkResult(spoke=spoke)
             prompt = next_prompt
+
+    async def _set_waiting(
+        self,
+        agent: stored.Agent,
+        session: stored.AgentSession,
+        task: stored.Task,
+        kind: WaitKind,
+    ) -> stored.AgentSession:
+        """Open `task`'s wait of `kind` and set its session `waiting` (63.3)."""
+        await stored.WaitRecords(self._records).opening(task.id, kind, at=self._clock.now())
+        return session
+
+    async def _beside(self, agent: stored.Agent, task: stored.Task) -> str:
+        """What a first prompt says of the agent's other open tasks (63.3)."""
+        projects = await self._projects_of(agent)
+        entries, _ = await self._open_entries(agent, projects)
+        others = [one for one in entries if (one.project, one.key) != (task.project, task.key)]
+        if not others:
+            return ""
+        names_told = ", ".join(
+            f"{one.key} ({'waiting' if one.waiting else 'open'})"
+            for one in sorted(others, key=lambda one: one.key)
+        )
+        return (
+            f"Your other open tasks: {names_told}. Leave their folders alone; work only in "
+            "this task's folder."
+        )
 
     async def _answers(
         self, task: stored.Task, session: stored.AgentSession, telling: Telling
@@ -1572,10 +1762,23 @@ class Dispatcher:
             task.project, state=QuestionState.ANSWERED, to=None, task=task.key
         )
         fresh = [one for one in found if one.answer and one.asked_by == agent and not one.delivered]
-        if not fresh:
-            return ""
-        telling.questions.extend(fresh)
-        return answered(fresh)
+        parts: list[str] = []
+        if fresh:
+            telling.questions.extend(fresh)
+            parts.append(answered(fresh))
+        fresh_ids = {one.id for one in fresh}
+        wrote: list[str] = []
+        for question, message in await self._person_messages(task, session):
+            if (
+                question.id in fresh_ids
+                and message.text == (question.answer or "")
+                and message.author == question.answered_by
+            ):
+                continue
+            wrote.append(f"- {question.key}, {message.author}: {fenced('person', message.text)}")
+        if wrote:
+            parts.append("While you were away, a person wrote:\n\n" + "\n".join(wrote))
+        return "\n\n".join(parts)
 
     async def _next_prompt(
         self, task: stored.Task, session: stored.AgentSession, telling: Telling
@@ -1640,13 +1843,22 @@ class Dispatcher:
             and not latest.told
         ):
             telling.jobs.append(latest)
-            if not latest.pull:
+            if latest.state is GateState.PASSED:
+                if latest.purpose is GatePurpose.PUSH or latest.pull:
+                    said = (
+                        f"its gate passed and pushed: {latest.pull}"
+                        if latest.pull
+                        else "its gate passed and pushed"
+                    )
+                else:
+                    said = f"its check {latest.check!r} passed"
+            else:
                 said = f"its gate job {latest.id} ended: {latest.state.value}"
                 if latest.why:
                     said += f" ({latest.why})"
                 if latest.output:
-                    said += f"\n\n{fenced('gate-output', latest.output)}"
-                return said, session, None
+                    said += f"\n\n{fenced('gate', latest.output)}"
+            return said, session, None
         links = await stored.LinkRecords(self._records).for_owner(
             task.project, OwnerKind.TASK, task.key
         )

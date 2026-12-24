@@ -539,6 +539,14 @@ async def session_of(service: UDLService, agent: str = AGENT) -> AgentSession | 
     return found[0] if found else None
 
 
+async def one_task_at_a_time(service: UDLService) -> None:
+    """Keep these single-task tests to one open task (63.3 made three the default)."""
+    records = AgentRecords(AppRecords(service.db))
+    agent = await records.agent(AGENT)
+    assert agent is not None
+    await records.save_agent(agent.model_copy(update={"max_open_tasks": 1}))
+
+
 async def resting(service: UDLService, clock: FakeClock) -> None:
     """Wait in real time until the watcher and every enabled agent loop are asleep on a tick."""
     agents = [one for one in await AgentRecords(AppRecords(service.db)).agents() if one.enabled]
@@ -715,6 +723,21 @@ async def test_the_instructions_are_the_rules_the_project_and_the_brief(
     assert "Never push to main." in spec.instructions
     assert "Build the task on your queue." in spec.instructions
     assert spec.cwd == "/work/F-1.1"
+
+
+async def test_a_task_waiting_on_tests_is_skipped_for_the_next_queued(
+    service: UDLService,
+) -> None:
+    """(63.3: a task waiting on its tests does not hold up the next one on the queue.)"""
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    first = await tasks.task("udl", "F-1.1")
+    assert first is not None
+    await tasks.move(first, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    await WaitRecords(records).opening(first.id, "tests", at=datetime.now(UTC))
+    await scripted(service, "F-1.2")
+    await ran(service, clock=FakeClock())
+    assert PROMPTS and "F-1.2" in PROMPTS[0]
 
 
 async def test_the_first_prompt_names_the_task_and_says_to_call_my_task(
@@ -1711,6 +1734,7 @@ async def test_a_session_a_person_stops_mid_turn_stays_ended(service: UDLService
 
 async def test_a_session_whose_pull_is_only_waiting_holds_no_turn(service: UDLService) -> None:
     """(The card's 5: while waiting on the checks or the bot, the agent holds no turn.)"""
+    await one_task_at_a_time(service)
     github = await service.apps.get("github")
     assert isinstance(github, FakeGitHub)
     github.pull = FakePull(
@@ -1746,6 +1770,7 @@ async def test_a_pull_only_waiting_on_the_bot_asks_once_how_long_to_wait(
 ) -> None:
     """(28.1: the rerun that would hurry the bot needs an operation udl lacks, so the wait is a
     question — asked once, not on every tick — and the session holds no turn meanwhile.)"""
+    await one_task_at_a_time(service)
     github = await service.apps.get("github")
     assert isinstance(github, FakeGitHub)
     github.pull = FakePull(
@@ -2091,6 +2116,7 @@ async def test_a_turn_that_made_progress_starts_the_nudge_count_again(
 async def test_the_live_session_events_do_not_wake_the_dispatcher(service: UDLService) -> None:
     """(The card's 3: a turn publishes as it runs, and waking on those would have the dispatcher
     read every pull again for every line a runner says.)"""
+    await one_task_at_a_time(service)
     github = await service.apps.get("github")
     assert isinstance(github, FakeGitHub)
     github.pull = FakePull(checks=[{"name": "check", "status": "in_progress", "conclusion": None}])
@@ -2634,6 +2660,7 @@ async def test_the_bot_s_wait_is_asked_once_however_it_was_answered(
 ) -> None:
     """(The wait is asked once per task, not once per open question: an answer that says "wait"
     does not make the next tick ask again.)"""
+    await one_task_at_a_time(service)
     github = await service.apps.get("github")
     assert isinstance(github, FakeGitHub)
     github.pull = FakePull(

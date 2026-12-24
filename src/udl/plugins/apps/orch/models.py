@@ -331,9 +331,10 @@ type ManagerVerdict = Literal["approve", "changes"]
 """A manager's verdict on a report's pull (27.8): `approve` is its OK for that head, `changes`
 is what the report must do before it may be ready."""
 
-type WaitKind = Literal["ci", "bot", "limit", "tests"]
+type WaitKind = Literal["ci", "bot", "limit", "tests", "other"]
 """Why a task's agent held no turn (27.10): its PR's checks, the review bot, its harness's
-quota (`limit`), or a gate job still running (`tests`, 63.1)."""
+quota (`limit`), a gate job still running (`tests`, 63.1), or another of its own tasks that
+the agent is working (63.3)."""
 
 
 class GatePurpose(StrEnum):

@@ -758,6 +758,8 @@ class Agent(Record):
     projects: list[Name] = Field(default_factory=list)
     brief: str = ""
     max_nudges: PositiveInt = 3
+    max_open_tasks: PositiveInt = 3
+    """How many tasks it may have in progress at once (63.3): more wait on its queue."""
     enabled: bool = True
     paused: bool = False
     offline: bool = False
@@ -799,6 +801,7 @@ class Agent(Record):
             projects=["udl"],
             brief="Build the task on your queue, test-first.",
             max_nudges=3,
+            max_open_tasks=3,
             enabled=True,
             paused=False,
         )
@@ -2114,11 +2117,18 @@ class WaitRecords:
 
     async def opening(self, task: UUID, kind: WaitKind, *, at: datetime) -> Wait:
         """The wait of `kind` `task` is in, opened at `at` when it has none: what the dispatcher
-        calls each tick while the agent holds no turn."""
-        for wait in await self.open_for(task):
+        calls each tick while the agent holds no turn.
+
+        Only one wait is open at a time: opening a different kind closes the old one in the same
+        write, so the hours a task took are never counted twice (27.10, 63.3)."""
+        open_ones = await self.open_for(task)
+        for wait in open_ones:
             if wait.wait_kind == kind:
                 return wait
-        return await self._records.save(Wait(task=task, wait_kind=kind, start=at))
+        closed = [one.model_copy(update={"end": at}) for one in open_ones]
+        opened = Wait(task=task, wait_kind=kind, start=at)
+        saved = await self._records.save_all([*closed, opened])
+        return next(one for one in saved if isinstance(one, Wait))
 
     async def closing(self, task: UUID, *, at: datetime) -> list[Wait]:
         """Every wait of `task` that is still open, closed at `at`: what the dispatcher calls
