@@ -114,6 +114,11 @@ NAMED_PERMISSIONS: Final[tuple[PermissionInfo, ...]] = (
         "Connect MCP clients",
         "Let a program such as Claude Code or claude.ai use a workspace as you.",
     ),
+    _named("orch.work", "Do agent work", "Work on its own tasks: notes, pushes and readiness."),
+    _named("orch.supervise", "Supervise reports", "Pass up and close its reports' questions."),
+    _named("orch.review", "Review reports", "Review a report's work before it is ready."),
+    _named("orch.plan", "Plan reports' work", "Create and split tasks for its reports."),
+    _named("github.pull", "Read a pull request", "Read one pull request and its checks."),
 )
 """The permissions named beside the areas' own."""
 
@@ -271,12 +276,16 @@ def _allow(permissions: tuple[str, ...], resources: tuple[str, ...] = (WORKSPACE
     return Statement(effect="allow", permissions=permissions, resources=resources)
 
 
-_AGENT_WORKER: Final = (
+_AGENT_WORKER: Final = ("orch.work", "decide.merge", "github.pull")
+_PLUGIN_NAMED: Final = ("orch.work", "orch.supervise", "orch.review", "orch.plan", "github.pull")
+_AGENT_NON_ADMIN: Final = (
     "orch.read",
     "orch.write",
-    "decide.done",
-    "decide.merge",
-    "github.read",
+    "orch.work",
+    "orch.supervise",
+    "orch.review",
+    "orch.plan",
+    "decide.*",
 )
 
 BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
@@ -288,6 +297,7 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
                 "*.write",
                 "*.admin",
                 "decide.*",
+                *_PLUGIN_NAMED,
                 "audit.read",
                 "analytics.read",
                 "pages.publish",
@@ -297,18 +307,19 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
             )
         ),
     ),
-    "member": (_allow(("*.read", "*.write", MCP_CONNECT)),),
+    "member": (_allow(("*.read", "*.write", *_PLUGIN_NAMED, MCP_CONNECT)),),
     # A guest's access is what its project roles give it; the workspace role alone gives nothing.
     "guest": (),
     # An agent's built-in roles (57.4): its role is one of these, and it never holds the
     # workspace, people or hub administration permissions.
     "agent-worker": (_allow(_AGENT_WORKER),),
-    "agent-supervisor": (_allow((*_AGENT_WORKER, "decide.answer")),),
-    "agent-assigns": (_allow((*_AGENT_WORKER, "decide.assign")),),
-    "agent-answers": (_allow((*_AGENT_WORKER, "decide.answer")),),
-    "agent-reviews": (_allow((*_AGENT_WORKER, "decide.done")),),
-    "agent-plans": (_allow((*_AGENT_WORKER, "orch.write")),),
-    "agent-admin": (_allow(("orch.admin", "orch.read", "orch.write", "decide.*", "github.read")),),
+    "agent-supervisor": (_allow((*_AGENT_WORKER, "orch.supervise")),),
+    "agent-assigns": (_allow(("decide.assign",)),),
+    "agent-answers": (_allow(("decide.answer",)),),
+    "agent-reviews": (_allow(("orch.review",)),),
+    "agent-plans": (_allow(("orch.plan",)),),
+    "agent-reviewer": (_allow(_AGENT_NON_ADMIN),),
+    "agent-admin": (_allow(("orch.admin", *_AGENT_NON_ADMIN, "github.read")),),
 }
 """The built-in workspace roles' statements: only allows (a deny would hold for a stronger
 role too)."""

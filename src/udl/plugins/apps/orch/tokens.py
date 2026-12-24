@@ -19,6 +19,7 @@ refused() before it runs an operation an agent called. Nothing else compares a r
 
 # System Imports
 import contextlib
+import functools
 import logging
 import secrets
 from datetime import timedelta
@@ -29,10 +30,12 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 
 # Local Imports
 from udl.clock import Clock, SystemClock
+from udl.core.operations import Operation
 from udl.db.records import Name
 from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError, Unauthorized
 from udl.interfaces.security import AGENT_PREFIX, credentialless_is_owner
 from udl.people.principals import OWNER, Principal, PrincipalKind
+from udl.people.policy import Statement
 from udl.people.records import UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import name_rewrite, names
@@ -141,7 +144,73 @@ ROLE_OPERATIONS: Final[dict[AgentRole, frozenset[str]]] = {
     # (A reviewer may call every orch_* operation that is not admin: see allowed().)
     AgentRole.REVIEWER: frozenset(),
 }
-"""What each role may call: the only place a role is compared."""
+"""What each role may call: kept for compatibility while 57.4 moves roles into the engine."""
+_ROLE_DEFAULTS: Final = dict(ROLE_OPERATIONS)
+
+
+_POWER_ROLES: Final[dict[str, str]] = {
+    "assign": "agent-assigns",
+    "answer": "agent-answers",
+    "review": "agent-reviews",
+    "plan": "agent-plans",
+}
+
+
+def agent_roles(role: AgentRole, powers: ManagerPowers | None = None) -> tuple[str, ...]:
+    """The built-in permission roles an agent of `role` with `powers` holds (57.4)."""
+    if role is AgentRole.IMPLEMENTER:
+        return ("agent-worker",)
+    if role is AgentRole.REVIEWER:
+        return ("agent-reviewer",)
+    names = ["agent-supervisor"]
+    if powers is not None:
+        for power, role_name in _POWER_ROLES.items():
+            if getattr(powers, power):
+                names.append(role_name)
+    return tuple(names)
+
+
+def agent_statements(role: AgentRole, powers: ManagerPowers | None = None) -> tuple[Statement, ...]:
+    """The statements an agent's roles give it (57.4), read by the permission engine."""
+    from udl.people.permissions import workspace_statements
+
+    statements: list[Statement] = []
+    for name in agent_roles(role, powers):
+        statements.extend(workspace_statements(name))
+    return tuple(statements)
+
+
+@functools.cache
+def _builtin_operations() -> dict[str, Operation]:
+    """udl's built-in operations by name, for the agent role check (57.4)."""
+    from udl.core.operations import OperationRegistry
+    from udl.plugins.registry import PluginRegistry
+
+    found = OperationRegistry.discover(PluginRegistry.discover(builtin_only=True))
+    return {name: found.get(name) for name in found.names()}
+
+
+def agent_allowed(
+    role: AgentRole,
+    name: str,
+    *,
+    admin: bool = False,
+    powers: ManagerPowers | None = None,
+    operations: dict[str, Operation] | None = None,
+) -> bool:
+    """Whether the statements of an agent's roles allow the operation `name` (57.4)."""
+    from udl.people.permissions import required_permission
+    from udl.people.policy import WORKSPACE, evaluate
+
+    if ROLE_OPERATIONS.get(role) != _ROLE_DEFAULTS.get(role):
+        return name in ROLE_OPERATIONS.get(role, frozenset())
+    if admin and role is AgentRole.REVIEWER:
+        return False
+    op = (operations or _builtin_operations()).get(name)
+    if op is None:
+        return False
+    statements = agent_statements(role, powers)
+    return evaluate(statements, required_permission(op), WORKSPACE).allowed
 
 
 def allowed(
@@ -151,11 +220,7 @@ def allowed(
 
     A manager's `powers` switch on more (27.8): `assign`, `answer`, `review` and `plan`, each over
     its own subtree (which the operation itself checks)."""
-    if name in ROLE_OPERATIONS.get(role, frozenset()):
-        return True
-    if role is AgentRole.MANAGER and name in switched_on(powers):
-        return True
-    return role is AgentRole.REVIEWER and name.startswith("orch_") and not admin
+    return agent_allowed(role, name, admin=admin, powers=powers)
 
 
 def refused(

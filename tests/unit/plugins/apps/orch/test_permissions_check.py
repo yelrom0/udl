@@ -186,7 +186,7 @@ async def test_an_agent_acting_for_a_person_is_checked_as_that_person_each_call(
             Membership, RecordQuery(where={"user": "bob", "workspace": "acme"})
         )
         await hub.upsert_record(found[0].model_copy(update={"role": Role.GUEST}))
-        with pytest.raises(NotAllowed, match=r"orch\.read"):
+        with pytest.raises(NotAllowed, match=r"orch\.work"):
             await service.call("orch_list_tasks", {"project": "udl"})
 
         members = await AppRecords(service.db).list(ProjectMember, RecordQuery())
@@ -214,7 +214,7 @@ async def test_an_agent_is_refused_after_its_owner_is_made_a_guest(
             Membership, RecordQuery(where={"user": "bob", "workspace": "acme"})
         )
         await hub.upsert_record(found[0].model_copy(update={"role": Role.GUEST}))
-        with pytest.raises(NotAllowed, match=r"orch\.read"):
+        with pytest.raises(NotAllowed, match=r"orch\.work"):
             await service.call("orch_list_tasks", {"project": "udl"})
     finally:
         current_principal.reset(token)

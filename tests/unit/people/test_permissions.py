@@ -172,7 +172,7 @@ def test_required_permission_follows_the_area_and_hints(registry: OperationRegis
     assert required_permission(registry.get("orch_assign")) == "decide.assign"
     assert required_permission(registry.get("orch_merge")) == "decide.merge"
     assert required_permission(registry.get("orch_move_task")) == "orch.write"
-    assert required_permission(registry.get("orch_chat_permission")) == "decide.answer"
+    assert required_permission(registry.get("orch_chat_permission")) == "orch.write"
     assert required_permission(registry.get("github_open_pull")) == "github.write"
     assert required_permission(registry.get("github_merge_pull")) == "github.admin"
     assert area_of(registry.get("fetch_pages")) == "downloads"
@@ -201,7 +201,20 @@ def test_required_permission_without_an_explicit_one_uses_admin_read_or_write() 
 def test_built_in_roles_only_allow_never_deny() -> None:
     for role, statements in BUILT_IN_ROLES.items():
         assert all(statement.effect == "allow" for statement in statements), role
-        assert role in {"owner", "admin", "member", "guest"}
+        assert role in {
+            "owner",
+            "admin",
+            "member",
+            "guest",
+            "agent-worker",
+            "agent-supervisor",
+            "agent-assigns",
+            "agent-answers",
+            "agent-reviews",
+            "agent-plans",
+            "agent-reviewer",
+            "agent-admin",
+        }
     assert BUILT_IN_ROLES["guest"] == ()
 
 
@@ -452,7 +465,9 @@ def test_an_operation_without_a_known_area_fails_at_start_up() -> None:
 
 
 def test_named_areas_are_the_namespaces_of_the_named_permissions() -> None:
-    assert {info.name.split(".", 1)[0] for info in NAMED_PERMISSIONS} == NAMED_AREAS
+    prefixes = {info.name.split(".", 1)[0] for info in NAMED_PERMISSIONS}
+    assert NAMED_AREAS <= prefixes
+    assert prefixes - NAMED_AREAS == {"orch", "github"}
 
 
 def test_a_plugin_cannot_use_a_named_permission_area_as_its_namespace() -> None:

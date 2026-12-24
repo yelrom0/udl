@@ -51,13 +51,14 @@ def test_the_agent_roles_are_built_in_roles() -> None:
 
 def test_an_agent_worker_still_may_call_every_implementer_operation() -> None:
     statements = workspace_statements("agent-worker")
-    for permission in ("orch.read", "orch.write", "decide.done", "decide.merge"):
+    for permission in ("orch.work", "decide.merge", "github.pull"):
         assert evaluate(statements, permission, "workspace").allowed, permission
 
 
 def test_an_agent_supervisor_keeps_manager_operations() -> None:
     statements = workspace_statements("agent-supervisor")
-    assert evaluate(statements, "orch.write", "workspace").allowed
+    assert evaluate(statements, "orch.work", "workspace").allowed
+    assert evaluate(statements, "orch.supervise", "workspace").allowed
 
 
 def test_each_power_role_grants_only_its_own_operations() -> None:
@@ -75,8 +76,40 @@ def test_an_agent_never_has_an_admin_permission() -> None:
         "agent-answers",
         "agent-reviews",
         "agent-plans",
+        "agent-reviewer",
     ):
         statements = workspace_statements(role)
         assert not evaluate(statements, "settings.admin", "workspace").allowed, role
         assert not evaluate(statements, "people.admin", "workspace").allowed, role
         assert not evaluate(statements, "hub.admin", "hub").allowed, role
+
+
+def test_the_new_agent_roles_match_the_old_table_operation_by_operation() -> None:
+    """(57.4: nothing changes in what today's agents may do.)"""
+    from udl.core.operations import OperationRegistry
+    from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers
+    from udl.plugins.apps.orch.managers import POWER_OPERATIONS, switched_on
+    from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, agent_allowed
+    from udl.plugins.registry import PluginRegistry
+
+    ops = list(OperationRegistry.discover(PluginRegistry.discover(builtin_only=True)))
+    powers_cases = [None, ManagerPowers()]
+    for power in ("assign", "answer", "review", "plan"):
+        powers_cases.append(ManagerPowers(**{power: True}))
+    for role in AgentRole:
+        for powers in powers_cases:
+            if powers is not None and role is not AgentRole.MANAGER:
+                continue
+            for op in ops:
+                old = (
+                    op.name in ROLE_OPERATIONS.get(role, frozenset())
+                    or (role is AgentRole.MANAGER and op.name in switched_on(powers))
+                    or (
+                        role is AgentRole.REVIEWER
+                        and op.name.startswith("orch_")
+                        and not op.hints.admin
+                    )
+                )
+                new = agent_allowed(role, op.name, admin=op.hints.admin, powers=powers)
+                assert new == old, (role, powers, op.name, op.hints.admin)
+    assert "assign" in POWER_OPERATIONS
