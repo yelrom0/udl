@@ -241,8 +241,9 @@ class McpAccessStream:
         app_task: asyncio.Task[None] | None = None
         try:
             if self.method == "GET":
-                # (The check before the app starts; the loop checks once more once the watcher
-                # exists, on purpose: a change between here and the loop would be lost.)
+                # (The check after KeyRequired's own, once the watcher exists: a change between
+                # KeyRequired's authentication and the watcher's creation is not signalled, so
+                # check here before the app starts.)
                 fresh = await self.recheck(self.watcher)
                 if not isinstance(fresh, Principal):
                     await self.refuse(fresh)
