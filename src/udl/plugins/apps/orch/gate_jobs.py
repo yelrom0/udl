@@ -351,30 +351,9 @@ class GateJobs:
             if await self._records.swap(fresh, updated):
                 return
 
-    async def _watch_invocation(self, shell: HostShell, unit: str, job_id: UUID) -> None:
-        """Ask for a unit's InvocationID until it answers, at most five seconds."""
-        for _ in range(50):
-            try:
-                shown = await shell.run(
-                    [
-                        "systemctl",
-                        "--user",
-                        "show",
-                        "--property=InvocationID",
-                        "--value",
-                        unit + ".scope",
-                    ],
-                    within=timedelta(seconds=10),
-                    check=False,
-                )
-            except PluginFailed, ToolUnavailable, TimeoutError:
-                await asyncio.sleep(0.1)
-                continue
-            invocation = (shown.stdout or "").strip()
-            if invocation:
-                await self._remember_invocation(job_id, unit, invocation)
-                return
-            await asyncio.sleep(0.1)
+    def has_waiter(self, job_id: UUID) -> bool:
+        """Whether a call is still waiting for `job_id`."""
+        return self._waiters.get(job_id, 0) > 0
 
     async def run(self, stop: asyncio.Event) -> None:
         """Run queued jobs until `stop` is set (the dispatcher starts this)."""
@@ -670,6 +649,7 @@ class GateJobs:
             lane=lane,
             argv=argv,
             job=running,
+            job_provider=lambda running=running: self._jobs.job(running.id),
             on_invocation=lambda invocation, running=running: self._remember_invocation(
                 running.id,
                 unit_name("udl-gate", running.project, running.task, running.id.hex[:8]),
@@ -739,13 +719,9 @@ class GateJobs:
             await self._end(running, state=GateState.VOID, why="the task has no worktree")
             return
         argv = [*command.argv, *running.args]
-        limits = (
-            ResourceLimits(
-                memory=self._settings.gate_memory,
-                runtime_max=running.minutes * 60,
-            )
-            if self._settings.gate_memory
-            else ResourceLimits(memory=1024**3, runtime_max=running.minutes * 60)
+        limits = ResourceLimits(
+            memory=self._settings.gate_memory,
+            runtime_max=running.minutes * 60,
         )
         unit = unit_name("udl-test", running.project, running.task, running.id.hex[:8])
         run_task: asyncio.Future[ProcessResult] = asyncio.ensure_future(
@@ -759,7 +735,15 @@ class GateJobs:
                 unit=unit,
             )
         )
-        watcher = asyncio.create_task(self._watch_invocation(shell, unit, running.id))
+        watcher = asyncio.create_task(
+            workspace.watch_invocation(
+                shell,
+                unit,
+                lambda invocation, job_id=running.id, unit=unit: self._remember_invocation(
+                    job_id, unit, invocation
+                ),
+            )
+        )
         try:
             result = await run_task
         except TimeoutError:

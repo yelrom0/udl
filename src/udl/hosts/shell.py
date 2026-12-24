@@ -328,18 +328,20 @@ class ResourceLimits:
     """What a program may use: its memory, and no swap at all (a cap that spills to swap is not
     a cap: the point is that a runaway ends, not that the machine starts thrashing)."""
 
-    memory: int
-    """Its cap, in bytes."""
+    memory: int | None
+    """Its cap, in bytes (None: no memory cap)."""
     runtime_max: int | None = None
     """How long the unit may run, in seconds (None: no unit-level limit)."""
 
     def __post_init__(self) -> None:
-        if self.memory <= 0:
+        if self.memory is not None and self.memory <= 0:
             raise ValueError(f"{self.memory!r} is not more than nothing")
 
     @property
     def words(self) -> str:
         """The cap as a person reads it (`4 GiB`)."""
+        if self.memory is None:
+            return "no cap"
         return size_words(self.memory)
 
 
@@ -387,11 +389,10 @@ def capped(
 ) -> tuple[str, ...]:
     """`argv` as a capped run: a transient user scope with the memory cap and no swap, named
     `unit` (or `udl-<8 hex>` when the caller has no name of its own)."""
-    properties = [
-        "-p",
-        f"MemoryMax={limits.memory}",
-        "-p",
-        "MemorySwapMax=0",
+    properties: list[str] = []
+    if limits.memory is not None:
+        properties += ["-p", f"MemoryMax={limits.memory}", "-p", "MemorySwapMax=0"]
+    properties += [
         "-p",
         "CPUAccounting=yes",
         "-p",

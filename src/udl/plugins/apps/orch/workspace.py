@@ -475,6 +475,7 @@ async def run_gate(
     lane: GateLane | None = None,
     argv: Sequence[str] | None = None,
     job: JobLike | None = None,
+    job_provider: Callable[[], Awaitable[JobLike | None]] | None = None,
     on_invocation: Callable[[str], Awaitable[None]] | None = None,
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
@@ -490,7 +491,7 @@ async def run_gate(
         slots=slots,
     )
     unit = unit or unit_name("udl-gate", task.project, task.key, uuid4().hex[:8])
-    limits = ResourceLimits(memory=memory or 1024**3, runtime_max=int(within.total_seconds()))
+    limits = ResourceLimits(memory=memory, runtime_max=int(within.total_seconds()))
     started = service.clock.now()
 
     chosen_argv = list(argv) if argv is not None else repo.gate
@@ -506,6 +507,7 @@ async def run_gate(
             unit=unit,
             cleanup=cleanup,
             job=job,
+            job_provider=job_provider,
             on_invocation=on_invocation,
         )
 
@@ -778,6 +780,7 @@ async def _gate(
     unit: str | None = None,
     cleanup: Sequence[str] | None = None,
     job: JobLike | None = None,
+    job_provider: Callable[[], Awaitable[JobLike | None]] | None = None,
     on_invocation: Callable[[str], Awaitable[None]] | None = None,
 ) -> ProcessResult:
     """Run the repo's gate in the worktree, and answer how it ended: a failing gate is an
@@ -795,7 +798,7 @@ async def _gate(
         )
         watcher: asyncio.Task[None] | None = None
         if unit is not None and on_invocation is not None:
-            watcher = asyncio.create_task(_watch_invocation(shell, unit, on_invocation))
+            watcher = asyncio.create_task(watch_invocation(shell, unit, on_invocation))
         try:
             return await running
         finally:
@@ -803,7 +806,8 @@ async def _gate(
                 watcher.cancel()
                 await asyncio.gather(watcher, return_exceptions=True)
     except TimeoutError as slow:
-        said = await _stopped_gate(shell, job, cleanup=cleanup, path=path)
+        fresh = await job_provider() if job_provider is not None else job
+        said = await _stopped_gate(shell, fresh, cleanup=cleanup, path=path)
         raise NotAllowed(
             f"the gate ran past the {within} it gets",
             hint=_said(
@@ -842,7 +846,7 @@ def _over_cap(gate: ProcessResult, limits: ResourceLimits | None) -> ResourceLim
     return limits
 
 
-async def _watch_invocation(
+async def watch_invocation(
     shell: HostShell, unit: str, on_invocation: Callable[[str], Awaitable[None]]
 ) -> None:
     """Ask for the unit's InvocationID until it answers, at most five seconds."""

@@ -124,7 +124,7 @@ def due(job: JobLike, measures: Measures, now: datetime) -> Reason | None:
         return "task"
     if measures.task_assignee is not None and measures.task_assignee != job.agent:
         return "task"
-    if job.waited and measures.waited is False:
+    if job.waited and measures.waited is False and now - job.started_at >= timedelta(minutes=1):
         return "left"
     minutes = (
         job.minutes
@@ -263,62 +263,63 @@ class Reaper:
         tasks = stored.TaskRecords(self._records)
         now = self._clock.now()
         running = await job_records.running()
+        alive = {job.id for job in running}
+        self._samples = {key: value for key, value in self._samples.items() if key in alive}
         for job in running:
-            unit = unit_for(job)
-            shell = await self._service.hosts.shell(job.host)
-            shown = await shell.run(
-                [
-                    "systemctl",
-                    "--user",
-                    "show",
-                    "--property=CPUUsageNSec",
-                    "--value",
-                    scope_of(unit),
-                ],
-                within=timedelta(seconds=30),
-                check=False,
-            )
-            raw = (shown.stdout or "").strip()
-            cpu_ns: int | None
             try:
-                cpu_ns = int(raw) if raw and raw != "[not set]" else None
-            except ValueError:
-                cpu_ns = None
-            window_seconds: float | None = None
-            if cpu_ns is not None:
-                samples = self._samples.setdefault(job.id, [])
-                samples.append((now, cpu_ns))
-                keep_after = now - timedelta(minutes=self._settings.test_quiet_minutes + 1)
-                samples[:] = [(at, value) for at, value in samples if at >= keep_after]
-                old = next(
-                    (
-                        (at, value)
-                        for at, value in samples
-                        if now - at >= timedelta(minutes=self._settings.test_quiet_minutes)
-                    ),
-                    None,
+                unit = unit_for(job)
+                shell = await self._service.hosts.shell(job.host)
+                shown = await shell.run(
+                    [
+                        "systemctl",
+                        "--user",
+                        "show",
+                        "--property=CPUUsageNSec",
+                        "--value",
+                        scope_of(unit),
+                    ],
+                    within=timedelta(seconds=30),
+                    check=False,
                 )
-                if old is not None:
-                    cpu_ns = cpu_ns - old[1]
-                    window_seconds = (now - old[0]).total_seconds()
-                else:
+                raw = (shown.stdout or "").strip()
+                cpu_ns: int | None
+                try:
+                    cpu_ns = int(raw) if raw and raw != "[not set]" else None
+                except ValueError:
                     cpu_ns = None
-            task = await tasks.task(job.project, job.task)
-            measures = Measures(
-                cpu_ns=cpu_ns,
-                window_seconds=window_seconds,
-                quiet_minutes=self._settings.test_quiet_minutes,
-                waited=job.waited,
-                task_state=None if task is None else str(task.state),
-                task_assignee=None if task is None else task.assignee,
-                gate_minutes=self._settings.gate_minutes,
-            )
-            reason = due(job, measures, now)
-            if reason is None:
-                continue
-            ended = await end_run(shell, job)
-            if not ended:
-                continue
-            self._samples.pop(job.id, None)
-            with contextlib.suppress(Exception):
+                window_seconds: float | None = None
+                if cpu_ns is not None:
+                    samples = self._samples.setdefault(job.id, [])
+                    samples.append((now, cpu_ns))
+                    keep_after = now - timedelta(minutes=self._settings.test_quiet_minutes + 1)
+                    samples[:] = [(at, value) for at, value in samples if at >= keep_after]
+                    old = next(
+                        (
+                            (at, value)
+                            for at, value in samples
+                            if now - at >= timedelta(minutes=self._settings.test_quiet_minutes)
+                        ),
+                        None,
+                    )
+                    if old is not None:
+                        cpu_ns = cpu_ns - old[1]
+                        window_seconds = (now - old[0]).total_seconds()
+                    else:
+                        cpu_ns = None
+                task = await tasks.task(job.project, job.task)
+                measures = Measures(
+                    cpu_ns=cpu_ns,
+                    window_seconds=window_seconds,
+                    quiet_minutes=self._settings.test_quiet_minutes,
+                    waited=self._gates.has_waiter(job.id),
+                    task_state=None if task is None else str(task.state),
+                    task_assignee=None if task is None else task.assignee,
+                    gate_minutes=self._settings.gate_minutes,
+                )
+                reason = due(job, measures, now)
+                if reason is None:
+                    continue
                 await self._gates.stop(job.id, reason)
+                self._samples.pop(job.id, None)
+            except Exception:
+                log.warning("reaping gate job %s", job.id, exc_info=True)
