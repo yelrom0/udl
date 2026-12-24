@@ -1940,7 +1940,9 @@ describe("the account page", () => {
 		expect((screen.getByLabelText("New name for Passkey") as HTMLInputElement).value).toBe(
 			"Too long",
 		);
-		expect(document.activeElement).toBe(screen.getByLabelText("New name for Passkey"));
+		await waitFor(() => {
+			expect(document.activeElement).toBe(screen.getByLabelText("New name for Passkey"));
+		});
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		await waitFor(() => {
 			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename Passkey" }));
