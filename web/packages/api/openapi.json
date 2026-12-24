@@ -278,6 +278,121 @@
         "title": "AQuestion",
         "type": "object"
       },
+      "AccessNoticeKind": {
+        "description": "What kind of change to a person's access a notice is about.",
+        "enum": [
+          "passkey_added",
+          "passkey_removed",
+          "sign_in_reset",
+          "member_added",
+          "role_changed",
+          "member_removed",
+          "hub_admin_given",
+          "hub_admin_taken"
+        ],
+        "title": "AccessNoticeKind",
+        "type": "string"
+      },
+      "AccessNoticeList": {
+        "additionalProperties": false,
+        "description": "The caller's access notices and how many are unseen.",
+        "properties": {
+          "notices": {
+            "description": "The notices, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/AccessNoticeSummary"
+            },
+            "title": "Notices",
+            "type": "array"
+          },
+          "unseen": {
+            "description": "How many notices have not been seen yet.",
+            "title": "Unseen",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "notices",
+          "unseen"
+        ],
+        "title": "AccessNoticeList",
+        "type": "object"
+      },
+      "AccessNoticeSummary": {
+        "additionalProperties": false,
+        "description": "One change somebody else made to the caller's access.",
+        "properties": {
+          "at": {
+            "description": "When the change was made.",
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "description": "Who made the change.",
+            "title": "By",
+            "type": "string"
+          },
+          "id": {
+            "description": "The notice's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "seen": {
+            "default": false,
+            "description": "Whether the caller has seen it.",
+            "title": "Seen",
+            "type": "boolean"
+          },
+          "what": {
+            "$ref": "#/components/schemas/AccessNoticeKind",
+            "description": "What changed."
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace, when it was one.",
+            "title": "Workspace"
+          }
+        },
+        "required": [
+          "id",
+          "what",
+          "by",
+          "at"
+        ],
+        "title": "AccessNoticeSummary",
+        "type": "object"
+      },
+      "AccessNoticesSeen": {
+        "additionalProperties": false,
+        "description": "How many access notices were marked seen.",
+        "properties": {
+          "marked": {
+            "description": "How many notices were marked seen.",
+            "title": "Marked",
+            "type": "integer"
+          },
+          "unseen": {
+            "default": 0,
+            "description": "How many are still unseen.",
+            "title": "Unseen",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "marked"
+        ],
+        "title": "AccessNoticesSeen",
+        "type": "object"
+      },
       "AccountFailure": {
         "additionalProperties": false,
         "description": "An account an operation failed in.",
@@ -24173,6 +24288,160 @@
           }
         ],
         "summary": "Give a user a role",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/notices": {
+      "get": {
+        "description": "Changes somebody else made to the caller's access: memberships, roles, hub admin rights, sign-in resets and passkeys, newest first.",
+        "operationId": "list_access_notices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessNoticeList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List changes to your access",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/notices/seen": {
+      "post": {
+        "description": "Mark every unseen notice on the caller's own account as seen.",
+        "operationId": "mark_access_notices_seen",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessNoticesSeen"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Mark changes to your access as seen",
         "tags": [
           "hub"
         ]

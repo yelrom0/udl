@@ -967,6 +967,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List changes to your access
+         * @description Changes somebody else made to the caller's access: memberships, roles, hub admin rights, sign-in resets and passkeys, newest first.
+         */
+        get: operations["list_access_notices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/notices/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark changes to your access as seen
+         * @description Mark every unseen notice on the caller's own account as seen.
+         */
+        post: operations["mark_access_notices_seen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/oauth/clients": {
         parameters: {
             query?: never;
@@ -4029,6 +4069,81 @@ export interface components {
              * @description What was said on it, oldest first (its own text first).
              */
             thread?: components["schemas"]["Message"][];
+        };
+        /**
+         * AccessNoticeKind
+         * @description What kind of change to a person's access a notice is about.
+         * @enum {string}
+         */
+        AccessNoticeKind: "passkey_added" | "passkey_removed" | "sign_in_reset" | "member_added" | "role_changed" | "member_removed" | "hub_admin_given" | "hub_admin_taken";
+        /**
+         * AccessNoticeList
+         * @description The caller's access notices and how many are unseen.
+         */
+        AccessNoticeList: {
+            /**
+             * Notices
+             * @description The notices, newest first.
+             */
+            notices: components["schemas"]["AccessNoticeSummary"][];
+            /**
+             * Unseen
+             * @description How many notices have not been seen yet.
+             */
+            unseen: number;
+        };
+        /**
+         * AccessNoticeSummary
+         * @description One change somebody else made to the caller's access.
+         */
+        AccessNoticeSummary: {
+            /**
+             * At
+             * Format: date-time
+             * @description When the change was made.
+             */
+            at: string;
+            /**
+             * By
+             * @description Who made the change.
+             */
+            by: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The notice's id.
+             */
+            id: string;
+            /**
+             * Seen
+             * @description Whether the caller has seen it.
+             * @default false
+             */
+            seen: boolean;
+            /** @description What changed. */
+            what: components["schemas"]["AccessNoticeKind"];
+            /**
+             * Workspace
+             * @description The workspace, when it was one.
+             */
+            workspace?: string | null;
+        };
+        /**
+         * AccessNoticesSeen
+         * @description How many access notices were marked seen.
+         */
+        AccessNoticesSeen: {
+            /**
+             * Marked
+             * @description How many notices were marked seen.
+             */
+            marked: number;
+            /**
+             * Unseen
+             * @description How many are still unseen.
+             * @default 0
+             */
+            unseen: number;
         };
         /**
          * AccountFailure
@@ -18229,6 +18344,136 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_access_notices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessNoticeList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    mark_access_notices_seen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessNoticesSeen"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
                 };
             };
             /** @description Service Unavailable */

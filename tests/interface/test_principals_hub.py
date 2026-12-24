@@ -1410,6 +1410,8 @@ async def test_every_route_is_public_own_account_or_refused_to_a_guest(
             "/session",
             "/hub/me",
             "/hub/sessions",
+            "/hub/notices",
+            "/hub/notices/seen",
             "/hub/tokens",
             "/hub/oauth/grants",
         )

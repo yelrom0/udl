@@ -40,6 +40,10 @@ interface PeopleStore {
 	memberships: readonly string[];
 	/** The workspace this person starts in, from `/auth/account` (32.10). */
 	defaultWorkspace: string | null;
+	/** How many changes by others this person has not seen yet (32.28). */
+	unseenNotices: number;
+	loadNotices: () => Promise<void>;
+	markNoticesSeen: () => Promise<number>;
 	loadMethods: () => Promise<boolean>;
 	identify: () => Promise<Viewer>;
 	resetViewer: () => void;
@@ -57,6 +61,25 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 	manages: [],
 	memberships: [],
 	defaultWorkspace: null,
+	unseenNotices: 0,
+
+	loadNotices: async () => {
+		if (get().viewer !== "person") {
+			return;
+		}
+		try {
+			const found = await peopleApi.getAccessNotices();
+			set({ unseenNotices: found.unseen });
+		} catch {
+			// (The count stays as it was: the account page says what went wrong.)
+		}
+	},
+
+	markNoticesSeen: async () => {
+		const answer = await peopleApi.markAccessNoticesSeen();
+		set({ unseenNotices: answer.unseen });
+		return answer.marked;
+	},
 
 	loadMethods: async () => {
 		const known = get().available;
@@ -100,6 +123,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 				manages: [],
 				memberships: [],
 				defaultWorkspace: null,
+				unseenNotices: 0,
 				identifyError: null,
 			});
 			return "key";
@@ -125,6 +149,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 					manages: [],
 					memberships: [],
 					defaultWorkspace: null,
+					unseenNotices: 0,
 					identifyError: null,
 				});
 				return "key";
@@ -142,6 +167,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			manages: [],
 			memberships: [],
 			defaultWorkspace: null,
+			unseenNotices: 0,
 			identifyError: null,
 		});
 	},
@@ -159,6 +185,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			manages: [],
 			memberships: [],
 			defaultWorkspace: null,
+			unseenNotices: 0,
 		});
 	},
 }));
