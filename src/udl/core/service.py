@@ -207,20 +207,36 @@ from udl.integrations.models import (
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
 from udl.people.operations import (
+    AccessRuleDeleted,
+    AccessRuleSummary,
     AddToGroupRequest,
+    BindRoleRequest,
+    DeleteAccessRuleRequest,
     DeleteGroupRequest,
+    DeleteRoleRequest,
     GetGroupRequest,
     GroupDeleted,
     GroupList,
     GroupMemberRemoved,
     GroupSummary,
+    ListBindingsRequest,
     ListGroupsRequest,
+    ListRolesRequest,
     RemoveFromGroupRequest,
+    RoleBindingList,
+    RoleBindingRemoved,
+    RoleBindingSummary,
+    RoleDeleted,
+    RoleList,
+    RoleSummary,
+    SetAccessRuleRequest,
     SetGroupRequest,
+    SetRoleRequest,
+    UnbindRoleRequest,
 )
 from udl.people.policy import Statement
 from udl.people.principals import Principal, current_principal
-from udl.people.records import Group, GroupMember
+from udl.people.records import AccessRule, Group, GroupMember, RoleBinding
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,
@@ -266,6 +282,7 @@ from udl.plugins.sites.base import SitePlugin
 if TYPE_CHECKING:
     from udl.fetch.window import Person
     from udl.people.groups import Groups
+    from udl.people.roles import Roles
     from udl.plugins.ai.base import AnAI, ProviderOptions
 
 log = logging.getLogger(__name__)
@@ -406,30 +423,49 @@ class UDLService:
         self._lock.release()
         self._lock = InstanceLock(data_dir() / "workspaces" / f"{workspace}.lock")
 
+    async def _agent_exists(self, name: str) -> bool:
+        try:
+            kind = record_kind("orch_agent")
+        except KeyError:
+            return False
+        found = await self.db.list_records(kind, RecordQuery(where={"name": name}, limit=1))
+        return bool(found)
+
     def groups(self) -> Groups:
         """This workspace's groups (on a hub, in the hub's database)."""
         from udl.people.groups import Groups, publish_group_changed
 
         workspace = self.workspace or "default"
 
-        async def agent_exists(name: str) -> bool:
-            try:
-                kind = record_kind("orch_agent")
-            except KeyError:
-                return False
-            found = await self.db.list_records(kind, RecordQuery(where={"name": name}, limit=1))
-            return bool(found)
-
         async def changed(group: Group, added: list[str], removed: list[str]) -> None:
             await publish_group_changed(self.bus, workspace, group.name, added, removed)
 
         return Groups(
             self.hub_db or self.db,
-            agent_exists=agent_exists,
+            agent_exists=self._agent_exists,
             hub=self.hub_db is not None,
             workspace=workspace,
             on_changed=changed,
         )
+
+    def roles(self) -> Roles:
+        """This workspace's own roles, bindings and access rules."""
+        from udl.people.roles import Roles
+
+        return Roles(
+            self.hub_db or self.db,
+            workspace=self.workspace or "default",
+            hub=self.hub_db is not None,
+            agent_exists=self._agent_exists,
+            operations=self.operations,
+        )
+
+    async def _access_changed(self, whom: str, what: str) -> None:
+        from udl.people.roles import publish_access_changed
+
+        who = current_principal.get()
+        actor = who.name if who is not None else "owner"
+        await publish_access_changed(self.bus, self.workspace or "default", actor, whom, what)
 
     @property
     def secrets(self) -> SecretStore:
@@ -2156,7 +2192,20 @@ class UDLService:
         api=APISpec(method="DELETE", path="/groups/{name}"),
     )
     async def delete_group(self, request: DeleteGroupRequest) -> GroupDeleted:
-        """Delete a group and its memberships."""
+        """Delete a group and its memberships; with `force`, also the role bindings naming it."""
+        roles = self.roles()
+        bindings = await roles.bindings_for_group(request.name)
+        if bindings and not request.force:
+            named = ", ".join(
+                sorted(f"{binding.role} ({binding.resource})" for binding in bindings)
+            )
+            raise NotAllowed(
+                f"The group {request.name!r} is named by role bindings: {named}",
+                hint="Unbind them, or delete the group with force.",
+            )
+        for binding in bindings:
+            if await roles.delete_binding(binding):
+                await self._access_changed(binding.subject, "binding removed")
         return GroupDeleted(deleted=await self.groups().delete(request.name))
 
     @operation(
@@ -2184,6 +2233,175 @@ class UDLService:
     async def remove_from_group(self, request: RemoveFromGroupRequest) -> GroupMemberRemoved:
         """Remove a person or agent from a group."""
         return GroupMemberRemoved(removed=await self.groups().remove(request.name, request.member))
+
+    @operation(
+        "list_roles",
+        title="List roles",
+        hints=OperationHints(read_only=True, idempotent=True, permission="people.read"),
+        cli=CLISpec(path=("roles",)),
+        api=APISpec(method="GET", path="/roles"),
+    )
+    async def list_roles(self, request: ListRolesRequest) -> RoleList:
+        """List a workspace's roles: the built-in ones, then its own."""
+        views = await self.roles().list_roles()
+        return RoleList(
+            roles=[
+                RoleSummary(
+                    name=view.name,
+                    title=view.title,
+                    description=view.description,
+                    built_in=view.built_in,
+                    statements=view.statements,
+                )
+                for view in views
+            ]
+        )
+
+    @operation(
+        "set_role",
+        title="Create or change a role",
+        hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
+        cli=CLISpec(path=("roles", "set"), arguments=("name",)),
+        api=APISpec(method="PUT", path="/roles/{name}"),
+    )
+    async def set_role(self, request: SetRoleRequest) -> RoleSummary:
+        """Create a workspace's own role, or change its title, description and statements."""
+        from udl.people.roles import ensure_may_give
+
+        roles = self.roles()
+        roles.validate_statements(request.statements)
+        await ensure_may_give(self, self.permissions, request.statements)
+        stored = await roles.save_role(
+            request.name,
+            title=request.title,
+            description=request.description,
+            statements=request.statements,
+        )
+        await self._access_changed(f"role:{stored.name}", "role set")
+        return RoleSummary(
+            name=stored.name,
+            title=stored.title,
+            description=stored.description,
+            built_in=False,
+            statements=stored.statements,
+        )
+
+    @operation(
+        "delete_role",
+        title="Delete a role",
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, permission="people.admin"
+        ),
+        cli=CLISpec(path=("roles", "rm"), arguments=("name",)),
+        api=APISpec(method="DELETE", path="/roles/{name}"),
+    )
+    async def delete_role(self, request: DeleteRoleRequest) -> RoleDeleted:
+        """Delete a workspace's own role (it must not be bound)."""
+        deleted = await self.roles().delete_role(request.name)
+        if deleted:
+            await self._access_changed(f"role:{request.name}", "role deleted")
+        return RoleDeleted(deleted=deleted)
+
+    @operation(
+        "list_bindings",
+        title="List role bindings",
+        hints=OperationHints(read_only=True, idempotent=True, permission="people.read"),
+        cli=CLISpec(path=("bindings",)),
+        api=APISpec(method="GET", path="/bindings"),
+    )
+    async def list_bindings(self, request: ListBindingsRequest) -> RoleBindingList:
+        """List role bindings, filtered by subject, role or resource."""
+        found = await self.roles().list_bindings(
+            subject=request.subject, role=request.role, resource=request.resource
+        )
+        return RoleBindingList(bindings=[_binding_summary(binding) for binding in found])
+
+    @operation(
+        "bind_role",
+        title="Give a role",
+        hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
+        cli=CLISpec(path=("bindings", "add")),
+        api=APISpec(method="POST", path="/bindings"),
+    )
+    async def bind_role(self, request: BindRoleRequest) -> RoleBindingSummary:
+        """Give a person, agent or group a role, limited to a resource and optionally expiring."""
+        from udl.people.roles import effective_allows, ensure_may_give
+
+        roles = self.roles()
+        role_statements = await roles.get_role_statements(request.role)
+        await ensure_may_give(
+            self, self.permissions, effective_allows(role_statements, request.resource)
+        )
+        who = current_principal.get()
+        created_by = who.name if who is not None else "owner"
+        stored = await roles.bind_role(
+            request.subject,
+            request.role,
+            request.resource,
+            expires_at=request.expires_at,
+            created_by=created_by,
+        )
+        await self._access_changed(stored.subject, "binding added")
+        return _binding_summary(stored)
+
+    @operation(
+        "unbind_role",
+        title="Take away a role",
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, permission="people.admin"
+        ),
+        cli=CLISpec(path=("bindings", "rm")),
+        api=APISpec(method="DELETE", path="/bindings"),
+    )
+    async def unbind_role(self, request: UnbindRoleRequest) -> RoleBindingRemoved:
+        """Take away a role binding."""
+        removed = await self.roles().unbind_role(request.subject, request.role, request.resource)
+        if removed:
+            await self._access_changed(request.subject, "binding removed")
+        return RoleBindingRemoved(removed=removed)
+
+    @operation(
+        "set_access_rule",
+        title="Add an access rule",
+        hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
+        cli=CLISpec(path=("rules", "set")),
+        api=APISpec(method="PUT", path="/rules"),
+    )
+    async def set_access_rule(self, request: SetAccessRuleRequest) -> AccessRuleSummary:
+        """Add a statement for one person, agent or group; a deny needs a reason."""
+        from udl.people.roles import ensure_may_give
+
+        roles = self.roles()
+        roles.validate_statements([request.statement])
+        if request.statement.effect == "allow":
+            await ensure_may_give(self, self.permissions, [request.statement])
+        who = current_principal.get()
+        created_by = who.name if who is not None else "owner"
+        stored = await roles.set_access_rule(
+            request.subject,
+            request.statement,
+            reason=request.reason,
+            expires_at=request.expires_at,
+            created_by=created_by,
+        )
+        await self._access_changed(stored.subject, "rule set")
+        return _rule_summary(stored)
+
+    @operation(
+        "delete_access_rule",
+        title="Delete an access rule",
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, permission="people.admin"
+        ),
+        cli=CLISpec(path=("rules", "rm")),
+        api=APISpec(method="DELETE", path="/rules/{rule_id}"),
+    )
+    async def delete_access_rule(self, request: DeleteAccessRuleRequest) -> AccessRuleDeleted:
+        """Delete an access rule."""
+        stored = await self.roles().delete_access_rule(request.rule_id)
+        if stored is not None:
+            await self._access_changed(stored.subject, "rule removed")
+        return AccessRuleDeleted(deleted=stored is not None)
 
     @operation("get_config", title="Show the settings", hints=OperationHints(read_only=True))
     async def get_config(self, request: GetConfigRequest) -> ConfigInfo:
@@ -2223,6 +2441,32 @@ class UDLService:
             registry=self.registry,
         )
         return evaluate(statements, "hub.admin", "hub").allowed
+
+
+def _binding_summary(binding: RoleBinding) -> RoleBindingSummary:
+    """A role binding as the operations show it."""
+    return RoleBindingSummary(
+        id=binding.id,
+        workspace=binding.workspace,
+        subject=binding.subject,
+        role=binding.role,
+        resource=binding.resource,
+        expires_at=binding.expires_at,
+        created_by=binding.created_by,
+    )
+
+
+def _rule_summary(rule: AccessRule) -> AccessRuleSummary:
+    """An access rule as the operations show it."""
+    return AccessRuleSummary(
+        id=rule.id,
+        workspace=rule.workspace,
+        subject=rule.subject,
+        statement=rule.statement,
+        reason=rule.reason,
+        expires_at=rule.expires_at,
+        created_by=rule.created_by,
+    )
 
 
 def _group_summary(group: Group, members: list[str]) -> GroupSummary:

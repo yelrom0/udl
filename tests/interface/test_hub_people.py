@@ -1817,6 +1817,289 @@ async def test_groups_are_managed_through_the_api_on_a_standalone_udl(tmp_path: 
         assert deleted.json()["deleted"] is True
 
 
+async def test_roles_bindings_and_rules_are_managed_through_the_api(hub: Hub) -> None:
+    from udl.automations.events import EventRecord
+
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        listed = await client.get("/roles", headers=a)
+        assert listed.status_code == 200, listed.text
+        built_in = {one["name"]: one["built_in"] for one in listed.json()["roles"]}
+        assert built_in["owner"] is True
+        assert built_in["admin"] is True
+        assert built_in["member"] is True
+        assert built_in["guest"] is True
+
+        made = await client.put(
+            "/roles/reviewer",
+            json={
+                "title": "Reviewer",
+                "description": "May merge in one project",
+                "statements": [
+                    {
+                        "effect": "allow",
+                        "permissions": ["decide.merge"],
+                        "resources": ["workspace"],
+                    }
+                ],
+            },
+            headers=a,
+        )
+        assert made.status_code == 200, made.text
+        assert made.json()["name"] == "reviewer"
+        assert made.json()["built_in"] is False
+        assert made.json()["title"] == "Reviewer"
+
+        listed = await client.get("/roles", headers=a)
+        assert listed.status_code == 200, listed.text
+        roles = {one["name"]: one for one in listed.json()["roles"]}
+        assert roles["reviewer"]["built_in"] is False
+
+        assert (await client.put("/groups/reviewers", json={}, headers=a)).status_code == 200
+        assert (
+            await client.post("/groups/reviewers/members", json={"member": "user:alice"}, headers=a)
+        ).status_code in (200, 201)
+
+        bound = await client.post(
+            "/bindings",
+            json={"subject": "group:reviewers", "role": "reviewer", "resource": "project:udl"},
+            headers=a,
+        )
+        assert bound.status_code == 200, bound.text
+        assert bound.json()["subject"] == "group:reviewers"
+        assert bound.json()["role"] == "reviewer"
+        assert bound.json()["resource"] == "project:udl"
+
+        bindings = await client.get("/bindings", params={"subject": "group:reviewers"}, headers=a)
+        assert bindings.status_code == 200, bindings.text
+        assert [one["role"] for one in bindings.json()["bindings"]] == ["reviewer"]
+
+        rule = await client.put(
+            "/rules",
+            json={
+                "subject": "user:bob",
+                "statement": {
+                    "effect": "deny",
+                    "permissions": ["decide.merge"],
+                    "resources": ["project:udl"],
+                },
+                "reason": "Read only in this project.",
+            },
+            headers=a,
+        )
+        assert rule.status_code == 200, rule.text
+        rule_id = rule.json()["id"]
+        assert rule.json()["reason"] == "Read only in this project."
+
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("a")
+        events = await service.db.list_records(
+            EventRecord, RecordQuery(where={"type": "people.access.changed"})
+        )
+        assert events
+        assert all(set(event.data) == {"workspace", "who", "whom", "what"} for event in events)
+        assert all("reason" not in json.dumps(event.data).lower() for event in events)
+        assert not any("Read only" in json.dumps(event.data) for event in events)
+
+        refused = await client.delete("/roles/reviewer", headers=a)
+        assert refused.status_code == 403, refused.text
+        assert "reviewer" in refused.text
+
+        unbound = await client.delete(
+            "/bindings",
+            params={"subject": "group:reviewers", "role": "reviewer", "resource": "project:udl"},
+            headers=a,
+        )
+        assert unbound.status_code == 200, unbound.text
+        assert unbound.json()["removed"] is True
+
+        deleted_rule = await client.delete(f"/rules/{rule_id}", headers=a)
+        assert deleted_rule.status_code == 200, deleted_rule.text
+        assert deleted_rule.json()["deleted"] is True
+
+        deleted_role = await client.delete("/roles/reviewer", headers=a)
+        assert deleted_role.status_code == 200, deleted_role.text
+        assert deleted_role.json()["deleted"] is True
+
+
+async def test_deleting_a_group_bound_by_a_role_refuses_or_forces_the_bindings(
+    hub: Hub,
+) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (
+            await client.put(
+                "/roles/reviewer",
+                json={
+                    "statements": [
+                        {
+                            "effect": "allow",
+                            "permissions": ["decide.merge"],
+                            "resources": ["workspace"],
+                        }
+                    ]
+                },
+                headers=a,
+            )
+        ).status_code == 200
+        assert (await client.put("/groups/reviewers", json={}, headers=a)).status_code == 200
+        assert (
+            await client.post(
+                "/bindings",
+                json={"subject": "group:reviewers", "role": "reviewer", "resource": "project:udl"},
+                headers=a,
+            )
+        ).status_code == 200
+        refused = await client.delete("/groups/reviewers", headers=a)
+        assert refused.status_code == 403, refused.text
+        assert "reviewer" in refused.text
+        forced = await client.delete("/groups/reviewers", params={"force": "true"}, headers=a)
+        assert forced.status_code == 200, forced.text
+        assert forced.json()["deleted"] is True
+        bindings = await client.get("/bindings", params={"subject": "group:reviewers"}, headers=a)
+        assert bindings.status_code == 200, bindings.text
+        assert bindings.json()["bindings"] == []
+
+
+async def test_nobody_gives_what_they_do_not_have(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        token = await client.post(
+            "/hub/tokens",
+            json={"name": "bob-admin", "scopes": ["admin"], "user": "bob", "workspaces": ["a"]},
+        )
+        assert token.status_code == 201, token.text
+        bob = {**a, "Authorization": f"Bearer {token.json()['token']}"}
+        assert (
+            await client.put(
+                "/roles/grantor",
+                json={
+                    "statements": [
+                        {
+                            "effect": "allow",
+                            "permissions": ["people.admin", "decide.merge"],
+                            "resources": ["workspace"],
+                        }
+                    ]
+                },
+                headers=a,
+            )
+        ).status_code == 200
+        assert (
+            await client.post(
+                "/bindings",
+                json={"subject": "user:bob", "role": "grantor", "resource": "workspace"},
+                headers=a,
+            )
+        ).status_code == 200
+        client.headers.pop("X-API-Key", None)
+        allowed = await client.put(
+            "/roles/allowed",
+            json={
+                "statements": [
+                    {
+                        "effect": "allow",
+                        "permissions": ["decide.merge"],
+                        "resources": ["project:udl"],
+                    }
+                ]
+            },
+            headers=bob,
+        )
+        assert allowed.status_code == 200, allowed.text
+        refused = await client.put(
+            "/roles/too-much",
+            json={
+                "statements": [
+                    {
+                        "effect": "allow",
+                        "permissions": ["settings.admin"],
+                        "resources": ["workspace"],
+                    }
+                ]
+            },
+            headers=bob,
+        )
+        assert refused.status_code == 403, refused.text
+        assert "settings.admin" in refused.text
+
+
+def test_the_cli_reviewer_role_merges_in_one_project_and_nowhere_else(tmp_path: Path) -> None:
+    from udl.people.grants import statements_for
+    from udl.people.principals import Principal, PrincipalKind
+    from udl.people.policy import evaluate
+
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    asyncio.run(seeded.seed())
+    base = ["--config", str(config), "-W", "a"]
+    statement = json.dumps(
+        {
+            "effect": "allow",
+            "permissions": ["decide.merge"],
+            "resources": ["workspace"],
+        }
+    )
+    made = runner.invoke(
+        cli_app,
+        [
+            *base,
+            "roles",
+            "set",
+            "reviewer",
+            "--title",
+            "Reviewer",
+            "--statements",
+            statement,
+            "--json",
+        ],
+    )
+    assert made.exit_code == 0, made.output
+    assert json.loads(made.output)["name"] == "reviewer"
+    assert runner.invoke(cli_app, [*base, "groups", "set", "reviewers", "--json"]).exit_code == 0
+    added = runner.invoke(cli_app, [*base, "groups", "add", "reviewers", "user:bob", "--json"])
+    assert added.exit_code == 0, added.output
+    bound = runner.invoke(
+        cli_app,
+        [
+            *base,
+            "bindings",
+            "add",
+            "--subject",
+            "group:reviewers",
+            "--role",
+            "reviewer",
+            "--resource",
+            "project:udl",
+            "--json",
+        ],
+    )
+    assert bound.exit_code == 0, bound.output
+
+    async def check() -> None:
+        other = Hub(tmp_path)
+        services = await other.services()
+        try:
+            service = await services.get("a")
+            bob = await statements_for(
+                Principal(kind=PrincipalKind.USER, name="bob"),
+                "a",
+                hub=services.hub,
+                db=service.db,
+                registry=other.registry,
+            )
+            assert evaluate(bob, "decide.merge", "project:udl").allowed
+            assert not evaluate(bob, "decide.merge", "project:other").allowed
+            assert not evaluate(bob, "decide.merge", "workspace").allowed
+        finally:
+            await services.close_all()
+            await services.hub.close()
+
+    asyncio.run(check())
+
+
 async def test_generated_ui_has_no_hub_pages_without_a_hub(tmp_path: Path) -> None:
     # (Standalone udl's generated UI has only its own and its plugins' pages.)
     harness = Harness(tmp_path)

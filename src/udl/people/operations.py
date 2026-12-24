@@ -26,6 +26,7 @@ from pydantic import (
 from udl.auth.addresses import locked_address
 from udl.core.operations import ui_field
 from udl.hub.records import WorkspaceName
+from udl.people.policy import Statement
 from udl.people.principals import PrincipalKind
 from udl.people.records import (
     GroupMemberName,
@@ -33,6 +34,8 @@ from udl.people.records import (
     GroupProvider,
     OAuthClientSource,
     Role,
+    RoleName,
+    RoleSubject,
     TokenScope,
     UserHandle,
     UserStatus,
@@ -646,6 +649,11 @@ class DeleteGroupRequest(_Frozen):
     name: GroupName = Field(
         description="The group's name.", json_schema_extra=ui_field(label="Group")
     )
+    force: bool = Field(
+        default=False,
+        description="Also remove the role bindings that name the group.",
+        json_schema_extra=ui_field(label="Force", widget="switch"),
+    )
 
 
 class GroupDeleted(_Frozen):
@@ -687,3 +695,169 @@ class GroupMemberRemoved(_Frozen):
     """Whether a member was removed from a group."""
 
     removed: bool = Field(description="True when they were in the group and were removed.")
+
+
+class ListRolesRequest(_Frozen):
+    """A workspace's roles."""
+
+
+class RoleSummary(_Frozen):
+    """A role a workspace may give: one of udl's built-in ones, or its own."""
+
+    name: RoleName = Field(description="The role's name.")
+    title: str = Field(default="", description="Its title.")
+    description: str = Field(default="", description="What it is for.")
+    built_in: bool = Field(description="Whether it is one of udl's built-in roles.")
+    statements: list[Statement] = Field(
+        default_factory=lambda: list[Statement](),
+        description="What the role allows or denies.",
+    )
+
+
+class RoleList(_Frozen):
+    """A workspace's roles: the built-in ones, then its own."""
+
+    roles: list[RoleSummary] = Field(description="The roles, built-in ones first.")
+
+
+class SetRoleRequest(_Frozen):
+    """Create a workspace's own role, or change one."""
+
+    name: RoleName = Field(
+        description="The role's name.",
+        json_schema_extra=ui_field(label="Role", placeholder="reviewer"),
+    )
+    title: str | None = Field(
+        default=None, description="Its title.", json_schema_extra=ui_field(label="Title")
+    )
+    description: str | None = Field(
+        default=None, description="What it is for.", json_schema_extra=ui_field(label="Description")
+    )
+    statements: list[Statement] = Field(
+        default_factory=lambda: list[Statement](),
+        description="What the role allows or denies (at most 50 statements).",
+    )
+
+
+class DeleteRoleRequest(_Frozen):
+    """Delete a workspace's own role."""
+
+    name: RoleName = Field(description="The role's name.", json_schema_extra=ui_field(label="Role"))
+
+
+class RoleDeleted(_Frozen):
+    """Whether a role was deleted."""
+
+    deleted: bool = Field(description="True when the role existed and was deleted.")
+
+
+class RoleBindingSummary(_Frozen):
+    """A role given to a person, agent or group in a workspace."""
+
+    id: UUID = Field(description="The binding's id.")
+    workspace: WorkspaceName = Field(description="The workspace it is in.")
+    subject: RoleSubject = Field(description="Who it is for: user:, agent: or group:.")
+    role: RoleName = Field(description="The role given.")
+    resource: str = Field(description="Where the role applies (workspace, or e.g. project:udl).")
+    expires_at: AwareDatetime | None = Field(
+        default=None, description="When the binding stops giving anything."
+    )
+    created_by: str = Field(default="", description="Who made the binding.")
+
+
+class RoleBindingList(_Frozen):
+    """Role bindings, filtered as asked."""
+
+    bindings: list[RoleBindingSummary] = Field(description="The bindings, by subject and role.")
+
+
+class ListBindingsRequest(_Frozen):
+    """Role bindings, filtered by subject, role or resource."""
+
+    subject: RoleSubject | None = Field(default=None, description="Only this subject's bindings.")
+    role: RoleName | None = Field(default=None, description="Only bindings of this role.")
+    resource: str | None = Field(default=None, description="Only bindings on this resource.")
+
+
+class BindRoleRequest(_Frozen):
+    """Give a person, agent or group a role, optionally limited to a resource and an expiry."""
+
+    subject: RoleSubject = Field(
+        description="Who it is for: user:<handle>, agent:<name> or group:<name>.",
+        json_schema_extra=ui_field(label="Subject", placeholder="group:reviewers"),
+    )
+    role: RoleName = Field(
+        description="The role given.",
+        json_schema_extra=ui_field(label="Role", placeholder="reviewer"),
+    )
+    resource: str = Field(
+        default="workspace",
+        min_length=1,
+        max_length=200,
+        description="Where the role applies: workspace, or e.g. project:udl.",
+        json_schema_extra=ui_field(label="Resource", placeholder="project:udl"),
+    )
+    expires_at: AwareDatetime | None = Field(
+        default=None, description="When the binding stops giving anything."
+    )
+
+
+class UnbindRoleRequest(_Frozen):
+    """Take away a role binding."""
+
+    subject: RoleSubject = Field(description="Who it was for.")
+    role: RoleName = Field(description="The role given.")
+    resource: str = Field(
+        default="workspace", min_length=1, max_length=200, description="Where it applied."
+    )
+
+
+class RoleBindingRemoved(_Frozen):
+    """Whether a role binding was removed."""
+
+    removed: bool = Field(description="True when the binding existed and was removed.")
+
+
+class AccessRuleSummary(_Frozen):
+    """One statement for one person, agent or group."""
+
+    id: UUID = Field(description="The rule's id.")
+    workspace: WorkspaceName = Field(description="The workspace it is in.")
+    subject: RoleSubject = Field(description="Who it is for: user:, agent: or group:.")
+    statement: Statement = Field(description="The statement it adds.")
+    reason: str = Field(default="", description="Why it exists (required for a deny).")
+    expires_at: AwareDatetime | None = Field(
+        default=None, description="When the rule stops applying."
+    )
+    created_by: str = Field(default="", description="Who made the rule.")
+
+
+class SetAccessRuleRequest(_Frozen):
+    """Add a statement for one person, agent or group."""
+
+    subject: RoleSubject = Field(
+        description="Who it is for: user:<handle>, agent:<name> or group:<name>.",
+        json_schema_extra=ui_field(label="Subject", placeholder="user:alice"),
+    )
+    statement: Statement = Field(description="The statement to add.")
+    reason: str = Field(
+        default="",
+        max_length=500,
+        description="Why it exists: required for a deny, and shown to the person it denies.",
+        json_schema_extra=ui_field(label="Reason"),
+    )
+    expires_at: AwareDatetime | None = Field(
+        default=None, description="When the rule stops applying."
+    )
+
+
+class DeleteAccessRuleRequest(_Frozen):
+    """Delete an access rule."""
+
+    rule_id: UUID = Field(description="The rule's id.")
+
+
+class AccessRuleDeleted(_Frozen):
+    """Whether an access rule was deleted."""
+
+    deleted: bool = Field(description="True when the rule existed and was deleted.")

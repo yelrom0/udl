@@ -580,6 +580,24 @@ def _group_changed(data: GroupChangedData) -> str:
     return f"The {data.group} group in {data.workspace} changed: {what}"
 
 
+class AccessChangedData(_Data):
+    """A workspace's roles, bindings or access rules changed: people.access.changed (57.2).
+    Names only: never a reason or a statement."""
+
+    workspace: str
+    """The workspace it changed in."""
+    who: str
+    """Who made the change."""
+    whom: str
+    """Who or what it is for: a subject, or `role:<name>`."""
+    what: str
+    """What happened: `role set`, `binding added`, `rule removed`, and so on."""
+
+
+def _access_changed(data: AccessChangedData) -> str:
+    return f"{data.who} changed {data.whom} in {data.workspace}: {data.what}"
+
+
 class ScheduleFiredData(_Data):
     """A schedule that came due: schedule.fired."""
 
@@ -793,6 +811,18 @@ UDL_TYPES: Final[tuple[EventType[Any], ...]] = (
             removed=["agent:old-bot"],
         ),
         subject=_group_changed,
+    ),
+    EventType(
+        name="people.access.changed",
+        data=AccessChangedData,
+        summary="A workspace's roles, bindings or access rules changed: names only.",
+        example=AccessChangedData(
+            workspace="acme",
+            who="alice",
+            whom="user:bob",
+            what="binding added",
+        ),
+        subject=_access_changed,
     ),
     EventType(
         name="schedule.fired",

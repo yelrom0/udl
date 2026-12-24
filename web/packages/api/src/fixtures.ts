@@ -51,6 +51,18 @@ export const fixtures = {
 	} satisfies components["schemas"]["ActionList"],
 	list_ai_models: {} satisfies components["schemas"]["AIModelList"],
 	list_ai_providers: {} satisfies components["schemas"]["AIProviderList"],
+	list_bindings: {
+		"bindings": [
+			{
+				"created_by": "",
+				"id": "text",
+				"resource": "text",
+				"role": "text",
+				"subject": "text",
+				"workspace": "text"
+			}
+		]
+	} satisfies components["schemas"]["RoleBindingList"],
 	list_browsers: {
 		"browsers": [
 			{
@@ -249,6 +261,16 @@ export const fixtures = {
 			}
 		]
 	} satisfies components["schemas"]["PluginList"],
+	list_roles: {
+		"roles": [
+			{
+				"built_in": false,
+				"description": "",
+				"name": "text",
+				"title": ""
+			}
+		]
+	} satisfies components["schemas"]["RoleList"],
 	list_runs: {
 		"runs": [
 			{

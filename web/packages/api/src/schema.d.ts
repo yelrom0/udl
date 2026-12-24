@@ -264,6 +264,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/bindings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List role bindings, filtered by subject, role or resource.
+         * @description List role bindings, filtered by subject, role or resource.
+         */
+        get: operations["list_bindings"];
+        put?: never;
+        /**
+         * Give a person, agent or group a role, limited to a resource and optionally expiring.
+         * @description Give a person, agent or group a role, limited to a resource and optionally expiring.
+         */
+        post: operations["bind_role"];
+        /**
+         * Take away a role binding.
+         * @description Take away a role binding.
+         */
+        delete: operations["unbind_role"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/browser/cookies": {
         parameters: {
             query?: never;
@@ -849,8 +877,8 @@ export interface paths {
         put: operations["set_group"];
         post?: never;
         /**
-         * Delete a group and its memberships.
-         * @description Delete a group and its memberships.
+         * Delete a group and its memberships; with `force`, also the role bindings naming it.
+         * @description Delete a group and its memberships; with `force`, also the role bindings naming it.
          */
         delete: operations["delete_group"];
         options?: never;
@@ -868,8 +896,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Add a person (user:<handle>) or agent (agent:<name>) to a group.
-         * @description Add a person (user:<handle>) or agent (agent:<name>) to a group.
+         * Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group.
+         * @description Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group.
          */
         post: operations["add_to_group"];
         delete?: never;
@@ -3494,6 +3522,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a workspace's roles: the built-in ones, then its own.
+         * @description List a workspace's roles: the built-in ones, then its own.
+         */
+        get: operations["list_roles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/roles/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Create a workspace's own role, or change its title, description and statements.
+         * @description Create a workspace's own role, or change its title, description and statements.
+         */
+        put: operations["set_role"];
+        post?: never;
+        /**
+         * Delete a workspace's own role (it must not be bound).
+         * @description Delete a workspace's own role (it must not be bound).
+         */
+        delete: operations["delete_role"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add a statement for one person, agent or group; a deny needs a reason.
+         * @description Add a statement for one person, agent or group; a deny needs a reason.
+         */
+        put: operations["set_access_rule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rules/{rule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete an access rule.
+         * @description Delete an access rule.
+         */
+        delete: operations["delete_access_rule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs": {
         parameters: {
             query?: never;
@@ -4119,6 +4231,52 @@ export interface components {
             thread?: components["schemas"]["Message"][];
         };
         /**
+         * AccessRuleDeleted
+         * @description Whether an access rule was deleted.
+         */
+        AccessRuleDeleted: {
+            /**
+             * Deleted
+             * @description True when the rule existed and was deleted.
+             */
+            deleted: boolean;
+        };
+        /**
+         * AccessRuleSummary
+         * @description One statement for one person, agent or group.
+         */
+        AccessRuleSummary: {
+            /**
+             * Created By
+             * @description Who made the rule.
+             * @default
+             */
+            created_by: string;
+            /**
+             * Expires At
+             * @description When the rule stops applying.
+             */
+            expires_at?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description The rule's id.
+             */
+            id: string;
+            /**
+             * Reason
+             * @description Why it exists (required for a deny).
+             * @default
+             */
+            reason: string;
+            /** @description The statement it adds. */
+            statement: components["schemas"]["Statement"];
+            /** @description Who it is for: user:, agent: or group:. */
+            subject: components["schemas"]["RoleSubject"];
+            /** @description The workspace it is in. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
          * AccountFailure
          * @description An account an operation failed in.
          */
@@ -4492,7 +4650,7 @@ export interface components {
         };
         /** AddToGroupRequestBody */
         AddToGroupRequestBody: {
-            /** @description The member to add: user:<handle> or agent:<name>. */
+            /** @description The member to add: `user:<handle>` or `agent:<name>`. */
             member: components["schemas"]["_GroupMemberInput"];
         };
         /**
@@ -5182,6 +5340,27 @@ export interface components {
          * @enum {string}
          */
         BatchStatus: "queued" | "running" | "waiting" | "finished" | "cancelled" | "interrupted";
+        /**
+         * BindRoleRequest
+         * @description Give a person, agent or group a role, optionally limited to a resource and an expiry.
+         */
+        BindRoleRequest: {
+            /**
+             * Expires At
+             * @description When the binding stops giving anything.
+             */
+            expires_at?: string | null;
+            /**
+             * Resource
+             * @description Where the role applies: workspace, or e.g. project:udl.
+             * @default workspace
+             */
+            resource: string;
+            /** @description The role given. */
+            role: components["schemas"]["RoleName"];
+            /** @description Who it is for: user:<handle>, agent:<name> or group:<name>. */
+            subject: components["schemas"]["RoleSubject"];
+        };
         /**
          * BlockRequest
          * @description Saying that only a person can do this (28.1): `orch_ask`, blocking.
@@ -7706,7 +7885,7 @@ export interface components {
             managed_by: components["schemas"]["GroupProvider"];
             /**
              * Members
-             * @description Its members: user:<handle> or agent:<name>.
+             * @description Its members: `user:<handle>` or `agent:<name>`.
              */
             members?: components["schemas"]["GroupMemberName"][];
             /** @description Its name, unique in the workspace. */
@@ -11239,6 +11418,116 @@ export interface components {
          * @enum {string}
          */
         Role: "owner" | "admin" | "member" | "guest";
+        /**
+         * RoleBindingList
+         * @description Role bindings, filtered as asked.
+         */
+        RoleBindingList: {
+            /**
+             * Bindings
+             * @description The bindings, by subject and role.
+             */
+            bindings: components["schemas"]["RoleBindingSummary"][];
+        };
+        /**
+         * RoleBindingRemoved
+         * @description Whether a role binding was removed.
+         */
+        RoleBindingRemoved: {
+            /**
+             * Removed
+             * @description True when the binding existed and was removed.
+             */
+            removed: boolean;
+        };
+        /**
+         * RoleBindingSummary
+         * @description A role given to a person, agent or group in a workspace.
+         */
+        RoleBindingSummary: {
+            /**
+             * Created By
+             * @description Who made the binding.
+             * @default
+             */
+            created_by: string;
+            /**
+             * Expires At
+             * @description When the binding stops giving anything.
+             */
+            expires_at?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description The binding's id.
+             */
+            id: string;
+            /**
+             * Resource
+             * @description Where the role applies (workspace, or e.g. project:udl).
+             */
+            resource: string;
+            /** @description The role given. */
+            role: components["schemas"]["RoleName"];
+            /** @description Who it is for: user:, agent: or group:. */
+            subject: components["schemas"]["RoleSubject"];
+            /** @description The workspace it is in. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
+         * RoleDeleted
+         * @description Whether a role was deleted.
+         */
+        RoleDeleted: {
+            /**
+             * Deleted
+             * @description True when the role existed and was deleted.
+             */
+            deleted: boolean;
+        };
+        /**
+         * RoleList
+         * @description A workspace's roles: the built-in ones, then its own.
+         */
+        RoleList: {
+            /**
+             * Roles
+             * @description The roles, built-in ones first.
+             */
+            roles: components["schemas"]["RoleSummary"][];
+        };
+        RoleName: string;
+        RoleSubject: string;
+        /**
+         * RoleSummary
+         * @description A role a workspace may give: one of udl's built-in ones, or its own.
+         */
+        RoleSummary: {
+            /**
+             * Built In
+             * @description Whether it is one of udl's built-in roles.
+             */
+            built_in: boolean;
+            /**
+             * Description
+             * @description What it is for.
+             * @default
+             */
+            description: string;
+            /** @description The role's name. */
+            name: components["schemas"]["RoleName"];
+            /**
+             * Statements
+             * @description What the role allows or denies.
+             */
+            statements?: components["schemas"]["Statement"][];
+            /**
+             * Title
+             * @description Its title.
+             * @default
+             */
+            title: string;
+        };
         /** RunActionRequestBody */
         RunActionRequestBody: {
             /**
@@ -12410,6 +12699,27 @@ export interface components {
              */
             plugin: string;
         };
+        /**
+         * SetAccessRuleRequest
+         * @description Add a statement for one person, agent or group.
+         */
+        SetAccessRuleRequest: {
+            /**
+             * Expires At
+             * @description When the rule stops applying.
+             */
+            expires_at?: string | null;
+            /**
+             * Reason
+             * @description Why it exists: required for a deny, and shown to the person it denies.
+             * @default
+             */
+            reason: string;
+            /** @description The statement to add. */
+            statement: components["schemas"]["Statement"];
+            /** @description Who it is for: user:<handle>, agent:<name> or group:<name>. */
+            subject: components["schemas"]["RoleSubject"];
+        };
         /** SetAccountRequestBody */
         SetAccountRequestBody: {
             /**
@@ -12786,6 +13096,24 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description Its project's name (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+        };
+        /** SetRoleRequestBody */
+        SetRoleRequestBody: {
+            /**
+             * Description
+             * @description What it is for.
+             */
+            description?: string | null;
+            /**
+             * Statements
+             * @description What the role allows or denies (at most 50 statements).
+             */
+            statements?: components["schemas"]["Statement"][];
+            /**
+             * Title
+             * @description Its title.
+             */
+            title?: string | null;
         };
         /** SetScheduleRequestBody */
         SetScheduleRequestBody: {
@@ -13341,6 +13669,26 @@ export interface components {
         };
         /** @enum {string} */
         State: "open" | "queued" | "in_progress" | "blocked" | "ready" | "merged" | "done" | "moved" | "cancelled";
+        /**
+         * Statement
+         * @description One permission statement: an allow or a deny of permissions on resources.
+         */
+        Statement: {
+            /**
+             * Effect
+             * @enum {string}
+             */
+            effect: "allow" | "deny";
+            /** Permissions */
+            permissions: string[];
+            /**
+             * Resources
+             * @default [
+             *       "*"
+             *     ]
+             */
+            resources: string[];
+        };
         Step: components["schemas"]["SelectStep"] | components["schemas"]["FollowStep"] | components["schemas"]["RegexStep"] | components["schemas"]["JsonStep"] | components["schemas"]["WaitForStep"] | components["schemas"]["ClickStep"] | components["schemas"]["NetworkStep"];
         /**
          * StepTrace
@@ -15936,6 +16284,246 @@ export interface operations {
             };
         };
     };
+    list_bindings: {
+        parameters: {
+            query?: {
+                /** @description Only this subject's bindings. */
+                subject?: components["schemas"]["RoleSubject"] | null;
+                /** @description Only bindings of this role. */
+                role?: components["schemas"]["RoleName"] | null;
+                /** @description Only bindings on this resource. */
+                resource?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleBindingList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    bind_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleBindingSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    unbind_role: {
+        parameters: {
+            query: {
+                /** @description Who it was for. */
+                subject: components["schemas"]["RoleSubject"];
+                /** @description The role given. */
+                role: components["schemas"]["RoleName"];
+                /** @description Where it applied. */
+                resource?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleBindingRemoved"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     list_cookies: {
         parameters: {
             query?: {
@@ -17918,7 +18506,10 @@ export interface operations {
     };
     delete_group: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Also remove the role bindings that name the group. */
+                force?: boolean;
+            };
             header?: never;
             path: {
                 /** @description The group's name. */
@@ -18081,7 +18672,7 @@ export interface operations {
             path: {
                 /** @description The group's name. */
                 name: components["schemas"]["GroupName"];
-                /** @description The member to remove: user:<handle> or agent:<name>. */
+                /** @description The member to remove: `user:<handle>` or `agent:<name>`. */
                 member: components["schemas"]["_GroupMemberInput"];
             };
             cookie?: never;
@@ -27787,6 +28378,384 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The role's name. */
+                name: components["schemas"]["RoleName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetRoleRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    delete_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The role's name. */
+                name: components["schemas"]["RoleName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleDeleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_access_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAccessRuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessRuleSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    delete_access_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The rule's id. */
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessRuleDeleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
                 };
             };
         };
