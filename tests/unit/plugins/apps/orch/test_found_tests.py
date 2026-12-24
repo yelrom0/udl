@@ -174,10 +174,10 @@ async def test_telling_the_agent_writes_an_ended_test_job_with_why_and_output(
     async def repo_of(_task: Task) -> Repo:
         raise AssertionError("not needed")
 
-    gates = GateJobs(
-        records, service=service, clock=clock, settings=service.settings, repo_of=repo_of
-    )
     reaper_settings = OrchSettings()
+    gates = GateJobs(
+        records, service=service, clock=clock, settings=reaper_settings, repo_of=repo_of
+    )
     instance = reaper.Reaper(
         records=records,
         clock=clock,
