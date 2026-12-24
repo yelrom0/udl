@@ -1004,6 +1004,26 @@ async def test_keep_credentials_for_a_removed_account_does_not_bring_it_back(
     assert await service.accounts.find("fake", "work") is None
 
 
+async def test_saving_and_changing_answer_the_record_as_stored(
+    service: UDLService, clock: FakeClock
+) -> None:
+    account = await connected(service)
+    await clock.advance(timedelta(seconds=2))
+
+    saved = await service.accounts.save(account.model_copy(update={"enabled": False}))
+    in_db = await service.db.get_record(Account, account.id)
+    assert in_db is not None
+    assert saved == in_db
+    assert saved.updated_at == in_db.updated_at
+
+    await clock.advance(timedelta(seconds=2))
+    changed = await service.accounts.change(SetAccountRequest(account=account.ref, enabled=True))
+    again = await service.db.get_record(Account, account.id)
+    assert again is not None
+    assert changed == again
+    assert changed.updated_at == again.updated_at
+
+
 async def test_an_integration_is_made_once_per_service_from_its_settings(
     tmp_path: Path, clock: FakeClock
 ) -> None:

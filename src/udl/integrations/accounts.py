@@ -306,26 +306,28 @@ class AccountManager:
         self._service.watchers.changed()
 
     async def save(self, account: Account) -> Account:
-        """Store `account`. Raises DuplicateKey for a name its integration has another of."""
+        """Store `account`, answering the record as stored. Raises DuplicateKey for a name its
+        integration has another of."""
         if account.id in self._gone:
             raise DoesNotExist(f"{account.ref} is no longer connected")
-        if await self._service.db.update_record(account):
-            self._changed()
-            return account
+        stored = await self._save_existing(account)
+        if stored is not None:
+            return stored
         if account.id in self._gone:
             raise DoesNotExist(f"{account.ref} is no longer connected")
         saved = await self._service.db.upsert_record(account)
         self._changed()
         return saved
 
-    async def _save_existing(self, account: Account) -> bool:
-        """Store `account` only if it is still there. Returns whether it was."""
+    async def _save_existing(self, account: Account) -> Account | None:
+        """Store `account` only if it is still there, answering the stored record as read back
+        (or None when it is gone)."""
         if account.id in self._gone:
-            return False
-        stored = await self._service.db.update_record(account)
-        if stored:
-            self._changed()
-        return stored
+            return None
+        if not await self._service.db.update_record(account):
+            return None
+        self._changed()
+        return await self._service.db.get_record(Account, account.id)
 
     async def remove(self, account: Account) -> bool:
         """Delete an account and forget its credentials. Returns whether it was there."""
@@ -444,9 +446,10 @@ class AccountManager:
         if request.enabled is not None:
             update["enabled"] = request.enabled
         changed = account.model_copy(update=update)
-        if not await self._save_existing(changed):
+        stored = await self._save_existing(changed)
+        if stored is None:
             raise DoesNotExist(f"No {account.integration} account called {account.name!r}")
-        return changed
+        return stored
 
     async def check(self, ref: str) -> AccountHealth:
         """Whether an account works, as its integration finds."""
@@ -646,10 +649,11 @@ class AccountManager:
             authorizing = account.model_copy(update={"pending_until": until, "last_error": None})
             if new:
                 pending = await self._saved(authorizing)
-            elif await self._save_existing(authorizing):
-                pending = authorizing
             else:
-                raise DoesNotExist(f"{account.ref} is no longer connected")
+                stored = await self._save_existing(authorizing)
+                if stored is None:
+                    raise DoesNotExist(f"{account.ref} is no longer connected")
+                pending = stored
         except BaseException:
             if listener is not None:
                 await listener.close()
@@ -736,10 +740,11 @@ class AccountManager:
                 without = connected.model_copy(update={"secret_ref": None})
                 if new:
                     saved = await self._saved(without)
-                elif await self._save_existing(without):
-                    saved = without
                 else:
-                    raise DoesNotExist(f"{account.ref} is no longer connected")
+                    stored = await self._save_existing(without)
+                    if stored is None:
+                        raise DoesNotExist(f"{account.ref} is no longer connected")
+                    saved = stored
                 await self._service.secrets.delete_prefix(SecretRef.of("accounts", account.id))
         log.info("Connected %s (%s)", saved.ref, identity.display)
         await self.tell("udl.account.connected", saved)
@@ -763,10 +768,11 @@ class AccountManager:
         if account.connected_at is None:
             update["status"] = AccountStatus.ERROR
         failed = account.model_copy(update=update)
-        if not await self._save_existing(failed):
+        stored = await self._save_existing(failed)
+        if stored is None:
             return None
         log.warning("Connecting %s failed: %s", account.ref, error.message)
-        return failed
+        return stored
 
     async def _current(self, account: Account) -> Account:
         """`account`, failed if the authorization connecting it expired."""
@@ -798,24 +804,26 @@ class AccountManager:
                 await self._mark(current, error)
 
     async def _refused(self, account: Account, error: ReauthRequired) -> NoReturn:
-        if not await self._mark(account, error):
+        marked = await self._mark(account, error)
+        if marked is None:
             raise ReauthRequired(
                 f"{account.ref} is no longer connected",
                 hint=f"`udl accounts add {account.integration} {account.name}` connects it.",
             )
         raise error
 
-    async def _mark(self, account: Account, error: ReauthRequired) -> bool:
+    async def _mark(self, account: Account, error: ReauthRequired) -> Account | None:
         if account.status is AccountStatus.NEEDS_REAUTH:  # (the streak goes on)
-            return True
+            return account
         marked = account.model_copy(
             update={"status": AccountStatus.NEEDS_REAUTH, "last_error": error.to_info()}
         )
-        if not await self._save_existing(marked):
-            return False
+        stored = await self._save_existing(marked)
+        if stored is None:
+            return None
         log.warning("%s needs connecting again: %s", account.ref, error.message)
-        await self.tell("udl.account.needs_reauth", marked, error)
-        return True
+        await self.tell("udl.account.needs_reauth", stored, error)
+        return stored
 
     async def tell(self, event_type: str, account: Account, error: UDLError | None = None) -> None:
         """Publish what happened to `account` (a udl.account.* event)."""
