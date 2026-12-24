@@ -372,6 +372,10 @@ async def report(
             hold=hold,
         )
         report = _bug_report(project, key, request, received=received)
+        try:
+            await records.save(report)
+        except DuplicateKey:
+            continue
         claim: BugFingerprint | None = None
         if request.fingerprint:
             round_no = (current_fp.round + 1) if current_fp is not None else 1
@@ -384,6 +388,8 @@ async def report(
             try:
                 await records.save(claim)
             except DuplicateKey:
+                with contextlib.suppress(Exception):
+                    await records.delete(BugReport, report.id)
                 # The winner has written its claim and is about to write its task; wait for
                 # that task so this retry does not mistake the winner's claim for a crash's.
                 deadline = asyncio.get_running_loop().time() + 1.0
@@ -395,7 +401,11 @@ async def report(
                         break
                     await asyncio.sleep(0.01)
                 continue
-        also: list[Record] = [report]
+            except Exception:
+                with contextlib.suppress(Exception):
+                    await records.delete(BugReport, report.id)
+                raise
+        also: list[Record] = []
         if previous is not None:
             url = f"udl:task/{project}/{previous.key}"
             also.append(
@@ -421,6 +431,8 @@ async def report(
         try:
             await tasks.save_all([new_task], also=also)
         except Exception:
+            with contextlib.suppress(Exception):
+                await records.delete(BugReport, report.id)
             if claim is not None:
                 try:
                     await records.delete(BugFingerprint, claim.id)

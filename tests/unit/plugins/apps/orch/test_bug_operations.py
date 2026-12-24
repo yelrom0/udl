@@ -354,6 +354,68 @@ async def test_a_lost_race_leaves_one_bug_and_the_feature_status_right_without_t
         assert len((await bug_reports(service, {"task": one.task})).reports) == 2
 
 
+@pytest.mark.parametrize("transactions", [True, False])
+async def test_two_reports_at_once_with_one_external_id_make_one_report(
+    tmp_path: Path, transactions: bool
+) -> None:
+    import asyncio
+
+    from udl.config import DBConnectionConfig
+    from udl.plugins.apps.orch.records import BugReport
+    from udl.plugins.databases.memory import MemoryDatabase
+    from udl.plugins.registry import APPS
+
+    class Gate:
+        on: bool = False
+        waiting: int = 0
+        both: asyncio.Event
+
+    gate = Gate()
+    gate.both = asyncio.Event()
+    flag = transactions
+
+    class RaceDatabase(MemoryDatabase):
+        name = f"race-external-{flag}"
+
+        @property
+        def transactions(self) -> bool:
+            return flag
+
+        async def _wait(self, has_report: bool) -> None:
+            if gate.on and has_report:
+                gate.waiting += 1
+                if gate.waiting == 2:
+                    gate.both.set()
+                await asyncio.wait_for(gate.both.wait(), 2)
+
+        async def upsert_record[R: Record](self, record: R) -> R:
+            await self._wait(isinstance(record, BugReport))
+            return await super().upsert_record(record)
+
+        async def upsert_records[R: Record](self, records: Sequence[R]) -> list[R]:
+            await self._wait(any(isinstance(record, BugReport) for record in records))
+            return await super().upsert_records(records)
+
+    connection = DBConnectionConfig(
+        name="local", plugin=RaceDatabase.name, url="memory://", primary=True
+    )
+    plugins = registry(databases=[RaceDatabase])
+    plugins.register(APPS, Orch)
+    async with UDLService(
+        settings(tmp_path, connections=[connection]), registry=plugins
+    ) as service:
+        await _seed_bug_project(service)
+        gate.on = True
+        one, two = await asyncio.gather(
+            report(service, {"title": "race", "source": "email", "external_id": "same-mail"}),
+            report(service, {"title": "race", "source": "email", "external_id": "same-mail"}),
+        )
+        assert one.task == two.task
+        assert one.new != two.new
+        reports = await bug_reports(service, {"task": one.task})
+        assert len(reports.reports) == 1
+
+
 async def test_a_failed_new_bug_write_takes_the_claim_back(
     service: UDLService, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
