@@ -6,7 +6,7 @@ import { useFeature } from "../hooks";
 import { specHeadings } from "../markdown";
 import { Page, Said } from "../page";
 import { Links } from "../parts/links";
-import { Notes } from "../parts/notes";
+import { Comments, mentionablesOf } from "../parts/comments";
 import { SpecCard } from "../parts/spec";
 import { Contents, entryOf, Section, specEntry } from "../sections";
 import { Tasks } from "./tasks";
@@ -88,10 +88,11 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 							pulls={pulls}
 							tasks={info.tasks}
 						/>
-						<Notes
+						<Comments
 							id="notes"
 							page={page}
 							notes={info.notes}
+							item={`feature:${project}:${key}`}
 							onAdd={async (note) => {
 								await ctx.call("orch_add_note", {
 									owner_kind: "feature",
@@ -101,6 +102,9 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 								});
 								await refresh();
 							}}
+							source={async () =>
+								mentionablesOf(await ctx.call("orch_list_mentionable", { project }))
+							}
 						/>
 					</div>
 					<div className="flex flex-col gap-4">

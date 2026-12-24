@@ -192,11 +192,33 @@ export function movesFrom(state: string): readonly string[] {
 }
 
 /** A note on a feature or a task (26.5), as an operation sends it. */
+export interface Mention {
+	readonly kind: string;
+	readonly runner?: string | null;
+	readonly provider?: string | null;
+	readonly host?: string | null;
+	readonly model: string;
+}
+
+export interface Mentionable {
+	readonly name: string;
+	readonly kind: string;
+	readonly runner?: string | null;
+	readonly provider?: string | null;
+	readonly host?: string | null;
+	readonly model: string;
+	readonly costs_money: boolean;
+}
+
 export interface Note {
+	readonly id?: string | null;
 	readonly at: string;
 	readonly author: string;
 	readonly note_kind: string;
 	readonly text: string;
+	readonly reply_to?: string | null;
+	readonly mentions?: readonly Mention[];
+	readonly asked_by?: string;
 }
 
 /** A typed pointer from a feature or a task to something else (26.4). */

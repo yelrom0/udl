@@ -8,7 +8,7 @@ import { specHeadings } from "../markdown";
 import { durationOf, isQuestionKey } from "../model";
 import { Page, Said } from "../page";
 import { Links } from "../parts/links";
-import { Notes } from "../parts/notes";
+import { Comments, mentionablesOf } from "../parts/comments";
 import { SpecCard } from "../parts/spec";
 import { wrote } from "../parts/writing";
 import { Contents, entryOf, Section, specEntry } from "../sections";
@@ -76,10 +76,11 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								spec={task.spec}
 								title="Spec"
 							/>
-							<Notes
+							<Comments
 								id="notes"
 								page={page}
 								notes={info.notes}
+								item={`task:${project}:${key}`}
 								onAdd={async (note) => {
 									await ctx.call("orch_add_note", {
 										owner_kind: "task",
@@ -89,6 +90,9 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 									});
 									await refresh();
 								}}
+								source={async () =>
+									mentionablesOf(await ctx.call("orch_list_mentionable", { project }))
+								}
 							/>
 						</div>
 						<div className="flex flex-col gap-4">
