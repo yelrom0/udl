@@ -40,10 +40,9 @@ from udl.plugins.ai.base import AIProviderConnection
 from udl.plugins.ai.openrouter import OpenRouterProvider
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
-from udl.plugins.apps.orch.models import Actions
+from udl.plugins.apps.orch.models import IN_PROGRESS, Actions
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
-    IN_PROGRESS,
     Agent,
     AgentRecords,
     AgentSession,

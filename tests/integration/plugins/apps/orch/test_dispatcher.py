@@ -2343,7 +2343,7 @@ async def test_a_loop_logs_again_when_an_agents_error_changes(
     found, _ = await dispatcher(service)
     calls = 0
 
-    async def step(_: Agent) -> None:
+    async def step(agent: Agent) -> None:
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -2354,11 +2354,11 @@ async def test_a_loop_logs_again_when_an_agents_error_changes(
             raise PluginError("another trouble")
         found._stop.set()  # pyright: ignore[reportPrivateUsage]
 
-    async def rest(_: Agent) -> None:
+    async def rest(agent: Agent) -> None:
         return
 
-    found._step = step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-    found._rest = rest  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    found._step = step  # pyright: ignore[reportPrivateUsage]
+    found._rest = rest  # pyright: ignore[reportPrivateUsage]
     caplog.set_level("WARNING", logger="udl.plugins.apps.orch.dispatcher")
     await found._loop(agent)  # pyright: ignore[reportPrivateUsage]
     said = [one.getMessage() for one in caplog.records if "dispatching to" in one.getMessage()]
@@ -2456,7 +2456,7 @@ async def test_a_gate_event_during_a_step_wakes_the_agent_loop_at_once(
     clock = FakeClock()
     found, _ = await dispatcher(service, clock=clock)
     live = AppEvents(service.bus, "orch", Orch.event_types())
-    original = found._step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    original = found._step  # pyright: ignore[reportPrivateUsage]
     steps = 0
 
     async def counted(agent: Agent) -> None:
@@ -2479,7 +2479,7 @@ async def test_a_gate_event_during_a_step_wakes_the_agent_loop_at_once(
             )
             await asyncio.sleep(0.05)
 
-    found._step = counted  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    found._step = counted  # pyright: ignore[reportPrivateUsage]
     running = asyncio.ensure_future(found.run())
     try:
         for _ in range(100):
@@ -2496,7 +2496,7 @@ async def test_a_gate_event_during_a_step_wakes_the_agent_loop_at_once(
 async def test_a_loop_with_nothing_to_do_does_not_wake_itself(service: UDLService) -> None:
     clock = FakeClock()
     found, _ = await dispatcher(service, clock=clock)
-    original = found._step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    original = found._step  # pyright: ignore[reportPrivateUsage]
     steps = 0
 
     async def counted(agent: Agent) -> None:
@@ -2504,7 +2504,7 @@ async def test_a_loop_with_nothing_to_do_does_not_wake_itself(service: UDLServic
         steps += 1
         await original(agent)
 
-    found._step = counted  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    found._step = counted  # pyright: ignore[reportPrivateUsage]
     running = asyncio.ensure_future(found.run())
     try:
         await asyncio.sleep(0.05)
@@ -2572,7 +2572,7 @@ async def test_a_loop_waiting_on_something_does_not_wake_itself(
         )
     clock = FakeClock()
     found, _ = await dispatcher(service, clock=clock)
-    original = found._step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    original = found._step  # pyright: ignore[reportPrivateUsage]
     steps = 0
 
     async def counted(agent: Agent) -> None:
@@ -2580,7 +2580,7 @@ async def test_a_loop_waiting_on_something_does_not_wake_itself(
         steps += 1
         await original(agent)
 
-    found._step = counted  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    found._step = counted  # pyright: ignore[reportPrivateUsage]
     running = asyncio.ensure_future(found.run())
     try:
         await clock.asleep(2, limit=5)

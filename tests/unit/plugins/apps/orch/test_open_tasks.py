@@ -4,7 +4,6 @@
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
 
 # Package Imports
 import pytest
@@ -14,9 +13,11 @@ from support.engine import settings
 from support.orch import orch_registry
 from udl.core.service import UDLService
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import AgentInfo, AgentStatus
+from udl.plugins.apps.orch.agents import AgentInfo, AgentStatus, SessionState
+from udl.plugins.apps.orch.models import IN_PROGRESS, OwnerKind, PullState
+from udl.plugins.apps.orch.models import GatePurpose as Purpose
+from udl.plugins.apps.orch.models import GateState as State
 from udl.plugins.apps.orch.records import (
-    IN_PROGRESS,
     Agent,
     AgentRecords,
     AgentSession,
@@ -24,22 +25,15 @@ from udl.plugins.apps.orch.records import (
     FeatureRecords,
     GateJob,
     GateJobRecords,
-    Link,
     LinkRecords,
-    OwnerKind,
     Project,
     ProjectRecords,
-    PullState,
     SessionRecords,
-    SessionRef,
-    SessionState,
     Task,
     TaskRecords,
-    Wait,
     WaitRecords,
 )
-from udl.plugins.apps.orch.models import GatePurpose as Purpose
-from udl.plugins.apps.orch.models import GateState as State
+from udl.plugins.runners.base import SessionRef
 
 
 @pytest.fixture
@@ -54,7 +48,7 @@ async def service(tmp_path: Path) -> AsyncIterator[UDLService]:
         yield running
 
 
-async def test_open_tasks_say_what_each_waits_for(service: UDLService) -> None:
+async def test_open_tasks_say_what_each_waits_for(service: UDLService, tmp_path: Path) -> None:
     records = AppRecords(service.db)
     tasks = TaskRecords(records)
     now = datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
@@ -100,7 +94,7 @@ async def test_open_tasks_say_what_each_waits_for(service: UDLService) -> None:
             agent="doer",
             project="udl",
             task="63.3",
-            ref=SessionRef(runner="fake", id="s1", cwd="/tmp", host="local"),
+            ref=SessionRef(runner="fake", id="s1", cwd=str(tmp_path), host="local"),
             state=SessionState.RUNNING,
         )
     )

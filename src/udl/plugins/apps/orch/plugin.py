@@ -2245,7 +2245,7 @@ class Orch(AppPlugin[OrchSettings]):
             pull = next(
                 (
                     one.url
-                    for one in await links.for_owner(task.project, stored.OwnerKind.TASK, task.key)
+                    for one in await links.for_owner(task.project, OwnerKind.TASK, task.key)
                     if one.link_kind == "pull"
                 ),
                 None,
