@@ -99,12 +99,12 @@ async def check_contents(db: DBManager, log: str, entries: list[AuditEntry]) -> 
 async def entry_view(db: DBManager, log: str, seq: int) -> AuditEntryView | None:
     """One entry of `log` with what was asked and answered, or None when there is no such
     entry."""
-    from udl.audit.log import AuditLog
-
-    entries = await AuditLog(db, log).entries()
-    found = next((one for one in entries if one.seq == seq), None)
-    if found is None:
+    matches = await db.list_records(
+        AuditEntry, RecordQuery(where={"log": log, "seq": seq}, limit=1)
+    )
+    if not matches:
         return None
+    found = matches[0]
     asked_content = await load_content(db, log, found.asked) if found.asked else None
     answered_content = await load_content(db, log, found.answered) if found.answered else None
     return AuditEntryView(

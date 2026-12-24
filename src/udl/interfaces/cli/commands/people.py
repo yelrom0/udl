@@ -15,7 +15,6 @@ from typing import Annotated
 import typer
 
 from udl.core.service import UDLService
-from udl.errors import NotAllowed
 
 # Local Imports
 from udl.hub.operations import HubOperations, hub_operations
@@ -524,11 +523,6 @@ def audit_verify(ctx: typer.Context, as_json: JsonOption = False) -> None:
     from udl.audit.chain import verify_database
 
     async def work(service: UDLService) -> None:
-        from udl.people.operations import GetAuditStatusRequest
-
-        status = await service.audit_status(GetAuditStatusRequest())
-        if not status.enabled:
-            raise NotAllowed("The audit log is off", hint="Turn it on with `udl audit on`.")
         report = await verify_database(service.db, service.audit_log)
         show(report, as_json, render.model)
 
