@@ -2889,3 +2889,92 @@ async def test_after_a_restart_the_oldest_registered_client_is_evicted(
         assert old not in found
         assert newer in found
         assert fresh in found
+
+
+async def test_forget_client_drops_its_address_and_open_entries(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, _clock, app):
+        server = app.state.oauth_server
+        assert server is not None
+        kept = "udl_oc_kept"
+        gone = "udl_oc_gone"
+        server._client_addresses[kept] = "198.51.100.1"
+        server._client_addresses[gone] = "203.0.113.1"
+        from udl.people.oauth_server import AuthorizationCode, AuthorizationRequest, DevicePending
+
+        now = datetime.now(UTC)
+        server._requests = {
+            uuid4(): AuthorizationRequest(
+                id=uuid4(),
+                client_id=gone,
+                client_name="x",
+                redirect_uri="https://example.com/cb",
+                state=None,
+                code_challenge="x",
+                resource="https://example.com/mcp",
+                scopes=(),
+                expires_at=now,
+            ),
+            uuid4(): AuthorizationRequest(
+                id=uuid4(),
+                client_id=kept,
+                client_name="x",
+                redirect_uri="https://example.com/cb",
+                state=None,
+                code_challenge="x",
+                resource="https://example.com/mcp",
+                scopes=(),
+                expires_at=now,
+            ),
+        }
+        server._codes = {
+            "gone": AuthorizationCode(
+                code_hash="gone",
+                client_id=gone,
+                redirect_uri="https://example.com/cb",
+                resource="https://example.com/mcp",
+                scopes=(),
+                workspace="demo",
+                user_id=uuid4(),
+                user_handle="alice",
+                code_challenge="x",
+                expires_at=now,
+            ),
+            "kept": AuthorizationCode(
+                code_hash="kept",
+                client_id=kept,
+                redirect_uri="https://example.com/cb",
+                resource="https://example.com/mcp",
+                scopes=(),
+                workspace="demo",
+                user_id=uuid4(),
+                user_handle="alice",
+                code_challenge="x",
+                expires_at=now,
+            ),
+        }
+        server._devices = {
+            "gone": DevicePending(
+                device_hash="gone",
+                user_code="AAAA",
+                client_id=gone,
+                name="x",
+                scopes=(),
+                expires_at=now,
+            ),
+            "kept": DevicePending(
+                device_hash="kept",
+                user_code="BBBB",
+                client_id=kept,
+                name="x",
+                scopes=(),
+                expires_at=now,
+            ),
+        }
+        server._device_codes = {"AAAA": "gone", "BBBB": "kept"}
+        server.forget_client(gone)
+        assert gone not in server._client_addresses
+        assert kept in server._client_addresses
+        assert [one.client_id for one in server._requests.values()] == [kept]
+        assert list(server._codes) == ["kept"]
+        assert list(server._devices) == ["kept"]
+        assert server._device_codes == {"BBBB": "kept"}

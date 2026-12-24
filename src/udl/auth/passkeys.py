@@ -132,7 +132,8 @@ class _Pending:
 
 
 def _client_key(client: str | None) -> str:
-    """The pool key for a client address: an IPv6 address counts as its /64."""
+    """The pool key for a client address, from `address_key`: IPv6 counts by its /64 and an
+    IPv4-mapped IPv6 address as its IPv4 address."""
     if not client:
         return "unknown"
     return address_key(client)

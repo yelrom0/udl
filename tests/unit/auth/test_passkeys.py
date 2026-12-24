@@ -594,6 +594,25 @@ async def test_a_full_sign_in_pool_evicts_and_recovers_after_five_minutes(
     assert _allow_ids(recovered)
 
 
+async def test_a_tie_for_the_busiest_address_evicts_the_oldest_challenge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CHALLENGES", 2)
+    monkeypatch.setattr("udl.auth.passkeys.MAX_CLIENT_CHALLENGES", 2)
+    passkeys, hub, _ = await make_passkeys(tmp_path)
+    await add_user(hub)
+    authenticator = SoftAuthenticator(origin="https://hub.example.com", rp_id="hub.example.com")
+    await register(passkeys, authenticator)
+
+    oldest = await passkeys.authentication_options("alice", client="203.0.113.1")
+    other = await passkeys.authentication_options("alice", client="198.51.100.1")
+    newest = await passkeys.authentication_options("alice", client="192.0.2.1")
+    with pytest.raises(Unauthorized, match="challenge"):
+        await passkeys.verify_authentication(authenticator.authenticate(oldest))
+    await passkeys.verify_authentication(authenticator.authenticate(other))
+    await passkeys.verify_authentication(authenticator.authenticate(newest))
+
+
 async def test_ipv6_clients_in_the_same_64_share_a_pool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

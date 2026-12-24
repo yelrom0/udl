@@ -29,7 +29,8 @@ class Lockout:
 
     @staticmethod
     def _client_key(client: str) -> str:
-        """A client address as counted: an IPv6 address is counted by its /64."""
+        """A client address as counted, from `address_key`: IPv6 by its /64 and an IPv4-mapped
+        IPv6 address as its IPv4 address."""
         return address_key(client)
 
     def _keys(self, user: str, client: str) -> tuple[tuple[str, str], tuple[str, str]]:

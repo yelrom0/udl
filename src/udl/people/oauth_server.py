@@ -478,6 +478,28 @@ class OAuthServer:
         self._register_lock = asyncio.Lock()
         self._client_addresses: dict[str, str] = {}
 
+    def forget_client(self, client_id: str) -> None:
+        """Drop this client's address and its open requests, codes and device sign-ins."""
+        self._client_addresses.pop(client_id, None)
+        self._requests = {
+            request_id: request
+            for request_id, request in self._requests.items()
+            if request.client_id != client_id
+        }
+        self._codes = {
+            digest: code for digest, code in self._codes.items() if code.client_id != client_id
+        }
+        self._devices = {
+            digest: device
+            for digest, device in self._devices.items()
+            if device.client_id != client_id
+        }
+        self._device_codes = {
+            user_code: digest
+            for user_code, digest in self._device_codes.items()
+            if digest in self._devices
+        }
+
     def forget_workspace(self, workspace: str) -> None:
         """Drop this server's in-memory requests, codes and approved devices for `workspace`."""
         self._requests = {
@@ -797,7 +819,14 @@ class OAuthServer:
             }
 
     async def _evict_registered(self, *, keep: str | None = None) -> None:
-        """Keep at most `REGISTERED_MAX` registered clients without a grant (32.21)."""
+        """Keep registered clients without a grant at most `REGISTERED_MAX`, evicting down to
+        `REGISTERED_LOW_WATER` when over it (32.21).
+
+        Clients with a live grant are never evicted, and neither are clients named by an open
+        request, authorization code or device sign-in, or the client just registered (`keep`).
+        Eviction picks the busiest address group (by `address_key`) and its oldest client
+        (`last_used_at or created_at`). A client registered before a restart has no known
+        address, so those count as one group and their oldest goes first; that is intended."""
         over = await self._hub.list_records(
             OAuthClient,
             RecordQuery(
