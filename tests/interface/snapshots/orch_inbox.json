@@ -41,7 +41,8 @@
       "agent": null,
       "assignee": null,
       "state": "open",
-      "result": null
+      "result": null,
+      "notes": []
     }
   ],
   "agents": [

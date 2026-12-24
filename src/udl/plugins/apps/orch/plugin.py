@@ -71,7 +71,6 @@ from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch import suggest as suggested
 from udl.plugins.apps.orch import workspace as space
-from udl.plugins.apps.orch.fallback import is_free
 from udl.plugins.apps.orch.agents import (
     Agent,
     AgentInfo,
@@ -127,6 +126,7 @@ from udl.plugins.apps.orch.events import (
     TASK_CHANGED,
     AgentChanged,
 )
+from udl.plugins.apps.orch.fallback import is_free
 from udl.plugins.apps.orch.importer import (
     PLAN_KEY,
     ParsedPlan,
@@ -785,6 +785,7 @@ _PROJECT_OPERATIONS: Final = (
     "add_link",
     "remove_link",
     "add_note",
+    "list_mentionable",
     "import_plan",
 )
 """Operations with a project field: that project, else orch's only project, else workspace."""
@@ -792,7 +793,6 @@ _PROJECT_OPERATIONS: Final = (
 _WORKSPACE_OPERATIONS: Final = (
     "issue_token",
     "list_runners",
-    "list_mentionable",
     "runner_install",
     "runner_setup",
     "runner_login",

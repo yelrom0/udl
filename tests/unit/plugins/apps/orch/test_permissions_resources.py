@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from udl.core.operations import Operation
 from udl.core.service import UDLService
-from udl.people.permissions import project_statements, required_permission
+from udl.people.permissions import BUILT_IN_ROLES, project_statements, required_permission
 from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
 from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch.plugin import (
@@ -37,7 +37,7 @@ def test_every_orch_operation_has_a_resource_rule() -> None:
     ops = Orch.operations()
 
     assert {op.name for op in ops} == set(ORCH_RESOURCES)
-    assert len(ops) == 83
+    assert len(ops) == 84
     for op in ops:
         assert op.hints.resource_async is not None, op.name
 
@@ -140,3 +140,21 @@ async def test_a_maintainer_may_use_project_operations_without_naming_the_projec
         assert resource == "project:udl", name
         registered = service.operations.get(f"orch_{name}")
         assert evaluate(maintainer, required_permission(registered), resource).allowed, name
+
+
+async def test_list_mentionable_is_a_project_operation_refused_to_guests_and_outsiders(
+    service: UDLService,
+) -> None:
+    by_name = {op.name: op for op in Orch.operations()}
+    op = by_name["list_mentionable"]
+    resource = await resource_of(op, service, op.request.model_construct())
+    registered = service.operations.get("orch_list_mentionable")
+
+    assert resource == "project:udl"
+    assert not evaluate(BUILT_IN_ROLES["guest"], required_permission(registered), resource).allowed
+    assert not evaluate(
+        project_statements("viewer", "other"), required_permission(registered), resource
+    ).allowed
+    assert evaluate(
+        project_statements("maintainer", "udl"), required_permission(registered), resource
+    ).allowed

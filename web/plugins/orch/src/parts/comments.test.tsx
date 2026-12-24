@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import type { Mentionable } from "../model";
 import { Comments, type MentionSource, mentionablesOf } from "./comments";
 
 const NOTES = [
@@ -20,7 +21,7 @@ const NOTES = [
 	},
 ];
 
-const MODEL = {
+const MODEL: Mentionable = {
 	name: "sonnet",
 	kind: "model",
 	runner: "claude-code",
@@ -30,7 +31,10 @@ const MODEL = {
 	costs_money: false,
 };
 
-function sourceOf(models = [MODEL], keys = ["26.1", "F-1"]): () => Promise<MentionSource> {
+function sourceOf(
+	models: readonly Mentionable[] = [MODEL],
+	keys = ["26.1", "F-1"],
+): () => Promise<MentionSource> {
 	return vi.fn(async () => ({ models, keys }));
 }
 
