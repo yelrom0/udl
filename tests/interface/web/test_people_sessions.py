@@ -835,6 +835,122 @@ async def test_account_passkeys_can_be_listed_and_removed(tmp_path: Path) -> Non
     assert after.json()["passkeys"] == []
 
 
+async def test_a_passkey_can_be_renamed_and_keeps_its_name_and_sign_in(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        registered = await client.post(
+            "/auth/passkeys/register/options", json={"user": "alice"}, headers=HEADERS
+        )
+        credential = auth.register(registered.json())
+        verified = await client.post(
+            "/auth/passkeys/register/verify",
+            json={"user": "alice", "credential": credential, "name": "Passkey"},
+            headers=HEADERS,
+        )
+        assert verified.status_code == 200, verified.text
+        credential_id = verified.json()["credential_id"]
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        renamed = await client.patch(
+            f"/auth/account/passkeys/{credential_id}",
+            json={"name": "1Password"},
+            headers=write_headers(cookie),
+        )
+        assert renamed.status_code == 200, renamed.text
+        listed = await client.get("/auth/account/passkeys", headers=write_headers(cookie))
+        assert [item["name"] for item in listed.json()["passkeys"]] == ["1Password"]
+        account = await client.get("/auth/account", headers=write_headers(cookie))
+        assert [item["name"] for item in account.json()["passkeys"]] == ["1Password"]
+        unchanged = await client.patch(
+            f"/auth/account/passkeys/{credential_id}",
+            json={"name": "1Password"},
+            headers=write_headers(cookie),
+        )
+        assert unchanged.status_code == 200, unchanged.text
+        for bad in ("", "x" * 101):
+            refused = await client.patch(
+                f"/auth/account/passkeys/{credential_id}",
+                json={"name": bad},
+                headers=write_headers(cookie),
+            )
+            assert refused.status_code == 400, (bad, refused.text)
+        other_site = await client.patch(
+            f"/auth/account/passkeys/{credential_id}",
+            json={"name": "Elsewhere"},
+            headers={
+                "Cookie": f"{SESSION_COOKIE}={cookie}",
+                CSRF_HEADER: CSRF_VALUE,
+                "Origin": "https://elsewhere.example",
+            },
+        )
+        assert other_site.status_code == 403
+        with_token = await client.patch(
+            f"/auth/account/passkeys/{credential_id}",
+            json={"name": "With a token"},
+            headers={"X-API-Key": "udl_pat_not-a-session"},
+        )
+        assert with_token.status_code == 403
+        sign_in_options = await client.post(
+            "/auth/passkeys/sign-in/options", json={"user": "alice"}
+        )
+        signed = await client.post(
+            "/auth/passkeys/sign-in/verify",
+            json={"credential": auth.authenticate(sign_in_options.json())},
+        )
+        assert signed.status_code == 200, signed.text
+        again = await client.get("/auth/account/passkeys", headers=write_headers(cookie))
+        assert [item["name"] for item in again.json()["passkeys"]] == ["1Password"]
+        after_sign_in = await client.get(
+            "/auth/account/passkeys", headers=write_headers(session_cookie(signed))
+        )
+        assert [item["name"] for item in after_sign_in.json()["passkeys"]] == ["1Password"]
+
+
+async def test_renaming_another_persons_or_missing_passkey_is_the_same_answer(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        await hub.upsert_record(
+            User(handle="bob", display_name="Bob", status=UserStatus.ACTIVE, hub_admin=False)
+        )
+        registered = await client.post(
+            "/auth/passkeys/register/options", json={"user": "bob"}, headers=HEADERS
+        )
+        credential = auth.register(registered.json())
+        verified = await client.post(
+            "/auth/passkeys/register/verify",
+            json={"user": "bob", "credential": credential, "name": "Bob's"},
+            headers=HEADERS,
+        )
+        assert verified.status_code == 200, verified.text
+        bob_key = verified.json()["credential_id"]
+        answer = await sign_in(client, clock)
+        cookie = session_cookie(answer)
+        other = await client.patch(
+            f"/auth/account/passkeys/{bob_key}",
+            json={"name": "Mine now"},
+            headers=write_headers(cookie),
+        )
+        missing = await client.patch(
+            "/auth/account/passkeys/no-such-credential",
+            json={"name": "Mine now"},
+            headers=write_headers(cookie),
+        )
+        bob_options = await client.post("/auth/passkeys/sign-in/options", json={"user": "bob"})
+        bob_signed = await client.post(
+            "/auth/passkeys/sign-in/verify",
+            json={"credential": auth.authenticate(bob_options.json())},
+        )
+        assert bob_signed.status_code == 200, bob_signed.text
+        bob_listed = await client.get(
+            "/auth/account/passkeys", headers=write_headers(session_cookie(bob_signed))
+        )
+    assert other.status_code == missing.status_code == 404
+    assert other.json() == missing.json()
+    assert [item["name"] for item in bob_listed.json()["passkeys"]] == ["Bob's"]
+
+
 async def test_a_disabled_user_loses_their_session_and_a_demoted_admin_loses_admin(
     tmp_path: Path,
 ) -> None:

@@ -283,6 +283,14 @@ test("a passkey account protects its only way in, adds another passkey and remov
 	await expect(section(page, "Password").getByText("This account has no password.")).toBeVisible();
 	await expect(section(page, "Second factor")).toHaveCount(0);
 
+	await passkeys.getByRole("button", { name: "Rename" }).click();
+	await passkeys.getByLabel("New name for Passkey").fill("1Password");
+	await passkeys.getByLabel("New name for Passkey").press("Enter");
+	await expect(page.getByText("Passkey renamed.")).toBeVisible();
+	await expect(passkeys.getByText("1Password")).toBeVisible();
+	await page.reload();
+	await expect(section(page, "Passkeys").getByText("1Password")).toBeVisible();
+
 	await addVirtualAuthenticator(page, "usb"); // (another device: this one's passkey is excluded)
 	await passkeys.getByLabel("Passkey name").fill("Phone");
 	await passkeys.getByRole("button", { name: "Add a passkey" }).click();

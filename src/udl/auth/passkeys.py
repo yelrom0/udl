@@ -634,6 +634,25 @@ class Passkeys:
         )
         return await self._hub.upsert_record(updated)
 
+    async def rename(self, user: UserHandle, credential_id: str, name: str) -> bool:
+        """Rename one of a user's passkeys: False when it is not theirs or not there."""
+        if not 1 <= len(name) <= 100:
+            raise ValueError("A passkey's name must be 1 to 100 characters")
+        async with self._lock_for(user):
+            record = await self.get(credential_id)
+            found_user = await self._hub.list_records(
+                User, RecordQuery(where={"handle": user}, limit=1)
+            )
+            if (
+                record is None
+                or record.user != user
+                or not found_user
+                or record.user_id != found_user[0].id
+            ):
+                return False
+            await self._hub.upsert_record(record.model_copy(update={"name": name}))
+            return True
+
     async def remove(self, user: UserHandle, credential_id: str) -> bool:
         """Remove one of a user's passkeys, refusing to remove their last way to sign in."""
         async with self._lock_for(user):

@@ -600,6 +600,13 @@ export async function removePasskey(credentialId: string): Promise<void> {
 	});
 }
 
+export async function renamePasskey(credentialId: string, name: string): Promise<void> {
+	await request(`/auth/account/passkeys/${encodeURIComponent(credentialId)}`, {
+		method: "PATCH",
+		body: { name },
+	});
+}
+
 export async function getOAuthGrants(): Promise<OAuthGrantInfo[]> {
 	const body = object(await request("/auth/account/oauth/grants"), "connected programs");
 	return list(body.grants, "grants").map((item) => {
