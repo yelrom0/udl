@@ -31,7 +31,6 @@ from udl.audit.models import (
 )
 from udl.audit.redact import (
     clean_text,
-    mask_json,
     mask_secrets,
     redact,
     redact_object,
@@ -848,7 +847,11 @@ async def audit_call(
         elif validation is not None:
             answered_value = {"validation": error_list}
         elif isinstance(error, UDLError):
-            answered_value = mask_json(error.to_info().model_dump(mode="json"), secret_values)
+            answered_value = redact_object(
+                error.to_info().model_dump(mode="json"),
+                max_field=audit.max_field,
+                secrets=secret_values,
+            )
         else:
             answered_value = {"error": type(error).__name__}
         answered_raw = answered_value

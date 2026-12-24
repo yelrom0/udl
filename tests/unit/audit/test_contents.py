@@ -30,7 +30,7 @@ from udl.config import DBConnectionConfig
 from udl.core.operations import Operation
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import Conflict, DatabaseError
+from udl.errors import Conflict, DatabaseError, ErrorCode
 from udl.people.principals import current_principal
 
 
@@ -572,6 +572,84 @@ async def test_audit_call_masks_values_kept_in_the_secret_store_in_request_and_a
         answered = await load_content(service.db, "hub", entries[0].answered)
         assert secret not in str(answered)
         assert answered == {"text": f"answered with {MASK}"}
+    finally:
+        await service.close()
+
+
+async def test_an_errors_text_is_redacted_and_left_out_when_the_store_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic import BaseModel, SecretStr
+
+    from support.interfaces import Harness
+    from udl.audit.redact import redact_string
+    from udl.audit.writer import audit_call
+    from udl.errors import DoesNotExist
+    from udl.people.principals import Principal, PrincipalKind
+    from udl.plugins.secrets.base import SecretRef
+
+    secret = "stored-secret-value-123"  # noqa: S105 - (a test value)
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    await service.secrets.set(SecretRef.of("test", "value"), SecretStr(secret))
+    op = service.operations.get("get_config")
+
+    class Ask(BaseModel):
+        note: str
+
+    long_text = f"no such thing: {secret} " + "x" * 5000
+    agent = Principal(kind=PrincipalKind.AGENT, name="bot")
+
+    async def call(error: DoesNotExist) -> list[AuditEntry]:
+        await audit_call(
+            state=service.audit_state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            op=op,
+            who=agent,
+            request=Ask(note=f"asked with {secret}"),
+            result=None,
+            error=error,
+            workspace="default",
+            secret_store=service.secrets,
+        )
+        return [
+            one for one in await AuditLog(service.db, "hub").entries() if one.action == "get_config"
+        ]
+
+    try:
+        entries = await call(DoesNotExist(long_text))
+        assert len(entries) == 1
+        assert entries[0].answered
+        answered = await load_content(service.db, "hub", entries[0].answered)
+        assert secret not in str(answered)
+        expected = redact_string(
+            long_text, max_field=service.settings.audit.max_field, secrets=[secret]
+        )
+        assert answered == {
+            "code": ErrorCode.DOES_NOT_EXIST.value,
+            "message": expected,
+            "hint": None,
+            "tool": None,
+            "retry_after": None,
+        }
+
+        async def unreadable() -> list[SecretRef]:
+            raise OSError("the store cannot be read")
+
+        service.secrets.audit_secret_values = None
+        monkeypatch.setattr(service.secrets, "list", unreadable)
+        entries = await call(DoesNotExist(long_text))
+        assert len(entries) == 2
+        assert entries[1].asked == ""
+        assert entries[1].answered == ""
+        assert entries[1].request == {
+            "left_out": "the secret store could not be read, so the request is not recorded"
+        }
     finally:
         await service.close()
 
