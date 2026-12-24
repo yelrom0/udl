@@ -1588,7 +1588,10 @@ async def test_the_caller_waits_for_the_audit_entry_to_be_stored(
 
     release.set()
     await asyncio.wait_for(task, timeout=5)
-    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == ["download"]
+    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == [
+        "audit.turned_on",
+        "download",
+    ]
 
 
 @pytest.mark.parametrize("times", [1, 2])
@@ -1617,7 +1620,10 @@ async def test_a_plain_task_cancellation_still_writes_the_audit_entry(
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=5)
-    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == ["download"]
+    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == [
+        "audit.turned_on",
+        "download",
+    ]
 
 
 async def test_a_transient_audit_failure_is_retried(
@@ -1641,7 +1647,10 @@ async def test_a_transient_audit_failure_is_retried(
     await service.call("download", DownloadRequest(urls=[A]))
 
     assert calls == 2
-    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == ["download"]
+    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == [
+        "audit.turned_on",
+        "download",
+    ]
 
 
 async def test_a_workspace_call_writes_to_the_workspace_log(make: Make) -> None:
@@ -1650,7 +1659,10 @@ async def test_a_workspace_call_writes_to_the_workspace_log(make: Make) -> None:
     service = await make(workspace="acme")
     await service.call("download", DownloadRequest(urls=[A]))
 
-    assert [entry.action for entry in await AuditLog(service.db, "acme").entries()] == ["download"]
+    assert [entry.action for entry in await AuditLog(service.db, "acme").entries()] == [
+        "audit.turned_on",
+        "download",
+    ]
     assert await AuditLog(service.db, "hub").entries() == []
 
 
@@ -1670,7 +1682,7 @@ async def test_the_entry_names_the_principal_and_interface(make: Make) -> None:
         current_principal.reset(principal_token)
         current_caller.reset(caller_token)
 
-    entry = (await AuditLog(service.db, "hub").entries())[0]
+    entry = (await AuditLog(service.db, "hub").entries())[-1]
     assert entry.actor == "owner:owner"
     assert entry.via is AuditVia.MCP
     assert entry.by is DecidedBy.AI
@@ -1685,7 +1697,7 @@ async def test_a_write_call_writes_an_audit_entry_before_it_returns(make: Make) 
     await service.call("download", DownloadRequest(urls=[A]))
 
     entries = await AuditLog(service.db, "hub").entries()
-    assert [entry.action for entry in entries] == ["download"]
+    assert [entry.action for entry in entries] == ["audit.turned_on", "download"]
     assert entries[0].outcome is AuditOutcome.OK
     assert entries[0].by is DecidedBy.RULE
     assert entries[0].keep_until is not None
@@ -1700,9 +1712,9 @@ async def test_a_refused_call_is_recorded_with_its_code(make: Make) -> None:
         await service.call("download", {"urls": []})
 
     entries = await AuditLog(service.db, "hub").entries()
-    assert len(entries) == 1
-    assert entries[0].outcome is AuditOutcome.REFUSED
-    assert entries[0].error is ErrorCode.UDL_ERROR
+    assert len(entries) == 2
+    assert entries[-1].outcome is AuditOutcome.REFUSED
+    assert entries[-1].error is ErrorCode.UDL_ERROR
 
 
 async def test_a_read_is_recorded_only_when_asked(make: Make, tmp_path: Path) -> None:
@@ -1739,6 +1751,7 @@ async def test_two_failed_audit_writes_are_kept_in_order(
             db=service.db,
             log_name="hub",
             audit=service.settings.audit,
+            enabled=True,
             clock=service.clock,
             op=first,
             who=None,
@@ -1751,6 +1764,7 @@ async def test_two_failed_audit_writes_are_kept_in_order(
             db=service.db,
             log_name="hub",
             audit=service.settings.audit,
+            enabled=True,
             clock=service.clock,
             op=second,
             who=None,
@@ -1766,7 +1780,12 @@ async def test_two_failed_audit_writes_are_kept_in_order(
     monkeypatch.setattr(AuditLog, "append", original)
     await service.call("download", DownloadRequest(urls=[A]))
     entries = await AuditLog(service.db, "hub").entries()
-    assert [entry.action for entry in entries] == [first.name, second.name, first.name]
+    assert [entry.action for entry in entries] == [
+        "audit.turned_on",
+        first.name,
+        second.name,
+        first.name,
+    ]
     assert state.pending == []
     assert state.blocked is None
 
@@ -1826,8 +1845,8 @@ async def test_two_calls_at_once_when_the_log_can_be_written_again_both_go_throu
     release.set()
     await asyncio.gather(first, second)
     entries = await AuditLog(service.db, "hub").entries()
-    assert len(entries) == 3
-    assert len({entry.id for entry in entries}) == 3
+    assert len(entries) == 4
+    assert len({entry.id for entry in entries}) == 4
     assert service.audit_state.pending == []
     assert service.audit_state.blocked is None
 
@@ -1855,7 +1874,12 @@ async def test_a_successful_read_keeps_an_unwritten_change(
     assert service.audit_state.blocked is not None
     await service.call("download", DownloadRequest(urls=[B]))
     entries = await AuditLog(service.db, "hub").entries()
-    assert [entry.action for entry in entries] == ["get_config", "download", "download"]
+    assert [entry.action for entry in entries] == [
+        "audit.turned_on",
+        "get_config",
+        "download",
+        "download",
+    ]
     assert service.audit_state.pending == []
     assert service.audit_state.blocked is None
 

@@ -294,17 +294,18 @@ class HubOperations:
 
     async def call(self, name: str, request: BaseModel) -> BaseModel:
         """Run the hub operation called `name`, with `request`, checking its hub rule."""
-        from udl.audit.writer import audit_call, check_audit
+        from udl.audit.writer import audit_call, audit_enabled, check_audit
         from udl.people.permissions import required_permission
         from udl.people.principals import current_principal
 
         op = hub_operations()[name]
+        enabled = await audit_enabled(self.services.audit_state, self.settings.audit)
         await check_audit(
             self.services.audit_state,
             self.services.hub,
             "hub",
             read_only=op.hints.read_only,
-            audit=self.settings.audit,
+            enabled=enabled,
             label="The hub's",
         )
         who = current_principal.get()
@@ -391,6 +392,7 @@ class HubOperations:
                 db=self.services.hub,
                 log_name="hub",
                 audit=self.settings.audit,
+                enabled=enabled,
                 clock=self.services.clock,
                 op=op,
                 who=who,
@@ -423,6 +425,8 @@ class HubOperations:
         who = current_principal.get()
         state = self.services.audit_state
         currently = await audit_enabled(state, self.settings.audit)
+        if currently == request.enabled:
+            return AuditEnabledChanged(enabled=currently, recorded=False)
         if request.enabled:
             try:
                 await audit_switch_change(
@@ -439,22 +443,23 @@ class HubOperations:
                     hint="Fix the audit log's database and try again.",
                 ) from error
             await set_audit_switch(self.services.hub, True)
+            state.last_enabled = True
             return AuditEnabledChanged(enabled=True, recorded=True)
-        recorded = False
-        if currently:
-            try:
-                await audit_switch_change(
-                    self.services.hub,
-                    "hub",
-                    action="audit.turned_off",
-                    who=who,
-                    clock=self.services.clock,
-                    audit=self.settings.audit,
-                )
-                recorded = True
-            except Exception:  # noqa: BLE001 - (a broken log can still be turned off)
-                recorded = False
         await set_audit_switch(self.services.hub, False)
+        state.last_enabled = False
+        recorded = False
+        try:
+            await audit_switch_change(
+                self.services.hub,
+                "hub",
+                action="audit.turned_off",
+                who=who,
+                clock=self.services.clock,
+                audit=self.settings.audit,
+            )
+            recorded = True
+        except Exception:  # noqa: BLE001 - (a broken log can still be turned off)
+            recorded = False
         state.blocked = None
         state.pending.clear()
         return AuditEnabledChanged(enabled=False, recorded=recorded)
@@ -1854,7 +1859,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             method=HubOperations.set_audit_enabled,
             api=APISpec("POST", "/hub/audit", status=200),
             hub_rule="hub",
-            hints=OperationHints(idempotent=True, admin=True),
+            hints=OperationHints(idempotent=True, admin=True, mcp=False),
         ),
         Operation(
             name="get_workspace",

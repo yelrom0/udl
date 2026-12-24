@@ -27,7 +27,7 @@ from uuid import UUID
 from pydantic import BaseModel, JsonValue
 
 # Local Imports
-from udl.audit.writer import AuditState, audit_call, check_audit
+from udl.audit.writer import AuditState, audit_call, audit_enabled, check_audit, sync_audit_config
 from udl.automations.apps import AppSupervisor
 from udl.automations.bus import EventBus, NewEvent
 from udl.automations.events import DownloadEventData, EventTypeList, EventTypes
@@ -436,6 +436,13 @@ class UDLService:
         fetches that a udl which stopped left unfinished are marked as interrupted (and fetches
         older than [fetch] keep go)."""
         await self.db.connect()
+        await sync_audit_config(
+            self._audit_state.switch_db or self.db,
+            self.audit_log,
+            clock=self.clock,
+            audit=self.settings.audit,
+            state=self._audit_state,
+        )
         try:
             alone = await asyncio.to_thread(self._lock.acquire)
         except OSError as e:
@@ -512,12 +519,13 @@ class UDLService:
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
+        enabled = await audit_enabled(self._audit_state, self.settings.audit)
         await check_audit(
             self._audit_state,
             self.db,
             self.audit_log,
             read_only=op.hints.read_only,
-            audit=self.settings.audit,
+            enabled=enabled,
         )
         who = principal()
         outcome_error: BaseException | None = None
@@ -559,6 +567,7 @@ class UDLService:
                 db=self.db,
                 log_name=self.audit_log,
                 audit=self.settings.audit,
+                enabled=enabled,
                 clock=self.clock,
                 op=op,
                 who=who,

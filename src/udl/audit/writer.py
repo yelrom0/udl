@@ -22,6 +22,7 @@ from udl.audit.models import (
     AuditSwitch,
     AuditTarget,
     AuditVia,
+    DecidedBy,
 )
 from udl.audit.redact import redact
 from udl.audit.who import decided_by
@@ -49,20 +50,27 @@ class AuditState:
     pending: list[AuditEntry] = field(default_factory=list[AuditEntry])
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     switch_db: DBManager | None = field(default=None, repr=False, compare=False)
+    last_enabled: bool | None = field(default=None, repr=False, compare=False)
 
 
 async def audit_enabled(state: AuditState, audit: AuditSettings) -> bool:
     """Whether the audit log is on: the config file when it says, else the stored switch."""
     if audit.enabled is not None:
+        state.last_enabled = audit.enabled
         return audit.enabled
     db = state.switch_db
     if db is None:
+        state.last_enabled = False
         return False
     try:
         found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
-    except Exception:  # noqa: BLE001 - (no switch stored yet means off)
-        return False
-    return found[0].enabled if found else False
+    except Exception:
+        if state.last_enabled is not None:
+            return state.last_enabled
+        raise
+    value = found[0].enabled if found else False
+    state.last_enabled = value
+    return value
 
 
 def _principal_label(who: Principal | None) -> str:
@@ -419,6 +427,57 @@ async def audit_switch_change(
     await _append_shielded(db, log_name, entry)
 
 
+async def audit_config_change(
+    db: DBManager,
+    log_name: str,
+    *,
+    action: str,
+    clock: Clock,
+    audit: AuditSettings,
+) -> None:
+    """Append one switch entry made by the config file."""
+    at = clock.now()
+    retention = audit.retention
+    entry = AuditEntry(
+        log=log_name,
+        at=at,
+        actor="config:udl",
+        via=AuditVia.SYSTEM,
+        action=action,
+        request={},
+        target=AuditTarget(kind="audit", key="enabled"),
+        outcome=AuditOutcome.OK,
+        by=DecidedBy.RULE,
+        keep_until=None if retention is None else at + retention,
+    )
+    await _append_shielded(db, log_name, entry)
+
+
+async def sync_audit_config(
+    db: DBManager,
+    log_name: str,
+    *,
+    clock: Clock,
+    audit: AuditSettings,
+    state: AuditState,
+) -> None:
+    """Apply the config file's audit switch when it differs from the stored value."""
+    if audit.enabled is None:
+        return
+    found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
+    stored = found[0].enabled if found else False
+    if stored == audit.enabled:
+        state.last_enabled = stored
+        return
+    if audit.enabled:
+        await audit_config_change(db, log_name, action="audit.turned_on", clock=clock, audit=audit)
+        await set_audit_switch(db, True)
+    else:
+        await set_audit_switch(db, False)
+        await audit_config_change(db, log_name, action="audit.turned_off", clock=clock, audit=audit)
+    state.last_enabled = audit.enabled
+
+
 async def set_audit_switch(db: DBManager, enabled: bool) -> None:
     """Store the audit log's switch value."""
     await db.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=enabled))
@@ -430,11 +489,11 @@ async def check_audit(
     log_name: str,
     *,
     read_only: bool,
-    audit: AuditSettings,
+    enabled: bool,
     label: str = "This workspace's",
 ) -> None:
     """Refuse a change while the log cannot be written; retry the pending entry first."""
-    if not await audit_enabled(state, audit):
+    if not enabled:
         return
     if state.blocked is None or read_only:
         return
@@ -460,6 +519,7 @@ async def audit_call(
     db: DBManager,
     log_name: str,
     audit: AuditSettings,
+    enabled: bool,
     clock: Clock,
     op: Operation,
     who: Principal | None,
@@ -470,7 +530,9 @@ async def audit_call(
     workspace: str | None = None,
 ) -> None:
     """Write one entry for a call after it happened; keep its result if the write still fails."""
-    if not await audit_enabled(state, audit):
+    if not enabled:
+        return
+    if op.name == "set_audit_enabled" and getattr(request, "enabled", None) is False:
         return
     if op.hints.read_only and not audit.reads and not op.hints.sensitive:
         return

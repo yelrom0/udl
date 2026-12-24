@@ -2100,7 +2100,7 @@ async def test_audit_is_off_by_default_and_can_be_turned_on_and_off(tmp_path: Pa
         assert isinstance(changed, AuditEnabledChanged)
         assert changed.enabled is True
         entries = await AuditLog(services.hub, "hub").entries()
-        assert [entry.action for entry in entries] == ["audit.turned_on", "set_audit_enabled"]
+        assert [entry.action for entry in entries] == ["audit.turned_on"]
         await ops.call("create_workspace", CreateWorkspaceRequest(name="heard"))
         assert (await AuditLog(services.hub, "hub").entries())[-1].action == "create_workspace"
 

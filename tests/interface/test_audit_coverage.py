@@ -93,7 +93,7 @@ async def test_reads_setting_records_ordinary_reads(tmp_path: Path) -> None:
         op = service.operations.get("get_config")
         await service.call(op.name, {})
         entries = await _entries(service)
-        assert [entry.action for entry in entries] == [op.name]
+        assert [entry.action for entry in entries] == ["audit.turned_on", op.name]
     finally:
         await service.close()
 
