@@ -36,7 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Generator
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import FrameType
@@ -72,6 +72,15 @@ ORCH_UI: Final[Path] = ROOT / "src" / "udl" / "plugins" / "apps" / "orch" / "ui"
 SHELL_DIST: Final[Path] = ROOT / "src" / "udl" / "interfaces" / "web" / "dist"
 # How long a test server gets to answer before it is called broken (a loaded machine is slow).
 READY_TIMEOUT: Final[float] = 30
+# How long udl gets to stop on SIGTERM before it is killed: a restart gives it 10 s, so its
+# leases are given back before the next one starts; the harness's own end gives it 5 s. How long
+# the kill is waited for is bounded too, so a udl that ignores SIGTERM cannot keep a test past
+# the time it gives it.
+STOP_TIMEOUT: Final[float] = 10
+HARNESS_STOP_TIMEOUT: Final[float] = 5
+KILL_TIMEOUT: Final[float] = 1
+# How long a server's own thread gets to end after it has been told to stop.
+JOIN_TIMEOUT: Final[float] = 1
 # How long the server runs on its own before it stops itself, so a test that leaves it behind
 # does not leave it forever (Playwright's webServer stops it with SIGTERM, which it also takes).
 # Above the e2e job's timeout-minutes in .github/workflows/ci.yml (30): the job is killed first,
@@ -87,6 +96,25 @@ GITHUB_TOKEN: Final = "ghp_fake_token"  # noqa: S105 - (the fake's own)
 GITHUB_REPO: Final = "acme/widgets"
 # A control call's answer.
 JSON = "application/json"
+
+
+class Stopping:
+    """A stop request a signal handler can set: a plain flag, with no lock for the handler to
+    wait on."""
+
+    def __init__(self) -> None:
+        self._set = False
+
+    def set(self) -> None:
+        self._set = True
+
+    def is_set(self) -> bool:
+        return self._set
+
+    def wait(self, timeout: float) -> bool:
+        time.sleep(timeout)
+        return self._set
+
 
 # A control call's body: an object (a mail, a Slack message) or a list of strings (the AI's).
 _MAIL: Final = TypeAdapter(dict[str, object])
@@ -545,7 +573,7 @@ def github() -> Generator[tuple[FakeGitHub, int]]:
         yield fake, port
     finally:
         server.should_exit = True
-        thread.join(timeout=10)
+        thread.join(timeout=JOIN_TIMEOUT)
 
 
 def head_of(control: Control, branch: str) -> str:
@@ -585,6 +613,25 @@ def repo(root: Path) -> Generator[tuple[Path, Path]]:
     yield checkout, bare
 
 
+def _run_within(what: str, action: Callable[[], object], within: float) -> bool:
+    """Run `action` in a daemon thread and wait at most `within` seconds for it. True when it
+    ended; otherwise says so and goes on, so a stuck server cannot keep the harness from
+    ending."""
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            action()
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    if done.wait(within):
+        return True
+    print(f"e2e: {what} did not end in {within:g}s", file=sys.stderr, flush=True)  # noqa: T201
+    return False
+
+
 @contextmanager
 def serving(control: Control, port: int = 0) -> Generator[int]:
     """The control API, answering on `port` (a free one when it is 0) while the block runs."""
@@ -594,9 +641,9 @@ def serving(control: Control, port: int = 0) -> Generator[int]:
     try:
         yield int(server.server_address[1])
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+        _run_within("the control server", server.shutdown, JOIN_TIMEOUT)
+        _run_within("the control server's socket", server.server_close, JOIN_TIMEOUT)
+        thread.join(timeout=JOIN_TIMEOUT)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -604,16 +651,17 @@ def serving(control: Control, port: int = 0) -> Generator[int]:
 # ---------------------------------------------------------------------------------------------
 
 
-def stop(process: subprocess.Popen[bytes]) -> None:
+def stop(process: subprocess.Popen[bytes], *, within: float = STOP_TIMEOUT) -> None:
     """Ask a server to stop (SIGTERM, as Playwright's webServer does), and wait for it."""
     if process.poll() is not None:
         return
     process.terminate()
     try:
-        process.wait(timeout=10)
+        process.wait(timeout=within)
     except subprocess.TimeoutExpired:  # pragma: no cover - a server that ignores SIGTERM
         process.kill()
-        process.wait(timeout=5)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=KILL_TIMEOUT)
 
 
 def _listening_inodes(port: int) -> set[str] | None:
@@ -706,7 +754,7 @@ def wait_until(
     process: subprocess.Popen[bytes],
     *,
     timeout: float = READY_TIMEOUT,
-    stopping: threading.Event | None = None,
+    stopping: threading.Event | Stopping | None = None,
 ) -> None:
     """Wait until udl answers `url`, or fail saying it did not in time. When `stopping` is set
     while waiting (the harness was told to stop), stop waiting at once."""
@@ -720,12 +768,12 @@ def wait_until(
     raise TimeoutError(f"udl serve did not answer {url} in {timeout:g}s")
 
 
-def wait_for_stop(stopping: threading.Event, timeout: float) -> bool:
+def wait_for_stop(stopping: threading.Event | Stopping, timeout: float) -> bool:
     """Wait until `stopping` is set or `timeout` seconds pass; True when it was set.
 
-    The wait is done in short pieces: a signal handler can set the event between `Event.wait`'s
-    check and its condition wait, and that notification is lost. A bounded wait re-checks the
-    flag soon after, so a SIGTERM is never slept through."""
+    The wait is done in short pieces: a signal handler can set the flag between a check and a
+    wait, and a notification is lost. A bounded wait re-checks the flag soon after, so a
+    SIGTERM is never slept through."""
     deadline = time.monotonic() + timeout
     while not stopping.is_set():
         remaining = deadline - time.monotonic()
@@ -793,9 +841,10 @@ def main(
     if (wrong := half_built()) is not None:
         print(f"e2e: {wrong}", file=sys.stderr, flush=True)  # noqa: T201
         return 1
-    stopping = threading.Event()
+    stopping = Stopping()
 
     def by_signal(signum: int, frame: FrameType | None) -> None:
+        # (A plain flag: an Event's lock could be held by this thread when the signal arrives.)
         stopping.set()
 
     # (Installed before `serving()` starts its thread, so a SIGTERM that arrives while the
@@ -966,10 +1015,21 @@ def main(
                             flush=True,
                         )
                 finally:
-                    with restarting:
-                        done.set()
-                        for one in running:
-                            stop(one)
+                    done.set()
+                    if restarting.acquire(timeout=STOP_TIMEOUT + KILL_TIMEOUT + JOIN_TIMEOUT):
+                        try:
+                            for one in running:
+                                stop(one, within=HARNESS_STOP_TIMEOUT)
+                        finally:
+                            restarting.release()
+                    else:
+                        print(  # noqa: T201
+                            "e2e: a restart held the lock too long; stopping what is running",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        for one in list(running):
+                            stop(one, within=HARNESS_STOP_TIMEOUT)
     return 0
 
 

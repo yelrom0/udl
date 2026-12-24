@@ -524,8 +524,15 @@ class RemoteService:
             hint="Upgrade the hub or udl so both have the same operations.",
         )
 
-    async def call(self, name: str, request: BaseModel | Mapping[str, object]) -> BaseModel:
+    async def call(
+        self,
+        name: str,
+        request: BaseModel | Mapping[str, object],
+        *,
+        on_event: Callable[[JobEvent], Awaitable[None]] | None = None,
+    ) -> BaseModel:
         """Run `name` on the hub with `request`, as UDLService.call does."""
+        del on_event
         return await self._call(name, request, workspace=self.workspace)
 
     async def call_as[M: BaseModel](self, name: str, request: BaseModel, response: type[M]) -> M:
@@ -599,6 +606,11 @@ class RemoteService:
                 raise Unauthorized(
                     error.message,
                     hint=(f"Run `udl login {self.url} --name {self.name}` to store a valid token."),
+                )
+            if isinstance(error, NotAllowed) and error.hint and "Open /ui/" in error.hint:
+                raise NotAllowed(
+                    error.message,
+                    hint=error.hint.replace("Open /ui/", f"Open {self.url}/ui/", 1),
                 )
             raise error
         try:

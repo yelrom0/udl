@@ -249,6 +249,7 @@ _HUB_PAGES: Final[
                 "People",
                 ("get_user", "disable_user", "enable_user", "set_hub_admin"),
             ),
+            ("Sign-in locks", ("list_sign_in_locks", "reset_sign_in_lock")),
             (
                 "OAuth programs",
                 ("list_oauth_clients", "set_oauth_client", "delete_oauth_client"),
@@ -258,6 +259,15 @@ _HUB_PAGES: Final[
 )
 """The four pages a hub adds to the shell (32.10): their name, title, summary, area, needs and
 their operation groups with the operations in order."""
+
+
+def page_for_operation(name: str) -> str | None:
+    """The generated hub page that holds operation `name`, or None."""
+    for page, _title, _summary, _area, _needs, groups in _HUB_PAGES:
+        for _group, names in groups:
+            if name in names:
+                return page
+    return None
 
 
 def _hub_pages(hub_ops: Mapping[str, Operation]) -> list[GeneratedPlugin]:

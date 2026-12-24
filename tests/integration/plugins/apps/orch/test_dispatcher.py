@@ -43,6 +43,7 @@ from udl.core.service import UDLService
 from udl.db.records import Record, RecordQuery
 from udl.errors import DatabaseError, DoesNotExist, NotAllowed, PluginError, PluginFailed
 from udl.hosts.shell import Host, HostShell
+from udl.hub.config import HubSettings
 from udl.people.principals import Principal as Caller
 from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.base import (
@@ -1255,6 +1256,56 @@ async def test_a_server_with_no_api_key_starts_no_session(tmp_path: Path) -> Non
         assert PROMPTS == []
         every = await tasks_of(running)
         assert every["F-1.1"].state == QUEUED
+
+
+def _hub_settings(tmp_path: Path) -> HubSettings:
+    return HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+            "workspaces": {"default": {"local": True}},
+        }
+    )
+
+
+@pytest.mark.parametrize("key", [None, "a-key"])
+async def test_a_hub_starts_a_session_whatever_its_api_key(tmp_path: Path, key: str | None) -> None:
+    api = APISettings(api_key=SecretStr(key)) if key is not None else APISettings()
+    async with UDLService(
+        settings(tmp_path, api=api, hub=_hub_settings(tmp_path)),
+        registry=orch_registry(),
+        workspace="default",
+    ) as running:
+        SERVICE.append(running)
+        records = AppRecords(running.db)
+        await ProjectRecords(records).save_project(Project(name="udl", title="udl"))
+        await FeatureRecords(records).save_feature(Feature(project="udl", key="F-1", title="It"))
+        await AgentRecords(records).save_agent(
+            Agent(name=AGENT, title=AGENT, runner="fake", host="local")
+        )
+        tasks = TaskRecords(records)
+        task = Task(project="udl", feature="F-1", key="F-1.1", title="It 1", assignee=AGENT)
+        await tasks.save_task(task)
+        await tasks.move(task, QUEUED, by=Principal(kind="system", role="assign"))
+
+        found, _ = await dispatcher(running, clock=FakeClock())
+        running_task = asyncio.ensure_future(found.run())
+        try:
+            for _ in range(20):
+                if STORE.specs:
+                    break
+                await asyncio.sleep(0)
+        finally:
+            running_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await running_task
+
+        assert STORE.specs, "the hub started no agent session"
+        spec = next(iter(STORE.specs.values()))
+        assert spec.mcp is not None
+        assert spec.mcp.token is not None
+        assert spec.mcp.token.get_secret_value().startswith("udl_agent_")
 
 
 async def test_a_turn_says_what_its_pull_says(tmp_path: Path) -> None:

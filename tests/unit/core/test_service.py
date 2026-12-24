@@ -120,6 +120,7 @@ async def make(tmp_path: Path) -> AsyncIterator[Make]:
         lock: InstanceLock | None = None,
         site_plugins: Sequence[SitePlugin] | None = None,
         secrets: SecretStore | None = None,
+        workspace: str | None = None,
     ) -> UDLService:
         config = config or settings(tmp_path)
         service = UDLService(
@@ -132,6 +133,7 @@ async def make(tmp_path: Path) -> AsyncIterator[Make]:
             retry=RetryPolicy(retries=0),
             lock=lock or InstanceLock(tmp_path / "udl.lock"),
             progress_interval=0,
+            workspace=workspace,
         )
         await service.start()
         services.append(service)
@@ -323,6 +325,71 @@ async def test_a_call_by_name_checks_the_request(make: Make) -> None:
         await service.call("download", SiteRequest(site="example.com"))
     with pytest.raises(DoesNotExist, match="nope"):
         await service.call("nope", GetConfigRequest())
+
+
+async def test_a_call_by_name_refuses_a_request_class_of_another_service(
+    tmp_path: Path, make: Make
+) -> None:
+    from pydantic import BaseModel
+
+    class DownloadRequest(BaseModel):
+        urls: list[str] = []
+
+    service = await make(media_settings(tmp_path))
+
+    with pytest.raises(TypeError, match="DownloadRequest"):
+        await service.call("download", DownloadRequest(urls=[A]))
+
+
+async def test_a_call_by_name_refuses_a_principal_of_another_workspace(
+    tmp_path: Path, make: Make
+) -> None:
+    service = await make(media_settings(tmp_path), workspace="alpha")
+    other = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name="bob",
+            role="member",
+            workspace="beta",
+        )
+    )
+    try:
+        with pytest.raises(NotAllowed, match="workspace 'alpha'"):
+            await service.call("get_config", GetConfigRequest())
+    finally:
+        current_principal.reset(other)
+
+
+async def test_a_call_by_name_refuses_a_principal_limited_to_other_workspaces(
+    tmp_path: Path, make: Make
+) -> None:
+    service = await make(media_settings(tmp_path), workspace="alpha")
+    other = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name="bob",
+            role="member",
+            workspaces=frozenset({"beta"}),
+        )
+    )
+    try:
+        with pytest.raises(NotAllowed, match="workspace 'alpha'"):
+            await service.call("get_config", GetConfigRequest())
+    finally:
+        current_principal.reset(other)
+
+
+async def test_a_call_by_name_passes_a_method_s_keyword_extras(tmp_path: Path, make: Make) -> None:
+    service = await make(media_settings(tmp_path))
+    seen: list[JobEventType] = []
+
+    async def on_event(event: JobEvent) -> None:
+        seen.append(event.type)
+
+    batch = await service.call("download", DownloadRequest(urls=[A]), on_event=on_event)
+
+    assert isinstance(batch, DownloadBatch)
+    assert JobEventType.FINISHED in seen
 
 
 # ---------------------------------------------------------------------------------------------
