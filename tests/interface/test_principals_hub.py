@@ -1272,6 +1272,48 @@ def test_the_mcp_tool_reads_the_workspace_from_its_own_message_request() -> None
         _request_workspace(context("/w/alpha/mcp", {}))
 
 
+async def test_a_tool_call_without_a_workspace_in_its_request_answers_not_allowed(
+    tmp_path: Path,
+) -> None:
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from udl.interfaces.mcp.server import create_server
+
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
+        service = await app.state.workspace_services.get("default")
+        hub_ops = HubOperations(
+            app.state.workspace_services,
+            app.state.workspace_runtimes,
+            lambda: app.state.oauth_server,
+        )
+        server = create_server(
+            lambda: service,
+            service.operations,
+            lambda: hub_ops,
+            auth_service=lambda: app.state.service,
+        )
+        tool = server._tool_manager.get_tool("get_config")  # pyright: ignore[reportPrivateUsage]
+        assert tool is not None
+        request = StarletteRequest(
+            {"type": "http", "method": "POST", "path": "/mcp", "headers": [], "state": {}}
+        )
+        ctx: Context[dict[str, Any], Request] = Context(
+            request_context=ServerRequestContext(
+                session=ServerSession.__new__(ServerSession),
+                lifespan_context={},
+                protocol_version="2025-06-18",
+                method="tools/call",
+                request=request,
+            )
+        )
+        with pytest.raises(ToolError) as error:
+            await tool.fn(ctx=ctx)
+        message = str(error.value)
+        assert message.startswith("not_allowed:")
+        assert "Send it through a workspace's MCP endpoint" in message
+
+
 async def test_as_caller_does_not_swallow_unexpected_errors(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (_client, hub, _harness, _clock, app):
         await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
@@ -1442,10 +1484,11 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """(Generated from the registry: for every operation that is an MCP tool, and for owner,
-    admin, member and guest — a guest with a project role too — the API and MCP give the same
-    yes or no, and it is the role table's. An operation added later is in it without anybody
-    thinking of it.)"""
+    admin, member, a guest with a project role and a plain guest, the API and MCP give the same
+    yes or no, and it is the role table's. A hand-written table beside it pins operations that
+    are yes and no for each caller.)"""
     import re
+    from dataclasses import replace
 
     from mcp.server.mcpserver import Context
     from mcp.server.mcpserver.exceptions import ToolError
@@ -1457,11 +1500,30 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
     from udl.people.permissions import required_permission
     from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
 
+    class Reached(Exception):
+        pass
+
+    async def reached(service: object, request: object, **extras: object) -> BaseModel:
+        del service, request, extras
+        raise Reached
+
+    def reached_for(op: Operation) -> Any:
+        from udl.core.service import UDLService
+
+        async def method(service: UDLService, request: BaseModel, **extras: object) -> BaseModel:
+            del request, extras
+            if op.hints.local and not service.allows_local():
+                raise NotAllowed("local work is not allowed here")
+            raise Reached
+
+        return method
+
     async with hub_client(tmp_path, orch=True) as (_client, hub, _harness, _clock, app):
         owner = await add_user(hub, "own", hub_admin=False, role=Role.OWNER)
         admin = await add_user(hub, "adm", hub_admin=False, role=Role.ADMIN)
         member = await add_user(hub, "mem", hub_admin=False, role=Role.MEMBER)
         guest = await add_user(hub, "guestproj", hub_admin=False, role=Role.GUEST)
+        plain_guest = await add_user(hub, "plain", hub_admin=False, role=Role.GUEST)
         service = await app.state.workspace_services.get("default")
         records = AppRecords(service.db)
         await records.save(Project(name="udl", title="udl"))
@@ -1471,6 +1533,10 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
             app.state.workspace_runtimes,
             lambda: app.state.oauth_server,
         )
+        for name, op in list(service.operations._ops.items()):
+            monkeypatch.setitem(service.operations._ops, name, replace(op, method=reached_for(op)))
+        for name, op in list(hub_operations().items()):
+            monkeypatch.setitem(hub_operations(), name, replace(op, method=reached))
         operations = all_operations(app)
         server = create_server(
             lambda: service,
@@ -1519,18 +1585,6 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
                     if getattr(one, "operation_id", None) == op.name:
                         return one
             raise AssertionError(f"no API route for {op.name}")
-
-        def permission_refusal(message: str) -> bool:
-            return (
-                ("needs the " in message and "permission" in message)
-                or "is needed here" in message
-                or "hub.admin permission" in message
-                or "is only for a person's own account" in message
-                or "not one of the operations an agent or a chat may call" in message
-                or "only for the person's own account" in message
-                or "only this workspace's owners and admins may do" in message
-                or "Run it on one of your devices" in message
-            )
 
         async def expected(op: Operation, principal: Principal) -> bool:
             statements = await _call_statements(service, principal)
@@ -1583,10 +1637,10 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
                 else:
                     target = hub_ops if op.hub_rule is not None else service
                     await target.call(op.name, request_for(op))
-            except NotAllowed as e:
-                return not permission_refusal(e.message)
-            except Exception:  # noqa: BLE001 - (anything after the permission check is a yes)
+            except Reached:
                 return True
+            except NotAllowed:
+                return False
             finally:
                 current_principal.reset(token)
             return True
@@ -1598,19 +1652,65 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
             token = current_principal.set(principal)
             try:
                 await tool.fn(ctx=ctx)
-            except ToolError as e:
-                return not permission_refusal(str(e))
-            except Exception:  # noqa: BLE001 - (anything after the permission check is a yes)
+            except Reached:
                 return True
+            except ToolError as e:
+                if isinstance(e.__cause__, NotAllowed):
+                    return False
+                raise
             finally:
                 current_principal.reset(token)
             return True
 
-        for user, role in (
-            (owner, Role.OWNER),
-            (admin, Role.ADMIN),
-            (member, Role.MEMBER),
-            (guest, Role.GUEST),
+        fixed: dict[str, tuple[set[str], set[str]]] = {
+            "owner": (
+                {
+                    "get_config",
+                    "list_plugins",
+                    "orch_list_tasks",
+                    "orch_set_task",
+                    "orch_set_project",
+                    "get_me",
+                },
+                {"list_workspaces", "get_hub_status", "get_user", "download", "probe_url"},
+            ),
+            "admin": (
+                {
+                    "get_config",
+                    "list_plugins",
+                    "orch_list_tasks",
+                    "orch_set_task",
+                    "orch_set_project",
+                    "get_me",
+                },
+                {"list_workspaces", "get_hub_status", "get_user", "download"},
+            ),
+            "member": (
+                {"get_config", "list_plugins", "orch_list_tasks", "orch_set_task", "get_me"},
+                {"orch_set_project", "list_workspaces", "download", "probe_url"},
+            ),
+            "guest": (
+                {
+                    "orch_list_tasks",
+                    "orch_list_features",
+                    "orch_get_task",
+                    "get_me",
+                    "list_my_sessions",
+                    "list_tokens",
+                },
+                {"get_config", "orch_set_task", "orch_set_project", "download", "list_workspaces"},
+            ),
+            "plain_guest": (
+                {"get_me", "list_my_sessions", "list_tokens"},
+                {"get_config", "orch_list_tasks", "orch_set_task", "download", "list_workspaces"},
+            ),
+        }
+        for user, role, caller in (
+            (owner, Role.OWNER, "owner"),
+            (admin, Role.ADMIN, "admin"),
+            (member, Role.MEMBER, "member"),
+            (guest, Role.GUEST, "guest"),
+            (plain_guest, Role.GUEST, "plain_guest"),
         ):
             principal = Principal(
                 kind=PrincipalKind.USER,
@@ -1618,6 +1718,19 @@ async def test_every_mcp_tool_answers_each_role_as_the_api_and_the_role_table_do
                 role=str(role),
                 workspace="default",
             )
+            yes, no = fixed[caller]
+            assert len(yes) >= 3
+            assert len(no) >= 3
+            for name in yes:
+                op = operations.get(name)
+                assert op is not None, (caller, name)
+                assert op.hints.mcp, (caller, name)
+                assert await expected(op, principal) is True, (caller, name)
+            for name in no:
+                op = operations.get(name)
+                assert op is not None, (caller, name)
+                assert op.hints.mcp, (caller, name)
+                assert await expected(op, principal) is False, (caller, name)
             for op in operations.values():
                 if not op.hints.mcp:
                     continue

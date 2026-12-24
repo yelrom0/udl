@@ -120,11 +120,21 @@ def _operation(plugin: type[Integration[Any, Any]], spec: IntegrationOperation) 
     )
 
 
+_REQUEST_MODELS: dict[tuple[type[Integration[Any, Any]], str], type[BaseModel]] = {}
+"""Each integration operation's request model, made once per integration class and operation:
+every service of a hub discovers the operations again and must see the same request class."""
+
+
 def _request_model(
     plugin: type[Integration[Any, Any]], spec: IntegrationOperation
 ) -> type[BaseModel]:
     """The operation's request: the method's, with `account` in front (unless it needs none)."""
+    key = (plugin, spec.name)
+    cached = _REQUEST_MODELS.get(key)
+    if cached is not None:
+        return cached
     if not spec.needs_account:
+        _REQUEST_MODELS[key] = spec.request
         return spec.request
     if "account" in spec.request.model_fields:
         raise PluginError(
@@ -155,6 +165,7 @@ def _request_model(
         name, __base__=(spec.request, account), __module__=spec.request.__module__
     )
     made.__doc__ = spec.request.__doc__
+    _REQUEST_MODELS[key] = made
     return made
 
 

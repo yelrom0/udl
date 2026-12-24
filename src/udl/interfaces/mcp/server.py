@@ -20,7 +20,7 @@ import importlib.metadata
 import inspect
 import types
 import typing
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Any, Final, Union
 from uuid import UUID
@@ -286,10 +286,10 @@ def _as_prompt_answer(op: Operation, answer: BaseModel) -> BaseModel | str:
     return answer.as_text()
 
 
-def _tool[Q: BaseModel](
+def _tool(
     op: Operation,
-    request: type[Q],
-    run: Callable[[ServiceLike, Q, Context], Awaitable[BaseModel]],
+    request: type[BaseModel],
+    run: Callable[[ServiceLike, Mapping[str, Any], Context], Awaitable[BaseModel]],
     service: ServiceProvider,
     *,
     workspace_service: bool = True,
@@ -300,16 +300,18 @@ def _tool[Q: BaseModel](
 
     async def tool(ctx: Context, **arguments: Any) -> BaseModel | str:
         called = current_caller.set(Caller.MCP)
-        workspace = _request_workspace(ctx)
-        chosen = current_workspace.set(workspace) if workspace is not None else None
         principal_before = current_principal.get()
+        chosen = None
         try:
+            workspace = _request_workspace(ctx)
+            if workspace is not None:
+                chosen = current_workspace.set(workspace)
             found = await _resolved(service if workspace_service else (auth_service or service))
             await _as_caller(ctx, found)
             who = current_principal.get()
             if who is not None:
                 refuse_scopes(who, op.name, op.hints)
-            answer = await run(found, request.model_validate(arguments), ctx)
+            answer = await run(found, arguments, ctx)
             return _as_prompt_answer(op, answer)
         except UDLError as e:
             raise ToolError(_described(e)) from e
@@ -389,21 +391,21 @@ def _described(error: UDLError) -> str:
 async def _call(
     op: Operation,
     service: ServiceLike,
-    request: BaseModel,
+    arguments: Mapping[str, Any],
     ctx: Context,
-    **extras: Callable[[JobEvent], Awaitable[None]] | None,
 ) -> BaseModel:
     del ctx
-    return await service.call(op.name, request, **extras)
+    return await service.call(op.name, arguments)
 
 
 async def _call_hub(
     op: Operation,
     provider: Callable[[], HubService | None] | None,
     service: ServiceLike,
-    request: BaseModel,
+    arguments: Mapping[str, Any],
     ctx: Context,
 ) -> BaseModel:
+    del service, ctx
     from udl.errors import ConfigError
 
     found = provider() if provider is not None else None
@@ -412,10 +414,11 @@ async def _call_hub(
             "This udl isn't a hub",
             hint="Add [hub] enabled = true and its database to the config to use workspaces.",
         )
-    return await found.call(op.name, request)
+    return await found.call(op.name, op.request.model_validate(arguments))
 
 
-async def _download(service: ServiceLike, request: DownloadRequest, ctx: Context) -> BaseModel:
+async def _download(service: ServiceLike, arguments: Mapping[str, Any], ctx: Context) -> BaseModel:
+    request = DownloadRequest.model_validate(arguments)
     progress = _Progress(ctx, len(request.urls))
     return await service.call("download", request, on_event=progress)
 

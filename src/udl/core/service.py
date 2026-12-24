@@ -487,7 +487,8 @@ class UDLService:
         self,
         name: str,
         request: BaseModel | Mapping[str, Any],
-        **extras: Callable[[JobEvent], Awaitable[None]] | None,
+        *,
+        on_event: Callable[[JobEvent], Awaitable[None]] | None = None,
     ) -> BaseModel:
         """Run the operation called `name` (udl's own, or a plugin's) with `request`: its request
         model, or plain data that is validated into one (raising ValidationError). An agent may
@@ -511,18 +512,14 @@ class UDLService:
             await _check_permission(self, op, statements, None)
             request = op.request.model_validate(request)
         elif not isinstance(request, op.request):
-            if (
-                type(request).__module__ == op.request.__module__
-                and type(request).__name__ == op.request.__name__
-            ):
-                request = op.request.model_validate(request.model_dump(exclude_unset=True))
-            else:
-                raise TypeError(
-                    f"The {name} operation takes a {op.request.__name__}, "
-                    f"not a {type(request).__name__}"
-                )
+            raise TypeError(
+                f"The {name} operation takes a {op.request.__name__}, "
+                f"not a {type(request).__name__}"
+            )
         await _check_permission(self, op, statements, request)
-        return await op.method(self, request, **extras)
+        if on_event is not None:
+            return await op.method(self, request, on_event=on_event)
+        return await op.method(self, request)
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""

@@ -321,6 +321,20 @@ async def test_a_call_by_name_checks_the_request(make: Make) -> None:
         await service.call("nope", GetConfigRequest())
 
 
+async def test_a_call_by_name_refuses_a_request_class_of_another_service(
+    tmp_path: Path, make: Make
+) -> None:
+    from pydantic import BaseModel
+
+    class DownloadRequest(BaseModel):
+        urls: list[str] = []
+
+    service = await make(media_settings(tmp_path))
+
+    with pytest.raises(TypeError, match="DownloadRequest"):
+        await service.call("download", DownloadRequest(urls=[A]))
+
+
 async def test_a_call_by_name_refuses_a_principal_of_another_workspace(
     tmp_path: Path, make: Make
 ) -> None:

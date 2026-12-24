@@ -528,10 +528,11 @@ class RemoteService:
         self,
         name: str,
         request: BaseModel | Mapping[str, object],
-        **extras: Callable[[JobEvent], Awaitable[None]] | None,
+        *,
+        on_event: Callable[[JobEvent], Awaitable[None]] | None = None,
     ) -> BaseModel:
         """Run `name` on the hub with `request`, as UDLService.call does."""
-        del extras
+        del on_event
         return await self._call(name, request, workspace=self.workspace)
 
     async def call_as[M: BaseModel](self, name: str, request: BaseModel, response: type[M]) -> M:
