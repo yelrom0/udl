@@ -51,8 +51,10 @@ async function landing(): Promise<string> {
 }
 
 export const Route = createFileRoute("/login")({
-	validateSearch: (search: Record<string, unknown>): { next?: string } =>
-		typeof search.next === "string" ? { next: search.next } : {},
+	validateSearch: (search: Record<string, unknown>): { next?: string; notice?: string } => ({
+		...(typeof search.next === "string" ? { next: search.next } : {}),
+		...(search.notice === "passkey-removed" ? { notice: "passkey-removed" } : {}),
+	}),
 	beforeLoad: async () => {
 		// (A page already signed in has nothing to do here: it goes on to where it may read.)
 		if (session.getState().state === "signed-in") {
@@ -167,7 +169,7 @@ function StandaloneLogin({ next }: { next: string | undefined }) {
 	);
 }
 
-function HubLogin({ next }: { next: string | undefined }) {
+function HubLogin({ next, notice }: { next: string | undefined; notice: string | undefined }) {
 	const navigate = useNavigate();
 	const [ownerMode, setOwnerMode] = useState(false);
 	const [handle, setHandle] = useState("");
@@ -259,6 +261,11 @@ function HubLogin({ next }: { next: string | undefined }) {
 			<div className="card w-full max-w-sm bg-base-200 p-6 shadow">
 				<h1 className="card-title text-2xl">udl</h1>
 				<p className="opacity-70">Sign in to this hub.</p>
+				{notice === "passkey-removed" ? (
+					<output className="mt-2 block text-sm">
+						You removed the passkey you were signed in with. Sign in another way.
+					</output>
+				) : null}
 				<form
 					className="mt-4 space-y-3"
 					onSubmit={(event) => {
@@ -345,9 +352,9 @@ function HubLogin({ next }: { next: string | undefined }) {
 function LoginPage() {
 	const available = usePeople((people) => people.available);
 	const methodsError = usePeople((people) => people.methodsError);
-	const { next } = Route.useSearch();
+	const { next, notice } = Route.useSearch();
 	if (available === true) {
-		return <HubLogin next={next} />;
+		return <HubLogin next={next} notice={notice} />;
 	}
 	if (available === false) {
 		return <StandaloneLogin next={next} />;

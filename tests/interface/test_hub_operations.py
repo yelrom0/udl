@@ -758,7 +758,7 @@ async def test_delete_leaves_the_workspace_deleting_when_the_storage_refuses(
 async def test_deleting_and_recreating_a_workspace_forgets_its_people_and_access(
     tmp_path: Path,
 ) -> None:
-    from udl.interfaces.web.sessions import SESSION_COOKIE
+    from udl.interfaces.web.sessions import SESSION_COOKIE_HTTPS
 
     hub = Hub(tmp_path, api_key="s3cret", public_url="https://hub.example")
     await hub.seed()
@@ -788,7 +788,7 @@ async def test_deleting_and_recreating_a_workspace_forgets_its_people_and_access
             )
             await db.upsert_record(Membership(user=handle, workspace="acme", role=role))
             issued = await tokens.issue(handle, f"{handle}-all", scopes=["read"])
-            session = await app.state.person_sessions.sign_in(user)
+            session = await app.state.person_sessions.sign_in(user, signed_in_with="password")
             old.append((handle, role, issued.token, session))
         bob = await db.upsert_record(
             User(
@@ -859,7 +859,7 @@ async def test_deleting_and_recreating_a_workspace_forgets_its_people_and_access
                 "/sites",
                 headers={"Authorization": f"Bearer {token}", "X-UDL-Workspace": "acme"},
             )
-            assert api.status_code == 403, (handle, api.text)
+            assert api.status_code == 404, (handle, api.text)
             mcp = await client.post(
                 "/w/acme/mcp",
                 json=INITIALIZE,
@@ -870,7 +870,7 @@ async def test_deleting_and_recreating_a_workspace_forgets_its_people_and_access
             )
             assert mcp.status_code == 403, (handle, mcp.text)
             account = await client.get(
-                "/auth/account", headers={"Cookie": f"{SESSION_COOKIE}={session}"}
+                "/auth/account", headers={"Cookie": f"{SESSION_COOKIE_HTTPS}={session}"}
             )
             assert account.status_code == 200, account.text
             body = account.json()

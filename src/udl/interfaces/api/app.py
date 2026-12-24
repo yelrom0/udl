@@ -88,6 +88,7 @@ log = logging.getLogger(__name__)
 _STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.DOES_NOT_EXIST: 404,
     ErrorCode.NOT_ALLOWED: 403,
+    ErrorCode.CONFIRMATION_REQUIRED: 403,
     ErrorCode.UNAUTHORIZED: 401,
     ErrorCode.PLUGIN_ERROR: 400,  # (the request names a tool udl does not have)
     ErrorCode.CONFIG_ERROR: 400,  # (or options the tool does not take)
@@ -686,6 +687,7 @@ class KeyRequired:
             refuse,
             lambda: current_principal.reset(called),
             service_for=self.service_for,
+
         )
         await stream.run()
 

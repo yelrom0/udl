@@ -337,6 +337,7 @@ test("an agent's page says its current model, what it switched from, and clears 
 	});
 	expect(cleared).toBe(true);
 	expect(loads).toBe(1);
+	await page.unrouteAll({ behavior: "wait" });
 });
 
 test("says what each agent has left, from udl's own usage (29.6-usage)", async ({

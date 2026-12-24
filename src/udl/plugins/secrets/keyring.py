@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Final
 
 # Package Imports
-from pydantic import SecretStr
+from pydantic import SecretStr, TypeAdapter
 
 # Local Imports
 from udl.config import SecretsSettings
@@ -94,6 +94,23 @@ class KeyringSecretStore(SecretStore):
 
     async def list(self) -> list[SecretRef]:
         return [SecretRef(ref) for ref in await self._refs()]
+
+    def known_values(self) -> set[str]:
+        """The values of every secret the keyring holds now (for masking output)."""
+        import keyring
+
+        values: set[str] = set()
+        try:
+            listed = keyring.get_password(self.settings.keyring_service, _REFS)
+            raw: object = json.loads(listed) if isinstance(listed, str) else []
+            refs = TypeAdapter(list[str]).validate_python(raw)
+            for ref in refs:
+                value = keyring.get_password(self.settings.keyring_service, ref)
+                if isinstance(value, str) and value:
+                    values.add(value)
+        except Exception:  # noqa: BLE001 - (a keyring that cannot be read masks nothing)
+            return values
+        return values
 
     async def _delete(self, ref: str) -> bool:
         import keyring

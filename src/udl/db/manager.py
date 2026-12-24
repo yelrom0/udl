@@ -444,16 +444,35 @@ class DBManager:
     async def update_record(self, record: Record) -> bool:
         """Replace a record only when it is still stored, stamped with the clock's time in
         updated_at (its created_at is the caller's, as it was read). Returns whether it was.
-        This is for runtime-scoped records (a session's): on a replicated kind, a secondary
-        that is missing the record is left without it (unlike upsert_record)."""
+        A runtime-scoped record is written to the primary connection only. For any other kind,
+        the leading write connection decides: only when its `update_record` answers true do the
+        other write connections get `upsert_record` of the same stamped record, so a secondary
+        that lacks it is repaired. A secondary's failure is logged, as in `_write`. Audit
+        entries are append-only and cannot be updated."""
+        self._check_scope(type(record))
         if type(record).append_only:
             raise Conflict(
                 "Audit entries are append-only and cannot be updated",
                 hint="Write a new entry instead.",
             )
+
         now = self._clock.now()
         stamped = record.model_copy(update={"updated_at": now})
-        return await self._record_write(type(record), lambda db: db.update_record(stamped))
+        if type(record).scope is RecordScope.RUNTIME:
+            return await self._on_primary(lambda db: db.update_record(stamped))
+        lead, *others = self._writing()
+        try:
+            updated = await self._databases[lead].update_record(stamped)
+        except Exception as e:  # noqa: BLE001 - re-raised as DatabaseError
+            self._raise(lead, e)
+        if not updated:
+            return False
+        for name in others:
+            try:
+                await self._databases[name].upsert_record(stamped)
+            except Exception as e:  # noqa: BLE001 - only the leading connection's failure is fatal
+                self._failed(name, e, fatal=False)
+        return True
 
     async def upsert_records[R: Record](self, records: Sequence[R]) -> list[R]:
         """Store records as one write — all of them, or none — stamped with the clock's time (a

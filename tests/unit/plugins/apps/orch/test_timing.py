@@ -16,6 +16,9 @@ its own.
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+from udl.core.service import UDLService
+from udl.plugins.apps.base import AppRecords
+
 # Local Imports
 from udl.plugins.apps.orch.models import (
     BLOCKED,
@@ -26,7 +29,7 @@ from udl.plugins.apps.orch.models import (
     READY,
     State,
 )
-from udl.plugins.apps.orch.records import StateChange, Wait
+from udl.plugins.apps.orch.records import StateChange, Wait, WaitRecords
 from udl.plugins.apps.orch.timing import by_agent, working_time
 
 # (The day a test's history happens on: hours and minutes, so a span reads as a time.)
@@ -179,3 +182,14 @@ def test_two_waits_at_once_are_taken_off_once() -> None:
 
     # (The two waits cover 9:00 to 10:30 between them: an hour and a half, not two hours.)
     assert working_time(changes, waits, now=_at(12)) == timedelta(minutes=30)
+
+
+async def test_opening_a_different_wait_returns_the_one_it_opened(service: UDLService) -> None:
+    waits = WaitRecords(AppRecords(service.db))
+    await waits.opening(TASK, "ci", at=_at(9))
+    opened = await waits.opening(TASK, "other", at=_at(10))
+
+    assert opened.wait_kind == "other"
+    assert opened.start == _at(10)
+    assert opened.end is None
+    assert [one.wait_kind for one in await waits.open_for(TASK)] == ["other"]

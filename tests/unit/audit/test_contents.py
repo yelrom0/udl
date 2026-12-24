@@ -19,9 +19,9 @@ from udl.audit.contents import (
 from udl.audit.jcs import jcs
 from udl.audit.log import AuditLog
 from udl.audit.models import (
-    AuditEntryView,
     AuditContent,
     AuditEntry,
+    AuditEntryView,
     AuditOutcome,
     AuditVia,
     DecidedBy,

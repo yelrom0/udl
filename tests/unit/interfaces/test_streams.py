@@ -62,6 +62,90 @@ async def test_an_open_stream_ends_at_the_next_check_when_the_caller_may_not_hav
     assert closed
 
 
+async def test_a_stream_listens_before_its_opening_check_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check_started = asyncio.Event()
+    release_check = asyncio.Event()
+    queues: list[asyncio.Queue[str]] = []
+
+    async def authenticate(_request: Any) -> None:
+        return None
+
+    async def require(_service: Any, _permission: str, _resource: str) -> None:
+        check_started.set()
+        await release_check.wait()
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+    monkeypatch.setattr(streams, "STREAM_RECHECK_SECONDS", 60.0)
+
+    async def source() -> AsyncGenerator[str]:
+        queue: asyncio.Queue[str] = asyncio.Queue()
+        queues.append(queue)
+        yield await queue.get()
+
+    request: Any = SimpleNamespace()
+    service: Any = SimpleNamespace()
+    stream: AsyncGenerator[str] = streams.guarded_stream(request, service, "events.read", source())
+    try:
+        pending = asyncio.create_task(anext(stream))
+        await asyncio.wait_for(check_started.wait(), 1)
+        for queue in queues:
+            queue.put_nowait("early")
+        release_check.set()
+        assert await asyncio.wait_for(pending, 1) == "early"
+    finally:
+        release_check.set()
+        await stream.aclose()
+
+
+async def test_a_refused_opening_check_sends_nothing_even_if_an_event_arrives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check_started = asyncio.Event()
+    release_check = asyncio.Event()
+    queues: list[asyncio.Queue[str]] = []
+    closed = False
+
+    async def authenticate(_request: Any) -> None:
+        return None
+
+    async def require(_service: Any, _permission: str, _resource: str) -> None:
+        check_started.set()
+        await release_check.wait()
+        raise NotAllowed("not allowed")
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+    monkeypatch.setattr(streams, "STREAM_RECHECK_SECONDS", 60.0)
+
+    async def source() -> AsyncGenerator[str]:
+        nonlocal closed
+        try:
+            queue: asyncio.Queue[str] = asyncio.Queue()
+            queues.append(queue)
+            yield await queue.get()
+        finally:
+            closed = True
+
+    request: Any = SimpleNamespace()
+    service: Any = SimpleNamespace()
+    stream: AsyncGenerator[str] = streams.guarded_stream(request, service, "events.read", source())
+    try:
+        pending = asyncio.create_task(anext(stream))
+        await asyncio.wait_for(check_started.wait(), 1)
+        for queue in queues:
+            queue.put_nowait("early")
+        release_check.set()
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(pending, 1)
+        assert closed
+    finally:
+        release_check.set()
+        await stream.aclose()
+
+
 async def test_a_stream_that_still_may_keeps_its_events_across_a_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

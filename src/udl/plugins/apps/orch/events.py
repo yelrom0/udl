@@ -28,6 +28,8 @@ from udl.automations.events import EventType
 __all__ = [
     "ACTION_NEEDED",
     "AGENT_IDLE",
+    "GATE_ENDED",
+    "GATE_STARTED",
     "HOST_HEALTHY",
     "HOST_UNHEALTHY",
     "MODEL_SWITCHED",
@@ -37,6 +39,8 @@ __all__ = [
     "TASK_CHANGED",
     "ActionNeeded",
     "AgentIdle",
+    "GateEnded",
+    "GateStarted",
     "HostHealthy",
     "HostUnhealthy",
     "ModelSwitched",
@@ -191,6 +195,86 @@ class AgentChanged(_Model):
     project: str = ""
     """A project it works, when the change named one."""
 
+
+class GateStarted(_Model):
+    """A gate job started running (63.1)."""
+
+    project: str
+    """The project the task is in."""
+    task: str
+    """The task whose gate it is."""
+    agent: str
+    """The agent whose push or check it is."""
+    host: str
+    """The host whose lane runs it."""
+    job: str
+    """The gate job's id."""
+    check: str
+    """The gate, or the name of a check."""
+    state: str = "running"
+    """The state it is in now."""
+    seconds: float = 0.0
+    """How long it has run so far."""
+
+
+class GateEnded(_Model):
+    """A gate job ended (63.1): passed, failed, stopped or void."""
+
+    project: str
+    """The project the task is in."""
+    task: str
+    """The task whose gate it is."""
+    agent: str
+    """The agent whose push or check it is."""
+    host: str
+    """The host whose lane runs it."""
+    job: str
+    """The gate job's id."""
+    check: str
+    """The gate, or the name of a check."""
+    state: str
+    """How it ended."""
+    seconds: float = 0.0
+    """How long it ran."""
+
+
+GATE_STARTED: Final = EventType(
+    name="orch.gate.started",
+    data=GateStarted,
+    summary="A gate job started running",
+    example=GateStarted(
+        project="udl",
+        task="63.1",
+        agent="deepseek-a",
+        host="local",
+        job="0a1b2c3d-0000-0000-0000-000000000000",
+        check="gate",
+        state="running",
+        seconds=0.0,
+    ),
+    subject=lambda event: f"Gate job {event.job} started for {event.task}",
+    source="orch",
+)
+"""What orch publishes when a gate job starts running (63.1)."""
+
+GATE_ENDED: Final = EventType(
+    name="orch.gate.ended",
+    data=GateEnded,
+    summary="A gate job ended",
+    example=GateEnded(
+        project="udl",
+        task="63.1",
+        agent="deepseek-a",
+        host="local",
+        job="0a1b2c3d-0000-0000-0000-000000000000",
+        check="gate",
+        state="passed",
+        seconds=12.5,
+    ),
+    subject=lambda event: f"Gate job {event.job} ended: {event.state}",
+    source="orch",
+)
+"""What orch publishes when a gate job ends (63.1)."""
 
 TASK_CHANGED: Final = EventType(
     name="orch.task.changed",

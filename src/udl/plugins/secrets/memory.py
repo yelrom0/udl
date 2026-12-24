@@ -45,3 +45,6 @@ class MemorySecretStore(SecretStore):
 
     async def list(self) -> list[SecretRef]:
         return list(self._secrets)
+
+    def known_values(self) -> set[str]:
+        return {value.get_secret_value() for value in self._secrets.values()}

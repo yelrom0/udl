@@ -726,6 +726,31 @@ async def test_an_account_removed_by_another_udl_while_its_watcher_fails_stays_r
     assert len(await events(service, "udl.account.error")) == 1
 
 
+async def test_a_watcher_failure_does_not_bring_back_an_account_removed_in_between(
+    service: UDLService,
+    fakes: Fakes,
+    clock: FakeClock,
+    watching: asyncio.Event,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work = await source(service, "work")
+    await subscribe(service)
+    await settle(clock)
+    original_find = service.accounts.find
+
+    async def find_then_remove(integration: str, name: str) -> Account | None:
+        found = await original_find(integration, name)
+        if found is not None:
+            await service.db.delete_record(Account, found.id)
+        return found
+
+    monkeypatch.setattr(service.accounts, "find", find_then_remove)
+    fakes.plugin.feed("work").fail(NetworkError("Down"))
+    await settle(clock, timedelta(seconds=1))
+
+    assert await service.db.get_record(Account, work.id) is None
+
+
 async def test_an_account_disconnected_by_another_udl_leaves_no_state_behind(
     service: UDLService, fakes: Fakes, clock: FakeClock, watching: asyncio.Event
 ) -> None:

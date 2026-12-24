@@ -80,6 +80,8 @@ def _wait_for_exit(
             started.send_signal(signal.SIGUSR1)
         collected: list[str] = []
         ready = threading.Event()
+        header = threading.Event()
+        last_line = [time.monotonic()]
 
         def read() -> None:
             stream = started.stdout
@@ -89,14 +91,23 @@ def _wait_for_exit(
             try:
                 for line in stream:
                     collected.append(line)
+                    last_line[0] = time.monotonic()
                     if "Current thread" in line:
+                        header.set()
                         ready.set()
             finally:
                 ready.set()
 
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
-        ready.wait(5)
+        if header.wait(5):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if time.monotonic() - last_line[0] >= 0.5:
+                    break
+                time.sleep(0.05)
+        else:
+            ready.wait(5)
         if started.poll() is None:
             started.kill()
         started.wait(timeout=10)

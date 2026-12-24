@@ -20,7 +20,14 @@ from udl.auth.addresses import locked_address
 from udl.core.operations import ui_field
 from udl.hub.records import WorkspaceName
 from udl.people.principals import PrincipalKind
-from udl.people.records import OAuthClientSource, Role, TokenScope, UserHandle, UserStatus
+from udl.people.records import (
+    AccessNoticeKind,
+    OAuthClientSource,
+    Role,
+    TokenScope,
+    UserHandle,
+    UserStatus,
+)
 
 _CONFIG: Final = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
@@ -370,6 +377,39 @@ class SessionRevoked(_Frozen):
     """Whether a session was ended."""
 
     revoked: bool = Field(description="True when the session existed and was ended.")
+
+
+class ListAccessNoticesRequest(_Frozen):
+    """The caller's own access notices."""
+
+
+class AccessNoticeSummary(_Frozen):
+    """One change somebody else made to the caller's access."""
+
+    id: UUID = Field(description="The notice's id.")
+    what: AccessNoticeKind = Field(description="What changed.")
+    workspace: str | None = Field(default=None, description="The workspace, when it was one.")
+    by: str = Field(description="Who made the change.")
+    at: AwareDatetime = Field(description="When the change was made.")
+    seen: bool = Field(default=False, description="Whether the caller has seen it.")
+
+
+class AccessNoticeList(_Frozen):
+    """The caller's access notices and how many are unseen."""
+
+    notices: list[AccessNoticeSummary] = Field(description="The notices, newest first.")
+    unseen: int = Field(description="How many notices have not been seen yet.")
+
+
+class MarkAccessNoticesSeenRequest(_Frozen):
+    """Mark all of the caller's access notices as seen."""
+
+
+class AccessNoticesSeen(_Frozen):
+    """How many access notices were marked seen."""
+
+    marked: int = Field(description="How many notices were marked seen.")
+    unseen: int = Field(default=0, description="How many are still unseen.")
 
 
 class ListTokensRequest(_Frozen):

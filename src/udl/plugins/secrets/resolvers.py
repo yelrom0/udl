@@ -237,6 +237,14 @@ class ResolvingStore(SecretStore):
     async def list(self) -> list[SecretRef]:
         return await self.wrapped.list()
 
+    def known_values(self) -> set[str]:
+        values = self.wrapped.known_values()
+        for _, (_, value) in self._cache.items():
+            values.add(value.get_secret_value())
+        for _, (_, value) in self._resolved.items():
+            values.add(value.get_secret_value())
+        return values
+
     async def set(self, ref: SecretRef, value: SecretStr) -> None:
         self._allowed(ref, value.get_secret_value())
         self._cache.pop(ref, None)

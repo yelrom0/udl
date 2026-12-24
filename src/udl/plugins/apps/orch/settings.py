@@ -112,6 +112,12 @@ class OrchSettings(AppSettings):
     """How many gate runs a host runs at once (27.12): a lane per slot, `orch-gate:<host>:<n>`.
     One by default, as 27.5 built it: a bigger host raises it."""
 
+    tests_per_agent: PositiveInt = 2
+    """How many test runs one agent may have running at once (63.7)."""
+
+    test_quiet_minutes: PositiveInt = 10
+    """How long a test run may use under 1 % of a core before the reaper ends it (63.7)."""
+
     gate_memory: ByteSize | None = 4 * 1024**3
     """The memory a gate run may use, and no swap (27.12): a runaway suite is stopped at the cap
     rather than by the kernel taking the host's memory. None: no cap."""

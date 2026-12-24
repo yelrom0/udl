@@ -94,7 +94,14 @@ _IMPLEMENTER: Final = frozenset(
         "orch_list_questions",
         "orch_get_question",
         "orch_push",
+        "orch_run_checks",
+        "orch_run_test",
         "orch_pr_status",
+        "orch_gates",
+        "orch_get_gate",
+        "orch_stop_gate",
+        "orch_list_tests",
+        "orch_stop_test",
         "orch_ready",
         # (A merge is a person's, or — where the project's `merge` is `agent` — the task's own
         # assignee's: the operation refuses anyone else (28.3).)

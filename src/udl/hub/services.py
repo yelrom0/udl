@@ -44,10 +44,11 @@ from udl.config import DBSettings, OnePasswordSettings, Settings
 from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
-from udl.errors import ConfigError, DoesNotExist, NotAllowed, UDLError
+from udl.errors import ConfigError, NotAllowed, UDLError
 from udl.hub.manager import connections_for, hub_manager, workspace_manager
-from udl.hub.records import WORKSPACE_NAME_PATTERN, Workspace, WorkspaceStatus
+from udl.hub.records import WORKSPACE_NAME_PATTERN, Workspace, WorkspaceStatus, workspace_not_found
 from udl.hub.secrets import NamespacedStore
+from udl.people.notices import prune_access_notices
 from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.secrets.base import LazySecretStore, SecretRef, SecretStore, open_secret_store
@@ -57,6 +58,8 @@ log = logging.getLogger(__name__)
 
 RECHECK: Final = timedelta(seconds=5)
 """How often the hub's runtime supervisor looks at its workspaces again."""
+CLEANUP: Final = timedelta(hours=1)
+"""How often the hub's runtime supervisor removes the hub's records that have gone by age."""
 IDLE_RECHECK: Final = timedelta(seconds=30)
 """How often a workspace past `max_active_runtimes` is asked again whether it has work."""
 WORKSPACE_TIMEOUT: Final = timedelta(seconds=15)
@@ -218,12 +221,18 @@ class WorkspaceServices:
         found = await self._hub.list_records(Workspace, RecordQuery())
         return sorted(found, key=lambda workspace: workspace.name)
 
+    async def clean_up(self, *, now: datetime | None = None) -> None:
+        """Remove the hub's own records that have gone by age."""
+        await self._connect()
+        moment = now if now is not None else self.clock.now()
+        await prune_access_notices(self._hub, now=moment)
+
     async def _workspace(self, name: str) -> Workspace:
         if re.fullmatch(WORKSPACE_NAME_PATTERN, name) is None:
-            raise DoesNotExist(f"No workspace called {name!r}")
+            raise workspace_not_found(name)
         found = await self._hub.list_records(Workspace, RecordQuery(where={"name": name}, limit=1))
         if not found:
-            raise DoesNotExist(f"No workspace called {name!r}")
+            raise workspace_not_found(name)
         return found[0]
 
     async def get(self, name: str) -> UDLService:
@@ -665,6 +674,7 @@ class WorkspaceRuntimes:
         self._ready = asyncio.Event()
         self._failing: set[str] = set()
         self._idle_checked: dict[str, datetime] = {}
+        self._last_cleanup: datetime | None = None
 
     @property
     def runtimes(self) -> dict[str, AutomationRuntime]:
@@ -759,10 +769,21 @@ class WorkspaceRuntimes:
             f"workspace {name!r} took more than {_seconds(self.workspace_timeout):g}s"
         )
 
+    async def _clean_up(self) -> None:
+        now = self.services.clock.now()
+        if self._last_cleanup is not None and now - self._last_cleanup < CLEANUP:
+            return
+        self._last_cleanup = now
+        try:
+            await self.services.clean_up(now=now)
+        except Exception:
+            log.exception("Cleaning up the hub's records failed")
+
     async def reconcile(self) -> None:
         """Start the runtimes that should run, and stop those that should not. Each workspace is
         looked at and started on its own, side by side, so a slow or broken one never holds up
         the others; those with work start first, then idle ones by name up to the limit."""
+        await self._clean_up()
         if not self.services.settings.automations.enabled:
             for name in list(self._runtimes):
                 await self._try_stop(name)

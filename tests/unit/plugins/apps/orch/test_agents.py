@@ -60,6 +60,9 @@ from udl.plugins.apps.orch.records import (
     Feature as FeatureRecord,
 )
 from udl.plugins.apps.orch.records import (
+    GateJob as GateJobRecord,
+)
+from udl.plugins.apps.orch.records import (
     HostIssue as HostIssueRecord,
 )
 from udl.plugins.apps.orch.records import (
@@ -482,6 +485,7 @@ def test_orch_brings_its_kinds() -> None:
         ProjectMemberRecord,
         RepoRecord,
         FeatureRecord,
+        GateJobRecord,
         TaskRecord,
         NoteRecord,
         CounterRecord,
