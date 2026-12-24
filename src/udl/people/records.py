@@ -238,6 +238,14 @@ class CustomRole(Record):
             raise ValueError(f"{value!r} is a built-in role's name; choose another")
         return value
 
+    @field_validator("statements")
+    @classmethod
+    def _not_hub(cls, value: list[Statement]) -> list[Statement]:
+        for statement in value:
+            if "hub" in statement.resources:
+                raise ValueError("A workspace role cannot name the hub as a resource")
+        return value
+
     @classmethod
     def example(cls) -> Self:
         return cls(
@@ -272,6 +280,13 @@ class RoleBinding(Record):
     expires_at: AwareDatetime | None = None
     created_by: str = ""
 
+    @field_validator("resource")
+    @classmethod
+    def _not_hub(cls, value: str) -> str:
+        if value == "hub":
+            raise ValueError("A role binding cannot name the hub as a resource")
+        return value
+
     @classmethod
     def example(cls) -> Self:
         return cls(
@@ -302,6 +317,8 @@ class AccessRule(Record):
     def _deny_needs_reason(self) -> Self:
         if self.statement.effect == "deny" and not self.reason.strip():
             raise ValueError("A deny rule needs a reason")
+        if "hub" in self.statement.resources:
+            raise ValueError("An access rule cannot name the hub as a resource")
         return self
 
     @classmethod

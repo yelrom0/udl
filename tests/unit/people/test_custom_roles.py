@@ -8,7 +8,6 @@ them for a person, an agent and its groups, limited by a binding's resource and 
 """
 
 # System Imports
-import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -19,8 +18,9 @@ from pydantic import ValidationError
 # Local Imports
 from support.engine import settings
 from support.orch import orch_registry
+from udl.core.operations import OperationRegistry
 from udl.db.manager import DBManager
-from udl.db.records import RecordScope
+from udl.db.records import Record, RecordQuery, RecordScope
 from udl.errors import ConfigError
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
@@ -37,7 +37,7 @@ from udl.people.records import (
     Role,
     RoleBinding,
 )
-from udl.plugins.registry import PluginRegistry
+from udl.plugins.apps.base import AppRecords
 
 
 def hub_settings() -> HubSettings:
@@ -107,8 +107,69 @@ def test_a_deny_rule_needs_a_reason_and_subjects_are_named() -> None:
         AccessRule(workspace="acme", subject="alice", statement=deny("orch.write"), reason="no")
 
 
-def test_a_typo_in_a_permission_is_refused_with_the_three_closest_names() -> None:
+def test_workspace_records_refuse_the_hub_as_a_resource() -> None:
+    with pytest.raises(ValidationError, match="hub"):
+        CustomRole(
+            workspace="acme",
+            name="boss",
+            statements=[allow("hub.admin", resources=("hub",))],
+        )
+    with pytest.raises(ValidationError, match="hub"):
+        RoleBinding(workspace="acme", subject="user:alice", role="reviewer", resource="hub")
+    with pytest.raises(ValidationError, match="hub"):
+        AccessRule(
+            workspace="acme",
+            subject="user:alice",
+            statement=allow("hub.admin", resources=("hub",)),
+            reason="",
+        )
+
+
+async def test_a_workspace_record_cannot_give_hub_rights_even_if_it_is_already_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        DBManager(settings(tmp_path).db, registry) as db,
+    ):
+        await seed_member(hub, "bob", Role.MEMBER)
+        rule = AccessRule.example().model_copy(
+            update={
+                "subject": "user:bob",
+                "statement": allow("hub.admin", resources=("hub",)),
+            }
+        )
+        role = CustomRole.example().model_copy(
+            update={"statements": [allow("hub.admin", resources=("hub",))]}
+        )
+        binding = RoleBinding.example().model_copy(
+            update={"subject": "user:bob", "resource": "hub"}
+        )
+        original = AppRecords.list
+
+        async def legacy[R: Record](self: AppRecords, kind: type[R], query: RecordQuery) -> list[R]:
+            if kind is AccessRule:
+                return [rule]
+            if kind is CustomRole:
+                return [role]
+            if kind is RoleBinding:
+                return [binding]
+            return await original(self, kind, query)
+
+        monkeypatch.setattr(AppRecords, "list", legacy)
+        statements = await statements_for(
+            Principal(kind=PrincipalKind.USER, name="bob"),
+            "acme",
+            hub=hub,
+            db=db,
+            registry=registry,
+        )
+        assert not evaluate(statements, "hub.admin", "hub").allowed
+
+
+def test_a_typo_in_a_permission_is_refused_with_the_three_closest_names() -> None:
+    registry = OperationRegistry.discover(orch_registry())
     with pytest.raises(ConfigError) as raised:
         validate_role_statements(
             [allow("orch.raed", resources=(WORKSPACE,))],

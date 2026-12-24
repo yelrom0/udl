@@ -74,12 +74,16 @@ def _everything() -> tuple[Statement, ...]:
 
 
 def _without_hub(statements: Sequence[Statement]) -> tuple[Statement, ...]:
-    """Statements that speak about the hub are never given to an agent or a chat."""
-    return tuple(
-        statement
-        for statement in statements
-        if not any(resource == _HUB for resource in statement.resources)
-    )
+    """Statements with the hub taken out of their resources: workspace records never give
+    rights on the hub, whoever they are for."""
+    kept: list[Statement] = []
+    for statement in statements:
+        resources = tuple(resource for resource in statement.resources if resource != _HUB)
+        if resources == statement.resources:
+            kept.append(statement)
+        elif resources:
+            kept.append(statement.model_copy(update={"resources": resources}))
+    return tuple(kept)
 
 
 def _has_glob(pattern: str) -> bool:
@@ -171,7 +175,7 @@ async def _custom_statements_for_subjects(
     for rule in await records.list(AccessRule, RecordQuery(where={"workspace": workspace})):
         if rule.subject in subjects and _active(rule.expires_at, now):
             statements.append(rule.statement)
-    return statements
+    return list(_without_hub(statements))
 
 
 def _resource_probes(pattern: str) -> tuple[str, ...]:
