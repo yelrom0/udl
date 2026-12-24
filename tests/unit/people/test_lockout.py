@@ -8,10 +8,15 @@ and per client address, with the durations from [hub.auth] (32.2).
 """
 
 # System Imports
+import asyncio
 from datetime import timedelta
+
+# Package Imports
+import pytest
 
 # Local Imports
 from support.clock import FakeClock
+from udl.errors import RateLimited, Unauthorized
 from udl.hub.config import HubSettings
 from udl.people.lockout import Lockout
 
@@ -109,20 +114,18 @@ async def test_a_successful_sign_in_does_not_clear_an_active_lock() -> None:
     assert lockout.is_locked("alice", "198.51.100.1")
 
 
-def test_an_unknown_name_is_counted_for_the_address_only() -> None:
+def test_an_unknown_name_is_counted_like_a_known_one() -> None:
     clock = FakeClock()
     lockout = Lockout(HubSettings().auth, clock)
 
     for _ in range(10):
-        lockout.fail("ghost", "203.0.113.1", known=False)
+        lockout.fail("ghost", "203.0.113.1")
 
     state = vars(lockout)
-    assert ("user", "ghost") not in state["_failures"]
-    assert ("user", "ghost") not in state["_locked"]
-    assert lockout.is_locked("ghost", "203.0.113.1")
-    assert lockout.is_locked("alice", "203.0.113.1")
-    assert not lockout.is_locked("ghost", "203.0.113.2")
+    assert ("user", "ghost") in state["_locked"]
+    assert lockout.is_locked("ghost", "203.0.113.2")
     assert not lockout.is_locked("alice", "203.0.113.2")
+    assert lockout.is_locked("alice", "203.0.113.1")
 
 
 async def test_expired_failures_for_untouched_names_and_addresses_are_dropped() -> None:
@@ -164,3 +167,105 @@ def test_the_settings_choose_the_limit_and_duration() -> None:
 
     assert until == clock.now() + timedelta(seconds=30)
     assert lockout.is_locked("alice", "203.0.113.1")
+
+
+async def test_attempts_in_progress_never_pass_the_limit_and_refusal_starts_no_lock() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 2}}).auth, clock)
+
+    first = lockout.attempt("alice", "203.0.113.1")
+    second = lockout.attempt("alice", "203.0.113.1")
+    await first.__aenter__()
+    await second.__aenter__()
+    with pytest.raises(RateLimited) as refused:
+        async with lockout.attempt("alice", "203.0.113.1"):
+            pass
+    assert refused.value.retry_after == 1
+    assert not lockout.is_locked("alice", "203.0.113.1")
+
+    first.failed()
+    second.failed()
+    assert lockout.is_locked("alice", "203.0.113.1")
+
+
+async def test_a_successful_attempt_clears_the_users_failures_and_gives_its_place_back() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 2}}).auth, clock)
+
+    async with lockout.attempt("alice", "203.0.113.1") as attempt:
+        attempt.failed()
+    assert ("user", "alice") in vars(lockout)["_failures"]
+    async with lockout.attempt("alice", "203.0.113.1") as attempt:
+        attempt.succeeded()
+    assert ("user", "alice") not in vars(lockout)["_failures"]
+    assert vars(lockout)["_in_progress"] == {}
+
+
+async def test_a_caller_that_hangs_up_counts_as_a_failure() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 1}}).auth, clock)
+
+    with pytest.raises(asyncio.CancelledError):
+        async with lockout.attempt("alice", "203.0.113.1"):
+            raise asyncio.CancelledError
+
+    assert lockout.is_locked("alice", "203.0.113.1")
+
+
+async def test_an_error_of_udls_own_gives_the_place_back_without_a_failure() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 1}}).auth, clock)
+
+    with pytest.raises(Unauthorized):
+        async with lockout.attempt("alice", "203.0.113.1"):
+            raise Unauthorized("not allowed")
+
+    assert not lockout.is_locked("alice", "203.0.113.1")
+    async with lockout.attempt("alice", "203.0.113.1") as attempt:
+        attempt.succeeded()
+
+
+async def test_a_success_clears_failures_but_not_another_attempts_place() -> None:
+    clock = FakeClock()
+    lockout = Lockout(HubSettings.model_validate({"auth": {"max_failures": 3}}).auth, clock)
+    async with lockout.attempt("alice", "203.0.113.9") as earlier:
+        earlier.failed()
+
+    first = lockout.attempt("alice", "203.0.113.1")
+    second = lockout.attempt("alice", "203.0.113.1")
+    await first.__aenter__()
+    await second.__aenter__()
+    first.succeeded()
+    assert ("user", "alice") not in vars(lockout)["_failures"]
+    assert vars(lockout)["_in_progress"][("user", "alice")] == 1
+
+    third = lockout.attempt("alice", "203.0.113.1")
+    fourth = lockout.attempt("alice", "203.0.113.1")
+    await third.__aenter__()
+    await fourth.__aenter__()
+    with pytest.raises(RateLimited) as refused:
+        async with lockout.attempt("alice", "203.0.113.1"):
+            pass
+    assert refused.value.retry_after == 1
+    second.failed()
+    third.succeeded()
+    fourth.succeeded()
+
+
+async def test_unknown_names_are_counted_like_known_ones_with_a_cap_on_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from udl.people import lockout as lockout_module
+
+    clock = FakeClock()
+    lockout = Lockout(HubSettings().auth, clock)
+    monkeypatch.setattr(lockout_module, "MAX_NAMES", 2)
+
+    for name in ("alice", "bob", "carol"):
+        async with lockout.attempt(name, f"203.0.113.{len(name)}") as attempt:
+            attempt.failed()
+
+    state = vars(lockout)
+    assert ("user", "alice") not in state["_failures"]
+    assert ("user", "bob") in state["_failures"]
+    assert ("user", "carol") in state["_failures"]

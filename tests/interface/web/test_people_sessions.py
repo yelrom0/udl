@@ -14,7 +14,7 @@ import hashlib
 import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # Package Imports
@@ -1475,3 +1475,144 @@ async def test_an_invitation_refused_when_the_sender_loses_the_right_between_ste
         used = await hub.get_record(Invite, invite.id)
         assert used is not None
         assert used.used_by == "newperson"
+
+
+def _client_at(app: FastAPI, host: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=(host, 12345)),
+        base_url=BASE_URL,
+    )
+
+
+async def test_at_most_the_limit_of_password_checks_run_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    lock = threading.Lock()
+    reached = 0
+    original = verify_password
+
+    def blocking(password: str, hashed: str):
+        nonlocal reached
+        with lock:
+            reached += 1
+            if reached >= 2:
+                entered.set()
+        release.wait(timeout=3)
+        return original(password, hashed)
+
+    monkeypatch.setattr("udl.interfaces.web.people.verify_password", blocking)
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, _clock, _app):
+        tasks = [
+            asyncio.create_task(
+                client.post(
+                    "/auth/sign-in",
+                    json={"user": "alice", "password": "wrong", "code": "000000"},
+                )
+            )
+            for _ in range(4)
+        ]
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        release.set()
+        answers = await asyncio.gather(*tasks)
+
+    assert reached == 2
+    assert sorted(answer.status_code for answer in answers) == [401, 401, 429, 429]
+    refused = [answer for answer in answers if answer.status_code == 429]
+    assert all(answer.headers.get("retry-after") == "1" for answer in refused)
+
+
+async def test_at_most_the_limit_of_code_checks_run_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.people.credentials import consume_totp as real_consume
+
+    entered = threading.Event()
+    release = threading.Event()
+    lock = threading.Lock()
+    reached = 0
+
+    async def blocking(
+        db: DBManager,
+        credential: TotpCredential,
+        secret: str,
+        code: str,
+        *,
+        at: datetime | None = None,
+    ) -> TotpCredential | None:
+        nonlocal reached
+        with lock:
+            reached += 1
+            if reached >= 2:
+                entered.set()
+        await asyncio.to_thread(release.wait, 3)
+        return await real_consume(db, credential, secret, code, at=at)
+
+    monkeypatch.setattr("udl.interfaces.web.people.consume_totp", blocking)
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, _clock, _app):
+        tasks = [
+            asyncio.create_task(
+                client.post(
+                    "/auth/sign-in",
+                    json={"user": "alice", "password": PASSWORD, "code": "000000"},
+                )
+            )
+            for _ in range(4)
+        ]
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        release.set()
+        answers = await asyncio.gather(*tasks)
+
+    assert reached == 2
+    assert sorted(answer.status_code for answer in answers) == [401, 401, 429, 429]
+    refused = [answer for answer in answers if answer.status_code == 429]
+    assert all(answer.headers.get("retry-after") == "1" for answer in refused)
+
+
+async def test_known_and_unknown_names_answer_alike_before_and_after_a_lock(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, max_failures=2) as (client, _hub, _harness, _clock, app):
+        before_known = await client.post(
+            "/auth/sign-in", json={"user": "alice", "password": "wrong", "code": "000000"}
+        )
+        before_unknown = await client.post(
+            "/auth/sign-in", json={"user": "ghost", "password": "wrong", "code": "000000"}
+        )
+        assert before_known.status_code == before_unknown.status_code == 401
+        assert before_known.json() == before_unknown.json()
+
+        async with _client_at(app, "203.0.113.1") as known_client:
+            for _ in range(2):
+                await known_client.post(
+                    "/auth/sign-in",
+                    json={"user": "alice", "password": "wrong", "code": "000000"},
+                )
+        async with _client_at(app, "203.0.113.2") as unknown_client:
+            for _ in range(2):
+                await unknown_client.post(
+                    "/auth/sign-in",
+                    json={"user": "ghost", "password": "wrong", "code": "000000"},
+                )
+
+        async with (
+            _client_at(app, "203.0.113.3") as known_after,
+            _client_at(app, "203.0.113.4") as unknown_after,
+        ):
+            after_known = await known_after.post(
+                "/auth/sign-in", json={"user": "alice", "password": "wrong", "code": "000000"}
+            )
+            after_unknown = await unknown_after.post(
+                "/auth/sign-in", json={"user": "ghost", "password": "wrong", "code": "000000"}
+            )
+        assert after_known.status_code == after_unknown.status_code == 429
+        assert after_known.json() == after_unknown.json()
