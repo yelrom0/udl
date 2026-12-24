@@ -87,6 +87,13 @@ def test_udl_is_the_first_plugin_listed(tmp_path: Path) -> None:
     assert found.plugins[0].name == UDL
 
 
+def test_every_plugin_is_in_the_main_menu_unless_it_is_a_settings_page(tmp_path: Path) -> None:
+    found = by_name(ui_of(with_chores(Harness(tmp_path))))
+
+    assert found[UDL].section == "main"
+    assert found["chores"].section == "main"
+
+
 # ---------------------------------------------------------------------------------------------
 # A plugin's operations
 # ---------------------------------------------------------------------------------------------

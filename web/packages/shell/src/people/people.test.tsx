@@ -1608,14 +1608,14 @@ describe("the account page", () => {
 		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
 	});
 
-	it("a member sees the pages whose area is in reads, and Account", async () => {
+	it("a member sees the pages whose area is in reads, and Settings for Account", async () => {
 		hubAccount({ reads: ["downloads", "events"] });
 		draw("/ui/downloads");
 		expect(await screen.findByRole("heading", { name: "Downloads" })).toBeTruthy();
 		expect(screen.getByRole("link", { name: "Downloads" })).toBeTruthy();
 		expect(screen.getByRole("link", { name: "Events" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
-		expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
+		expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
+		expect(screen.queryByRole("link", { name: "Account" })).toBeNull();
 		expect(screen.queryByRole("link", { name: "AI" })).toBeNull();
 		expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
 	});
@@ -1707,7 +1707,7 @@ describe("the account page", () => {
 		expect(streams).toBe(1);
 	});
 
-	it("shows a hub admin the ordinary nav plus Account", async () => {
+	it("shows a hub admin the ordinary nav and Settings", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -1719,7 +1719,7 @@ describe("the account page", () => {
 		});
 		draw("/ui/downloads");
 		expect(await screen.findByRole("heading", { name: "Downloads" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
 		expect(screen.getByRole("link", { name: "Downloads" })).toBeTruthy();
 	});
 
@@ -1937,7 +1937,9 @@ describe("the account page", () => {
 		expect((screen.getByLabelText("New name for Passkey") as HTMLInputElement).value).toBe(
 			"Too long",
 		);
-		expect(document.activeElement).toBe(screen.getByLabelText("New name for Passkey"));
+		await waitFor(() => {
+			expect(document.activeElement).toBe(screen.getByLabelText("New name for Passkey"));
+		});
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		await waitFor(() => {
 			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename Passkey" }));
@@ -2722,6 +2724,7 @@ describe("the hub's generated pages (32.10)", () => {
 			accounts: null,
 			event_types: [],
 			area,
+			section: "settings",
 			...(needs === undefined ? {} : { needs }),
 		};
 	}

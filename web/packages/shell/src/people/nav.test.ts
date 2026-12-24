@@ -5,12 +5,18 @@ import { routeTree } from "../routeTree.gen";
 import type { UIPluginInfo } from "../stores/plugins";
 import {
 	ACCOUNT_PAGE,
+	firstSettingsPage,
+	isSettingsPath,
 	landingPath,
+	mainPages,
 	mayReadArea,
 	mayReadPlugin,
 	pageArea,
 	pageRule,
 	pluginArea,
+	settingsGroups,
+	settingsPages,
+	settingsTitle,
 	visiblePages,
 } from "./nav";
 
@@ -249,5 +255,158 @@ describe("a page that needs the area's admin permission (32.10)", () => {
 			area: "hub-invitations",
 			needs: "read",
 		});
+	});
+});
+
+describe("the Settings list (45.7)", () => {
+	const HUB_SETTINGS: readonly NavEntry[] = [
+		{
+			plugin: { name: "hub-members", version: "", baseUrl: "/ui/" },
+			title: "Members",
+			to: "/p/hub-members/",
+			area: "people",
+			section: "settings",
+		},
+		{
+			plugin: { name: "hub-invitations", version: "", baseUrl: "/ui/" },
+			title: "Invitations",
+			to: "/p/hub-invitations/",
+			area: "people",
+			needs: "admin",
+			section: "settings",
+		},
+		{
+			plugin: { name: "hub-tokens", version: "", baseUrl: "/ui/" },
+			title: "Tokens",
+			to: "/p/hub-tokens/",
+			area: null,
+			section: "settings",
+		},
+		{
+			plugin: { name: "hub-admin", version: "", baseUrl: "/ui/" },
+			title: "Hub",
+			to: "/p/hub-admin/",
+			area: "hub",
+			needs: "admin",
+			section: "settings",
+		},
+	];
+	const PAGES = [...ownNav(), ...HUB_SETTINGS];
+
+	const ALL_READS = [
+		"downloads",
+		"events",
+		"automations",
+		"ai",
+		"accounts",
+		"plugins",
+		"databases",
+		"settings",
+		"people",
+	];
+	const roles = {
+		guest: { reads: [], hubAdmin: false, person: true, manages: [] },
+		member: { reads: ALL_READS, hubAdmin: false, person: true, manages: [] },
+		admin: { reads: ALL_READS, hubAdmin: false, person: true, manages: ["people"] },
+		"hub admin": { reads: [], hubAdmin: true, person: true, manages: [] },
+		owner: { reads: [], hubAdmin: false, person: false, manages: [] },
+	} as const;
+
+	function shown(role: (typeof roles)[keyof typeof roles]): readonly NavEntry[] {
+		return visiblePages(PAGES, role.reads, role.hubAdmin, role.person, role.manages);
+	}
+
+	it("puts the four own settings pages and the four hub pages under Settings, and nothing else", () => {
+		const all = visiblePages(PAGES, [], true, true, []);
+		expect(settingsPages(all).map((page) => page.to)).toEqual([
+			"/accounts",
+			"/plugins",
+			"/databases",
+			"/settings",
+			"/p/hub-members/",
+			"/p/hub-invitations/",
+			"/p/hub-tokens/",
+			"/p/hub-admin/",
+			"/account",
+		]);
+		expect(mainPages(all).map((page) => page.title)).toEqual([
+			"Dashboard",
+			"Downloads",
+			"Sites",
+			"Chains",
+			"Events",
+			"Subscriptions",
+			"Actions",
+			"Runs",
+			"Schedules",
+			"AI",
+		]);
+	});
+
+	it("groups the pages, leaves empty groups out, and calls the old Settings page General", () => {
+		const all = shown(roles.admin);
+		const groups = settingsGroups(all);
+		expect(groups.map((group) => group.title)).toEqual(["You", "People", "Connections", "udl"]);
+		expect(groups.map((group) => group.pages.map(settingsTitle))).toEqual([
+			["Account", "Tokens"],
+			["Members", "Invitations"],
+			["Accounts", "Plugins"],
+			["Databases", "General"],
+		]);
+		expect(settingsGroups(shown(roles.guest)).map((group) => group.title)).toEqual(["You"]);
+	});
+
+	it("shows each role only its allowed settings pages, and reaches every one from Settings", () => {
+		const ownSettings = ["/accounts", "/plugins", "/databases", "/settings"];
+		const expected: Record<keyof typeof roles, string[]> = {
+			guest: ["/account", "/p/hub-tokens/"],
+			member: ["/account", "/p/hub-tokens/", "/p/hub-members/", ...ownSettings],
+			admin: [
+				"/account",
+				"/p/hub-tokens/",
+				"/p/hub-members/",
+				"/p/hub-invitations/",
+				...ownSettings,
+			],
+			"hub admin": [
+				"/account",
+				"/p/hub-tokens/",
+				"/p/hub-members/",
+				"/p/hub-invitations/",
+				...ownSettings,
+				"/p/hub-admin/",
+			],
+			owner: [
+				"/p/hub-tokens/",
+				"/p/hub-members/",
+				"/p/hub-invitations/",
+				...ownSettings,
+				"/p/hub-admin/",
+			],
+		};
+		for (const [name, role] of Object.entries(roles)) {
+			const pages = shown(role);
+			const inSettings = settingsGroups(pages).flatMap((group) =>
+				group.pages.map((page) => page.to),
+			);
+			expect(new Set(inSettings), name).toEqual(new Set(expected[name as keyof typeof roles]));
+			expect(inSettings.length, name).toBe(expected[name as keyof typeof roles].length);
+			const first = firstSettingsPage(pages);
+			expect(first, name).toBeDefined();
+			expect(inSettings, name).toContain(first?.to);
+			expect(inSettings[0], name).toBe(first?.to);
+		}
+	});
+
+	it("is active on every settings page and on none of the main pages", () => {
+		const pages = shown(roles.admin);
+		for (const page of settingsPages(pages)) {
+			expect(isSettingsPath(page.to, pages), page.to).toBe(true);
+		}
+		for (const page of mainPages(pages)) {
+			expect(isSettingsPath(page.to, pages), page.to).toBe(false);
+		}
+		expect(isSettingsPath("/p/hub-members/invite", pages)).toBe(true);
+		expect(isSettingsPath("/nowhere", pages)).toBe(false);
 	});
 });

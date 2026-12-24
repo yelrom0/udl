@@ -22,10 +22,20 @@ import { useEffect, useRef } from "react";
 import { ConfirmHost } from "../components/ConfirmHost";
 import { HeaderPoint } from "../components/HeaderPoint";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
+import { SettingsNav } from "../components/SettingsNav";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load";
 import { startLive } from "../live/connection";
-import { mayReadArea, pageRule, visiblePages } from "../people/nav";
+import {
+	ACCOUNT_PAGE,
+	firstSettingsPage,
+	isSettingsPath,
+	mainPages,
+	mayReadArea,
+	pageRule,
+	settingsPages,
+	visiblePages,
+} from "../people/nav";
 import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
 import { useLive } from "../stores/live";
 import { useNav, usePlugins } from "../stores/plugins";
@@ -98,6 +108,10 @@ function Layout() {
 	const rule = pageRule(path, pages, manifests);
 	const mayRead = mayReadArea(rule.area, reads, hubAdmin, isPerson, rule.needs, manages);
 	const shownPages = visiblePages(pages, reads, hubAdmin, isPerson, manages);
+	const listed = mainPages(shownPages);
+	const settings = settingsPages(shownPages);
+	const firstSettings = firstSettingsPage(shownPages);
+	const onSettings = isSettingsPath(path, [...pages, ACCOUNT_PAGE]);
 	const canReadEvents = mayReadArea("events", reads, hubAdmin, isPerson);
 
 	useEffect(() => {
@@ -235,18 +249,21 @@ function Layout() {
 						</button>
 					</div>
 				</header>
-				<div className="flex min-h-0 flex-1">
-					<main className="min-w-0 flex-1 p-4 lg:p-8">
-						{mayRead ? <Outlet /> : <p className="my-6">Your role doesn't include this page.</p>}
-					</main>
-					<PanelHost />
+				<div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+					{onSettings && settings.length > 0 && <SettingsNav pages={shownPages} />}
+					<div className="flex min-h-0 flex-1">
+						<main className="min-w-0 flex-1 p-4 lg:p-8">
+							{mayRead ? <Outlet /> : <p className="my-6">Your role doesn't include this page.</p>}
+						</main>
+						<PanelHost />
+					</div>
 				</div>
 				<ConfirmHost />
 			</div>
 			<div className="drawer-side z-10">
 				<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
 				<ul className="menu min-h-full w-56 bg-base-200 p-2">
-					{shownPages.map((page) => (
+					{listed.map((page) => (
 						<li key={`${page.plugin.name}:${page.to}`}>
 							<Link
 								to={page.to}
@@ -268,6 +285,22 @@ function Layout() {
 							</Link>
 						</li>
 					))}
+					{firstSettings !== undefined && (
+						<li>
+							<Link
+								to={firstSettings.to}
+								className={onSettings ? "menu-active" : undefined}
+								activeProps={{ className: "menu-active" }}
+								onClick={() => {
+									if (nav.current !== null) {
+										nav.current.checked = false;
+									}
+								}}
+							>
+								Settings
+							</Link>
+						</li>
+					)}
 				</ul>
 			</div>
 		</div>

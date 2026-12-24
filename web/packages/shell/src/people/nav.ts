@@ -3,7 +3,12 @@ import type { NavEntry } from "../plugins/registry";
 import type { UIPluginInfo } from "../stores/plugins";
 
 /** The account page's own nav entry (32.4): shown to people, never to the hub's API key. */
-export const ACCOUNT_PAGE: NavEntry = { plugin: UDL, title: "Account", to: "/account" };
+export const ACCOUNT_PAGE: NavEntry = {
+	plugin: UDL,
+	title: "Account",
+	to: "/account",
+	section: "settings",
+};
 
 /** Whether a page needs the area's read permission or its admin permission (32.10). */
 export type Needs = "read" | "admin";
@@ -107,6 +112,73 @@ function cleanPath(path: string): string {
 function under(path: string, to: string): boolean {
 	const base = cleanPath(to);
 	return path === base || (base !== "/" && path.startsWith(`${base}/`));
+}
+
+/** The pages the main menu shows: everything without a section (45.7). */
+export function mainPages(pages: readonly NavEntry[]): readonly NavEntry[] {
+	return pages.filter((page) => page.section !== "settings");
+}
+
+/** The pages the Settings list shows, in the order they are listed (45.7). */
+export function settingsPages(pages: readonly NavEntry[]): readonly NavEntry[] {
+	return pages.filter((page) => page.section === "settings");
+}
+
+/** The first settings page this person may open: where the main menu's Settings goes. */
+export function firstSettingsPage(pages: readonly NavEntry[]): NavEntry | undefined {
+	return settingsGroups(pages)[0]?.pages[0];
+}
+
+/** Whether `path` is one of the settings pages (so the Settings entry is active). */
+export function isSettingsPath(path: string, pages: readonly NavEntry[]): boolean {
+	const clean = cleanPath(path);
+	return settingsPages(pages).some((page) => under(clean, page.to));
+}
+
+/** One group of the Settings list: a heading and its pages. */
+export interface SettingsGroup {
+	readonly title: string;
+	readonly pages: readonly NavEntry[];
+}
+
+const SETTINGS_GROUPS: readonly { readonly title: string; readonly paths: readonly string[] }[] = [
+	{ title: "You", paths: ["/account", "/p/hub-tokens"] },
+	{ title: "People", paths: ["/p/hub-members", "/p/hub-invitations"] },
+	{ title: "Connections", paths: ["/accounts", "/plugins"] },
+	{ title: "udl", paths: ["/databases", "/p/hub-admin", "/settings"] },
+];
+
+/** The Settings list's groups, in order, with empty groups left out (45.7). */
+export function settingsGroups(pages: readonly NavEntry[]): readonly SettingsGroup[] {
+	const shown = settingsPages(pages);
+	const used = new Set<string>();
+	const groups = SETTINGS_GROUPS.map((group) => {
+		const found: NavEntry[] = [];
+		for (const path of group.paths) {
+			if (used.has(path)) {
+				continue;
+			}
+			const page = shown.find((entry) => cleanPath(entry.to) === path);
+			if (page !== undefined) {
+				used.add(path);
+				found.push(page);
+			}
+		}
+		return { title: group.title, pages: found };
+	});
+	const rest = shown.filter((page) => !used.has(cleanPath(page.to)));
+	if (rest.length > 0) {
+		const connections = groups.find((group) => group.title === "Connections");
+		if (connections !== undefined) {
+			connections.pages = [...connections.pages, ...rest];
+		}
+	}
+	return groups.filter((group) => group.pages.length > 0);
+}
+
+/** What the Settings list calls a page: today's Settings page is "General" there (45.7). */
+export function settingsTitle(page: NavEntry): string {
+	return cleanPath(page.to) === "/settings" ? "General" : page.title;
 }
 
 /** The rule a page follows, from its path: an own page's area from the shell's list, a
