@@ -141,6 +141,7 @@ export interface Inbox {
 	readonly questions: readonly Question[];
 	readonly actions: readonly Action[];
 	readonly agents: readonly AgentLine[];
+	readonly answers: readonly MentionAnswer[];
 	readonly updated_at: string;
 }
 
@@ -212,6 +213,39 @@ export interface Mentionable {
 	readonly costs_money: boolean | null;
 }
 
+/** One model asked by a note, and where its answer is (66.2). */
+export interface MentionRun {
+	readonly id: string;
+	readonly note: string;
+	readonly project: string;
+	readonly owner_kind: string;
+	readonly owner_key: string;
+	readonly model: Mention;
+	readonly name: string;
+	readonly state: string;
+	readonly asked_by: string;
+	readonly started_at: string;
+	readonly answered_at: string | null;
+	readonly ended_at: string | null;
+	readonly error: string;
+	readonly answer_note: string | null;
+	readonly tokens_in: number | null;
+	readonly tokens_out: number | null;
+	readonly cost_usd: string | null;
+}
+
+/** An answer waiting in the inbox (66.2). */
+export interface MentionAnswer {
+	readonly run: string;
+	readonly note: string;
+	readonly answer_note: string | null;
+	readonly project: string;
+	readonly owner_kind: string;
+	readonly owner_key: string;
+	readonly name: string;
+	readonly at: string;
+}
+
 export interface Note {
 	readonly id?: string | null;
 	readonly at: string;
@@ -221,6 +255,7 @@ export interface Note {
 	readonly reply_to?: string | null;
 	readonly mentions?: readonly Mention[];
 	readonly asked_by?: string;
+	readonly runs?: readonly MentionRun[];
 }
 
 /** A typed pointer from a feature or a task to something else (26.4). */
@@ -742,7 +777,54 @@ export function inboxOf(value: JsonValue | undefined): Inbox {
 		questions: asArray(inbox.questions).map(questionOf),
 		actions: asArray(inbox.actions).map(actionOf),
 		agents: asArray(inbox.agents).map(agentLineOf),
+		answers: asArray(inbox.answers).map(mentionAnswerOf),
 		updated_at: asText(inbox.updated_at),
+	};
+}
+
+/** An answer waiting in the inbox, as `orch_inbox` sends it. */
+function mentionAnswerOf(value: JsonValue): MentionAnswer {
+	const one = asObject(value);
+	return {
+		run: asText(one.run),
+		note: asText(one.note),
+		answer_note: typeof one.answer_note === "string" ? one.answer_note : null,
+		project: asText(one.project),
+		owner_kind: asText(one.owner_kind),
+		owner_key: asText(one.owner_key),
+		name: asText(one.name),
+		at: asText(one.at),
+	};
+}
+
+/** One mention run, as a note's answer sends it. */
+function mentionRunOf(value: JsonValue): MentionRun {
+	const one = asObject(value);
+	const rawModel = asObject(one.model);
+	return {
+		id: asText(one.id),
+		note: asText(one.note),
+		project: asText(one.project),
+		owner_kind: asText(one.owner_kind),
+		owner_key: asText(one.owner_key),
+		model: {
+			kind: asText(rawModel.kind, "model"),
+			runner: typeof rawModel.runner === "string" ? rawModel.runner : null,
+			provider: typeof rawModel.provider === "string" ? rawModel.provider : null,
+			host: typeof rawModel.host === "string" ? rawModel.host : null,
+			model: asText(rawModel.model),
+		},
+		name: asText(one.name),
+		state: asText(one.state),
+		asked_by: asText(one.asked_by),
+		started_at: asText(one.started_at),
+		answered_at: typeof one.answered_at === "string" ? one.answered_at : null,
+		ended_at: typeof one.ended_at === "string" ? one.ended_at : null,
+		error: asText(one.error),
+		answer_note: typeof one.answer_note === "string" ? one.answer_note : null,
+		tokens_in: typeof one.tokens_in === "number" ? one.tokens_in : null,
+		tokens_out: typeof one.tokens_out === "number" ? one.tokens_out : null,
+		cost_usd: typeof one.cost_usd === "string" ? one.cost_usd : null,
 	};
 }
 
@@ -1388,6 +1470,7 @@ function noteOf(value: JsonValue): Note {
 			};
 		}),
 		asked_by: asText(one.asked_by),
+		runs: asArray(one.runs).map(mentionRunOf),
 	};
 }
 

@@ -259,6 +259,14 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 					});
 					await refresh();
 				}}
+				onRetryMention={async (run) => {
+					await ctx.call("orch_retry_mention", { run });
+					await refresh();
+				}}
+				onStopMention={async (run) => {
+					await ctx.call("orch_stop_mention", { run });
+					await refresh();
+				}}
 				page="qa"
 				source={commentSource}
 			/>

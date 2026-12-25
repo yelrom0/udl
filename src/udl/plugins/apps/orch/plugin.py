@@ -66,8 +66,8 @@ from udl.plugins.apps.orch import agents as agents_shape
 from udl.plugins.apps.orch import gate_jobs as gates_jobs
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
+from udl.plugins.apps.orch import mentions, name_rewrite, names, transitions
 from udl.plugins.apps.orch import merge as merged
-from udl.plugins.apps.orch import name_rewrite, names, transitions
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
@@ -121,12 +121,15 @@ from udl.plugins.apps.orch.events import (
     GATE_STARTED,
     HOST_HEALTHY,
     HOST_UNHEALTHY,
+    MENTION_CHANGED,
     MODEL_SWITCHED,
+    NOTE_ADDED,
     QUESTION_ANSWERED,
     QUESTION_ASKED,
     TASK_BLOCKED,
     TASK_CHANGED,
     AgentChanged,
+    NoteAdded,
 )
 from udl.plugins.apps.orch.fallback import is_free
 from udl.plugins.apps.orch.importer import (
@@ -216,6 +219,9 @@ from udl.plugins.apps.orch.models import (
     Mention,
     Mentionable,
     MentionableList,
+    MentionAnswer,
+    MentionRunInfo,
+    MentionState,
     Merged,
     MergeList,
     MergeListRequest,
@@ -259,6 +265,7 @@ from udl.plugins.apps.orch.models import (
     ReorderQueueRequest,
     ReplyRequest,
     Repo,
+    RetryMentionRequest,
     Reviewed,
     ReviewRequest,
     RunChecksRequest,
@@ -273,6 +280,7 @@ from udl.plugins.apps.orch.models import (
     Size,
     SplitTaskRequest,
     StopGateRequest,
+    StopMentionRequest,
     StopTestRequest,
     Suggestions,
     SuggestRequest,
@@ -835,6 +843,8 @@ _WORKSPACE_OPERATIONS: Final = (
     "chat_delete",
     "chat_ask_permission",
     "chat_permission",
+    "stop_mention",
+    "retry_mention",
 )
 """Everything else that is the workspace's: tokens, runners, hosts, agents, usage and chats."""
 
@@ -968,6 +978,8 @@ class Orch(AppPlugin[OrchSettings]):
             stored.NameRewrite,
             stored.ModelOutage,
             stored.GateJob,
+            stored.MentionRun,
+            stored.MentionToken,
         )
 
     async def issue_token(
@@ -1019,6 +1031,8 @@ class Orch(AppPlugin[OrchSettings]):
             CHAT_FAILED,
             CHAT_ENDED,
             CHAT_PERMISSION,
+            NOTE_ADDED,
+            MENTION_CHANGED,
         )
 
     def __init__(
@@ -1034,6 +1048,8 @@ class Orch(AppPlugin[OrchSettings]):
         """The service the monitor reads (a service is one per udl, but a test makes more)."""
         self._gates: gates_jobs.GateJobs | None = None
         """The gate jobs worker (63.1), while this app is served."""
+        self._mentions: mentions.Mentions | None = None
+        """The mention answer worker (66.2), while this app is served."""
 
     @property
     def harnesses(self) -> Harnesses:
@@ -1426,6 +1442,16 @@ class Orch(AppPlugin[OrchSettings]):
                 title="Models you can ask with @",
                 hints=OperationHints(read_only=True, open_world=True),
                 cli=CLISpec(path=("orch", "mentionable")),
+            ),
+            cls.operation(
+                "stop_mention",
+                title="Stop a mention's answer",
+                hints=OperationHints(idempotent=True),
+            ),
+            cls.operation(
+                "retry_mention",
+                title="Try a failed or stopped mention again",
+                hints=OperationHints(idempotent=True),
             ),
             cls.operation(
                 "import_plan",
@@ -2578,11 +2604,12 @@ class Orch(AppPlugin[OrchSettings]):
         tasks = await stored.TaskRecords(self.records).tasks(project, feature=found.key)
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.FEATURE, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.FEATURE, found.id)
+        await self._mark_mention_answers_seen(project, OwnerKind.FEATURE, found.id)
         return FeatureInfo(
             feature=as_shape(Feature, found),
             tasks=[as_shape(Task, one) for one in tasks],
             links=[as_shape(Link, one) for one in links],
-            notes=[as_shape(NoteInfo, one) for one in notes],
+            notes=await self._note_infos(notes),
             totals=Totals.of(tasks),
         )
 
@@ -2672,11 +2699,12 @@ class Orch(AppPlugin[OrchSettings]):
         feature = await stored.FeatureRecords(self.records).feature(project, found.feature)
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.TASK, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, found.id)
+        await self._mark_mention_answers_seen(project, OwnerKind.TASK, found.id)
         return TaskInfo(
             task=as_shape(Task, found),
             feature=as_shape(Feature, feature) if feature is not None else None,
             links=[as_shape(Link, one) for one in links],
-            notes=[as_shape(NoteInfo, one) for one in notes],
+            notes=await self._note_infos(notes),
             questions=[],  # (28.1's record: a task has none until questions are stored)
         )
 
@@ -3067,6 +3095,7 @@ class Orch(AppPlugin[OrchSettings]):
                 chosen.append(
                     Mention(
                         kind=found.kind,
+                        name=found.name,
                         runner=found.runner,
                         provider=found.provider,
                         host=found.host,
@@ -3092,7 +3121,92 @@ class Orch(AppPlugin[OrchSettings]):
                 asked_by=who if chosen else "",
             )
         )
-        return as_shape(NoteInfo, note)
+        events = self.records.events
+        if chosen and events is not None:
+            await events.emit(
+                NOTE_ADDED.name,
+                NoteAdded(
+                    project=project,
+                    owner_kind=request.owner_kind.value,
+                    owner=request.owner,
+                    note=str(note.id),
+                    author=note.author,
+                    mentions=[one.name or one.model for one in chosen],
+                ),
+                dedupe_key=f"note.added:{note.id}",
+            )
+        return (await self._note_infos([note]))[0]
+
+    async def stop_mention(self, request: StopMentionRequest) -> MentionRunInfo:
+        """Stop a mention's answer: it is marked stopped and its token stops working."""
+        runs = stored.MentionRunRecords(self.records)
+        found = await runs.get(request.run)
+        if found is None:
+            raise DoesNotExist(f"There is no mention run {request.run}")
+        if self._mentions is not None:
+            stopped = await self._mentions.stop(found)
+        else:
+            stopped = found.model_copy(
+                update={
+                    "state": MentionState.STOPPED,
+                    "ended_at": self.clock.now(),
+                    "error": "",
+                }
+            )
+            await runs.save(stopped)
+        return mentions.mention_run_info(stopped)
+
+    async def retry_mention(self, request: RetryMentionRequest) -> MentionRunInfo:
+        """Put a failed or stopped mention run back in the queue."""
+        runs = stored.MentionRunRecords(self.records)
+        found = await runs.get(request.run)
+        if found is None:
+            raise DoesNotExist(f"There is no mention run {request.run}")
+        if self._mentions is not None:
+            retried = await self._mentions.retry(found)
+        else:
+            retried = found.model_copy(
+                update={
+                    "state": MentionState.WAITING,
+                    "error": "",
+                    "ended_at": None,
+                    "answered_at": None,
+                    "answer_note": None,
+                    "tokens_in": None,
+                    "tokens_out": None,
+                    "cost_usd": None,
+                }
+            )
+            await runs.save(retried)
+        return mentions.mention_run_info(retried)
+
+    async def _note_infos(self, notes: Sequence[stored.Note]) -> list[NoteInfo]:
+        """Notes with the answer runs of their mentions (66.2)."""
+        runs = stored.MentionRunRecords(self.records)
+        shaped: list[NoteInfo] = []
+        for note in notes:
+            found = await runs.for_note(note.id)
+            shaped.append(
+                as_shape(NoteInfo, note).model_copy(
+                    update={"runs": [mentions.mention_run_info(one) for one in found]}
+                )
+            )
+        return shaped
+
+    async def _mark_mention_answers_seen(
+        self, project: str, owner_kind: OwnerKind, owner_id: UUID
+    ) -> None:
+        """Mark the caller's answers on an item seen: they opened its page (66.2)."""
+        asked_by = _by(_caller()).name
+        runs = stored.MentionRunRecords(self.records)
+        now = self.clock.now()
+        for run in await runs.for_owner(project, owner_kind, owner_id):
+            if (
+                run.state is MentionState.ANSWERED
+                and run.asked_by == asked_by
+                and run.seen_at is None
+            ):
+                await runs.save(run.model_copy(update={"seen_at": now}))
 
     async def list_mentionable(
         self, request: ListMentionableRequest, *, service: UDLService
@@ -3281,6 +3395,15 @@ class Orch(AppPlugin[OrchSettings]):
             held=health.held,
         )
         self._gates = gates
+        answers = mentions.Mentions(
+            records=ctx.records,
+            events=ctx.events,
+            service=ctx.service,
+            clock=self.clock,
+            settings=self.settings,
+            harnesses=self.harnesses,
+        )
+        self._mentions = answers
         try:
             await asyncio.gather(
                 keeping,
@@ -3291,9 +3414,11 @@ class Orch(AppPlugin[OrchSettings]):
                     release=self.released,
                     gates=gates,
                 ).run(),
+                answers.run(ctx.stop),
             )
         finally:
             self._gates = None
+            self._mentions = None
 
     async def _keep_links(
         self,
@@ -3485,9 +3610,8 @@ class Orch(AppPlugin[OrchSettings]):
         shaped: list[Action] = []
         for one in found:
             said = await notes.for_owner(OwnerKind.ACTION, one.id)
-            shaped.append(
-                _action(one).model_copy(update={"notes": [as_shape(NoteInfo, n) for n in said]})
-            )
+            await self._mark_mention_answers_seen(project, OwnerKind.ACTION, one.id)
+            shaped.append(_action(one).model_copy(update={"notes": await self._note_infos(said)}))
         return Actions(project=project, actions=shaped)
 
     async def finish_action(self, request: FinishActionRequest) -> Action:
@@ -3677,12 +3801,13 @@ class Orch(AppPlugin[OrchSettings]):
         thread = await questions.thread(found)
         named = await asked.named(questions, found)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.QUESTION, found.id)
+        await self._mark_mention_answers_seen(project, OwnerKind.QUESTION, found.id)
         return AQuestion(
             question=_question(found),
             thread=[Message(text=one.text, author=one.author, at=one.at) for one in thread],
             tasks=[one.key for kind, one in named if kind is OwnerKind.TASK],
             features=[one.key for kind, one in named if kind is OwnerKind.FEATURE],
-            notes=[as_shape(NoteInfo, one) for one in notes],
+            notes=await self._note_infos(notes),
         )
 
     async def _asker(self, key: str, *, project: str) -> str:
@@ -4019,6 +4144,23 @@ class Orch(AppPlugin[OrchSettings]):
                     ):
                         kept.append(one)
                 to_do = to_do.model_copy(update={"actions": kept})
+        answers: list[MentionAnswer] = []
+        asked_by = _by(_caller()).name
+        for run in await stored.MentionRunRecords(self.records).answered_for(asked_by):
+            if run.project != project or run.seen_at is not None or run.answer_note is None:
+                continue
+            answers.append(
+                MentionAnswer(
+                    run=run.id,
+                    note=run.note,
+                    answer_note=run.answer_note,
+                    project=run.project,
+                    owner_kind=run.owner_kind,
+                    owner_key=run.owner_key,
+                    name=run.name or run.model.name or run.model.model,
+                    at=run.answered_at or run.started_at,
+                )
+            )
         return Inbox(
             project=project,
             who=who,
@@ -4029,6 +4171,7 @@ class Orch(AppPlugin[OrchSettings]):
             actions=list(to_do.actions),
             agents=agents,
             hosts=await self._host_lines() if visibility.full else [],
+            answers=answers,
             updated_at=self.clock.now(),
         )
 

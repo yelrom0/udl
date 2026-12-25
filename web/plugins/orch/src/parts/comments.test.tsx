@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { Mentionable } from "../model";
+import type { Mentionable, Note } from "../model";
 import { Comments, type MentionSource, mentionablesOf } from "./comments";
 
 const NOTES = [
@@ -802,5 +802,122 @@ describe("<Comments>", () => {
 		expect(paid.textContent).toContain("paid");
 		const runner = within(models).getByRole("button", { name: /runner-one/ });
 		expect(runner.textContent).toContain("claude-code");
+	});
+
+	it("shows a mention run answering with Stop, and calls it", async () => {
+		const stop = vi.fn(async () => {});
+		const note: Note = {
+			id: "n1",
+			at: "2026-11-24T01:00:00Z",
+			author: "claude",
+			note_kind: "review",
+			text: "Reviewed.",
+			runs: [
+				{
+					id: "r1",
+					note: "n1",
+					project: "udl",
+					owner_kind: "task",
+					owner_key: "1",
+					model: { kind: "model", model: "opus" },
+					name: "Opus",
+					state: "answering",
+					asked_by: "user:me",
+					started_at: "2026-11-24T01:00:00Z",
+					answered_at: null,
+					ended_at: null,
+					error: "",
+					answer_note: null,
+					tokens_in: null,
+					tokens_out: null,
+					cost_usd: null,
+				},
+			],
+		};
+		render(<Comments notes={[note]} onStopMention={stop} />);
+		const group = screen.getByRole("region", { name: "Mention answers" });
+		expect(group.textContent).toContain("Opus is answering…");
+		fireEvent.click(within(group).getByRole("button", { name: "Stop" }));
+		await waitFor(() => expect(stop).toHaveBeenCalledWith("r1"));
+	});
+
+	it("shows a failed or stopped run with Try again, and an answered one's tokens and cost", async () => {
+		const retry = vi.fn(async () => {});
+		const base = {
+			note: "n1",
+			project: "udl",
+			owner_kind: "task",
+			owner_key: "1",
+			model: { kind: "model", model: "opus" },
+			name: "Opus",
+			asked_by: "user:me",
+			started_at: "2026-11-24T01:00:00Z",
+			answered_at: null,
+			ended_at: null,
+			answer_note: null,
+		};
+		const note: Note = {
+			id: "n1",
+			at: "2026-11-24T01:00:00Z",
+			author: "claude",
+			note_kind: "review",
+			text: "Reviewed.",
+			runs: [
+				{
+					...base,
+					id: "r1",
+					state: "failed",
+					error: "it broke",
+					tokens_in: null,
+					tokens_out: null,
+					cost_usd: null,
+				},
+				{
+					...base,
+					id: "r2",
+					state: "stopped",
+					error: "",
+					tokens_in: null,
+					tokens_out: null,
+					cost_usd: null,
+				},
+				{
+					...base,
+					id: "r3",
+					state: "answered",
+					error: "",
+					tokens_in: 12,
+					tokens_out: 3,
+					cost_usd: "0.01",
+				},
+				{
+					...base,
+					id: "r4",
+					state: "answered",
+					error: "",
+					tokens_in: null,
+					tokens_out: null,
+					cost_usd: null,
+				},
+				{
+					...base,
+					id: "r5",
+					state: "waiting",
+					error: "",
+					tokens_in: null,
+					tokens_out: null,
+					cost_usd: null,
+				},
+			],
+		};
+		render(<Comments notes={[note]} onRetryMention={retry} />);
+		const group = screen.getByRole("region", { name: "Mention answers" });
+		expect(group.textContent).toContain("Opus could not answer: it broke");
+		expect(group.textContent).toContain("Opus was stopped.");
+		expect(group.textContent).toContain("Opus: 12 tokens in, 3 tokens out · $0.01");
+		expect(group.textContent).toContain("Opus is waiting…");
+		const buttons = within(group).getAllByRole("button", { name: "Try again" });
+		fireEvent.click(buttons[0] as HTMLElement);
+		await waitFor(() => expect(retry).toHaveBeenCalledWith("r1"));
 	});
 });

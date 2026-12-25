@@ -81,6 +81,16 @@ async def statements_for(
     chat acts for its `on_behalf_of` person when it has one; its role table stays the check for
     what it may call. Any other kind gets nothing.
     """
+    if principal.read_only_project is not None:
+        from udl.people.policy import Statement
+
+        return (
+            Statement(
+                effect="allow",
+                permissions=("orch.read",),
+                resources=(f"project:{principal.read_only_project}",),
+            ),
+        )
     if principal.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT, PrincipalKind.SYSTEM):
         if principal.on_behalf_of is None:
             return ()
@@ -133,6 +143,8 @@ def needs_permission_check(who: Principal | None) -> bool:
     checked, and an unknown kind is refused by `statements_for` giving it nothing."""
     if who is None:
         return False
+    if who.read_only_project is not None:
+        return True
     return not (who.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT) and who.on_behalf_of is None)
 
 

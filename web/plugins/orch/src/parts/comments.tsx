@@ -4,7 +4,7 @@ import { completed, completing, matching } from "../chat/keys";
 import { useKeys } from "../hooks";
 import { asArray, asObject, asText, messageOf } from "../json";
 import { Markdown } from "../markdown";
-import type { Mentionable, Note } from "../model";
+import type { Mentionable, MentionRun, Note } from "../model";
 import { Section } from "../sections";
 
 const KINDS: readonly string[] = ["progress", "decision", "finding", "review"];
@@ -33,6 +33,10 @@ export interface CommentsProps {
 	readonly page?: string | undefined;
 	/** Which item this box is on: its draft is kept under it until sent. */
 	readonly item?: string | undefined;
+	/** Stop a mention's answer (66.2). */
+	readonly onStopMention?: ((run: string) => Promise<void>) | undefined;
+	/** Try a failed or stopped mention again (66.2). */
+	readonly onRetryMention?: ((run: string) => Promise<void>) | undefined;
 }
 
 /** The answer of `orch_list_mentionable`, read as models for the picker. */
@@ -192,7 +196,16 @@ function loadDraft(item: string | undefined): LoadedDraft | null {
  * draft is kept per item in this browser until it is sent. It knows nothing of `orch`'s pages:
  * `notes`, `onAdd` and a source for `@` are all it is given.
  */
-export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps) {
+export function Comments({
+	page,
+	notes,
+	onAdd,
+	source,
+	id,
+	item,
+	onStopMention,
+	onRetryMention,
+}: CommentsProps) {
 	const [initial] = useState(() => loadDraft(item));
 	const [kind, setKind] = useState(initial?.kind ?? "progress");
 	const [text, setText] = useState(initial?.text ?? "");
@@ -208,6 +221,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 	const [offered, setOffered] = useState<MentionSource | null>(null);
 	const [picking, setPicking] = useState(false);
 	const [busy, setBusy] = useState(false);
+	const [busyRun, setBusyRun] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const box = useRef<HTMLTextAreaElement>(null);
 	const back = (at: number): void => {
@@ -380,6 +394,68 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 		}
 	};
 
+	const actOnRun = async (
+		run: MentionRun,
+		action: (id: string) => Promise<void>,
+	): Promise<void> => {
+		setBusyRun(run.id);
+		try {
+			await action(run.id);
+			setError(null);
+		} catch (failure) {
+			setError(messageOf(failure));
+		} finally {
+			setBusyRun(null);
+		}
+	};
+
+	const runLine = (run: MentionRun) => {
+		const waiting = run.state === "waiting";
+		const answering = run.state === "answering";
+		const failed = run.state === "failed";
+		const stopped = run.state === "stopped";
+		const tokens =
+			run.tokens_in !== null || run.tokens_out !== null
+				? `${run.tokens_in ?? 0} tokens in, ${run.tokens_out ?? 0} tokens out`
+				: "";
+		const cost = run.cost_usd !== null ? `$${run.cost_usd}` : "";
+		const usage = [tokens, cost].filter((one) => one !== "").join(" · ");
+		return (
+			<div className="mt-1 flex flex-wrap items-baseline gap-2 text-xs" key={run.id}>
+				{(waiting || answering) && (
+					<span>{`${run.name} is ${answering ? "answering" : "waiting"}…`}</span>
+				)}
+				{failed && (
+					<span className="text-error">{`${run.name} could not answer: ${run.error}`}</span>
+				)}
+				{stopped && <span>{`${run.name} was stopped.`}</span>}
+				{run.state === "answered" && usage !== "" && (
+					<span className="opacity-70">{`${run.name}: ${usage}`}</span>
+				)}
+				{(waiting || answering) && onStopMention !== undefined && (
+					<button
+						className="btn btn-ghost btn-xs"
+						disabled={busyRun === run.id}
+						onClick={() => void actOnRun(run, onStopMention)}
+						type="button"
+					>
+						Stop
+					</button>
+				)}
+				{(failed || stopped) && onRetryMention !== undefined && (
+					<button
+						className="btn btn-ghost btn-xs"
+						disabled={busyRun === run.id}
+						onClick={() => void actOnRun(run, onRetryMention)}
+						type="button"
+					>
+						Try again
+					</button>
+				)}
+			</div>
+		);
+	};
+
 	const draw = (note: Note, children: readonly Note[] = []) => (
 		<li
 			className="rounded-lg border border-base-content/20 p-2"
@@ -391,6 +467,11 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 				<span>{atOf(note.at)}</span>
 			</p>
 			<Markdown text={note.text} />
+			{(note.runs ?? []).length > 0 && (
+				<section aria-label="Mention answers" className="flex flex-col">
+					{(note.runs ?? []).map(runLine)}
+				</section>
+			)}
 			{(note.mentions ?? []).length > 0 && (
 				<p className="text-xs opacity-70">
 					Asked {note.mentions?.map((one) => `@${one.model}`).join(", ")}

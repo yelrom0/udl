@@ -16,6 +16,7 @@ it is given are the project's own text.
 import string
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Protocol, Self, get_args
 from uuid import UUID
@@ -293,11 +294,24 @@ class MentionKind(StrEnum):
     MODEL = "model"
 
 
+class MentionState(StrEnum):
+    """Where a mention's answer is (66.2): waiting its turn, being answered, answered, failed or
+    stopped."""
+
+    WAITING = "waiting"
+    ANSWERING = "answering"
+    ANSWERED = "answered"
+    FAILED = "failed"
+    STOPPED = "stopped"
+
+
 class Mention(BaseModel):
     """A model asked in a comment (66.1): a runner's model on its host, or an AI provider's."""
 
     kind: MentionKind = MentionKind.MODEL
     """What is asked (for now, a model)."""
+    name: str = ""
+    """The short name `@` used, when it was picked from `list_mentionable`."""
     runner: str | None = None
     """The runner it runs on, when it is a harness's model."""
     provider: str | None = None
@@ -306,6 +320,84 @@ class Mention(BaseModel):
     """The host it runs on, when it is a runner's model."""
     model: str
     """The model's own name."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+
+
+class MentionRunInfo(_Model):
+    """One model asked by a note, and where its answer is (66.2)."""
+
+    id: UUID
+    """This run's id (what stopping or trying again names)."""
+    note: UUID
+    """The note that asked."""
+    project: Name
+    """The project the note is on."""
+    owner_kind: OwnerKind
+    """What the note is about."""
+    owner_key: Key
+    """The key of the item the note is on."""
+    model: Mention
+    """The model asked."""
+    name: str
+    """The model's short name (`@name`)."""
+    state: MentionState
+    """Where its answer is."""
+    asked_by: str = ""
+    """Who wrote the note."""
+    started_at: AwareDatetime
+    """When it was first queued."""
+    answered_at: AwareDatetime | None = None
+    """When it answered."""
+    ended_at: AwareDatetime | None = None
+    """When it ended, however it ended."""
+    error: str = ""
+    """Why it failed, when it did."""
+    answer_note: UUID | None = None
+    """The reply it wrote."""
+    tokens_in: int | None = None
+    """Tokens given to the model, when it says."""
+    tokens_out: int | None = None
+    """Tokens the model wrote, when it says."""
+    cost_usd: Decimal | None = None
+    """What it cost, when the provider says."""
+
+
+class StopMentionRequest(_Model):
+    """Stopping a mention's answer (66.2)."""
+
+    run: UUID
+    """The run to stop."""
+
+
+class RetryMentionRequest(_Model):
+    """Trying a failed or stopped mention again (66.2)."""
+
+    run: UUID
+    """The run to try again."""
+
+
+class MentionAnswer(_Model):
+    """An answer to a mention, for the inbox (66.2): one per answered run, newest first."""
+
+    run: UUID
+    """The run."""
+    note: UUID
+    """The note that asked."""
+    answer_note: UUID | None = None
+    """The reply it wrote."""
+    project: Name
+    """The project the note is on."""
+    owner_kind: OwnerKind
+    """What the note is about."""
+    owner_key: Key
+    """The key of the item the note is on."""
+    name: str
+    """The model's short name."""
+    at: AwareDatetime
+    """When it was answered."""
 
 
 class Mentionable(BaseModel):
@@ -590,10 +682,6 @@ CheckedBranchPattern = Annotated[BranchPattern, AfterValidator(_checked_branch_p
 
 Promotion = Annotated[list[BranchName], AfterValidator(_promotion)]
 """The branches after the repo's base, in order (e.g. ["rc", "main"]); each once."""
-
-
-class _Model(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
 
 class Project(_Model):
@@ -923,6 +1011,8 @@ class NoteInfo(_Model):
     """The models this note asked with `@` (a choice, never searched from the text)."""
     asked_by: str = ""
     """Who asked the mentions, when there are any."""
+    runs: list[MentionRunInfo] = Field(default_factory=list[MentionRunInfo])
+    """The answer runs for this note's mentions (66.2)."""
 
 
 class Action(_Model):
@@ -2037,6 +2127,8 @@ class Inbox(_Model):
     """What every agent is doing, by name."""
     hosts: list[HostLine] = Field(default_factory=list[HostLine])
     """The hosts that are in trouble (27.13), with what is wrong: empty when they are well."""
+    answers: list[MentionAnswer] = Field(default_factory=list[MentionAnswer])
+    """Mention answers this person has not seen yet, newest first (66.2)."""
     updated_at: AwareDatetime
     """When this was read (the dispatcher and the watcher's events change it, 28.5)."""
 
@@ -2121,7 +2213,9 @@ def as_shape[S: BaseModel](shape: type[S], record: BaseModel) -> S:
 
     The records carry the id and the times; a shape is what an operation answers, and it holds
     only what it says."""
-    return shape.model_validate({name: getattr(record, name) for name in shape.model_fields})
+    return shape.model_validate(
+        {name: getattr(record, name) for name in shape.model_fields if hasattr(record, name)}
+    )
 
 
 class ListProjectsRequest(_Model):

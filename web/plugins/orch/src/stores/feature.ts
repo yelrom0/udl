@@ -40,6 +40,8 @@ const WATCHED: readonly string[] = [
 	"orch.task.merged",
 	"orch.link.changed",
 	"orch.project.changed",
+	"orch.note.added",
+	"orch.mention.changed",
 ];
 
 /** A feature's page (29.5), read when the store is made and again when any of the above moves. */

@@ -47,6 +47,8 @@ from udl.plugins.apps.orch.records import (
     ChatRecords,
     ChatToken,
     ChatTokenRecords,
+    MentionRunRecords,
+    MentionTokenRecords,
     hash_token,
 )
 from udl.plugins.secrets.base import SecretRef
@@ -327,7 +329,20 @@ class OrchTokens:
         if found is None:
             kept = await self._chats.by_hash(digest)
             if kept is None:
-                return None
+                mention = await MentionTokenRecords(self._records).by_hash(digest)
+                if mention is None:
+                    return None
+                run = await MentionRunRecords(self._records).get(mention.run)
+                if run is None or run.state.value != "answering":
+                    await MentionTokenRecords(self._records).delete_for(mention.run)
+                    return None
+                return Principal(
+                    kind=PrincipalKind.CHAT,
+                    name=run.asked_by,
+                    workspace=run.workspace,
+                    read_only_project=run.project,
+                    credential=str(mention.id),
+                )
             chat = await self._chat_records.by_id(kept.chat)
             if chat is None:
                 await self._records.delete(ChatToken, kept.id)  # (the chat went: so does it)

@@ -22,7 +22,13 @@ from pydantic import ValidationError
 # Local Imports
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DoesNotExist, PluginError, SecretStoreError, UDLError
-from udl.plugins.ai.base import AIProviderConnection, AnAI, ProviderHealth
+from udl.plugins.ai.base import (
+    AIProviderConnection,
+    AnAI,
+    ChatRequest,
+    ChatResponse,
+    ProviderHealth,
+)
 from udl.plugins.ai.models import (
     AIModel,
     AIModelList,
@@ -167,6 +173,11 @@ class AIProviders:
         options = await load_secrets(provider.options_of(connection.options), self._service.secrets)
         self._service.require_local_for(provider, options)
         return self._make(provider, options)
+
+    async def chat(self, provider: str, request: ChatRequest) -> ChatResponse:
+        """Ask the AI provider called `provider` one chat request (66.2)."""
+        found = await self._connections(provider)
+        return await (await self._ready(found[0])).chat(request)
 
     async def local_for(self, name: str) -> bool | None:
         """Whether the provider called `name` starts a program on this machine (True), runs

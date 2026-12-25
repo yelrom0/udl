@@ -103,6 +103,14 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 								});
 								await refresh();
 							}}
+							onRetryMention={async (run) => {
+								await ctx.call("orch_retry_mention", { run });
+								await refresh();
+							}}
+							onStopMention={async (run) => {
+								await ctx.call("orch_stop_mention", { run });
+								await refresh();
+							}}
 							source={commentSource}
 						/>
 					</div>

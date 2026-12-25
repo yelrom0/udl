@@ -656,4 +656,38 @@ describe("the inbox's contents (29.14)", () => {
 			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
 		}
 	});
+
+	it("shows the answers to my mentions that I have not seen yet", async () => {
+		await drawn([
+			inbox({
+				answers: [
+					{
+						run: "r1",
+						note: "n1",
+						answer_note: "n2",
+						project: "udl",
+						owner_kind: "task",
+						owner_key: "66.2",
+						name: "Opus",
+						at: "2026-11-24T01:00:00Z",
+					},
+					{
+						run: "r2",
+						note: "n3",
+						answer_note: "n4",
+						project: "udl",
+						owner_kind: "action",
+						owner_key: "A-1",
+						name: "Sonnet",
+						at: "2026-11-24T01:00:00Z",
+					},
+				],
+			}),
+		]);
+		const section = screen.getByRole("region", { name: "Answers" });
+		expect(section.textContent).toContain("Opus answered on");
+		expect(section.textContent).toContain("66.2");
+		expect(section.textContent).toContain("Sonnet answered on");
+		expect(section.textContent).toContain("A-1");
+	});
 });

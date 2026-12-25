@@ -17,9 +17,10 @@ interface Waiting {
 	readonly questions: Inbox["questions"];
 	readonly actions: Inbox["actions"];
 	readonly ready: Inbox["merge"]["ready"];
+	readonly answers: Inbox["answers"];
 }
 
-/** The three lists, blocking questions first (as the inbox pins them). */
+/** The lists, blocking questions first (as the inbox pins them). */
 function waiting(inbox: Inbox): Waiting {
 	const questions = inbox.questions
 		.filter((one) => one.state === "open")
@@ -28,12 +29,15 @@ function waiting(inbox: Inbox): Waiting {
 		questions: [...questions],
 		actions: inbox.actions.filter((one) => one.when === "now"),
 		ready: inbox.merge.ready,
+		answers: inbox.answers,
 	};
 }
 
-/** How many things wait: the three lists added. */
+/** How many things wait: the lists added. */
 function count(things: Waiting): number {
-	return things.questions.length + things.actions.length + things.ready.length;
+	return (
+		things.questions.length + things.actions.length + things.ready.length + things.answers.length
+	);
 }
 
 export const Bell: Component<HeaderProps> = ({ ctx }) => {
@@ -93,6 +97,24 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 								{things.ready.map((one) => (
 									<li key={`${one.repo}#${one.number}`}>
 										<a href={one.url}>{one.title}</a>
+									</li>
+								))}
+							</ul>
+						</li>
+					)}
+					{things.answers.length > 0 && (
+						<li>
+							<h3 className="menu-title">Answers</h3>
+							<ul>
+								{things.answers.map((one) => (
+									<li key={one.run}>
+										{one.owner_kind === "task" || one.owner_kind === "feature" ? (
+											<KeyLink kind={one.owner_kind} label={one.owner_key} />
+										) : (
+											<span>
+												{one.name} answered on {one.owner_key}
+											</span>
+										)}
 									</li>
 								))}
 							</ul>

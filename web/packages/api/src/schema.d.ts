@@ -3005,6 +3005,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/retry_mention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Put a failed or stopped mention run back in the queue.
+         * @description Put a failed or stopped mention run back in the queue.
+         */
+        post: operations["orch_retry_mention"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/review_task": {
         parameters: {
             query?: never;
@@ -3446,6 +3466,26 @@ export interface paths {
          * @description Stop a waiting or running gate job (63.1).
          */
         post: operations["orch_stop_gate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/stop_mention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a mention's answer: it is marked stopped and its token stops working.
+         * @description Stop a mention's answer: it is marked stopped and its token stops working.
+         */
+        post: operations["orch_stop_mention"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8668,6 +8708,11 @@ export interface components {
              */
             agents?: components["schemas"]["AgentLine"][];
             /**
+             * Answers
+             * @description Mention answers this person has not seen yet, newest first (66.2).
+             */
+            answers?: components["schemas"]["MentionAnswer"][];
+            /**
              * Auto Merge
              * @description Whether a merger merges the ready ones by itself (28.7).
              * @default false
@@ -9510,10 +9555,58 @@ export interface components {
             kind: components["schemas"]["MentionKind"];
             /** Model */
             model: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
             /** Provider */
             provider?: string | null;
             /** Runner */
             runner?: string | null;
+        };
+        /**
+         * MentionAnswer
+         * @description An answer to a mention, for the inbox (66.2): one per answered run, newest first.
+         */
+        MentionAnswer: {
+            /**
+             * Answer Note
+             * @description The reply it wrote.
+             */
+            answer_note?: string | null;
+            /**
+             * At
+             * Format: date-time
+             * @description When it was answered.
+             */
+            at: string;
+            /**
+             * Name
+             * @description The model's short name.
+             */
+            name: string;
+            /**
+             * Note
+             * Format: uuid
+             * @description The note that asked.
+             */
+            note: string;
+            /**
+             * Owner Key
+             * @description The key of the item the note is on.
+             */
+            owner_key: string;
+            /** @description What the note is about. */
+            owner_kind: components["schemas"]["OwnerKind"];
+            /** @description The project the note is on. */
+            project: components["schemas"]["Name"];
+            /**
+             * Run
+             * Format: uuid
+             * @description The run.
+             */
+            run: string;
         };
         /**
          * MentionKind
@@ -9521,6 +9614,97 @@ export interface components {
          * @enum {string}
          */
         MentionKind: "model";
+        /**
+         * MentionRunInfo
+         * @description One model asked by a note, and where its answer is (66.2).
+         */
+        MentionRunInfo: {
+            /**
+             * Answer Note
+             * @description The reply it wrote.
+             */
+            answer_note?: string | null;
+            /**
+             * Answered At
+             * @description When it answered.
+             */
+            answered_at?: string | null;
+            /**
+             * Asked By
+             * @description Who wrote the note.
+             * @default
+             */
+            asked_by: string;
+            /**
+             * Cost Usd
+             * @description What it cost, when the provider says.
+             */
+            cost_usd?: string | null;
+            /**
+             * Ended At
+             * @description When it ended, however it ended.
+             */
+            ended_at?: string | null;
+            /**
+             * Error
+             * @description Why it failed, when it did.
+             * @default
+             */
+            error: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description This run's id (what stopping or trying again names).
+             */
+            id: string;
+            /** @description The model asked. */
+            model: components["schemas"]["Mention"];
+            /**
+             * Name
+             * @description The model's short name (`@name`).
+             */
+            name: string;
+            /**
+             * Note
+             * Format: uuid
+             * @description The note that asked.
+             */
+            note: string;
+            /**
+             * Owner Key
+             * @description The key of the item the note is on.
+             */
+            owner_key: string;
+            /** @description What the note is about. */
+            owner_kind: components["schemas"]["OwnerKind"];
+            /** @description The project the note is on. */
+            project: components["schemas"]["Name"];
+            /**
+             * Started At
+             * Format: date-time
+             * @description When it was first queued.
+             */
+            started_at: string;
+            /** @description Where its answer is. */
+            state: components["schemas"]["MentionState"];
+            /**
+             * Tokens In
+             * @description Tokens given to the model, when it says.
+             */
+            tokens_in?: number | null;
+            /**
+             * Tokens Out
+             * @description Tokens the model wrote, when it says.
+             */
+            tokens_out?: number | null;
+        };
+        /**
+         * MentionState
+         * @description Where a mention's answer is (66.2): waiting its turn, being answered, answered, failed or
+         *     stopped.
+         * @enum {string}
+         */
+        MentionState: "waiting" | "answering" | "answered" | "failed" | "stopped";
         /**
          * Mentionable
          * @description A model this person can use here, as `@` offers it (66.1).
@@ -10023,6 +10207,11 @@ export interface components {
              * @description The note this one replies to, when it is a reply (one level deep).
              */
             reply_to?: string | null;
+            /**
+             * Runs
+             * @description The answer runs for this note's mentions (66.2).
+             */
+            runs?: components["schemas"]["MentionRunInfo"][];
             /**
              * Text
              * @description What it says, as markdown.
@@ -11637,6 +11826,18 @@ export interface components {
             items?: string[] | null;
             /** @description Start them at this rung (static, cookies or browser) instead. */
             via?: components["schemas"]["Via"] | null;
+        };
+        /**
+         * RetryMentionRequest
+         * @description Trying a failed or stopped mention again (66.2).
+         */
+        RetryMentionRequest: {
+            /**
+             * Run
+             * Format: uuid
+             * @description The run to try again.
+             */
+            run: string;
         };
         /**
          * ReviewCommentInfo
@@ -13996,6 +14197,18 @@ export interface components {
              * @default
              */
             reason: string;
+        };
+        /**
+         * StopMentionRequest
+         * @description Stopping a mention's answer (66.2).
+         */
+        StopMentionRequest: {
+            /**
+             * Run
+             * Format: uuid
+             * @description The run to stop.
+             */
+            run: string;
         };
         /**
          * StopSessionRequest
@@ -26634,6 +26847,84 @@ export interface operations {
             };
         };
     };
+    orch_retry_mention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryMentionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionRunInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_review_task: {
         parameters: {
             query?: never;
@@ -28136,6 +28427,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GateInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_stop_mention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopMentionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionRunInfo"];
                 };
             };
             /** @description Bad Request */
