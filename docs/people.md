@@ -145,6 +145,110 @@ udl tokens rm <token-id>
 A connected program (an MCP client or another OAuth application) is listed under **Account →
 Connected programs** with what it may do and where. Disconnect one there.
 
+## Setting up with your AI
+
+**Account → Set up with your AI** shows a prompt to paste into an AI program. The prompt names
+this udl's address and workspace, what udl is, the steps to take, and the rules for the AI: change
+nothing else on the computer, and never ask for a password, a token or the address from the
+sign-in page in the chat. A Copy button copies the prompt. After Copy (or copying a single step),
+the page checks every five seconds for up to ten minutes, and when it gets focus, and says by name
+when a new program appears under **Connected programs**. Under the prompt, choose your program
+from the list to see its steps one by one — commands with Copy, sentences plain — and its note;
+everything can be done without an AI.
+
+A hub with no public address (`[hub] public_url` not set) shows one sentence and no steps:
+This hub has no public address yet, so programs cannot connect until a hub admin sets [hub] public_url (see docs/hub.md).
+A person who may not connect programs sees the refusal sentence instead. `udl setup` and `udl setup --json` show the same text and steps, and also give
+the address, workspace, check operation and each program's steps and notes.
+
+On a hub, the address is the workspace's `https://hub.example/w/default/mcp` (with the hub's own
+address and workspace). On a standalone udl, the address is `udl mcp` (stdio, no key needed).
+
+For Claude Code (https://docs.claude.com/en/docs/claude-code/mcp):
+
+```sh
+claude mcp add --transport http udl https://hub.example/w/default/mcp
+claude mcp login udl
+```
+
+For claude.ai:
+
+- Open https://claude.ai, then choose Customize → Connectors, "+" Add, and "Add custom connector".
+- Enter https://hub.example/w/default/mcp, check the sign-in method Claude found (OAuth), choose Add, then Connect and sign in.
+
+Claude reaches the hub from the internet, so the hub's address must be reachable from there. On a
+Team or Enterprise plan an owner adds the connector first. Guide:
+https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp.
+
+For Claude Code in the app:
+
+- In Claude Code in the app, open Customize → Connectors, choose Add custom connector, and enter https://hub.example/w/default/mcp.
+- Choose Add, then Connect and sign in.
+
+For Codex (https://developers.openai.com/codex/mcp):
+
+```sh
+codex mcp add udl --url https://hub.example/w/default/mcp
+codex mcp login udl
+```
+
+For OpenCode (its guide, https://opencode.ai/docs/mcp-servers/, also shows adding a remote MCP
+server in its config):
+
+```sh
+opencode mcp add udl --url https://hub.example/w/default/mcp
+opencode mcp auth udl
+```
+
+Run it where the browser is.
+
+For Gemini CLI (https://geminicli.com/docs/tools/mcp-server; add `--scope user` to make the server
+available in every folder):
+
+```sh
+gemini mcp add --transport http udl https://hub.example/w/default/mcp
+```
+
+Start gemini, then run /mcp auth udl and sign in in the browser.
+
+For another MCP program, use its plain streamable HTTP configuration:
+
+```json
+{"mcpServers": {"udl": {"type": "http", "url": "https://hub.example/w/default/mcp"}}}
+```
+
+A program without MCP support can use the `udl` command from its terminal when `udl` is
+installed.
+
+On a standalone udl (no hub), the same programs use stdio instead:
+
+```sh
+claude mcp add udl -- udl mcp
+codex mcp add udl -- udl mcp
+opencode mcp add udl -- udl mcp
+gemini mcp add udl udl mcp
+```
+
+```json
+{"mcpServers": {"udl": {"command": "udl", "args": ["mcp"]}}}
+```
+
+On another computer, use the same add commands as on this computer, then sign in with these
+commands instead of the browser-callback ones:
+
+```sh
+claude mcp login --no-browser udl
+codex mcp login --no-browser udl
+opencode mcp auth udl
+```
+
+Run it where the browser is.
+
+```sh
+udl setup
+udl setup --json
+```
+
 ### Connecting a program on another computer
 
 A program that listens only on this computer (an MCP client such as Claude Code) signs in with a
