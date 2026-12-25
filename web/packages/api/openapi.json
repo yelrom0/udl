@@ -2898,6 +2898,12 @@
             "title": "Name",
             "type": "string"
           },
+          "output": {
+            "default": "",
+            "description": "What the check printed (its output's title and summary), to explain a failure.",
+            "title": "Output",
+            "type": "string"
+          },
           "started_at": {
             "anyOf": [
               {

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -17,8 +16,8 @@ from support.engine import registry, settings
 from support.git_server import GitServer
 from support.github import FakeGitHub
 from support.integrations import http_to
-from udl.errors import NotAllowed
 from udl.core.service import UDLService
+from udl.errors import NotAllowed
 from udl.hosts import Host
 from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.people.principals import Principal, PrincipalKind, current_principal

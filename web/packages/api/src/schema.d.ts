@@ -5816,6 +5816,12 @@ export interface components {
              */
             name: string;
             /**
+             * Output
+             * @description What the check printed (its output's title and summary), to explain a failure.
+             * @default
+             */
+            output: string;
+            /**
              * Started At
              * @description When it started (None: GitHub did not say). The earliest of a head's checks is when its
              *     push was: what a review bot's comment without a sha is compared against (27.6).
