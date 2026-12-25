@@ -283,7 +283,7 @@ async def sign_range(
             size = int(header[2])
             start = end + 1
             raw = data[start : start + size]
-            if hashlib.sha1(b"commit %d\0" % len(raw) + raw).hexdigest() != sha and (
+            if hashlib.sha1(b"commit %d\0" % len(raw) + raw).hexdigest() != sha and (  # noqa: S324
                 hashlib.sha256(b"commit %d\0" % len(raw) + raw).hexdigest() != sha
             ):
                 raise PluginFailed(f"The host sent bytes that are not commit {sha}")
