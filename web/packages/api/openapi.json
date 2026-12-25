@@ -1188,6 +1188,20 @@
             "title": "Current Model",
             "type": "string"
           },
+          "limit": {
+            "default": 3,
+            "description": "How many tasks it may have open at once (`max_open_tasks`).",
+            "title": "Limit",
+            "type": "integer"
+          },
+          "open": {
+            "description": "Its open (`in_progress`) tasks, in queue order (63.5).",
+            "items": {
+              "$ref": "#/components/schemas/OpenTask"
+            },
+            "title": "Open",
+            "type": "array"
+          },
           "outages": {
             "description": "The models that are out for it now, earliest back first (44.2).",
             "items": {
@@ -10632,6 +10646,120 @@
         ],
         "title": "Op",
         "type": "string"
+      },
+      "OpenTask": {
+        "additionalProperties": false,
+        "description": "One task an agent has open (63.5): what it is doing, or what it waits for and since when.",
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The gate or test job it waits for, when it waits on one.",
+            "title": "Job"
+          },
+          "key": {
+            "description": "Its key within the project.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "project": {
+            "default": "",
+            "description": "The project it is in.",
+            "title": "Project",
+            "type": "string"
+          },
+          "pull": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The pull request it is on, when it has one.",
+            "title": "Pull"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When that began.",
+            "title": "Since"
+          },
+          "stacked_on": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task its branch is built on, when it is stacked (63.4).",
+            "title": "Stacked On"
+          },
+          "state": {
+            "description": "What the agent is doing with it: working on it, waiting for something, or set aside.",
+            "enum": [
+              "working",
+              "waiting",
+              "set_aside"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "description": "What it is, in a line.",
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "enum": [
+                  "tests",
+                  "ci",
+                  "bot",
+                  "manager",
+                  "answer",
+                  "limit"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it waits for, when it waits.",
+            "title": "Waits For"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "state"
+        ],
+        "title": "OpenTask",
+        "type": "object"
       },
       "OrchSettings": {
         "additionalProperties": false,

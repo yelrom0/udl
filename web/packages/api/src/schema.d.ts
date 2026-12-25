@@ -4772,6 +4772,17 @@ export interface components {
              */
             current_model: string;
             /**
+             * Limit
+             * @description How many tasks it may have open at once (`max_open_tasks`).
+             * @default 3
+             */
+            limit: number;
+            /**
+             * Open
+             * @description Its open (`in_progress`) tasks, in queue order (63.5).
+             */
+            open?: components["schemas"]["OpenTask"][];
+            /**
              * Outages
              * @description The models that are out for it now, earliest back first (44.2).
              */
@@ -10109,6 +10120,59 @@ export interface components {
          * @enum {string}
          */
         Op: "truthy" | "eq" | "ne" | "contains" | "startswith" | "endswith" | "matches" | "in" | "exists" | "lt" | "le" | "gt" | "ge";
+        /**
+         * OpenTask
+         * @description One task an agent has open (63.5): what it is doing, or what it waits for and since when.
+         */
+        OpenTask: {
+            /**
+             * Job
+             * @description The gate or test job it waits for, when it waits on one.
+             */
+            job?: string | null;
+            /**
+             * Key
+             * @description Its key within the project.
+             */
+            key: string;
+            /**
+             * Project
+             * @description The project it is in.
+             * @default
+             */
+            project: string;
+            /**
+             * Pull
+             * @description The pull request it is on, when it has one.
+             */
+            pull?: string | null;
+            /**
+             * Since
+             * @description When that began.
+             */
+            since?: string | null;
+            /**
+             * Stacked On
+             * @description The task its branch is built on, when it is stacked (63.4).
+             */
+            stacked_on?: string | null;
+            /**
+             * State
+             * @description What the agent is doing with it: working on it, waiting for something, or set aside.
+             * @enum {string}
+             */
+            state: "working" | "waiting" | "set_aside";
+            /**
+             * Title
+             * @description What it is, in a line.
+             */
+            title: string;
+            /**
+             * Waits For
+             * @description What it waits for, when it waits.
+             */
+            waits_for?: ("tests" | "ci" | "bot" | "manager" | "answer" | "limit") | null;
+        };
         /**
          * OrchSettings
          * @description The [orch] table: what the orchestrator's agents may do on this machine.
