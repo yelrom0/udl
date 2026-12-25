@@ -14,36 +14,37 @@ const KEY = "udl.orch.project";
 
 const listeners = new Set<() => void>();
 
-/** The last choice in memory, used when the browser's own store refuses. */
-let memoryProject: string | null = null;
-let storageRefused = false;
+/** What the browser's own store refused to keep, by the workspace's key (`""` is a choice
+ * cleared while `removeItem` refused). Only those keys are held here; any other is read from
+ * the store. */
+const refused = new Map<string, string>();
 
 /** The project chosen in this workspace, or "" when there is none. */
 export function selectedProject(): string {
+	const key = scopedKey(KEY);
+	if (refused.has(key)) {
+		return refused.get(key) ?? "";
+	}
 	try {
-		const stored = localStorage.getItem(scopedKey(KEY));
-		if (stored !== null) {
-			return stored;
-		}
-		return storageRefused ? (memoryProject ?? "") : "";
+		return localStorage.getItem(key) ?? "";
 	} catch {
-		return memoryProject ?? "";
+		return "";
 	}
 }
 
 /** Choose a project for this workspace (an empty name forgets the choice). */
 export function chooseProject(name: string): void {
-	memoryProject = name === "" ? null : name;
+	const key = scopedKey(KEY);
 	try {
 		if (name === "") {
-			localStorage.removeItem(scopedKey(KEY));
+			localStorage.removeItem(key);
 		} else {
-			localStorage.setItem(scopedKey(KEY), name);
+			localStorage.setItem(key, name);
 		}
-		storageRefused = false;
+		refused.delete(key);
 	} catch {
-		// (A store that refuses still lets the pages of this tab use what is chosen.)
-		storageRefused = true;
+		// (A store that refuses still lets the pages of this tab use what is chosen here.)
+		refused.set(key, name);
 	}
 	for (const listener of listeners) {
 		listener();

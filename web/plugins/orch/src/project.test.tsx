@@ -44,6 +44,55 @@ describe("the chosen project (45.12)", () => {
 		expect(selectedProject()).toBe("alpha");
 	});
 
+	it("uses a choice the browser's store refused, even when the store still holds an older one", () => {
+		const original = Object.getOwnPropertyDescriptor(window, "localStorage");
+		const refusing = {
+			getItem: (key: string) => (key === "udl.orch.project" ? "alpha" : null),
+			setItem: () => {
+				throw new Error("full");
+			},
+			removeItem: () => {
+				throw new Error("refused");
+			},
+		};
+		Object.defineProperty(window, "localStorage", { configurable: true, value: refusing });
+		try {
+			chooseProject("zebra");
+			expect(selectedProject()).toBe("zebra");
+			chooseProject("");
+			expect(selectedProject()).toBe("");
+		} finally {
+			Object.defineProperty(window, "localStorage", original as PropertyDescriptor);
+		}
+	});
+
+	it("keeps a choice the store refused to this workspace alone", () => {
+		const original = Object.getOwnPropertyDescriptor(window, "localStorage");
+		const refusing = {
+			getItem: () => {
+				throw new Error("refused");
+			},
+			setItem: () => {
+				throw new Error("refused");
+			},
+			removeItem: () => {
+				throw new Error("refused");
+			},
+		};
+		Object.defineProperty(window, "localStorage", { configurable: true, value: refusing });
+		try {
+			window.history.replaceState(null, "", "/ui/w/acme/p/orch/board");
+			chooseProject("zebra");
+			expect(selectedProject()).toBe("zebra");
+			window.history.replaceState(null, "", "/ui/w/beta/p/orch/board");
+			expect(selectedProject()).toBe("");
+			window.history.replaceState(null, "", "/ui/w/acme/p/orch/board");
+			expect(selectedProject()).toBe("zebra");
+		} finally {
+			Object.defineProperty(window, "localStorage", original as PropertyDescriptor);
+		}
+	});
+
 	it("forgets a choice and tells its listeners", () => {
 		let told = 0;
 		const stop = subscribeProject(() => {
