@@ -836,6 +836,7 @@ async def write_or_keep_small(
     An AI's read answer is withheld when its entry is lost, even if only the small entry was
     kept. Every caller that writes a call's entry goes through here, so a timeout ends the same
     way as any other write failure."""
+
     async def write_entry() -> None:
         try:
             await audit_call(
