@@ -710,6 +710,22 @@ test("a guest on one project sees that project's board and none of another", asy
 	const handle = unique("gina");
 	await seedProject(page, url, "default", "alpha", "a1", "Alpha screens", "Alpha work", handle);
 	await seedProject(page, url, "default", "beta", "b1", "Beta screens", "Beta work");
+	const key = { "X-API-Key": API_KEY, "X-UDL-Workspace": "default" };
+	for (const [project, repo, command] of [
+		["alpha", "alpha-repo", "alpha-check"],
+		["beta", "beta-repo", "beta-check"],
+	] as const) {
+		const madeRepo = await page.request.post(`${url}/plugins/orch/set_repo`, {
+			headers: key,
+			data: { project, name: repo, github: `acme/${repo}`, account: "github:work" },
+		});
+		expect(madeRepo.ok(), await madeRepo.text()).toBe(true);
+		const madeGuard = await page.request.post(`${url}/plugins/orch/set_guard`, {
+			headers: key,
+			data: { project, repo, name: "gate", guard: { command: ["make", command] } },
+		});
+		expect(madeGuard.ok(), await madeGuard.text()).toBe(true);
+	}
 	await acceptPasswordInvite(page, handle, "correct horse battery", {
 		name: "Gina",
 		role: "guest",
@@ -722,7 +738,7 @@ test("a guest on one project sees that project's board and none of another", asy
 	});
 	await page.getByRole("link", { name: "Settings", exact: true }).click();
 	const guestSettings = page.getByRole("navigation", { name: "Settings" });
-	await expect(guestSettings.getByRole("link")).toHaveText(["Account", "Tokens"]);
+	await expect(guestSettings.getByRole("link")).toHaveText(["Account", "Tokens", "Guards"]);
 	await expect(guestSettings.getByRole("link", { name: "Account", exact: true })).toBeVisible();
 	await guestSettings.getByRole("link", { name: "Account", exact: true }).click();
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
@@ -737,6 +753,47 @@ test("a guest on one project sees that project's board and none of another", asy
 		page.getByText(/That project isn't available\. Choose another project\./),
 	).toBeVisible();
 	await expect(page.getByText("Beta work")).toHaveCount(0);
+
+	await gotoWorkspace(page, `${url}/ui/p/orch/guards?project=alpha`);
+	await expect(page.getByText("alpha-check")).toBeVisible();
+	await expect(page.getByText("beta-check")).toHaveCount(0);
+	await expect(page.getByText("beta-repo")).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Add guard", exact: true })).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Switch gate off", exact: true })).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Remove", exact: true })).toHaveCount(0);
+	const headers = { "X-UDL-CSRF": "1", Origin: url };
+	const listBeta = await page.request.post(`${url}/plugins/orch/list_guards`, {
+		headers,
+		data: { project: "beta" },
+	});
+	const listNone = await page.request.post(`${url}/plugins/orch/list_guards`, {
+		headers,
+		data: { project: "nope" },
+	});
+	expect(listBeta.status()).toBe(listNone.status());
+	expect(await listBeta.text()).toBe(await listNone.text());
+	const listBetaRepo = await page.request.post(`${url}/plugins/orch/list_guards`, {
+		headers,
+		data: { project: "beta", repo: "beta-repo" },
+	});
+	const listNoneRepo = await page.request.post(`${url}/plugins/orch/list_guards`, {
+		headers,
+		data: { project: "nope", repo: "beta-repo" },
+	});
+	expect(listBetaRepo.status()).toBe(listNoneRepo.status());
+	expect(await listBetaRepo.text()).toBe(await listNoneRepo.text());
+	for (const [name, data] of [
+		[
+			"set_guard",
+			{ project: "alpha", repo: "alpha-repo", name: "x", guard: { command: ["true"] } },
+		],
+		["remove_guard", { project: "alpha", repo: "alpha-repo", name: "gate" }],
+		["run_checks", { project: "alpha", key: "a1.1", check: "gate" }],
+	] as const) {
+		const refused = await page.request.post(`${url}/plugins/orch/${name}`, { headers, data });
+		expect(refused.status(), name).toBe(403);
+	}
 
 	await gotoWorkspace(page, `${url}/ui/downloads`);
 	await expect(page.getByText("Your role doesn't include this page.")).toBeVisible();
@@ -760,7 +817,7 @@ test("a guest on one project sees that project's board and none of another", asy
 	await expect(phoneDetails).toBeVisible();
 	await phoneDetails.locator("summary").click();
 	const phoneSettings = page.getByRole("navigation", { name: "Settings" });
-	await expect(phoneSettings.getByRole("link")).toHaveText(["Account", "Tokens"]);
+	await expect(phoneSettings.getByRole("link")).toHaveText(["Account", "Tokens", "Guards"]);
 	await expect(phoneSettings.getByRole("link", { name: "Account", exact: true })).toBeVisible();
 	await phoneSettings.getByRole("link", { name: "Account", exact: true }).click();
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();

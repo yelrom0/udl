@@ -81,6 +81,11 @@ function Row({
 			{row.followed.length > 0 && (
 				<span className="text-xs opacity-70">{`followed by ${row.followed.join(" · ")}`}</span>
 			)}
+			{row.guard_files.length > 0 && (
+				<span className="text-xs font-medium">
+					{`Changes its own checks: ${row.guard_files.join(", ")}`}
+				</span>
+			)}
 			{row.blockers.length > 0 && (
 				<span className="text-xs opacity-70">{row.blockers.join(" · ")}</span>
 			)}

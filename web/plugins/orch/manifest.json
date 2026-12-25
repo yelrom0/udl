@@ -13,7 +13,8 @@
 			{ "title": "Agents", "route": "agents", "icon": "users" },
 			{ "title": "Q&A", "route": "questions", "icon": "message-circle-question" },
 			{ "title": "Merge", "route": "merge", "icon": "git-pull-request" },
-			{ "title": "To action", "route": "actions", "icon": "list-checks" }
+			{ "title": "To action", "route": "actions", "icon": "list-checks" },
+			{ "title": "Guards", "route": "guards", "icon": "shield-check", "section": "settings" }
 		],
 		"routes": [
 			"inbox",
@@ -27,7 +28,8 @@
 			"questions",
 			"questions/$key",
 			"merge",
-			"actions"
+			"actions",
+			"guards"
 		],
 		"widgets": [{ "slot": "dashboard", "id": "orch" }],
 		"panels": [{ "id": "chat", "title": "Chat", "icon": "message-square", "shortcut": "Ctrl+J" }],

@@ -31,7 +31,7 @@ from udl.errors import NotAllowed, ToolUnavailable
 from udl.hosts import Host
 from udl.hosts.shell import HostShell, Interaction, ResourceLimits
 from udl.plugins.apps.base import AppPlugin, AppRecords, AppSettings
-from udl.plugins.apps.orch.models import IN_PROGRESS
+from udl.plugins.apps.orch.models import IN_PROGRESS, Guard
 from udl.plugins.apps.orch.models import Principal as Who
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
@@ -267,7 +267,7 @@ async def service(tmp_path: Path, home: Path) -> AsyncIterator[UDLService]:
                 github="yelrom0/udl",
                 account="github:yelrom0",
                 base_branch="main",
-                gate=["true"],
+                guards={"gate": Guard(command=["true"])},
                 gate_cleanup=["sh", "-c", "cat", "cleanup.txt"],
                 checkouts={"local": str(home / "checkout")},
             )

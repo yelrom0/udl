@@ -436,6 +436,7 @@ describe("a task's contents (29.14)", () => {
 			"#needs",
 			"#unblocks",
 			"#pull",
+			"#guards",
 			"#tests",
 			"#links",
 			"#questions",
@@ -444,5 +445,126 @@ describe("a task's contents (29.14)", () => {
 		for (const href of links) {
 			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
 		}
+	});
+});
+
+describe("the guards of a task's last push", () => {
+	it("draws each state in words, the failed one open, used again and no push yet", async () => {
+		const answer = {
+			...(ANSWERS.orch_get_task as Record<string, unknown>),
+			last_push: {
+				job: "j-1",
+				state: "failed",
+				guard_files: ["Makefile"],
+				guards: [
+					{
+						name: "lint",
+						title: "Lint",
+						state: "failed",
+						required: true,
+						exit_code: 1,
+						seconds: 2,
+						why: "lint failed",
+						used_again: false,
+						output: "the last words of lint",
+					},
+					{
+						name: "unit",
+						title: "Unit",
+						state: "passed",
+						required: true,
+						exit_code: 0,
+						seconds: 3,
+						why: null,
+						used_again: true,
+						output: "",
+					},
+					{
+						name: "e2e",
+						title: "E2E",
+						state: "not_run",
+						required: true,
+						exit_code: null,
+						seconds: null,
+						why: "`lint` failed",
+						used_again: false,
+						output: "",
+					},
+				],
+			},
+		};
+		const fake = fakeCtx((name) => (name === "orch_get_task" ? answer : ANSWERS[name]) as never);
+		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
+		await read();
+		expect(screen.getByText("Changes its own checks: Makefile")).toBeTruthy();
+		expect(screen.getByText("failed")).toBeTruthy();
+		expect(screen.getByText("passed")).toBeTruthy();
+		expect(screen.getByText("not run")).toBeTruthy();
+		expect(screen.getByText("used again")).toBeTruthy();
+		expect(screen.getByText("2s")).toBeTruthy();
+		expect(screen.getByText("the last words of lint")).toBeTruthy();
+		const open = screen.getByText("Output").closest("details");
+		expect(open?.hasAttribute("open")).toBe(true);
+	});
+
+	it("says nothing was pushed yet when there is no last push", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
+		await read();
+		expect(screen.getByText("Nothing pushed yet.")).toBeTruthy();
+	});
+
+	it("draws a running guard without output, and hides output for one that passed", async () => {
+		const answer = {
+			...(ANSWERS.orch_get_task as Record<string, unknown>),
+			last_push: {
+				job: "j-2",
+				state: "running",
+				guard_files: [],
+				guards: [
+					{
+						name: "lint",
+						title: "",
+						state: "running",
+						required: false,
+						exit_code: null,
+						seconds: null,
+						why: "",
+						used_again: false,
+						output: "still running",
+					},
+					{
+						name: "unit",
+						title: "Unit",
+						state: "passed",
+						required: true,
+						exit_code: 0,
+						seconds: 1,
+						why: null,
+						used_again: false,
+						output: "passing output",
+					},
+				],
+			},
+		};
+		const fake = fakeCtx((name) => (name === "orch_get_task" ? answer : ANSWERS[name]) as never);
+		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
+		await read();
+		expect(screen.getByText("lint")).toBeTruthy();
+		expect(screen.getByText("running")).toBeTruthy();
+		expect(screen.getByText("not required")).toBeTruthy();
+		expect(screen.queryByText("still running")).toBeNull();
+		expect(screen.queryByText("passing output")).toBeNull();
+	});
+
+	it("says no guards ran when the last push had none", async () => {
+		const answer = {
+			...(ANSWERS.orch_get_task as Record<string, unknown>),
+			last_push: { job: "j-3", state: "passed", guard_files: [], guards: [] },
+		};
+		const fake = fakeCtx((name) => (name === "orch_get_task" ? answer : ANSWERS[name]) as never);
+		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
+		await read();
+		expect(screen.getByText("No guards ran on the last push.")).toBeTruthy();
 	});
 });

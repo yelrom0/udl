@@ -14,10 +14,69 @@ progress).
 ## Contents
 
 - [The parts](#the-parts)
+- [Guards](#guards)
 - [A walkthrough](#a-walkthrough)
 - [Agents on another host](#agents-on-another-host)
 - [Events](#events)
 - [Settings](#settings)
+
+
+## Guards
+
+A **guard** is a command a repo runs to check a push, or on request. Each guard has a name, a title,
+its `command` (an argv, not a shell line), when it runs (`push` before a push, or `request` only when
+asked for), whether it is `required`, its `step`, an optional time limit (`within`, minutes), memory
+limit, `paths` globs and `env` values. A guard set on the project applies to every repo of it; a
+repo's own guard of the same name replaces it, and `off` switches it off for that repo.
+
+Guards in the same `step` run side by side; a step starts only when the step before it ended with no
+failed required guard. If a required guard fails, the others of its step are stopped, later steps are
+not run, and the push ends failed with that guard's exit code and the end of its output. A guard that
+is not required does not stop a push. A guard can be limited by time and memory; it is stopped at its
+limit. `paths` are git-style globs (`**`, `*`, a folder ending in `/`): a push guard whose paths match
+no changed file is left out and says so. On request a single guard can be run with `orch_run_checks`
+(`udl orch guards run --key 12.1 --check e2e`).
+
+A new repo starts with the defaults that fit its checkout (a Makefile, uv, pnpm, yarn or npm); see
+and change them under Settings → Guards or with `udl orch guards`. A repo that already exists keeps
+its guards; its page offers the defaults that fit with **Use these**, and nothing changes until
+then. When a repo's checkout can't be looked at, the Guards page says why in one line. **Back to the default** restores one guard to the default that fits. A repo's own
+guards and project-wide guards are edited in Settings → Guards, or with `udl orch guards list`,
+`udl orch guards set` and `udl orch guards remove`.
+
+A push whose branch changes one of the project's `guard_files` (by default `Makefile`,
+`package.json`, `pyproject.toml`, `Containerfile` and `.github/workflows/**`) goes on, and the pull
+request and Ready to merge say which files: "Changes its own checks: …". The task page shows the
+guards of the last push in plan order, with their result, time and the end of the output (open for
+the one that failed). A guard that passed for the same commit, base, host and settings is used again
+on the next push of that commit, marked "used again".
+
+A Python repo's guards:
+
+```sh
+udl orch guards set --project app --name format --guard '{"command":["uv","run","ruff","format","--check","."],"title":"Format","on":"push","step":1}'
+udl orch guards set --project app --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"step":2,"within":20,"paths":["src/**","tests/**"]}'
+udl orch guards list --project app
+```
+
+A web repo's guard:
+
+```sh
+udl orch guards set --project web --name lint --guard '{"command":["pnpm","lint"],"title":"Lint","on":"push","required":true,"step":1,"paths":["**/*.ts","**/*.tsx"]}'
+```
+
+A mixed repo, a Python API and a web client, in three steps:
+
+```sh
+udl orch guards set --project mixed --name lint-python --guard '{"command":["uv","run","ruff","check","."],"title":"Python lint","on":"push","required":true,"step":1}'
+udl orch guards set --project mixed --name lint-web --guard '{"command":["pnpm","lint"],"title":"Web lint","on":"push","required":true,"step":1}'
+udl orch guards set --project mixed --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"step":2}'
+udl orch guards set --project mixed --name build-web --guard '{"command":["pnpm","build"],"title":"Web build","on":"push","required":true,"step":2}'
+udl orch guards set --project mixed --name e2e --guard '{"command":["pnpm","e2e"],"title":"End to end","on":"push","required":false,"step":3,"paths":["web/**"]}'
+```
+
+The pull request's **Local gates** block lists each guard of the plan in order, with its result,
+exit code, time, "used again", "not required" and why one was left out.
 
 ## The parts
 

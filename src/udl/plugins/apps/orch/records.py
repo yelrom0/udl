@@ -82,9 +82,11 @@ from udl.plugins.apps.orch.events import (
     TaskBlocked,
     TaskChanged,
 )
+from udl.plugins.apps.orch.guard_runs import GuardResult
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
+    DEFAULT_GUARD_FILES,
     DONE,
     IN_PROGRESS,
     MERGED,
@@ -127,6 +129,15 @@ from udl.plugins.apps.orch.models import (
     Title,
     URLText,
     WaitKind,
+    default_repo_guards,
+    guards_from_old,
+    is_object_dict,
+)
+from udl.plugins.apps.orch.models import (
+    Guard as Guard,
+)
+from udl.plugins.apps.orch.models import (
+    GuardValue as GuardValue,
 )
 from udl.plugins.runners.base import SessionRef, TextDelta
 
@@ -158,6 +169,7 @@ class Project(Record):
     kind = "orch_project"
     indexed = ("name",)
     unique = (("name",),)
+    model_config = {"hide_input_in_errors": True}  # noqa: RUF012
 
     name: Name
     title: Title
@@ -178,6 +190,10 @@ class Project(Record):
     """Which project roles may make each decision (32.7): default maintainers."""
     stack: bool = False
     """Whether a task may start on top of one that is not merged yet (63.4)."""
+    guards: dict[Name, Guard] = Field(default_factory=dict)
+    """Guards for all its repos; a repo's guard of the same name replaces it."""
+    guard_files: list[str] = Field(default_factory=lambda: list(DEFAULT_GUARD_FILES))
+    """Files whose change means a branch changes its own guards."""
 
     @model_validator(mode="after")
     def _fill_decisions(self) -> Self:
@@ -229,6 +245,7 @@ class Repo(Record):
     kind = "orch_repo"
     indexed = ("project", "name", "github")
     unique = (("project", "name"),)
+    model_config = {"hide_input_in_errors": True}  # noqa: RUF012
 
     project: Name
     name: Name
@@ -240,10 +257,8 @@ class Repo(Record):
     """The branch PRs go into."""
     sign_commits: bool | None = None
     """Whether udl signs the commits it pushes (None: as soon as its account has a signing key)."""
-    gate: Gate = Field(default_factory=lambda: ["make", "check"])
-    """The argv that is its gate, run before a push (e.g. ["make", "check"])."""
-    checks: dict[Name, Gate] = Field(default_factory=dict)
-    """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
+    guards: dict[Name, GuardValue] = Field(default_factory=default_repo_guards)
+    """Its guards (62.4): name → Guard, or off; old `gate` and `checks` are read as guards."""
     tests: dict[Name, TestCommand] = Field(default_factory=dict)
     """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
@@ -253,6 +268,13 @@ class Repo(Record):
     branch_pattern: CheckedBranchPattern = "{type}/{key}-{slug}"
     """How its task branches are named (23.1)."""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read_old_gate_and_checks(cls, value: object) -> object:
+        if is_object_dict(value):
+            return guards_from_old(value)
+        return value
+
     @classmethod
     def example(cls) -> Self:
         return cls(
@@ -261,8 +283,10 @@ class Repo(Record):
             github="yelrom0/udl",
             account="github:yelrom0",
             base_branch="main",
-            gate=["make", "check"],
-            checks={"unit": ["make", "test-unit"]},
+            guards={
+                "gate": Guard(command=["make", "check"], title="gate", on="push"),
+                "unit": Guard(command=["make", "test-unit"], title="unit", on="request"),
+            },
             checkouts={"local": "~/Documents/code/udl"},
             branch_pattern="{type}/{key}-{slug}",
         )
@@ -984,6 +1008,10 @@ class GateJob(Record):
     """Whether the call that waited for it is still there (63.7)."""
     waited_at: AwareDatetime | None = None
     """When its waiter last said it was still waiting (63.7)."""
+    guards: list[GuardResult] = Field(default_factory=list[GuardResult])
+    """The guards a push ran or is running, in plan order (empty: a job from before 62.4)."""
+    guard_files: list[str] = Field(default_factory=list[str])
+    """The project's guard files this push changed."""
 
     @classmethod
     def example(cls) -> Self:
@@ -2454,6 +2482,7 @@ class GateJobRecords:
         task: str | None = None,
         host: str | None = None,
         state: GateState | None = None,
+        purpose: GatePurpose | None = None,
         limit: int | None = None,
     ) -> list[GateJob]:
         """The jobs matching the given fields, newest first by when they were queued."""
@@ -2466,6 +2495,8 @@ class GateJobRecords:
             where["host"] = host
         if state is not None:
             where["state"] = state
+        if purpose is not None:
+            where["purpose"] = purpose
         found = await self._records.list(GateJob, RecordQuery(where=where, limit=limit))
         return sorted(found, key=lambda one: (one.queued_at, one.created_at), reverse=True)
 

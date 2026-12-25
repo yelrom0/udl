@@ -707,11 +707,17 @@ class Mentions:
         async def who() -> PeoplePrincipal | None:
             if not await self._may_read(run):
                 return None
+            asker = run.asker or await reading.principal_for(
+                self._service, self._records, run.asked_by
+            )
+            if asker is None:
+                return None
             return PeoplePrincipal(
                 kind=PrincipalKind.CHAT,
                 name=run.asked_by,
                 workspace=run.workspace,
                 read_only_project=run.project,
+                on_behalf_of=asker,
             )
 
         return reading.reading_tools(self._service, who)

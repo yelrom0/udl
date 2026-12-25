@@ -17,7 +17,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -26,6 +26,7 @@ from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from uuid import UUID, uuid4
+from weakref import WeakKeyDictionary
 
 # Package Imports
 from pydantic import BaseModel, SecretStr, ValidationError
@@ -65,9 +66,9 @@ from udl.plugins.apps.base import (
 from udl.plugins.apps.orch import actions as acted
 from udl.plugins.apps.orch import agents as agents_shape
 from udl.plugins.apps.orch import gate_jobs as gates_jobs
+from udl.plugins.apps.orch import guard_plan, mentions, name_rewrite, names, transitions
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
-from udl.plugins.apps.orch import mentions, name_rewrite, names, transitions
 from udl.plugins.apps.orch import merge as merged
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
@@ -138,6 +139,8 @@ from udl.plugins.apps.orch.events import (
     NoteAdded,
 )
 from udl.plugins.apps.orch.fallback import is_free
+from udl.plugins.apps.orch.guard_defaults import guards_for
+from udl.plugins.apps.orch.guard_runs import GuardState
 from udl.plugins.apps.orch.importer import (
     PLAN_KEY,
     ParsedPlan,
@@ -205,6 +208,9 @@ from udl.plugins.apps.orch.models import (
     GetProjectRequest,
     GetQuestionRequest,
     GetTaskRequest,
+    Guard,
+    GuardLast,
+    Guards,
     HostHealth,
     HostHealthList,
     HostHealthRequest,
@@ -213,10 +219,12 @@ from udl.plugins.apps.orch.models import (
     ImportReport,
     Inbox,
     InboxRequest,
+    LastPush,
     Link,
     Links,
     ListActionsRequest,
     ListFeaturesRequest,
+    ListGuardsRequest,
     ListMentionableRequest,
     ListProjectsRequest,
     ListQuestionsRequest,
@@ -257,6 +265,7 @@ from udl.plugins.apps.orch.models import (
     PromotionRequest,
     PrStatusRequest,
     PullReader,
+    PushGuard,
     PushRequest,
     PushResult,
     Question,
@@ -267,6 +276,7 @@ from udl.plugins.apps.orch.models import (
     Readiness,
     ReadinessRequest,
     ReadyRequest,
+    RemoveGuardRequest,
     RemoveLinkRequest,
     ReorderQueueRequest,
     ReplyRequest,
@@ -280,6 +290,7 @@ from udl.plugins.apps.orch.models import (
     SetActionRequest,
     SetAutoMergeRequest,
     SetFeatureRequest,
+    SetGuardRequest,
     SetProjectRequest,
     SetRepoRequest,
     SetTaskRequest,
@@ -298,6 +309,7 @@ from udl.plugins.apps.orch.models import (
     UnassignTaskRequest,
     agent_line,
     as_shape,
+    default_repo_guards,
 )
 from udl.plugins.apps.orch.readiness import TASK_READY, Pull, TaskReady
 from udl.plugins.apps.orch.readiness import readiness as assess
@@ -370,6 +382,8 @@ _PROJECTS: Final = ("orch", "projects")
 """The CLI group the projects' commands are under (`udl orch projects`)."""
 _REPOS: Final = ("orch", "repos")
 """The CLI group the repos' commands are under (`udl orch repos`)."""
+_GUARDS: Final = ("orch", "guards")
+"""The CLI group the guards' commands are under (`udl orch guards`)."""
 _FEATURES: Final = ("orch", "features")
 """The CLI group the features' commands are under (`udl orch features`)."""
 _TASKS: Final = ("orch", "tasks")
@@ -1197,6 +1211,9 @@ _PROJECT_OPERATIONS: Final = (
     "promotion",
     "set_auto_merge",
     "delete_repo",
+    "list_guards",
+    "set_guard",
+    "remove_guard",
     "list_features",
     "progress",
     "list_mentionable",
@@ -1224,6 +1241,9 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "delete_project": _named_project_resource,
     "set_project": _set_project_resource,
     "set_repo": _project_and_account_resource,
+    "list_guards": _project_resource,
+    "set_guard": _project_resource,
+    "remove_guard": _project_resource,
     # Tasks and features named by the request.
     "get_task": _key_task_resource,
     "move_task": _key_task_resource,
@@ -1344,6 +1364,56 @@ def _orch_resource(name: str) -> ResourceRule:
             f"The orch operation {name} has no resource rule",
             hint="Add it to ORCH_RESOURCES so the permission check knows what it touches.",
         ) from None
+
+
+def _replace_request_guards(
+    guards: dict[str, Guard | Literal["off"]], checks: dict[str, list[str]]
+) -> None:
+    """Replace request guards with `checks`, keeping settings of those of the same name."""
+    for name in checks:
+        existing = guards.get(name)
+        if isinstance(existing, Guard) and existing.on == "push":
+            raise NotAllowed(
+                f"{name!r} is a push guard, not a check",
+                hint="Choose another name for the check; a push guard runs before every push.",
+            )
+    kept = {
+        name: guard
+        for name, guard in guards.items()
+        if isinstance(guard, Guard) and guard.on == "request"
+    }
+    for name in kept:
+        del guards[name]
+    for name, command in checks.items():
+        existing = kept.get(name)
+        if existing is not None:
+            guards[name] = existing.model_copy(update={"command": command})
+        else:
+            guards[name] = Guard(command=command, title=name, on="request")
+
+
+def _guard_values(guards: Mapping[str, Guard]) -> dict[str, Guard | Literal["off"]]:
+    """A project's guards as the answer's guard values (all of them are Guard)."""
+    values: dict[str, Guard | Literal["off"]] = {}
+    for name, guard in guards.items():
+        values[name] = guard
+    return values
+
+
+_GUARD_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+    WeakKeyDictionary()
+)
+"""One lock per project for changing its repos and guards (per event loop, as queue.py does), so
+two people changing different guards at once lose neither."""
+
+
+def _project_guard_lock(project: str) -> asyncio.Lock:
+    """The lock for changing `project`'s repos and guards on this event loop."""
+    held = _GUARD_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    found = held.get(project)
+    if found is None:
+        found = held[project] = asyncio.Lock()
+    return found
 
 
 class Orch(AppPlugin[OrchSettings]):
@@ -1629,6 +1699,7 @@ class Orch(AppPlugin[OrchSettings]):
                 "run_checks",
                 title="Run a repo check",
                 hints=OperationHints(open_world=True, local=True, permission="orch.write"),
+                cli=CLISpec(path=(*_GUARDS, "run"), arguments=("key", "check")),
             ),
             cls.operation(
                 "run_test",
@@ -1808,6 +1879,27 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=OperationHints(destructive=True, idempotent=True, admin=True),
                 cli=CLISpec(path=(*_REPOS, "rm"), arguments=("name",)),
                 ui=UISpec(group="Repos", order=1),
+            ),
+            cls.operation(
+                "list_guards",
+                title="A project's or a repo's guards",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=(*_GUARDS, "list")),
+                ui=UISpec(group="Repos", order=2),
+            ),
+            cls.operation(
+                "set_guard",
+                title="Set one guard",
+                hints=OperationHints(admin=True),
+                cli=CLISpec(path=(*_GUARDS, "set")),
+                ui=UISpec(group="Repos", order=3),
+            ),
+            cls.operation(
+                "remove_guard",
+                title="Remove one guard",
+                hints=OperationHints(destructive=True, idempotent=True, admin=True),
+                cli=CLISpec(path=(*_GUARDS, "remove")),
+                ui=UISpec(group="Repos", order=4),
             ),
             cls.operation(
                 "list_features",
@@ -3180,39 +3272,40 @@ class Orch(AppPlugin[OrchSettings]):
     async def set_project(self, request: SetProjectRequest) -> Project:
         """Create or edit a project, by its name: what is not given is kept (and a new one needs
         a title)."""
-        projects = stored.ProjectRecords(self.records)
-        found = await projects.project(request.name)
-        given = request.model_dump(exclude={"name"}, exclude_none=True)
-        # (Auto merge and its merger have one writer, `orch_set_auto_merge`: otherwise a chat's
-        # owner-level token could turn it on through here, 28.7.)
-        for field, unset in (("auto_merge", False), ("merger", None)):
-            if field not in given:
-                continue
-            if found is None:
-                # (A new project starts with auto merge off: making one on is the switch's, too.)
-                if given[field] != unset:
+        async with _project_guard_lock(request.name):
+            projects = stored.ProjectRecords(self.records)
+            found = await projects.project(request.name)
+            given = request.model_dump(exclude={"name"}, exclude_none=True)
+            # (Auto merge and its merger have one writer, `orch_set_auto_merge`: otherwise a
+            # chat's owner-level token could turn it on through here, 28.7.)
+            for field, unset in (("auto_merge", False), ("merger", None)):
+                if field not in given:
+                    continue
+                if found is None:
+                    # (A new project starts with auto merge off: making one on is the switch's.)
+                    if given[field] != unset:
+                        raise NotAllowed(
+                            f"{request.name!r} is a new project, and {field} is "
+                            "`orch_set_auto_merge`'s to set",
+                            hint="Make it, then turn auto merge on there: it is the owner's alone.",
+                        )
+                    given.pop(field)
+                elif given[field] != getattr(found, field):
                     raise NotAllowed(
-                        f"{request.name!r} is a new project, and {field} is "
-                        "`orch_set_auto_merge`'s to set",
-                        hint="Make it, then turn auto merge on there: it is the owner's alone.",
+                        f"{request.name!r}'s {field} is `orch_set_auto_merge`'s to change",
+                        hint="Turn auto merge on or off, and name its merger, there: it is the "
+                        "owner's alone.",
                     )
-                given.pop(field)
-            elif given[field] != getattr(found, field):
-                raise NotAllowed(
-                    f"{request.name!r}'s {field} is `orch_set_auto_merge`'s to change",
-                    hint="Turn auto merge on or off, and name its merger, there: it is the "
-                    "owner's alone.",
-                )
-        if found is None:
-            if request.title is None:
-                raise NotAllowed(
-                    f"{request.name!r} is a new project, so it needs a title",
-                    hint="Set one: it is how the project is shown.",
-                )
-            found = stored.Project(name=request.name, **given)
-        else:
-            found = found.model_copy(update=given)
-        return as_shape(Project, await projects.save_project(found))
+            if found is None:
+                if request.title is None:
+                    raise NotAllowed(
+                        f"{request.name!r} is a new project, so it needs a title",
+                        hint="Set one: it is how the project is shown.",
+                    )
+                found = stored.Project(name=request.name, **given)
+            else:
+                found = found.model_copy(update=given)
+            return as_shape(Project, await projects.save_project(found))
 
     async def set_auto_merge(self, request: SetAutoMergeRequest) -> Project:
         """Turn auto merge on or off, with its merger (28.7): the owner's alone, since a model
@@ -3230,36 +3323,37 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="A merger merges what it reviewed; who the merger is, is the owner's call.",
             )
         project = await self._project(request.project)
-        projects = stored.ProjectRecords(self.records)
-        found = await projects.project(project)
-        if found is None:
-            raise DoesNotExist(f"There is no project called {project!r}")
-        merger = request.merger or found.merger
-        if request.on:
-            if not merger:
-                raise NotAllowed(
-                    "auto merge needs a merger",
-                    hint="Name the agent that merges: a reviewer or a manager of this project.",
-                )
-            agent = await stored.AgentRecords(self.records).agent(merger)
-            if agent is None:
-                raise DoesNotExist(f"There is no agent called {merger!r}")
-            if agent.role not in (AgentRole.REVIEWER, AgentRole.MANAGER):
-                raise NotAllowed(
-                    f"{merger!r} is a merger only if it is a reviewer or a manager",
-                    hint=(
-                        "A merger reviews what it merges; an implementer merges only its own, "
-                        "which is `merge = agent`'s."
-                    ),
-                )
-            if agent.projects and project not in agent.projects:
-                raise NotAllowed(
-                    f"{merger!r} does not work on {project!r}",
-                    hint=f"Its projects are {', '.join(agent.projects)}: it cannot merge here.",
-                )
-        saved = await projects.save_project(
-            found.model_copy(update={"auto_merge": request.on, "merger": merger})
-        )
+        async with _project_guard_lock(project):
+            projects = stored.ProjectRecords(self.records)
+            found = await projects.project(project)
+            if found is None:
+                raise DoesNotExist(f"There is no project called {project!r}")
+            merger = request.merger or found.merger
+            if request.on:
+                if not merger:
+                    raise NotAllowed(
+                        "auto merge needs a merger",
+                        hint="Name the agent that merges: a reviewer or a manager of this project.",
+                    )
+                agent = await stored.AgentRecords(self.records).agent(merger)
+                if agent is None:
+                    raise DoesNotExist(f"There is no agent called {merger!r}")
+                if agent.role not in (AgentRole.REVIEWER, AgentRole.MANAGER):
+                    raise NotAllowed(
+                        f"{merger!r} is a merger only if it is a reviewer or a manager",
+                        hint=(
+                            "A merger reviews what it merges; an implementer merges only its "
+                            "own, which is `merge = agent`'s."
+                        ),
+                    )
+                if agent.projects and project not in agent.projects:
+                    raise NotAllowed(
+                        f"{merger!r} does not work on {project!r}",
+                        hint=f"Its projects are {', '.join(agent.projects)}: it cannot merge here.",
+                    )
+            saved = await projects.save_project(
+                found.model_copy(update={"auto_merge": request.on, "merger": merger})
+            )
         service = self.service
         if service is None:
             raise PluginError("The orch app is not running on a service")
@@ -3289,23 +3383,48 @@ class Orch(AppPlugin[OrchSettings]):
         """Create or edit a repo of a project, by its name: what is not given is kept (and a new
         one needs its GitHub repository and the account udl reaches it through)."""
         project = await self._project(request.project)
-        repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
-        found = await repos.repo(project, request.name)
-        given = request.model_dump(exclude={"project", "name"}, exclude_none=True)
-        if request.tests is not None:
-            given["tests"] = dict(request.tests)
-        if found is None:
-            missing = [name for name in ("github", "account") if name not in given]
-            if missing:
-                raise NotAllowed(
-                    f"{request.name!r} is a new repo, so it needs {' and '.join(missing)}",
-                    hint="A repo is its GitHub repository (owner/repo) and the github account "
-                    "udl reaches it through (github:<name>).",
-                )
-            found = stored.Repo(project=project, name=request.name, **given)
-        else:
-            found = found.model_copy(update=given)
-        return as_shape(Repo, await repos.save_repo(found))
+        async with _project_guard_lock(project):
+            repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
+            found = await repos.repo(project, request.name)
+            given = request.model_dump(exclude={"project", "name"}, exclude_none=True)
+            if request.tests is not None:
+                given["tests"] = dict(request.tests)
+            requested_gate = given.pop("gate", None)
+            requested_checks = given.pop("checks", None)
+            if found is None:
+                missing = [name for name in ("github", "account") if name not in given]
+                if missing:
+                    raise NotAllowed(
+                        f"{request.name!r} is a new repo, so it needs {' and '.join(missing)}",
+                        hint="A repo is its GitHub repository (owner/repo) and the github "
+                        "account udl reaches it through (github:<name>).",
+                    )
+            if found is None:
+                if requested_gate is None and requested_checks is None:
+                    fitting: dict[str, Guard] = {}
+                    if request.checkouts:
+                        fitting, _ = await self._default_guards_for(request.checkouts)
+                    guards: dict[str, Guard | Literal["off"]] = (
+                        _guard_values(fitting) if fitting else dict(default_repo_guards())
+                    )
+                else:
+                    guards = dict(default_repo_guards())
+            else:
+                guards = dict(found.guards)
+            if requested_gate is not None:
+                gate_guard = guards.get("gate")
+                if isinstance(gate_guard, Guard):
+                    guards["gate"] = gate_guard.model_copy(update={"command": requested_gate})
+                else:
+                    guards["gate"] = Guard(command=requested_gate, title="gate", on="push")
+            if requested_checks is not None:
+                _replace_request_guards(guards, requested_checks)
+            given["guards"] = guards
+            if found is None:
+                found = stored.Repo(project=project, name=request.name, **given)
+            else:
+                found = found.model_copy(update=given)
+            return as_shape(Repo, await repos.save_repo(found))
 
     async def delete_repo(self, request: DeleteRepoRequest) -> Deleted:
         """Delete a repo of a project (its tasks stay: a task names its repo, it does not hang
@@ -3313,6 +3432,147 @@ class Orch(AppPlugin[OrchSettings]):
         project = await self._project(request.project)
         repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
         return Deleted(deleted=await repos.delete_repo(project, request.name))
+
+    async def _default_guards_for(
+        self, checkouts: Mapping[str, str]
+    ) -> tuple[dict[str, Guard], str | None]:
+        """The default guards that fit the repo's checkout, or why they could not be read."""
+        if not checkouts:
+            return {}, "No checkout is recorded for this repo."
+        host_name, path = sorted(checkouts.items(), key=lambda item: (item[0] != LOCAL, item[0]))[0]
+        service = self.service
+        if service is None:
+            return {}, "The orch app is not running on a service."
+        try:
+            hosts = service.hosts
+            host = await hosts.get(host_name)
+            shell = hosts.shell_of(host)
+            return await guards_for(shell, path), None
+        except Exception as error:  # noqa: BLE001 - (a read that fails is a one-line problem)
+            line = str(error).strip().splitlines()
+            return {}, line[0] if line else type(error).__name__
+
+    async def _guard_place(
+        self, project: str | None, repo: str | None
+    ) -> tuple[stored.Project, stored.Repo | None]:
+        """The project record and, when `repo` is named, its repo record; DoesNotExist if not."""
+        projects = stored.ProjectRecords(self.records)
+        project_name = await self._project(project)
+        project_record = await projects.project(project_name)
+        if project_record is None:
+            raise DoesNotExist(f"There is no project {project_name!r}")
+        if repo is None:
+            return project_record, None
+        repos = stored.RepoRecords(self.records, projects)
+        repo_record = await repos.repo(project_name, repo)
+        if repo_record is None:
+            raise DoesNotExist(f"There is no repo {repo!r} in {project_name!r}")
+        return project_record, repo_record
+
+    async def _guard_last(self, project: str, repo: str | None = None) -> dict[str, GuardLast]:
+        """Each guard's newest ended result in `project` (for one repo, or any of its repos)."""
+        tasks = await stored.TaskRecords(self.records).tasks(project)
+        repos_of = {task.key: task.repo for task in tasks}
+        found: dict[str, GuardLast] = {}
+        newest: dict[str, datetime] = {}
+        jobs = await stored.GateJobRecords(self.records).jobs(project=project, limit=200)
+        for job in jobs:
+            if repo is not None and repos_of.get(job.task) != repo:
+                continue
+            for line in job.guards:
+                if line.state not in (GuardState.PASSED, GuardState.FAILED, GuardState.STOPPED):
+                    continue
+                when = job.ended_at or line.started_at or job.started_at
+                if when is None:
+                    continue
+                if line.name in newest and when <= newest[line.name]:
+                    continue
+                newest[line.name] = when
+                found[line.name] = GuardLast(
+                    state=line.state.value,
+                    when=when,
+                    seconds=line.seconds,
+                    task=job.task,
+                )
+        return found
+
+    async def list_guards(self, request: ListGuardsRequest) -> Guards:
+        """List a project's own guards, or a repo's guards (name -> Guard, or off)."""
+        project, repo = await self._guard_place(request.project, request.repo)
+        last = await self._guard_last(project.name, repo.name if repo is not None else None)
+        may_change = self._caller_is_admin_or_owner()
+        if repo is None:
+            names = set(project.guards)
+            return Guards(
+                project=project.name,
+                guards=_guard_values(project.guards),
+                last={name: one for name, one in last.items() if name in names},
+                may_change=may_change,
+            )
+        defaults: dict[str, Guard] = {}
+        problem: str | None = None
+        if request.defaults:
+            defaults, problem = await self._default_guards_for(repo.checkouts)
+        names = set(repo.guards) | set(project.guards)
+        return Guards(
+            project=project.name,
+            repo=repo.name,
+            guards=dict(repo.guards),
+            defaults=defaults,
+            defaults_problem=problem,
+            last={name: one for name, one in last.items() if name in names},
+            may_change=may_change,
+        )
+
+    async def set_guard(self, request: SetGuardRequest) -> Guards:
+        """Set one guard of a project or a repo, leaving all the other guards as they are."""
+        project_name = await self._project(request.project)
+        async with _project_guard_lock(project_name):
+            project, repo = await self._guard_place(project_name, request.repo)
+            projects = stored.ProjectRecords(self.records)
+            if repo is None:
+                if request.guard == "off":
+                    raise NotAllowed(
+                        "A project's guard cannot be switched off; remove it, or switch it off "
+                        "on a repo.",
+                        hint="Set `off` on the repo whose guard it is, or remove the project's "
+                        "guard.",
+                    )
+                project = project.model_copy(
+                    update={"guards": {**project.guards, request.name: request.guard}}
+                )
+                saved = await projects.save_project(project)
+                return Guards(project=saved.name, guards=_guard_values(saved.guards))
+            repos = stored.RepoRecords(self.records, projects)
+            guards: dict[str, Guard | Literal["off"]] = {
+                **repo.guards,
+                request.name: request.guard,
+            }
+            saved_repo = await repos.save_repo(repo.model_copy(update={"guards": guards}))
+            return Guards(
+                project=project.name, repo=saved_repo.name, guards=dict(saved_repo.guards)
+            )
+
+    async def remove_guard(self, request: RemoveGuardRequest) -> Deleted:
+        """Remove one guard of a project or a repo; removing one that is not there is no error."""
+        project_name = await self._project(request.project)
+        async with _project_guard_lock(project_name):
+            project, repo = await self._guard_place(project_name, request.repo)
+            projects = stored.ProjectRecords(self.records)
+            if repo is None:
+                was = request.name in project.guards
+                guards = {
+                    name: guard for name, guard in project.guards.items() if name != request.name
+                }
+                await projects.save_project(project.model_copy(update={"guards": guards}))
+                return Deleted(deleted=was)
+            repos = stored.RepoRecords(self.records, projects)
+            was = request.name in repo.guards
+            guards: dict[str, Guard | Literal["off"]] = {
+                name: guard for name, guard in repo.guards.items() if name != request.name
+            }
+            await repos.save_repo(repo.model_copy(update={"guards": guards}))
+            return Deleted(deleted=was)
 
     async def list_features(self, request: ListFeaturesRequest) -> Features:
         """A project's features, in their order."""
@@ -3464,12 +3724,44 @@ class Orch(AppPlugin[OrchSettings]):
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.TASK, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, found.id)
         await self._mark_mention_answers_seen(project, OwnerKind.TASK, found.id)
+        last_push = await self._last_push(project, found.key)
         return TaskInfo(
             task=as_shape(Task, found),
             feature=as_shape(Feature, feature) if feature is not None else None,
             links=[as_shape(Link, one) for one in links],
             notes=await self._note_infos(notes),
             questions=[],  # (28.1's record: a task has none until questions are stored)
+            last_push=last_push,
+        )
+
+    async def _last_push(self, project: str, task: str) -> LastPush | None:
+        """The task's newest push job with its guards and their output, or None."""
+        found = await stored.GateJobRecords(self.records).jobs(
+            project=project, task=task, purpose=GatePurpose.PUSH, limit=1
+        )
+        if not found:
+            return None
+        newest = found[0]
+        return LastPush(
+            job=newest.id,
+            state=newest.state,
+            guard_files=list(newest.guard_files),
+            guards=[
+                PushGuard(
+                    name=one.name,
+                    title=one.title,
+                    state=str(one.state),
+                    required=one.required,
+                    exit_code=one.exit_code,
+                    seconds=one.seconds,
+                    why=one.why,
+                    used_again=one.used_again,
+                    output=one.output[-2000:]
+                    if one.state in (GuardState.FAILED, GuardState.STOPPED)
+                    else "",
+                )
+                for one in newest.guards
+            ],
         )
 
     async def set_task(self, request: SetTaskRequest) -> Task:
@@ -5234,7 +5526,15 @@ class Orch(AppPlugin[OrchSettings]):
         asked = reviews[0] if reviews else None
         if asked is not None and link.state.head_sha and asked.head != link.state.head_sha:
             asked = None
+        guard_files: list[str] = []
+        for gate_job in await stored.GateJobRecords(self.records).jobs(
+            project=project.name, task=task.key
+        ):
+            if gate_job.purpose is GatePurpose.PUSH:
+                guard_files = list(gate_job.guard_files)
+                break
         return MergeRow(
+            guard_files=guard_files,
             merger=(
                 MergerState.CHANGES_ASKED
                 if (
@@ -6078,6 +6378,9 @@ class Orch(AppPlugin[OrchSettings]):
             host=host.name,
             sha=checked.sha,
             base=checked.base,
+            repo=repo,
+            task_record=task,
+            shell=shell,
         )
         if passed is not None:
             ran = gates_jobs.GateJobs.gate_run(passed)
@@ -6093,22 +6396,45 @@ class Orch(AppPlugin[OrchSettings]):
                     body=request.body,
                     ran=ran,
                     max_mib=self.settings.push_max_mib,
+                    guards=passed.guards,
+                    guard_files=passed.guard_files,
                 )
                 return result.model_copy(
                     update={"ahead": 0, "job": passed.id, "state": GateState.PASSED}
                 )
         if inline:
-            ran = await space.run_gate(
-                task,
-                repo=repo,
-                host=host,
-                shell=shell,
-                service=service,
-                within=timedelta(minutes=self.settings.gate_minutes),
-                memory=self.settings.gate_memory,
-                cleanup=repo.gate_cleanup,
-                slots=self.settings.gates_per_host,
+            now = self.clock.now()
+            transient = stored.GateJob(
+                id=uuid4(),
+                project=task.project,
+                task=task.key,
+                agent=task.assignee or (who.name if who is not None else "owner"),
+                host=host.name,
+                purpose=GatePurpose.PUSH,
+                check="gate",
+                sha=checked.sha,
+                origin_sha=checked.origin_sha,
+                base=checked.base,
+                state=GateState.RUNNING,
+                title=request.title or "",
+                body=request.body or "",
+                queued_at=now,
+                started_at=now,
+                attempts=1,
             )
+            try:
+                outcome = await gates.run_push_guards(
+                    transient,
+                    task,
+                    repo=repo,
+                    host=host,
+                    shell=shell,
+                    lane=None,
+                    within=timedelta(minutes=self.settings.gate_minutes),
+                    persist=False,
+                )
+            except gates_jobs.GuardChangedWorktree as changed:
+                raise NotAllowed(changed.message) from changed
             result = await space.finish_push(
                 task,
                 check=checked,
@@ -6118,8 +6444,10 @@ class Orch(AppPlugin[OrchSettings]):
                 records=self.records,
                 title=request.title,
                 body=request.body,
-                ran=ran,
+                ran=outcome.run,
                 max_mib=self.settings.push_max_mib,
+                guards=outcome.guards,
+                guard_files=outcome.guard_files,
             )
             return result.model_copy(update={"ahead": 0})
         job = await gates.submit(
@@ -6138,10 +6466,19 @@ class Orch(AppPlugin[OrchSettings]):
         if not request.wait:
             ahead = await gates.ahead(job)
             return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
-        ended = await gates.wait(
-            job.id,
-            within=timedelta(minutes=self.settings.gate_minutes) + space.GATE_MARGIN,
+        project_record = await stored.ProjectRecords(self.records).project(task.project)
+        if project_record is None:
+            project_record = stored.Project(name=task.project, title=task.project)
+        wait_for = guard_plan.wait_time(
+            [
+                (one.guard.step, one.guard.within)
+                for one in guard_plan.guards_of(project_record, repo)
+                if one.guard.on == "push" and one.guard.enabled
+            ],
+            self.settings.gate_minutes,
+            space.GATE_MARGIN,
         )
+        ended = await gates.wait(job.id, within=wait_for)
         if ended is None:
             raise NotAllowed(
                 f"The gate job {job.id} is gone",
@@ -6181,9 +6518,26 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="An agent runs checks only on its own task.",
             )
         repo = await self._repo_of(task)
+        project_record = await stored.ProjectRecords(self.records).project(task.project)
+        if project_record is None:
+            project_record = stored.Project(name=task.project, title=task.project)
+        all_guards = guard_plan.guards_of(project_record, repo)
         check_name = request.check
-        if check_name != "gate" and check_name not in repo.checks:
-            check_names = ", ".join(sorted(repo.checks))
+        named = {
+            one.name: one.guard
+            for one in all_guards
+            if one.guard.on == "request" and one.guard.enabled
+        }
+        if check_name == "gate":
+            gate_placed = next((one for one in all_guards if one.name == "gate"), None)
+            gate_guard = gate_placed.guard if gate_placed is not None else None
+            if gate_guard is None or not gate_guard.enabled:
+                raise NotAllowed(
+                    f"{repo.name!r} has no gate to run",
+                    hint="Add a guard named `gate` in the repo's settings, or run a named check.",
+                )
+        elif check_name not in named:
+            check_names = ", ".join(sorted(named))
             raise NotAllowed(
                 f"{repo.name!r} has no check {check_name!r}"
                 + (f" (its checks: {check_names})" if check_names else ""),
@@ -6259,10 +6613,28 @@ class Orch(AppPlugin[OrchSettings]):
         if not request.wait:
             ahead = await gates.ahead(job)
             return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
-        ended = await gates.wait(
-            job.id,
-            within=timedelta(minutes=self.settings.gate_minutes) + space.GATE_MARGIN,
+        project_record = await stored.ProjectRecords(self.records).project(task.project)
+        if project_record is None:
+            project_record = stored.Project(name=task.project, title=task.project)
+        chosen_guard = next(
+            (
+                one.guard
+                for one in guard_plan.guards_of(project_record, repo)
+                if one.name == check_name and one.guard.enabled
+            ),
+            None,
         )
+        wait_for = guard_plan.wait_time(
+            [
+                (
+                    chosen_guard.step if chosen_guard else 1,
+                    chosen_guard.within if chosen_guard else None,
+                )
+            ],
+            self.settings.gate_minutes,
+            space.GATE_MARGIN,
+        )
+        ended = await gates.wait(job.id, within=wait_for)
         if ended is None:
             raise NotAllowed(
                 f"The gate job {job.id} is gone",
@@ -6380,7 +6752,7 @@ class Orch(AppPlugin[OrchSettings]):
             return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
         ended = await gates.wait(
             job.id,
-            within=timedelta(minutes=command.minutes) + space.GATE_MARGIN,
+            within=guard_plan.wait_time([(1, command.minutes)], command.minutes, space.GATE_MARGIN),
         )
         if ended is None:
             raise NotAllowed(f"The test job {job.id} is gone")

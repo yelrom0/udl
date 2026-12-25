@@ -77,6 +77,7 @@ from udl.plugins.apps.orch.models import (
     QUEUED,
     READY,
     AnswerRequest,
+    Guard,
     HostHealth,
     MergeList,
     MergePolicy,
@@ -1086,7 +1087,7 @@ async def test_a_self_merged_task_s_worktree_goes_through_the_service_it_serves(
             github="yelrom0/udl",
             account="github:yelrom0",
             base_branch="main",
-            gate=["true"],
+            guards={"gate": Guard(command=["true"])},
             checkouts={"local": str(a_repo / "checkout")},
         )
     )
@@ -2171,7 +2172,7 @@ async def test_three_stacked_tasks_get_three_worktrees_each_on_the_one_below(
             github="yelrom0/udl",
             account="github:yelrom0",
             base_branch="main",
-            gate=["true"],
+            guards={"gate": Guard(command=["true"])},
             checkouts={"local": str(checkout)},
         )
     )
