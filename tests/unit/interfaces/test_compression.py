@@ -44,7 +44,7 @@ def app_for() -> FastAPI:
     def no_store() -> JSONResponse:
         return JSONResponse({"text": BIG}, headers={"Cache-Control": "no-store"})
 
-    @app.get("/tagged")
+    @app.api_route("/tagged", methods=["GET", "HEAD"])
     def tagged(request: Request) -> Response:
         etag = '"raw"'
         if request.headers.get("if-none-match") == etag:
@@ -52,6 +52,28 @@ def app_for() -> FastAPI:
         return Response(
             BIG,
             media_type="application/json",
+            headers={"ETag": etag, "Cache-Control": "no-cache"},
+        )
+
+    @app.api_route("/small-tagged", methods=["GET", "HEAD"])
+    def small_tagged(request: Request) -> Response:
+        etag = '"small"'
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+        return Response(
+            '{"text":"small"}',
+            media_type="application/json",
+            headers={"ETag": etag, "Cache-Control": "no-cache"},
+        )
+
+    @app.get("/image")
+    def image(request: Request) -> Response:
+        etag = '"img"'
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+        return Response(
+            b"\x89PNG\r\n\x1a\n" + b"x" * 3000,
+            media_type="image/png",
             headers={"ETag": etag, "Cache-Control": "no-cache"},
         )
 
@@ -255,3 +277,47 @@ def test_a_big_body_is_compressed_in_a_thread(monkeypatch: pytest.MonkeyPatch) -
     assert answer.status_code == 200
     assert seen
     assert seen[0] != main_thread
+
+
+def test_a_zero_weight_beats_the_wildcard() -> None:
+    from udl.interfaces.compression import choose_encoding
+
+    assert choose_encoding("gzip;q=0, *") == "zstd"
+    assert choose_encoding("gzip;q=0, zstd;q=0, *") is None
+
+
+def test_a_304_keeps_the_etag_the_client_sent() -> None:
+    with TestClient(app_for()) as client:
+        small = client.get("/small-tagged", headers={"Accept-Encoding": "gzip"})
+        assert small.headers["etag"] == '"small"'
+        again = client.get(
+            "/small-tagged",
+            headers={"Accept-Encoding": "gzip", "If-None-Match": '"small"'},
+        )
+        assert again.status_code == 304
+        assert again.headers["etag"] == '"small"'
+        image = client.get("/image", headers={"Accept-Encoding": "gzip"})
+        assert image.headers["etag"] == '"img"'
+        image_again = client.get(
+            "/image",
+            headers={"Accept-Encoding": "gzip", "If-None-Match": '"img"'},
+        )
+        assert image_again.status_code == 304
+        assert image_again.headers["etag"] == '"img"'
+        head = client.head(
+            "/small-tagged",
+            headers={"Accept-Encoding": "gzip", "If-None-Match": '"small"'},
+        )
+        assert head.status_code == 304
+        assert head.headers["etag"] == '"small"'
+
+
+def test_a_304_for_a_compressed_answer_keeps_its_encoding_suffix() -> None:
+    with TestClient(app_for()) as client:
+        first = client.get("/tagged", headers={"Accept-Encoding": "gzip"})
+        again = client.head(
+            "/tagged",
+            headers={"Accept-Encoding": "gzip", "If-None-Match": first.headers["etag"]},
+        )
+    assert again.status_code == 304
+    assert again.headers["etag"] == first.headers["etag"]

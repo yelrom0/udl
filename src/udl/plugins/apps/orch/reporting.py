@@ -174,9 +174,17 @@ class Reporting:
         if found is None:
             raise DoesNotExist(f"There is no task {key!r} in {project!r}")
         everything = await tasks.tasks(project)
-        history, rests = await self._histories(one.id for one in everything)
+        # (The rate is learned from the merged, sized tasks; the found task's own history is
+        # read for its worked time. Other open tasks' histories say nothing about the rate.)
+        sampled = [
+            one
+            for one in everything
+            if one.id == found.id
+            or (points_of(one.size) is not None and one.state in (MERGED, DONE))
+        ]
+        history, rests = await self._histories(one.id for one in sampled)
         agents = {agent.name: agent for agent in await AgentRecords(self._records).agents()}
-        samples = self._samples(everything, history, rests, agents)
+        samples = self._samples(sampled, history, rests, agents)
         mine = history.get(found.id, [])
         model = _rate_model(found, history, agents)
         rate = hours_per_point(samples, model=model)
@@ -193,16 +201,20 @@ class Reporting:
         self, ids: Iterable[UUID]
     ) -> tuple[dict[UUID, list[StateChange]], dict[UUID, list[Wait]]]:
         """The moves and the waits of the tasks `ids`, by each task's id. One read per kind for
-        the whole project, not one for every task (45.15): what is answered is the same."""
+        the whole project (in lots of 1,000 tasks), not one for every task, and no other
+        project's history (45.15): what is answered is the same."""
         wanted = set(ids)
         history: dict[UUID, list[StateChange]] = {task: [] for task in wanted}
         rests: dict[UUID, list[Wait]] = {task: [] for task in wanted}
-        for move in await self._records.list(StateChange, RecordQuery()):
-            if move.task in wanted:
-                history[move.task].append(move)
-        for rest in await self._records.list(Wait, RecordQuery()):
-            if rest.task in wanted:
-                rests[rest.task].append(rest)
+        ordered = sorted(wanted)
+        for start in range(0, len(ordered), 1_000):
+            lot = frozenset(ordered[start : start + 1_000])
+            for move in await self._records.list(StateChange, RecordQuery(among={"task": lot})):
+                if move.task in wanted:
+                    history[move.task].append(move)
+            for rest in await self._records.list(Wait, RecordQuery(among={"task": lot})):
+                if rest.task in wanted:
+                    rests[rest.task].append(rest)
         for moves in history.values():
             moves.sort(key=lambda one: one.at)
         return history, rests
