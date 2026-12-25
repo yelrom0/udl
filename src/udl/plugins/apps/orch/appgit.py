@@ -491,3 +491,29 @@ def _refusal(failed: PluginFailed) -> str:
     ):
         return "The app has no access to this repository."
     return "GitHub refused the push: " + (failed.hint or failed.message)
+
+
+async def remote_branch_sha(
+    service: UDLService,
+    repo: RepoLike,
+    branch: str,
+    *,
+    within: timedelta,
+) -> str | None:
+    """The commit udl's bare repository last fetched for `branch` on the app's remote (None: it
+    does not exist there)."""
+    path = bare_path(repo.project, repo.github)
+    shell = await service.hosts.shell("local")
+    found = await _local(
+        shell,
+        [
+            "-C",
+            str(path),
+            "for-each-ref",
+            "--format=%(objectname)",
+            f"refs/remotes/origin/{branch}",
+        ],
+        token="",
+        within=within,
+    )
+    return found.strip() or None
