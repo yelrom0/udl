@@ -4261,6 +4261,7 @@ class Orch(AppPlugin[OrchSettings]):
                 repo=repo,
                 shells=service.hosts,
                 clock=self.clock,
+                service=service,
             )
             if not behind:
                 return
@@ -5009,7 +5010,9 @@ class Orch(AppPlugin[OrchSettings]):
                 settings=self.settings,
                 repo_of=self._repo_of,
             )
-        checked = await space.check_checks(task, repo=repo, shell=shell, records=self.records)
+        checked = await space.check_checks(
+            task, repo=repo, shell=shell, records=self.records, service=service
+        )
         job = await gates.submit(
             project=task.project,
             task=task.key,

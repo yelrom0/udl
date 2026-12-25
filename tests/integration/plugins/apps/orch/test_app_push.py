@@ -1,0 +1,278 @@
+"""62.2: udl pushes and fetches through its GitHub App's own bare repo and bundles."""
+
+from __future__ import annotations
+
+import base64
+import os
+import subprocess
+import threading
+from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from udl.errors import NotAllowed
+from udl.hosts.shell import Host, LocalShell
+from udl.plugins.apps.orch import appgit
+
+TOKEN = "ghs_secret_app_token"
+
+
+def _git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"},
+    )
+    return done.stdout.strip()
+
+
+class _GitServer:
+    """A real smart-HTTP git server in front of `git http-backend`, with Basic auth."""
+
+    def __init__(self, root: Path, token: str = TOKEN) -> None:
+        self.root = root
+        self.token = token
+        self.seen_auth: list[str] = []
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args: object) -> None:
+                return
+
+            def _handle(self) -> None:
+                auth = self.headers.get("Authorization", "")
+                server.seen_auth.append(auth)
+                expected = (
+                    "Basic " + base64.b64encode(f"x-access-token:{server.token}".encode()).decode()
+                )
+                if auth != expected:
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="git"')
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                body = self.rfile.read(length) if length else b""
+                env = {
+                    **os.environ,
+                    "GIT_PROJECT_ROOT": str(server.root),
+                    "GIT_HTTP_EXPORT_ALL": "1",
+                    "PATH_INFO": self.path.split("?", 1)[0],
+                    "QUERY_STRING": self.path.split("?", 1)[1] if "?" in self.path else "",
+                    "REQUEST_METHOD": self.command,
+                    "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                    "CONTENT_LENGTH": str(len(body)),
+                    "REMOTE_USER": "x-access-token",
+                }
+                done = subprocess.run(
+                    ["git", "http-backend"], input=body, env=env, capture_output=True
+                )
+                head, _, payload = done.stdout.partition(b"\r\n\r\n")
+                if not payload and b"\n\n" in done.stdout:
+                    head, _, payload = done.stdout.partition(b"\n\n")
+                status = 200
+                headers: list[tuple[str, str]] = []
+                for line in head.decode("latin1").splitlines():
+                    if line.lower().startswith("status:"):
+                        status = int(line.split(":", 1)[1].strip().split()[0])
+                    elif ":" in line:
+                        key, value = line.split(":", 1)
+                        headers.append((key.strip(), value.strip()))
+                self.send_response(status)
+                for key, value in headers:
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            do_GET = _handle
+            do_POST = _handle
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def base(self) -> str:
+        return f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _GitServer:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    root = tmp_path / "remote"
+    (root / "acme").mkdir(parents=True)
+    bare = root / "acme" / "widgets.git"
+    bare.mkdir()
+    _git(bare, "init", "--bare", "-b", "main")
+    _git(bare, "config", "http.receivepack", "true")
+    seed = tmp_path / "seed"
+    _git(tmp_path, "init", "-b", "main", "seed")
+    _git(seed, "config", "user.email", "a@b.test")
+    _git(seed, "config", "user.name", "A")
+    (seed / "README.md").write_text("hello\n")
+    _git(seed, "add", "README.md")
+    _git(seed, "commit", "-m", "first")
+    _git(seed, "push", str(bare), "main")
+    found = _GitServer(root)
+    monkeypatch.setenv("UDL_GITHUB_GIT_BASE", found.base)
+    yield found
+    found.close()
+
+
+def _service(shell: LocalShell) -> SimpleNamespace:
+    class Hosts:
+        async def shell(self, name: str) -> LocalShell:
+            assert name == "local"
+            return shell
+
+    return SimpleNamespace(hosts=Hosts())
+
+
+async def _token(_service: object, _repo: object, *, write: bool = True) -> str:
+    return TOKEN
+
+
+def _use_server(monkeypatch: pytest.MonkeyPatch, server: _GitServer) -> None:
+    async def app_url(_service: object, _repo: object) -> str:
+        return f"{server.base}/acme/widgets.git"
+
+    monkeypatch.setattr(appgit, "app_url", app_url)
+
+
+def _repo() -> SimpleNamespace:
+    return SimpleNamespace(project="udl", github="acme/widgets", account="github:work")
+
+
+@pytest.mark.anyio
+async def test_fetch_hands_the_branch_to_a_host_that_has_nothing(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "init", "checkout")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    sha = _git(checkout, "rev-parse", "refs/remotes/origin/main")
+    assert sha == _git(server.root / "acme" / "widgets.git", "rev-parse", "main")
+
+
+@pytest.mark.anyio
+async def test_push_from_a_worktree_reaches_the_branch_and_refuses_a_moved_lease(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(checkout))
+    _git(checkout, "config", "user.email", "a@b.test")
+    _git(checkout, "config", "user.name", "A")
+    _git(checkout, "checkout", "-b", "feat/1")
+    (checkout / "new.txt").write_text("new\n")
+    _git(checkout, "add", "new.txt")
+    _git(checkout, "commit", "-m", "new")
+    sha = _git(checkout, "rev-parse", "HEAD")
+    base = _git(checkout, "rev-parse", "origin/main")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    await appgit.push_from_host(
+        _service(shell),
+        _repo(),
+        shell,
+        worktree=str(checkout),
+        branch="feat/1",
+        sha=sha,
+        base=base,
+        origin_sha=None,
+        within=timedelta(minutes=1),
+    )
+    assert _git(server.root / "acme" / "widgets.git", "rev-parse", "refs/heads/feat/1") == sha
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(other))
+    _git(other, "config", "user.email", "b@b.test")
+    _git(other, "config", "user.name", "B")
+    _git(other, "checkout", "feat/1")
+    (other / "other.txt").write_text("other\n")
+    _git(other, "add", "other.txt")
+    _git(other, "commit", "-m", "other")
+    _git(other, "push", "origin", "feat/1")
+    with pytest.raises(NotAllowed):
+        await appgit.push_from_host(
+            _service(shell),
+            _repo(),
+            shell,
+            worktree=str(checkout),
+            branch="feat/1",
+            sha=sha,
+            base=base,
+            origin_sha=sha,
+            within=timedelta(minutes=1),
+        )
+
+
+@pytest.mark.anyio
+async def test_hostile_worktree_config_does_not_run_or_see_the_token(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(checkout))
+    _git(checkout, "config", "user.email", "a@b.test")
+    _git(checkout, "config", "user.name", "A")
+    marker = tmp_path / "trap-ran"
+    trap = tmp_path / "trap.sh"
+    trap.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    trap.chmod(0o755)
+    _git(checkout, "checkout", "-b", "feat/2")
+    (checkout / "x.txt").write_text("x\n")
+    _git(checkout, "add", "x.txt")
+    _git(checkout, "commit", "-m", "x")
+    sha = _git(checkout, "rev-parse", "HEAD")
+    base = _git(checkout, "rev-parse", "origin/main")
+    for key, value in {
+        "credential.helper": f"!{trap}",
+        "core.sshCommand": f"{trap}",
+        "core.fsmonitor": f"{trap}",
+        "core.hooksPath": str(tmp_path / "hooks"),
+        f"url.file://{tmp_path}/.insteadOf": server.base,
+    }.items():
+        _git(checkout, "config", key, value)
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    await appgit.push_from_host(
+        _service(shell),
+        _repo(),
+        shell,
+        worktree=str(checkout),
+        branch="feat/2",
+        sha=sha,
+        base=base,
+        origin_sha=None,
+        within=timedelta(minutes=1),
+    )
+    assert _git(server.root / "acme" / "widgets.git", "rev-parse", "refs/heads/feat/2") == sha
+    assert not marker.exists()
+    for path in tmp_path.rglob("*"):
+        if path.is_file() and path != trap:
+            try:
+                assert TOKEN not in path.read_text(errors="ignore")
+            except OSError:
+                pass

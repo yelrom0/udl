@@ -22,9 +22,11 @@ from pydantic import BaseModel, ConfigDict
 from udl.automations.events import EventType
 from udl.clock import Clock
 from udl.errors import DoesNotExist, PluginFailed, ToolUnavailable
+from udl.core.service import UDLService
 
 # Local Imports
 from udl.hosts.shell import HostShell
+from udl.plugins.apps.orch.appgit import RepoLike, fetch_to_host, is_app_repo
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import HostName, Key, NoteKind, OwnerKind
 from udl.plugins.apps.orch.records import (
@@ -87,6 +89,7 @@ async def follow(
     repo: str,
     shells: HostShells,
     clock: Clock | None = None,
+    service: UDLService | None = None,
 ) -> list[CheckoutBehind]:
     """After `key` merged: bring every checkout of the repo `repo` (`owner/name`) to its own
     base, and answer the ones that did not move (each with why). Never raises: a checkout that
@@ -101,7 +104,9 @@ async def follow(
     notes = NoteRecords(records)
     behind: list[CheckoutBehind] = []
     for host, checkout in repo_record.checkouts.items():
-        why = await _bring_up_to_date(shells, host, checkout, base)
+        why = await _bring_up_to_date(
+            shells, host, checkout, base, service=service, repo=repo_record
+        )
         if why is None:
             continue
         said = CheckoutBehind(project=project, host=host, checkout=checkout, why=why)
@@ -136,12 +141,21 @@ def advice(why: str, checkout: str, base: str) -> str:
 
 
 async def _bring_up_to_date(
-    shells: HostShells, host: HostName, checkout: str, base: str
+    shells: HostShells,
+    host: HostName,
+    checkout: str,
+    base: str,
+    *,
+    service: UDLService | None = None,
+    repo: RepoLike | None = None,
 ) -> str | None:
     """Bring one checkout to `origin/<base>`, or say why it was left. None: it followed."""
     try:
         shell = await shells.shell(host)
-        await shell.run(["git", "-C", checkout, "fetch", "origin", base], within=GIT)
+        if service is not None and repo is not None and await is_app_repo(service, repo):
+            await fetch_to_host(service, repo, shell, checkout, within=GIT)
+        else:
+            await shell.run(["git", "-C", checkout, "fetch", "origin", base], within=GIT)
     except DoesNotExist as error:
         return f"its host is not known ({error})"
     except (PluginFailed, ToolUnavailable) as error:

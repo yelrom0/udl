@@ -3,10 +3,10 @@ from a host's checkout. The access stays here: never in a remote URL, argv, file
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
-import os
-import re
+import contextlib
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 class RepoLike(Protocol):
     project: str
     github: str
+    account: str
 
 
 _CREDENTIAL: Final = (
@@ -41,15 +42,33 @@ _SAFE_ENV: Final = {
     "SSH_ASKPASS": "true",
     "GIT_SSH_COMMAND": "false",
 }
+_SAFE_GIT: Final = (
+    "git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c credential.helper= "
+    "-c core.sshCommand=false -c http.proxy= -c core.askPass=true"
+)
 _HOST_BUNDLE: Final = (
     "f=$(mktemp) || exit 1; "
-    'git -C "$1" bundle create "$f" "$2" "^$3" >/dev/null 2>&1 && base64 -w0 "$f"; '
-    'rc=$?; rm -f "$f"; exit $rc'
+    f'out=$({_SAFE_GIT} -C "$1" bundle create "$f" "$2" "^$3" 2>&1); rc=$?; '
+    'if [ $rc -eq 0 ]; then base64 -w0 "$f"; '
+    'elif echo "$out" | grep -q "Refusing to create empty bundle"; then exit 0; '
+    'else echo "$out" >&2; rm -f "$f"; exit $rc; fi; '
+    'rm -f "$f"; exit 0'
 )
 _HOST_FETCH: Final = (
-    'f=$(mktemp) || exit 1; cat > "$f"; '
-    'git -C "$1" fetch "$f" "+refs/heads/*:refs/remotes/origin/*"; rc=$?; rm -f "$f"; exit $rc'
+    'f=$(mktemp) || exit 1; base64 -d > "$f"; '
+    f'{_SAFE_GIT} -C "$1" fetch "$f" "+refs/heads/*:refs/remotes/origin/*"; rc=$?; rm -f "$f"; exit $rc'
 )
+
+
+_LOCKS: dict[Path, asyncio.Lock] = {}
+
+
+def _lock(path: Path) -> asyncio.Lock:
+    lock = _LOCKS.get(path)
+    if lock is None:
+        lock = asyncio.Lock()
+        _LOCKS[path] = lock
+    return lock
 
 
 def bare_path(project: str, github: str) -> Path:
@@ -58,9 +77,27 @@ def bare_path(project: str, github: str) -> Path:
     return data_dir() / "orch" / "git" / project / owner / f"{name}.git"
 
 
-def app_url(repo: RepoLike) -> str:
-    """The address of `repo` on GitHub, built from the record (never from origin)."""
-    base = os.environ.get("UDL_GITHUB_GIT_BASE", "https://github.com").rstrip("/")
+async def app_url(service: UDLService, repo: RepoLike) -> str:
+    """The web address of `repo`, from the account's api_url (never from origin)."""
+    from urllib.parse import urlsplit
+
+    from udl.plugins.integrations.github.plugin import GitHubIntegration, GitHubOptions
+
+    account = await service.accounts.get(repo.account)
+    integration = await service.integrations.get(account.integration)
+    if not isinstance(integration, GitHubIntegration):
+        raise ConfigError(f"{repo.account} is not a github account")
+    options = integration.account_model.model_validate(account.options)
+    api = "https://api.github.com"
+    if isinstance(options, GitHubOptions) and options.api_url:
+        api = str(options.api_url).rstrip("/")
+    if api == "https://api.github.com":
+        base = "https://github.com"
+    elif api.endswith("/api/v3"):
+        base = api[: -len("/api/v3")]
+    else:
+        parts = urlsplit(api)
+        base = f"{parts.scheme}://{parts.netloc}"
     return f"{base}/{repo.github}.git"
 
 
@@ -68,9 +105,25 @@ def _bare_env() -> dict[str, str]:
     return dict(_SAFE_ENV)
 
 
-async def _local(shell: HostShell, args: list[str], *, token: str, within: timedelta) -> str:
+async def _local(
+    shell: HostShell, args: list[str], *, token: str, within: timedelta, url: str = ""
+) -> str:
+    helper = _CREDENTIAL
+    if url:
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(url)
+        base = f"{parts.scheme}://{parts.netloc}"
+        helper = (
+            "-c",
+            "credential.helper=",
+            "-c",
+            f"credential.{base}.helper=!f() {{ echo username=x-access-token; echo password=$UDL_GIT_TOKEN; }}; f",
+            "-c",
+            "http.followRedirects=false",
+        )
     done = await shell.run(
-        ["git", *_CREDENTIAL, *args],
+        ["git", *helper, *args],
         env=_bare_env(),
         secret_env={"UDL_GIT_TOKEN": token},
         within=within,
@@ -80,21 +133,20 @@ async def _local(shell: HostShell, args: list[str], *, token: str, within: timed
 
 async def is_app_repo(service: UDLService, repo: RepoLike) -> bool:
     """Whether `repo`'s account is connected as a GitHub App."""
-    name = getattr(repo, "account", "")
-    if not name:
-        return False
+    from udl.errors import DoesNotExist
+
     try:
-        account = await service.accounts.get(name)
-    except Exception:
+        account = await service.accounts.get(repo.account)
+    except DoesNotExist:
         return False
     return account.method is ConnectMethod.APP
 
 
-async def _token(service: UDLService, repo: RepoLike) -> str:
+async def _token(service: UDLService, repo: RepoLike, *, write: bool = True) -> str:
     from udl.plugins.integrations.github.app import GitHubAppCredentials
     from udl.plugins.integrations.github.plugin import GitHubIntegration, GitHubOptions
 
-    name = getattr(repo, "account", "")
+    name = repo.account
     account = await service.accounts.get(name)
     integration = await service.integrations.get(account.integration)
     if not isinstance(integration, GitHubIntegration):
@@ -103,7 +155,7 @@ async def _token(service: UDLService, repo: RepoLike) -> str:
     credentials = await service.accounts.credentials(account, integration)
     if not isinstance(options, GitHubOptions) or not isinstance(credentials, GitHubAppCredentials):
         raise ConfigError(f"{name} is not a github app account")
-    found = await integration.app_git_token(credentials, options, repo.github)
+    found = await integration.app_git_token(credentials, options, repo.github, write=write)
     return found.get_secret_value()
 
 
@@ -129,31 +181,37 @@ async def fetch_to_host(
 ) -> None:
     """Fetch `repo` on this machine with its app, then hand the branches to `checkout` as
     refs/remotes/origin/* through a bundle."""
-    token = await _token(service, repo)
+    token = await _token(service, repo, write=False)
     local = await service.hosts.shell("local")
     path = bare_path(repo.project, repo.github)
-    await _ensure_bare(local, path, within)
-    url = app_url(repo)
-    await _local(
-        local,
-        ["-C", str(path), "fetch", "--prune", "--no-tags", url, "+refs/heads/*:refs/heads/*"],
-        token=token,
-        within=within,
-    )
+    url = await app_url(service, repo)
+    async with _lock(path):
+        await _ensure_bare(local, path, within)
+        await _local(
+            local,
+            ["-C", str(path), "fetch", "--prune", "--no-tags", url, "+refs/heads/*:refs/heads/*"],
+            token=token,
+            within=within,
+            url=url,
+        )
     with tempfile.NamedTemporaryFile(prefix="udl-bundle-", suffix=".bundle", delete=False) as made:
         bundle = Path(made.name)
     try:
-        await _local(
-            local,
-            ["-C", str(path), "bundle", "create", str(bundle), "--all"],
-            token="",
-            within=within,
-        )
+        try:
+            await _local(
+                local,
+                ["-C", str(path), "bundle", "create", str(bundle), "--branches"],
+                token="",
+                within=within,
+            )
+        except PluginFailed:
+            return
         data = base64.b64encode(bundle.read_bytes()).decode("ascii")
     finally:
         bundle.unlink(missing_ok=True)
     await shell.run(
         ["sh", "-c", _HOST_FETCH, "sh", checkout],
+        env=_bare_env(),
         stdin=data.encode("ascii"),
         within=within,
     )
@@ -173,12 +231,15 @@ async def push_from_host(
 ) -> None:
     """Take the commits `base..sha` out of `worktree` as a bundle, verify them in udl's bare
     repository and push exactly `sha` to `branch` with the lease `origin_sha`."""
-    token = await _token(service, repo)
+    token = await _token(service, repo, write=True)
     local = await service.hosts.shell("local")
     path = bare_path(repo.project, repo.github)
-    await _ensure_bare(local, path, within)
+    url = await app_url(service, repo)
+    async with _lock(path):
+        await _ensure_bare(local, path, within)
     made = await shell.run(
         ["sh", "-c", _HOST_BUNDLE, "sh", worktree, f"refs/heads/{branch}", base],
+        env=_bare_env(),
         within=within,
     )
     try:
@@ -233,13 +294,24 @@ async def push_from_host(
         got = await _local(local, ["-C", str(path), "rev-parse", incoming], token="", within=within)
         if got != sha:
             raise NotAllowed("The bundle's commits are not the commit the push asked for")
-        lease = f"--force-with-lease=refs/heads/{branch}:{origin_sha or ''}"
+        try:
+            current: str = await _local(
+                local,
+                ["-C", str(path), "rev-parse", "--verify", f"refs/heads/{branch}"],
+                token="",
+                within=within,
+            )
+        except PluginFailed:
+            current = ""
+        lease_value = current.strip() or origin_sha or ""
+        lease = f"--force-with-lease=refs/heads/{branch}:{lease_value}"
         try:
             await _local(
                 local,
-                ["-C", str(path), "push", lease, app_url(repo), f"{sha}:refs/heads/{branch}"],
+                ["-C", str(path), "push", lease, url, f"{sha}:refs/heads/{branch}"],
                 token=token,
                 within=within,
+                url=url,
             )
         except PluginFailed as failed:
             raise NotAllowed(_refusal(failed)) from failed
@@ -251,6 +323,13 @@ async def push_from_host(
         )
     finally:
         bundle.unlink(missing_ok=True)
+        with contextlib.suppress(PluginFailed):
+            await _local(
+                local,
+                ["-C", str(path), "update-ref", "-d", f"refs/udl/incoming/{branch}"],
+                token="",
+                within=within,
+            )
 
 
 def _refusal(failed: PluginFailed) -> str:
@@ -264,8 +343,3 @@ def _refusal(failed: PluginFailed) -> str:
     if "not found" in low or "does not have" in low or "repository not found" in low:
         return "The app has no access to this repository."
     return "GitHub refused the push: " + (failed.hint or failed.message)
-
-
-async def is_safe_ref(value: str) -> bool:
-    """Whether `value` looks like a plain git branch name."""
-    return bool(re.fullmatch(r"[A-Za-z0-9._/-]+", value))

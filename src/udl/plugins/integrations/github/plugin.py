@@ -516,10 +516,12 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         credentials: GitHubAppCredentials,
         options: GitHubOptions,
         repo: str,
+        *,
+        write: bool = True,
     ) -> SecretStr:
-        """An installation token with contents write for udl's own git access to `repo`."""
+        """An installation token for udl's own git access to `repo` (contents read or write)."""
         tokens = self._app_tokens_for(credentials, options.api_url)
-        return await tokens.token(None, repo, {"contents": "write"})
+        return await tokens.token(None, repo, {"contents": "write" if write else "read"})
 
     def _app_tokens_for(self, credentials: GitHubAppCredentials, api_url: str) -> AppTokens:
         key = (credentials.app_id, api_url)

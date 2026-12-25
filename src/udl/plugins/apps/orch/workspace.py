@@ -81,6 +81,7 @@ class RepoLike(Protocol):
     project: str
     name: str
     github: str
+    account: str
     base_branch: str
     gate: list[str]
     checks: dict[str, list[str]]
@@ -476,6 +477,7 @@ async def check_checks(
     repo: RepoLike,
     shell: HostShell,
     records: AppRecords,
+    service: UDLService | None = None,
 ) -> PushCheck:
     """Check `task` is ready for a named check (63.2): its worktree, its branch, no uncommitted
     work, and the head and base commit the check belongs to."""
@@ -491,7 +493,10 @@ async def check_checks(
             f"{task.key!r} has uncommitted work",
             hint=_summary(dirty),
         )
-    await _git(shell, ["-C", path, "fetch", "origin"])
+    if service is not None and await appgit.is_app_repo(service, repo):
+        await appgit.fetch_to_host(service, repo, shell, path, within=GIT)
+    else:
+        await _git(shell, ["-C", path, "fetch", "origin"])
     origin_sha = await _sha_of(shell, path, f"origin/{branch}")
     onto = await _built_on(task, repo=repo, records=records)
     base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
