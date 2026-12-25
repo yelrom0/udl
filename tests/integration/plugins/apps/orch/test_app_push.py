@@ -752,7 +752,7 @@ async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_re
     server.proceed.set()
     server.hold_receive = False
     await asyncio.sleep(0.2)
-    path = appgit.bare_path("udl", "acme/widgets")
+    path = appgit.bare_path("default", "udl", "acme/widgets")
     assert not appgit._lock(path).locked()
     after = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))  # noqa: ASYNC240
     assert after == before
