@@ -239,13 +239,11 @@ export function Comments({
 	spec,
 }: CommentsProps) {
 	const [initial] = useState(() => loadDraft(item));
-	const skipSave = useRef<string | null>(
-		draftSnapshot(
-			initial?.text ?? "",
-			initial?.kind ?? "progress",
-			initial?.replyTo ?? null,
-			initial?.mentions ?? [],
-		),
+	const emptySnapshot = draftSnapshot("", "progress", null, []);
+	const stored = useRef<string>(
+		initial === null
+			? emptySnapshot
+			: draftSnapshot(initial.text, initial.kind, initial.replyTo, initial.mentions),
 	);
 	const [kind, setKind] = useState(initial?.kind ?? "progress");
 	const [text, setText] = useState(initial?.text ?? "");
@@ -308,19 +306,23 @@ export function Comments({
 		[],
 	);
 
-	const applyDraft = useCallback((draft: LoadedDraft | null): void => {
-		const nextKind = draft?.kind ?? "progress";
-		const nextText = draft?.text ?? "";
-		const nextReply = draft?.replyTo ?? null;
-		const nextPicked = draft?.mentions ?? [];
-		skipSave.current = draftSnapshot(nextText, nextKind, nextReply, nextPicked);
-		setKind(nextKind);
-		setText(nextText);
-		setReplyTo(nextReply);
-		setPicked(nextPicked);
-		setRemoved(null);
-		setError(null);
-	}, []);
+	const applyDraft = useCallback(
+		(draft: LoadedDraft | null): void => {
+			const nextKind = draft?.kind ?? "progress";
+			const nextText = draft?.text ?? "";
+			const nextReply = draft?.replyTo ?? null;
+			const nextPicked = draft?.mentions ?? [];
+			stored.current =
+				draft === null ? emptySnapshot : draftSnapshot(nextText, nextKind, nextReply, nextPicked);
+			setKind(nextKind);
+			setText(nextText);
+			setReplyTo(nextReply);
+			setPicked(nextPicked);
+			setRemoved(null);
+			setError(null);
+		},
+		[emptySnapshot],
+	);
 
 	useEffect(() => {
 		if (loadedItem === item) return;
@@ -375,13 +377,11 @@ export function Comments({
 	useEffect(() => {
 		if (loadedItem !== item || typeof localStorage === "undefined") return;
 		const snapshot = draftSnapshot(text, kind, replyTo, picked);
-		if (skipSave.current === snapshot) {
-			skipSave.current = null;
-			return;
-		}
+		if (stored.current === snapshot) return;
 		const key = draftKey(item);
 		if (text.trim() === "") {
 			localStorage.removeItem(key);
+			stored.current = emptySnapshot;
 			return;
 		}
 		localStorage.setItem(
@@ -393,7 +393,8 @@ export function Comments({
 				mentions: mentions.map((one) => one.name),
 			}),
 		);
-	}, [loadedItem, item, text, kind, replyTo, mentions, picked]);
+		stored.current = snapshot;
+	}, [loadedItem, item, text, kind, replyTo, mentions, picked, emptySnapshot]);
 
 	const rootOf = useCallback(
 		(note: Note): Note => {

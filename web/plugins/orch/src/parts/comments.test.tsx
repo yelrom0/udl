@@ -1395,6 +1395,79 @@ describe("a comment draft from the chat window (66.4)", () => {
 		});
 	});
 
+	it("keeps a taken-over draft after the person types and deletes the same letter", async () => {
+		localStorage.clear();
+		render(<Comments notes={[]} onAdd={async () => {}} item="task:udl:9" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "hello" } });
+		await waitFor(() => {
+			expect(localStorage.getItem(draftKey("task:udl:9"))).toContain("hello");
+		});
+		const draft = { text: "hello", kind: "progress", reply_to: null, mentions: [] };
+		localStorage.setItem(draftKey("task:udl:9"), JSON.stringify(draft));
+		act(() => {
+			window.dispatchEvent(
+				new StorageEvent("storage", {
+					key: draftKey("task:udl:9"),
+					newValue: JSON.stringify(draft),
+				}),
+			);
+		});
+		fireEvent.change(box, { target: { value: "hellox" } });
+		await waitFor(() => {
+			expect(localStorage.getItem(draftKey("task:udl:9"))).toContain("hellox");
+		});
+		fireEvent.change(box, { target: { value: "hello" } });
+		await waitFor(() => {
+			expect(localStorage.getItem(draftKey("task:udl:9"))).toContain('"hello"');
+		});
+		expect(JSON.parse(localStorage.getItem(draftKey("task:udl:9")) ?? "{}")).toHaveProperty(
+			"text",
+			"hello",
+		);
+	});
+
+	it("does not write a taken-over draft back when the page renders again", async () => {
+		localStorage.clear();
+		const view = render(
+			<Comments notes={[]} onAdd={async () => {}} item="task:udl:9" source={sourceOf()} />,
+		);
+		const draft = {
+			text: "@sonnet hello",
+			kind: "progress",
+			reply_to: null,
+			mentions: ["sonnet"],
+		};
+		localStorage.setItem(draftKey("task:udl:9"), JSON.stringify(draft));
+		act(() => {
+			window.dispatchEvent(
+				new StorageEvent("storage", {
+					key: draftKey("task:udl:9"),
+					newValue: JSON.stringify(draft),
+				}),
+			);
+		});
+		await waitFor(() => {
+			expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty(
+				"value",
+				"@sonnet hello",
+			);
+		});
+		const set = vi.spyOn(Storage.prototype, "setItem");
+		view.rerender(
+			<Comments
+				notes={[{ id: "x", text: "later", author: "user:a" } as never]}
+				onAdd={async () => {}}
+				item="task:udl:9"
+				source={sourceOf()}
+			/>,
+		);
+		await waitFor(() => {
+			expect(set.mock.calls.filter(([key]) => key === draftKey("task:udl:9")).length).toBe(0);
+		});
+		set.mockRestore();
+	});
+
 	it("does not write back a draft it only read when two boxes share an item", async () => {
 		localStorage.clear();
 		render(<Comments notes={[]} onAdd={async () => {}} item="task:udl:9" source={sourceOf()} />);
