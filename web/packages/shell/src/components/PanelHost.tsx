@@ -77,7 +77,7 @@ export function PanelButtons({
 						<button
 							key={panel.key}
 							type="button"
-							className={`btn btn-sm ${isOpen ? "btn-primary" : "btn-ghost"}`}
+							className={`btn btn-sm btn-square ${isOpen ? "btn-primary" : "btn-ghost"}`}
 							aria-pressed={isOpen}
 							aria-label={title}
 							title={shortcut === null ? title : `${title} (${panel.shortcut ?? ""})`}
@@ -90,7 +90,6 @@ export function PanelButtons({
 							}}
 						>
 							<Icon name={panel.icon} className="size-4" />
-							{title}
 						</button>
 					);
 				})}
@@ -204,7 +203,7 @@ export function PanelHost({
 						className={[
 							"flex flex-col bg-base-200 shadow-2xl",
 							// (A phone's: the window, all of it.)
-							"fixed inset-y-0 right-0 z-30 w-full",
+							"fixed inset-y-0 right-0 z-50 w-full",
 							// (A desktop's: 400 px over the page, and docked beside it when wide.)
 							"sm:w-[var(--panel-width)] sm:border-l sm:border-base-300",
 							"min-[1600px]:static min-[1600px]:z-auto min-[1600px]:shadow-none",

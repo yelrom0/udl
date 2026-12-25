@@ -143,6 +143,48 @@ udl tokens rm <token-id>
 A connected program (an MCP client or another OAuth application) is listed under **Account →
 Connected programs** with what it may do and where. Disconnect one there.
 
+### Connecting a program on another computer
+
+A program that listens only on this computer (an MCP client such as Claude Code) signs in with a
+loopback callback address. If you started the program on another computer — for example Claude
+Code running on a server you reached over SSH — the browser on your own computer cannot load that
+`localhost` address. After **Allow**, the consent page therefore stays on udl and asks **Where is
+the program running?**, with two equal ways to finish the sign-in:
+
+- **On another computer, for example over SSH:** copy the address the page shows and paste it into
+  the terminal where you started the program. With Claude Code:
+
+  ```sh
+  claude mcp login --no-browser <name>
+  ```
+
+  Open the address it prints on your own computer, allow it, then copy the address from the page
+  and paste it back into the terminal. The address holds a sign-in code: whoever has it can
+  connect as you, so paste it only into a terminal where you started this sign-in yourself, and
+  never send it to anyone. It works for 10 minutes (60 seconds for a program at a web address).
+
+- **Forward the callback port over SSH** so your browser can reach the program's port, and nothing
+  has to be copied. On your own computer, open the tunnel:
+
+  ```sh
+  ssh -L 54109:localhost:54109 you@server.example
+  ```
+
+  Then, in the SSH session on the server, add the program and sign it in:
+
+  ```sh
+  claude mcp add --transport http --callback-port 54109 <name> https://udl.example.com/w/default/mcp
+  claude mcp login --no-browser <name>
+  ```
+
+  Open the address Claude Code prints in the browser on your computer, allow it, and choose
+  **On this computer → Continue to <name>**, which opens the program's address in a new tab.
+
+The same two ways are shown after **Don't allow** ("Not allowed: the program gets no access"), so
+the refusal reaches the program on the other computer too. The address is kept only in the page's
+memory: never in udl's address bar, its history, a log or the browser's storage, and it is
+forgotten when the page is left or the time is over.
+
 People make and revoke their tokens and disconnect programs on the **Account** page. On the hub's
 own machine, the CLI can make and revoke a person's tokens for them; no token, program or agent
 can manage tokens or disconnect programs. Accounts and credentials — password, second factor,
