@@ -512,7 +512,15 @@ class AccountManager:
             if current.method is ConnectMethod.APP:
                 if integration.app_model is None:
                     raise ReauthRequired(f"{current.ref} has no app credentials model")
-                app = integration.app_model.model_validate_json(kept.get_secret_value())
+                app = _read_kept(integration.app_model, kept.get_secret_value())
+                if app is None:
+                    await self._refused(
+                        current,
+                        ReauthRequired(
+                            f"udl can't read what it kept for {current.ref}",
+                            hint=_again(current),
+                        ),
+                    )
                 return await _resolved(app, store)
             tokens = _read_kept(Tokens, kept.get_secret_value())
             if tokens is None:
@@ -658,7 +666,7 @@ class AccountManager:
             plugin = self._service.integrations.plugin(account.integration)
             if plugin.app_model is None:
                 return None
-            return plugin.app_model.model_validate_json(kept.get_secret_value())
+            return _read_kept(plugin.app_model, kept.get_secret_value())
         return _read_kept(Tokens, kept.get_secret_value())
 
     # -- connecting ----------------------------------------------------------------------------
