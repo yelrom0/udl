@@ -2572,6 +2572,8 @@ class Guards(_Model):
     """Why the defaults could not be read, in one line; None when they could."""
     last: dict[Name, GuardLast] = Field(default_factory=dict)
     """Each guard's last result, read in one query (no entry: never ran)."""
+    may_change: bool = True
+    """Whether the caller may change guards (the page hides controls when false)."""
 
 
 class ListGuardsRequest(_Model):

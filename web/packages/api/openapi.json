@@ -8919,6 +8919,12 @@
             "title": "Last",
             "type": "object"
           },
+          "may_change": {
+            "default": true,
+            "description": "Whether the caller may change guards (the page hides controls when false).",
+            "title": "May Change",
+            "type": "boolean"
+          },
           "project": {
             "$ref": "#/components/schemas/Name",
             "description": "The project they belong to."

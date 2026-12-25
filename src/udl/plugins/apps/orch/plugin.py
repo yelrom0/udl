@@ -3485,12 +3485,14 @@ class Orch(AppPlugin[OrchSettings]):
         """List a project's own guards, or a repo's guards (name -> Guard, or off)."""
         project, repo = await self._guard_place(request.project, request.repo)
         last = await self._guard_last(project.name)
+        may_change = self._caller_is_admin_or_owner()
         if repo is None:
             names = set(project.guards)
             return Guards(
                 project=project.name,
                 guards=_guard_values(project.guards),
                 last={name: one for name, one in last.items() if name in names},
+                may_change=may_change,
             )
         defaults: dict[str, Guard] = {}
         problem: str | None = None
@@ -3504,6 +3506,7 @@ class Orch(AppPlugin[OrchSettings]):
             defaults=defaults,
             defaults_problem=problem,
             last={name: one for name, one in last.items() if name in names},
+            may_change=may_change,
         )
 
     async def set_guard(self, request: SetGuardRequest) -> Guards:

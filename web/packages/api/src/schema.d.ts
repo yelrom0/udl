@@ -9492,6 +9492,12 @@ export interface components {
             last?: {
                 [key: string]: components["schemas"]["GuardLast"];
             };
+            /**
+             * May Change
+             * @description Whether the caller may change guards (the page hides controls when false).
+             * @default true
+             */
+            may_change: boolean;
             /** @description The project they belong to. */
             project: components["schemas"]["Name"];
             /** @description The repo, when they are its guards; None for the project's own. */
