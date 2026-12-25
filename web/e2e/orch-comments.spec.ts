@@ -279,7 +279,7 @@ test("a comment chat moves to the side panel, a window, and back to the box with
 	await page.locator(".udl-plugin-slot button", { hasText: "Open in side panel" }).click();
 	await expect(panel(page)).toBeVisible();
 	await expect(inside(page, "Transcript")).toContainText(first);
-	await expect(page.locator('.udl-plugin-slot [role="status"]')).toContainText(
+	await expect(page.getByRole("status").filter({ hasText: "side panel" })).toContainText(
 		"This chat is open in the side panel.",
 	);
 

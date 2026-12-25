@@ -421,7 +421,7 @@ export function CommentChat({
 				</div>
 			</header>
 			{chat !== null && place === "panel" && (
-				<output className="flex flex-wrap items-center gap-1 text-xs opacity-70" role="status">
+				<output className="flex flex-wrap items-center gap-1 text-xs opacity-70">
 					<span>This chat is open in the side panel.</span>
 					<button
 						className="btn btn-ghost btn-xs"
@@ -433,7 +433,7 @@ export function CommentChat({
 				</output>
 			)}
 			{chat !== null && place === "window" && (
-				<output className="flex flex-wrap items-center gap-1 text-xs opacity-70" role="status">
+				<output className="flex flex-wrap items-center gap-1 text-xs opacity-70">
 					<span>This chat is open in its own window.</span>
 					<button
 						className="btn btn-ghost btn-xs"
