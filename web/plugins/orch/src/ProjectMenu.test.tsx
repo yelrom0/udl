@@ -139,12 +139,40 @@ describe("the project menu (45.12)", () => {
 		expect(fake.navigations).toEqual([]);
 	});
 
-	it("opens the same page for the new project on a page that needs one, dropping the old query", async () => {
-		window.history.replaceState(null, "", "/ui/w/acme/p/orch/board?state=open&text=bug");
+	it.each([
+		[
+			"search",
+			"/ui/w/acme/p/orch/search?q=bug&project=alpha",
+			"/p/orch/search?q=bug&project=zebra",
+		],
+		[
+			"board",
+			"/ui/w/acme/p/orch/board?state=open&text=crash&project=alpha",
+			"/p/orch/board?state=open&text=crash&project=zebra",
+		],
+		[
+			"progress",
+			"/ui/w/acme/p/orch/progress?since=2026-11-13&project=alpha",
+			"/p/orch/progress?since=2026-11-13&project=zebra",
+		],
+	])("keeps the %s page's own filters when choosing another project", async (_name, at, to) => {
+		window.history.replaceState(null, "", at);
 		const fake = drawn();
 		fireEvent.click(await screen.findByRole("button", { name: "alpha" }));
 		fireEvent.click(screen.getByRole("option", { name: /Zebra work/ }));
-		expect(fake.navigations).toEqual(["/p/orch/board?project=zebra"]);
+		expect(fake.navigations).toEqual([to]);
+	});
+
+	it("drops filters that belong to one project when choosing another", async () => {
+		window.history.replaceState(
+			null,
+			"",
+			"/ui/w/acme/p/orch/progress?feature=F-1&day=2026-11-13&session=s-1&project=alpha",
+		);
+		const fake = drawn();
+		fireEvent.click(await screen.findByRole("button", { name: "alpha" }));
+		fireEvent.click(screen.getByRole("option", { name: /Zebra work/ }));
+		expect(fake.navigations).toEqual(["/p/orch/progress?project=zebra"]);
 	});
 
 	it("scrolls a long list and finds one among 200 projects", async () => {

@@ -38,38 +38,25 @@ const ANSWERS: Record<string, unknown> = {
 };
 
 describe("the progress store (29.11)", () => {
-	it("reads the projects, then the progress of the one asked for", async () => {
+	it("reads the progress of the project it is given, and asks for the day it was given", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 
-		const { store, stop } = progressStore(fake.ctx, "udl", "");
+		const { store, stop } = progressStore(fake.ctx, "udl", "2026-11-13");
 		await settle();
 
-		expect(fake.calls[0]?.name).toBe("orch_list_projects");
-		expect(fake.calls[1]?.name).toBe("orch_progress");
-		expect(fake.calls[1]?.request).toEqual({ project: "udl" });
+		// (The page's day is a date; udl's `since` is an aware datetime, and a bare date is
+		// refused as naive.)
+		expect(fake.calls.map((one) => one.name)).toEqual(["orch_progress"]);
+		expect(fake.calls[0]?.request).toEqual({
+			project: "udl",
+			since: "2026-11-13T00:00:00Z",
+		});
 		const state = store.getState();
-		expect(state.projects).toEqual(["udl", "other"]);
 		expect(state.project).toBe("udl");
 		expect(state.report?.series).toHaveLength(2);
 		expect(state.report?.forecast.likely).toBe("2026-11-27T00:00:00Z");
 		expect(state.loaded).toBe(true);
 		expect(state.error).toBeNull();
-		stop();
-	});
-
-	it("takes the first project when the page names none, and asks for the day it was given", async () => {
-		const fake = fakeCtx((name) => ANSWERS[name] as never);
-
-		const { store, stop } = progressStore(fake.ctx, "", "2026-11-13");
-		await settle();
-
-		// (The page's day is a date; udl's `since` is an aware datetime, and a bare date is
-		// refused as naive.)
-		expect(fake.calls[1]?.request).toEqual({
-			project: "udl",
-			since: "2026-11-13T00:00:00Z",
-		});
-		expect(store.getState().project).toBe("udl");
 		stop();
 	});
 
@@ -80,13 +67,13 @@ describe("the progress store (29.11)", () => {
 
 		fake.emit("orch.task.merged", { task: "29.2" });
 		await settle();
-		expect(fake.calls).toHaveLength(4);
+		expect(fake.calls).toHaveLength(2);
 
 		for (let line = 0; line < 20; line += 1) {
 			fake.emit("orch.session.ended", { agent: "deepseek-a" });
 		}
 		await settle();
-		expect(fake.calls).toHaveLength(6);
+		expect(fake.calls).toHaveLength(3);
 		stop();
 	});
 
@@ -112,14 +99,12 @@ describe("the progress store (29.11)", () => {
 	});
 
 	it("reads no report at all when udl has no project", async () => {
-		const fake = fakeCtx((name) =>
-			name === "orch_list_projects" ? ({ projects: [] } as never) : (ANSWERS[name] as never),
-		);
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
 
 		const { store, stop } = progressStore(fake.ctx, "", "");
 		await settle();
 
-		expect(fake.calls.map((one) => one.name)).toEqual(["orch_list_projects"]);
+		expect(fake.calls.map((one) => one.name)).toEqual([]);
 		expect(store.getState().report).toBeNull();
 		expect(store.getState().loaded).toBe(true);
 		stop();

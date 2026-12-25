@@ -133,13 +133,16 @@ function Draw<P extends Point>({
 						navigate,
 					}),
 				);
-				// (An empty contribution takes no room: a header menu with one project draws nothing.)
-				const syncEmpty = () => {
-					element.hidden = place.target.childNodes.length === 0;
-				};
-				syncEmpty();
-				observer = new MutationObserver(syncEmpty);
-				observer.observe(place.target, { childList: true, subtree: true });
+				// (An empty header contribution takes no room: a header menu with one project draws
+				// nothing. Only the header's point: a widget or a page may draw nothing for a moment.)
+				if (point === "header") {
+					const syncEmpty = () => {
+						element.hidden = place.target.childNodes.length === 0;
+					};
+					syncEmpty();
+					observer = new MutationObserver(syncEmpty);
+					observer.observe(place.target, { childList: true });
+				}
 			} catch (error) {
 				if (!live) {
 					return;

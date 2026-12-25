@@ -19,10 +19,9 @@ import {
 	chooseProject,
 	needsProject,
 	type ProjectOption,
-	projectsOf,
 	putProjectInAddress,
-	setProjectCount,
 	useProjectCount,
+	useProjectList,
 	useSelectedProject,
 } from "./stores/project";
 import { type QuestionsState, questionsStore } from "./stores/questions";
@@ -200,7 +199,6 @@ export function useBoard(ctx: UIContext, project = "", ready = true): Refreshabl
 
 /** The progress page before it is read. */
 const NO_PROGRESS: ProgressState = {
-	projects: [],
 	project: "",
 	report: null,
 	loaded: false,
@@ -240,6 +238,8 @@ export interface PageProject {
 	readonly projects: readonly ProjectOption[];
 	/** Whether the list of projects has been answered. */
 	readonly loaded: boolean;
+	/** Whether there is no project at all yet (not an error, an empty state). */
+	readonly none: boolean;
 	/** What is wrong, in one sentence, or null. */
 	readonly error: string | null;
 }
@@ -249,6 +249,7 @@ const NO_PAGE_PROJECT: PageProject = {
 	project: "",
 	projects: [],
 	loaded: false,
+	none: false,
 	error: null,
 };
 
@@ -266,42 +267,13 @@ export function usePageProject(
 	const requested = needed ? (search.project ?? "").trim() : "";
 	const selected = useSelectedProject();
 	const choices = useProjectCount();
-	const [projects, setProjects] = useState<readonly ProjectOption[]>([]);
-	const [loaded, setLoaded] = useState(false);
-	const [listError, setListError] = useState<string | null>(null);
-	useEffect(() => {
-		if (!needed) {
-			return;
-		}
-		let active = true;
-		setLoaded(false);
-		setListError(null);
-		void (async () => {
-			try {
-				const answer = await ctx.call("orch_list_projects", {});
-				if (!active) {
-					return;
-				}
-				const listed = projectsOf(answer);
-				setProjects(listed);
-				setProjectCount(listed.length);
-				setLoaded(true);
-			} catch (error) {
-				if (!active) {
-					return;
-				}
-				setProjects([]);
-				setProjectCount(0);
-				setListError(messageOf(error));
-				setLoaded(true);
-			}
-		})();
-		return () => {
-			active = false;
-		};
-	}, [ctx, needed]);
+	const list = useProjectList(ctx, needed);
+	const projects = needed ? list.projects : [];
+	const loaded = needed ? list.loaded : false;
+	const listError = needed ? list.error : null;
 	let project = "";
 	let error = listError;
+	let none = false;
 	if (needed && loaded && listError === null) {
 		if (requested !== "") {
 			if (projects.some((one) => one.name === requested)) {
@@ -314,7 +286,7 @@ export function usePageProject(
 			const kept = projects.some((one) => one.name === selected) ? selected : "";
 			project = kept !== "" ? kept : (projects[0]?.name ?? "");
 			if (project === "") {
-				error = "There is no project to work in yet.";
+				none = true;
 			}
 		}
 	}
@@ -336,7 +308,7 @@ export function usePageProject(
 	if (!needed) {
 		return NO_PAGE_PROJECT;
 	}
-	return { needed, project, projects, loaded, error };
+	return { needed, project, projects, loaded, none, error };
 }
 
 /** The harnesses an agent may be given (29.6, 25.11). */

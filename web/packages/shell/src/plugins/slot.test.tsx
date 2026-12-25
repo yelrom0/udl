@@ -764,6 +764,98 @@ describe("a plugin slot", () => {
 		expect(plugins.getState().errors).toEqual([{ name: "gmail", message: "its unmount fails" }]);
 	});
 
+	it("hides an empty header contribution, and only a header contribution", async () => {
+		plugins.setState({ manifests: [GMAIL], problems: [], errors: [] });
+		const empty = () => ({ update: () => {}, unmount: () => {} });
+		const registry = new Registry();
+		const identity = { name: "gmail", version: "0.1.0", baseUrl: "/ui/plugins/gmail/" };
+		registry.point("header").add("project", {
+			plugin: identity,
+			key: "project",
+			entry: "project",
+			mount: empty,
+		});
+		registry.point("widgets").add("dashboard", {
+			plugin: identity,
+			key: "dashboard",
+			id: "w",
+			entry: "w",
+			mount: empty,
+		});
+		const importer = async () => ({
+			default: { header: { project: empty }, widgets: { w: empty } },
+		});
+		const header = render(
+			<PluginSlot
+				point="header"
+				props={{}}
+				registry={registry}
+				lookup="project"
+				replace
+				importer={importer}
+			/>,
+		);
+		await waitFor(() => {
+			expect(header.container.querySelector(".udl-plugin-slot")).not.toBeNull();
+		});
+		await waitFor(() => {
+			expect((header.container.querySelector(".udl-plugin-slot") as HTMLElement).hidden).toBe(true);
+		});
+		header.unmount();
+
+		const widget = render(
+			<PluginSlot
+				point="widgets"
+				props={{
+					slot: "dashboard",
+					plugin: { name: "gmail", version: "0.1.0", baseUrl: "/ui/plugins/gmail/" },
+				}}
+				registry={registry}
+				importer={importer}
+			/>,
+		);
+		await waitFor(() => {
+			expect(widget.container.querySelector(".udl-plugin-slot")).not.toBeNull();
+		});
+		expect((widget.container.querySelector(".udl-plugin-slot") as HTMLElement).hidden).toBe(false);
+	});
+
+	it("hides a header contribution again when its only child goes", async () => {
+		plugins.setState({ manifests: [GMAIL], problems: [], errors: [] });
+		let child: HTMLElement | null = null;
+		const mount = (target: HTMLElement) => {
+			child = document.createElement("span");
+			target.append(child);
+			return { update: () => {}, unmount: () => {} };
+		};
+		const registry = new Registry();
+		registry.point("header").add("project", {
+			plugin: { name: "gmail", version: "0.1.0", baseUrl: "/ui/plugins/gmail/" },
+			key: "project",
+			entry: "project",
+			mount,
+		});
+		const view = render(
+			<PluginSlot
+				point="header"
+				props={{}}
+				registry={registry}
+				lookup="project"
+				replace
+				importer={async () => ({ default: { header: { project: mount } } })}
+			/>,
+		);
+		await waitFor(() => {
+			expect((view.container.querySelector(".udl-plugin-slot") as HTMLElement).hidden).toBe(false);
+		});
+		act(() => {
+			child?.remove();
+		});
+		await waitFor(() => {
+			expect((view.container.querySelector(".udl-plugin-slot") as HTMLElement).hidden).toBe(true);
+		});
+	});
+
 	it("draws the shell's own contribution without importing anything", async () => {
 		const own = recording();
 		const registry = new Registry();

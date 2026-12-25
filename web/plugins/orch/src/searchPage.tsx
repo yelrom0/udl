@@ -27,10 +27,11 @@ const WORDS: Readonly<Record<string, string>> = {
 export const SearchPage: Component<RouteProps> = ({ ctx, search }) => {
 	const query = queryOf(search);
 	const page = usePageProject(ctx, "search", search, true);
-	const ready = page.loaded && page.error === null;
-	const { tasks, error } = useSearch(ctx, query, page.project, ready);
-	const shownError = page.error ?? error;
-	const reading = shownError === null && (tasks === null || !page.loaded);
+	const ready = page.loaded && page.error === null && !page.none;
+	const { tasks: readTasks, error } = useSearch(ctx, query, page.project, ready);
+	const tasks = page.none ? [] : readTasks;
+	const shownError = page.none ? null : (page.error ?? error);
+	const reading = shownError === null && !page.none && (tasks === null || !page.loaded);
 	return (
 		<Page
 			crumbs={pageCrumbs(query === "" ? "Search" : `Search: ${query}`)}
