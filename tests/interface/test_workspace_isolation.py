@@ -363,9 +363,7 @@ def _record_examples() -> list[Record]:
     for kind in record_kinds():
         if kind.scope is RecordScope.HUB:
             continue
-        if not (
-            kind.__module__.startswith("udl.") or kind.__module__.startswith("tests.support")
-        ):
+        if not (kind.__module__.startswith(("udl.", "support."))):
             continue
         if hasattr(kind, "example"):
             records[kind.kind] = _mark(kind.example())
@@ -557,6 +555,8 @@ async def _snapshot(
     for kind in record_kinds():
         if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
             continue
+        if not kind.__module__.startswith(("udl.", "support.")):
+            continue
         rows = await a.db.list_records(kind, RecordQuery())
         found[f"kind:{kind.kind}"] = "|".join(sorted(row.model_dump_json() for row in rows))
         assert found[f"kind:{kind.kind}"], f"workspace a's snapshot of {kind.kind} is empty"
@@ -591,6 +591,8 @@ async def _prove(
     if check_database:
         for kind in record_kinds():
             if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
+                continue
+            if not kind.__module__.startswith(("udl.", "support.")):
                 continue
             a_ids = {row.id for row in await a.db.list_records(kind, RecordQuery())}
             b_ids = {row.id for row in await b.db.list_records(kind, RecordQuery())}
