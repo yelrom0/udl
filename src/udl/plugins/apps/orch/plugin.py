@@ -6322,6 +6322,8 @@ class Orch(AppPlugin[OrchSettings]):
                     body=request.body,
                     ran=ran,
                     max_mib=self.settings.push_max_mib,
+                    guards=passed.guards,
+                    guard_files=passed.guard_files,
                 )
                 return result.model_copy(
                     update={"ahead": 0, "job": passed.id, "state": GateState.PASSED}
@@ -6370,6 +6372,8 @@ class Orch(AppPlugin[OrchSettings]):
                 body=request.body,
                 ran=ran,
                 max_mib=self.settings.push_max_mib,
+                guards=transient.guards,
+                guard_files=transient.guard_files,
             )
             return result.model_copy(update={"ahead": 0})
         job = await gates.submit(

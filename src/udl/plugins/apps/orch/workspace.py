@@ -42,6 +42,7 @@ from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import appgit, job_tmp
+from udl.plugins.apps.orch.guard_runs import GuardResult
 from udl.plugins.apps.orch.links import pull_ref
 from udl.plugins.apps.orch.models import (
     CANCELLED,
@@ -716,6 +717,40 @@ async def run_gate(
     return ran
 
 
+def _guard_text(text: str) -> str:
+    """Guard text as one safe line: no line break, markup, block marker or @mention."""
+    cleaned = text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    for bad in "`*_~<>[]()#|":
+        cleaned = cleaned.replace(bad, "")
+    cleaned = cleaned.replace("@", " at ")
+    return " ".join(cleaned.split())
+
+
+def local_gates(guards: Sequence[GuardResult], guard_files: Sequence[str]) -> str:
+    """The pull request's Local gates block, one safe line per guard in plan order."""
+    lines = ["<!-- udl:local-gates:start -->", "### Local gates", ""]
+    for one in guards:
+        title = _guard_text(one.title or one.name)
+        state = one.state.value.replace("_", " ")
+        parts = [state]
+        if one.exit_code is not None:
+            parts.append(f"exit {one.exit_code}")
+        if one.seconds is not None:
+            parts.append(f"{one.seconds:.1f}s")
+        if one.used_again:
+            parts.append("used again")
+        if not one.required:
+            parts.append("not required")
+        if one.why:
+            parts.append(_guard_text(one.why))
+        lines.append(f"- **{title}** — {', '.join(parts)}")
+    if guard_files:
+        names = ", ".join(_guard_text(file) for file in guard_files)
+        lines.extend(["", f"Changes its own checks: {names}"])
+    lines.append("<!-- udl:local-gates:end -->")
+    return "\n".join(lines)
+
+
 async def finish_push(
     task: Task,
     *,
@@ -728,6 +763,8 @@ async def finish_push(
     body: str | None,
     ran: GateRun,
     max_mib: int = 512,
+    guards: Sequence[GuardResult] | None = None,
+    guard_files: Sequence[str] | None = None,
 ) -> PushResult:
     """Finish a push after its gate passed: git push with the lease pinned to origin's tip,
     `refs/udl/pushed`, the pull request and its link on the task (27.5)."""
@@ -763,12 +800,17 @@ async def finish_push(
         within=GIT_QUIET,
     )
     first = not await _has_pull(task, records=records)
+    text = await _body(task, body, records=records) if body or first else None
+    if text is not None and guards is not None:
+        block = local_gates(guards, guard_files or ())
+        if block:
+            text = f"{text}\n\n{block}"
     open_request: dict[str, object] = {
         "repo": repo.github,
         "head": branch,
         "title": title or (task.title if first else None),
         "base": repo.base_branch,
-        "body": await _body(task, body, records=records) if body or first else None,
+        "body": text,
     }
     account = await RepoRecords(records).account_for(repo.project, repo.github, service=service)
     if account is not None:

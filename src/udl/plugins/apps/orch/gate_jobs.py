@@ -1243,6 +1243,8 @@ class GateJobs:
             title=fresh.title or None,
             body=fresh.body or None,
             ran=ran,
+            guards=fresh.guards,
+            guard_files=fresh.guard_files,
         )
         await self._end(
             fresh,

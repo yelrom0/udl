@@ -478,10 +478,11 @@ async def test_a_second_push_with_no_body_leaves_the_description(
 
     app = await service.apps.get("github")
     assert isinstance(app, FakeGitHub)
-    assert [one["body"] for one in app.opened] == [
-        "Why it is done this way.\n\nTask: `F-1.1`",
-        None,
-    ]
+    bodies = [one["body"] for one in app.opened]
+    assert bodies[0] is not None
+    assert bodies[0].startswith("Why it is done this way.\n\nTask: `F-1.1`")
+    assert "Local gates" in bodies[0]
+    assert bodies[1] is None
     assert [one["title"] for one in app.opened] == ["It", None]
 
 
