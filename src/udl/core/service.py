@@ -192,7 +192,7 @@ from udl.hosts.models import (
     SetHostRequest,
 )
 from udl.http import HttpClientFactory, api_client
-from udl.integrations.accounts import AccountManager, Integrations
+from udl.integrations.accounts import AccountManager, Integrations, usual_way
 from udl.integrations.models import (
     AccountInfo,
     AccountList,
@@ -1669,8 +1669,10 @@ class UDLService:
         who = current_principal.get()
         plugin = self.integrations.plugin(request.integration)
         existing = await self.accounts.find(plugin.name, request.name)
-        method = request.method or (
-            ConnectMethod.TOKENS if request.tokens is not None else plugin.connect[0]
+        method = request.method or usual_way(
+            plugin,
+            tokens=request.tokens is not None,
+            existing=existing.method if existing is not None else None,
         )
         if (
             method is ConnectMethod.APP

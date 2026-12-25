@@ -19,8 +19,9 @@ import typer
 
 # Local Imports
 from udl.core.service import UDLService
-from udl.integrations.accounts import token_model
-from udl.integrations.models import AccountInfo, ConnectAccountRequest
+from udl.errors import DoesNotExist
+from udl.integrations.accounts import token_model, usual_way
+from udl.integrations.models import AccountInfo, AccountRequest, ConnectAccountRequest
 from udl.interfaces.cli import render
 from udl.interfaces.cli.common import (
     CLIService,
@@ -118,7 +119,18 @@ def add(
         else:
             raise AssertionError("unknown service")
         plugin = integrations.plugin(integration)
-        chosen = method or (ConnectMethod.TOKENS if tokens_stdin else plugin.connect[0])
+        chosen = method
+        if chosen is None:
+            existing = None
+            if reconnect and len(plugin.connect) > 1:
+                try:
+                    shown = await service.call(
+                        "get_account", AccountRequest(account=f"{integration}:{name}")
+                    )
+                    existing = getattr(shown, "method", None)
+                except DoesNotExist:
+                    existing = None
+            chosen = usual_way(plugin, tokens=tokens_stdin, existing=existing)
         tokens = (
             _tokens(plugin, from_stdin=tokens_stdin) if chosen is ConnectMethod.TOKENS else None
         )
