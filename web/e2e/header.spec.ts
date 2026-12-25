@@ -17,9 +17,9 @@ async function call(page: Page, name: string, body: unknown): Promise<unknown> {
 	return answer.json();
 }
 
-/** The question and task each page opened: closed and cancelled after its test, so nothing is
- * left open for the next one. */
-const opened = new WeakMap<Page, { question: string; task: string }>();
+/** The question, task and feature each page opened: closed, cancelled and parked after its test,
+ * so nothing is left open for the next one. */
+const opened = new WeakMap<Page, { question: string; task: string; feature: string }>();
 
 test.afterEach(async ({ page }) => {
 	const mine = opened.get(page);
@@ -29,10 +29,12 @@ test.afterEach(async ({ page }) => {
 	opened.delete(page);
 	await call(page, "close_question", { project: "udl", key: mine.question, outcome: "withdrawn" });
 	await call(page, "move_task", { project: "udl", key: mine.task, to: "cancelled" });
+	await call(page, "set_feature", { project: "udl", key: mine.feature, status: "parked" });
 });
 
 async function prepare(page: Page, project: string): Promise<void> {
-	const task = unique(`45.10-${project}`);
+	const feature = unique(`hdr-${project}-f`);
+	const task = `${feature}.1`;
 	await page.route("**/auth/methods", (route) =>
 		route.fulfill({ json: { people: true, oauth: true } }),
 	);
@@ -76,11 +78,11 @@ async function prepare(page: Page, project: string): Promise<void> {
 	);
 	await page.goto("/ui/");
 	await call(page, "set_project", { name: "udl", title: "udl" });
-	await call(page, "set_feature", { project: "udl", key: "45", title: "The board as columns" });
+	await call(page, "set_feature", { project: "udl", key: feature, title: "The board as columns" });
 	await call(page, "set_task", {
 		project: "udl",
 		key: task,
-		feature: "45",
+		feature,
 		title: "One header over the whole page, on one line",
 	});
 	const question = (await call(page, "ask", {
@@ -90,7 +92,7 @@ async function prepare(page: Page, project: string): Promise<void> {
 		options: [],
 		blocking: false,
 	})) as { key: string };
-	opened.set(page, { question: question.key, task });
+	opened.set(page, { question: question.key, task, feature });
 }
 
 async function board(page: Page, width: number, height: number): Promise<void> {

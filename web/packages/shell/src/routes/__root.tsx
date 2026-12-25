@@ -27,6 +27,7 @@ import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { SettingsNav } from "../components/SettingsNav";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load";
+import { WIDE_QUERY } from "../layout";
 import { startLive } from "../live/connection";
 import {
 	ACCOUNT_PAGE,
@@ -105,12 +106,14 @@ function ThemeAndSignOut({ onSignOut }: { readonly onSignOut: () => void }) {
 }
 
 function useWide(): boolean {
-	const [wide, setWide] = useState(() => window.innerWidth >= 1024);
+	const [wide, setWide] = useState(() => window.matchMedia(WIDE_QUERY).matches);
 	useEffect(() => {
-		const update = () => setWide(window.innerWidth >= 1024);
-		window.addEventListener("resize", update);
+		const media = window.matchMedia(WIDE_QUERY);
+		const update = () => setWide(media.matches);
+		update();
+		media.addEventListener("change", update);
 		return () => {
-			window.removeEventListener("resize", update);
+			media.removeEventListener("change", update);
 		};
 	}, []);
 	return wide;
@@ -144,6 +147,9 @@ function Layout() {
 	const settings = settingsPages(shownPages);
 	const onSettings = isSettingsPath(path, [...pages, ACCOUNT_PAGE]);
 	const canReadEvents = mayReadArea("events", reads, hubAdmin, isPerson);
+	const signOutNow = () => {
+		void signOut().then(() => navigate({ to: "/login" }));
+	};
 
 	useEffect(() => {
 		applyTheme(theme);
@@ -277,13 +283,7 @@ function Layout() {
 					</span>
 					<HeaderPoint />
 					<PanelButtons />
-					{wide ? (
-						<ThemeAndSignOut
-							onSignOut={() => {
-								void signOut().then(() => navigate({ to: "/login" }));
-							}}
-						/>
-					) : null}
+					{wide ? <ThemeAndSignOut onSignOut={signOutNow} /> : null}
 				</div>
 			</header>
 			<div className="drawer min-h-0 flex-1 lg:drawer-open">
@@ -303,11 +303,7 @@ function Layout() {
 						footer={
 							wide ? undefined : (
 								<div className="flex items-center justify-between gap-2 border-t border-base-300 p-2">
-									<ThemeAndSignOut
-										onSignOut={() => {
-											void signOut().then(() => navigate({ to: "/login" }));
-										}}
-									/>
+									<ThemeAndSignOut onSignOut={signOutNow} />
 								</div>
 							)
 						}
