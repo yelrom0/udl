@@ -516,7 +516,7 @@ class Reaper:
                     quiet_minutes=self._settings.test_quiet_minutes,
                     task_state=None if task is None else str(task.state),
                     task_assignee=None if task is None else task.assignee,
-                    gate_minutes=self._settings.gate_minutes,
+                    gate_minutes=None if run.id != job.id else self._settings.gate_minutes,
                 )
                 reason = due(run, measures, now)
                 if reason is None:

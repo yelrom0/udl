@@ -472,6 +472,40 @@ def test_runs_of_views_each_running_guard_with_its_own_unit_and_limit() -> None:
     assert all(one.project == "udl" and one.task == "63.7" for one in views)
 
 
+def test_a_guard_uses_its_own_limit_when_the_gate_limit_is_longer_or_shorter() -> None:
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    long_id, short_id = uuid4(), uuid4()
+    found = job(
+        purpose=GatePurpose.PUSH,
+        started_at=now,
+        minutes=10,
+        guards=[
+            GuardResult(
+                name="long",
+                state=GuardState.RUNNING,
+                run_id=long_id,
+                unit=f"udl-gate-udl-63.7-{long_id.hex[:8]}",
+                invocation="inv-a",
+                started_at=now,
+                within=45,
+            ),
+            GuardResult(
+                name="short",
+                state=GuardState.RUNNING,
+                run_id=short_id,
+                unit=f"udl-gate-udl-63.7-{short_id.hex[:8]}",
+                invocation="inv-b",
+                started_at=now,
+                within=3,
+            ),
+        ],
+    )
+    views = {one.id: one for one in reaper.runs_of(found)}
+    later = now + timedelta(minutes=11)
+    assert reaper.due(views[long_id], reaper.Measures(gate_minutes=None), later) is None
+    assert reaper.due(views[short_id], reaper.Measures(gate_minutes=None), later) == "time"
+
+
 async def test_end_run_leaves_a_guard_unit_of_another_invocation_alone() -> None:
     now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
     run_id = uuid4()
