@@ -19,6 +19,7 @@ from udl.core.service import UDLService
 from udl.people.permissions import BUILT_IN_ROLES, project_statements, required_permission
 from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch.models import OwnerKind
 from udl.plugins.apps.orch.plugin import (
     _WORKSPACE_OPERATIONS,  # pyright: ignore[reportPrivateUsage]
     ORCH_RESOURCES,
@@ -158,3 +159,27 @@ async def test_list_mentionable_is_a_project_operation_refused_to_guests_and_out
     assert evaluate(
         project_statements("maintainer", "udl"), required_permission(registered), resource
     ).allowed
+
+
+async def test_stop_and_retry_mention_use_the_run_s_own_project(service: UDLService) -> None:
+    from udl.plugins.apps.orch.models import Mention
+    from udl.plugins.apps.orch.records import MentionRun
+
+    run = await service.db.upsert_record(
+        MentionRun(
+            project="other",
+            note=uuid4(),
+            owner_kind=OwnerKind.TASK,
+            owner=uuid4(),
+            owner_key="1.1",
+            model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
+            name="Opus",
+            asked_by="user:owner",
+        )
+    )
+    by_name = {op.name: op for op in Orch.operations()}
+    for name in ("stop_mention", "retry_mention"):
+        request = by_name[name].request.model_construct(run=run.id)
+        assert await resource_of(by_name[name], service, request) == "project:other"
+        missing = by_name[name].request.model_construct(run=uuid4())
+        assert await resource_of(by_name[name], service, missing) == WORKSPACE

@@ -13,8 +13,12 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+# Package Imports
+import pytest
+
 # Local Imports
 from udl.core.service import UDLService
+from udl.errors import UDLError
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import mentions as spoken
 from udl.plugins.apps.orch.events import NOTE_ADDED, NoteAdded
@@ -26,6 +30,7 @@ from udl.plugins.apps.orch.records import (
     NoteRecords,
     TaskRecords,
 )
+from udl.plugins.runners.base import SessionSpec
 
 
 class FakeAnswerer:
@@ -571,6 +576,163 @@ async def test_an_asker_who_cannot_read_the_project_is_refused(service: UDLServi
         run = (await MentionRunRecords(records).for_note(note.id))[0]
         assert "no longer read" in run.error
         assert answerer.contexts == []
+    finally:
+        stop.set()
+        await running
+
+
+class _StubRunner:
+    supports_only_udl_tools = True
+
+    def __init__(self) -> None:
+        self.specs: list[SessionSpec] = []
+        self.stopped: list[str] = []
+
+    async def start(self, spec: SessionSpec) -> Any:
+        from udl.plugins.runners.base import SessionRef
+
+        self.specs.append(spec)
+        return SessionRef(runner="stub", id="s1", cwd=spec.cwd, host="local")
+
+    async def send(self, session: Any, prompt: str) -> Any:
+        from udl.plugins.runners.base import TextDelta, TurnEnded, TurnReason
+
+        yield TextDelta(text="Only udl tools here.")
+        yield TurnEnded(reason=TurnReason.DONE, text="Only udl tools here.")
+
+    async def stop(self, session: Any) -> None:
+        self.stopped.append(session.id)
+
+
+class _StubHarnesses:
+    def __init__(self, runner: _StubRunner) -> None:
+        self._runner = runner
+        self.ended_ids: list[str] = []
+
+    async def runner(self, host: str, name: str) -> _StubRunner:
+        return self._runner
+
+    def started(self, host: str, runner: str, session: str, *, on: Any = None) -> None:
+        pass
+
+    def ended(self, host: str, runner: str, session: str) -> None:
+        self.ended_ids.append(session)
+
+
+async def test_a_harness_mention_runs_with_only_udl_tools_in_an_empty_folder() -> None:
+    from pathlib import Path
+
+    from udl.plugins.apps.orch.records import MentionRun
+
+    runner = _StubRunner()
+    harnesses = _StubHarnesses(runner)
+    context = spoken.AnswerContext(
+        run=MentionRun(
+            project="udl",
+            note=UUID(int=1),
+            owner_kind=OwnerKind.TASK,
+            owner=UUID(int=2),
+            owner_key="1.1",
+            model=Mention(runner="stub", host="local", model="m"),
+            name="m",
+        ),
+        note=Note(
+            owner_kind=OwnerKind.TASK,
+            owner=UUID(int=2),
+            note_kind=NoteKind.PROGRESS,
+            text="Hi",
+            author="user:owner",
+        ),
+        prompt="Hi",
+        tools=[],
+        call_tool=lambda name, arguments: None,  # type: ignore[arg-type]
+        cancelled=lambda: False,
+        harnesses=harnesses,
+        token=__import__("pydantic").SecretStr("udl_chat_x"),
+        mcp_url="http://127.0.0.1:1/mcp",
+        host="local",
+    )
+    result = await spoken.HarnessAnswerer().answer(context.run.model, context)
+    assert result.text == "Only udl tools here."
+    assert len(runner.specs) == 1
+    spec = runner.specs[0]
+    assert spec.only_udl_tools is True
+    assert await asyncio.to_thread(Path(spec.cwd).exists) is False
+
+
+async def test_a_runner_that_cannot_switch_off_its_tools_refuses_a_harness_mention() -> None:
+    runner = _StubRunner()
+    runner.supports_only_udl_tools = False
+    context = spoken.AnswerContext(
+        run=__import__("udl.plugins.apps.orch.records", fromlist=["MentionRun"]).MentionRun(
+            project="udl",
+            note=UUID(int=1),
+            owner_kind=OwnerKind.TASK,
+            owner=UUID(int=2),
+            owner_key="1.1",
+            model=Mention(runner="stub", host="local", model="m"),
+            name="m",
+        ),
+        note=Note(
+            owner_kind=OwnerKind.TASK,
+            owner=UUID(int=2),
+            note_kind=NoteKind.PROGRESS,
+            text="Hi",
+            author="user:owner",
+        ),
+        prompt="Hi",
+        tools=[],
+        call_tool=lambda name, arguments: None,  # type: ignore[arg-type]
+        cancelled=lambda: False,
+        harnesses=_StubHarnesses(runner),
+        token=__import__("pydantic").SecretStr("udl_chat_x"),
+        mcp_url="http://127.0.0.1:1/mcp",
+        host="local",
+    )
+    with pytest.raises(UDLError, match="switch off its own tools"):
+        await spoken.HarnessAnswerer().answer(context.run.model, context)
+
+
+async def test_a_note_with_a_mention_written_while_nobody_listens_is_answered(
+    service: UDLService,
+) -> None:
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    events = AppEvents(service.bus, "orch", Orch.event_types())
+    records = AppRecords(service.db, events=events)
+    answerer = FakeAnswerer("Recovered.")
+    task = await TaskRecords(records).task("udl", "26.1")
+    assert task is not None
+    note = await NoteRecords(records).add(
+        Note(
+            owner_kind=OwnerKind.TASK,
+            owner=task.id,
+            note_kind=NoteKind.PROGRESS,
+            text="Ask while nobody listens.",
+            author="user:owner",
+            asked_by="user:owner",
+            mentions=[Mention(provider="fake", host="fake", model="opus", name="Opus")],
+        )
+    )
+    worker = spoken.Mentions(
+        records=records,
+        events=events,
+        service=service,
+        clock=service.clock,
+        settings=app.settings,
+        harnesses=app.harnesses,
+        answerer=answerer,
+    )
+    stop = asyncio.Event()
+    running = asyncio.create_task(worker.run(stop))
+    try:
+        await worker.listening.wait()
+
+        async def answered() -> bool:
+            found = await MentionRunRecords(records).for_note(note.id)
+            return bool(found) and found[0].state is MentionState.ANSWERED
+
+        await wait_until(answered)
     finally:
         stop.set()
         await running

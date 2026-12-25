@@ -2717,6 +2717,21 @@ class MentionRunRecords:
         found = await self._records.list(MentionRun, RecordQuery(where={"note": note}))
         return sorted(found, key=lambda one: (one.started_at, str(one.id)))
 
+    async def for_notes(self, notes: Collection[UUID]) -> dict[UUID, list[MentionRun]]:
+        """Every run of the given notes, in one query, oldest first per note."""
+        if not notes:
+            return {}
+        wanted = set(notes)
+        found = await self._records.list(MentionRun, RecordQuery())
+        grouped: dict[UUID, list[MentionRun]] = {note: [] for note in wanted}
+        for one in found:
+            if one.note in wanted:
+                grouped[one.note].append(one)
+        return {
+            note: sorted(runs, key=lambda one: (one.started_at, str(one.id)))
+            for note, runs in grouped.items()
+        }
+
     async def for_owner(self, project: str, owner_kind: OwnerKind, owner: UUID) -> list[MentionRun]:
         """Every run of an item, newest first."""
         found = await self._records.list(

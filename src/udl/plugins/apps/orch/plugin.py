@@ -744,6 +744,16 @@ async def _found_test_resource(service: PermissionService, request: BaseModel) -
     return WORKSPACE
 
 
+async def _mention_run_resource(service: PermissionService, request: BaseModel) -> str:
+    """A mention run's own project, or the workspace when it has none (or is missing)."""
+    run_id = getattr(request, "run", None)
+    if isinstance(run_id, UUID):
+        run = await AppRecords(service.db).get(stored.MentionRun, run_id)
+        if run is not None and run.project:
+            return f"project:{run.project}"
+    return WORKSPACE
+
+
 async def _filtered_project_resource(service: PermissionService, request: BaseModel) -> str:
     """A list filtered in the query: a named project, or anywhere (its answer is filtered)."""
     project = getattr(request, "project", None)
@@ -843,8 +853,6 @@ _WORKSPACE_OPERATIONS: Final = (
     "chat_delete",
     "chat_ask_permission",
     "chat_permission",
-    "stop_mention",
-    "retry_mention",
 )
 """Everything else that is the workspace's: tokens, runners, hosts, agents, usage and chats."""
 
@@ -862,6 +870,9 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "stop_gate": _gate_resource,
     "list_tests": _filtered_project_resource,
     "stop_test": _found_test_resource,
+    # A mention run's own project.
+    "stop_mention": _mention_run_resource,
+    "retry_mention": _mention_run_resource,
     # Lists filtered in the query: allowed anywhere, the answer holds only their projects.
     "inbox": _filtered_project_resource,
     "search": _filtered_project_resource,
@@ -869,6 +880,29 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "list_projects": _anywhere_resource,
     **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
 }
+
+
+def _runner_keeps_only_udl_tools(service: UDLService, runner: str) -> bool:
+    """Whether the runner can switch off all its own tools (66.2): a mention may only use it if
+    it can."""
+    from udl.plugins.registry import RUNNERS
+
+    try:
+        found: object = service.registry.get(RUNNERS, runner)
+    except PluginError:
+        from udl.plugins.runners.claude_code import ClaudeCode
+        from udl.plugins.runners.codex import Codex
+        from udl.plugins.runners.command import CommandRunner
+        from udl.plugins.runners.opencode import OpenCode
+
+        known = {
+            "claude-code": ClaudeCode,
+            "codex": Codex,
+            "command": CommandRunner,
+            "opencode": OpenCode,
+        }
+        found = known.get(runner)
+    return bool(getattr(found, "supports_only_udl_tools", False))
 
 
 def _orch_resource(name: str) -> ResourceRule:
@@ -3162,6 +3196,8 @@ class Orch(AppPlugin[OrchSettings]):
         found = await runs.get(request.run)
         if found is None:
             raise DoesNotExist(f"There is no mention run {request.run}")
+        if _by(_caller()).who != found.asked_by:
+            raise NotAllowed("Only the person who asked may try a mention again")
         if self._mentions is not None:
             retried = await self._mentions.retry(found)
         else:
@@ -3183,12 +3219,13 @@ class Orch(AppPlugin[OrchSettings]):
     async def _note_infos(self, notes: Sequence[stored.Note]) -> list[NoteInfo]:
         """Notes with the answer runs of their mentions (66.2)."""
         runs = stored.MentionRunRecords(self.records)
+        by_note = await runs.for_notes([note.id for note in notes])
         shaped: list[NoteInfo] = []
         for note in notes:
-            found = await runs.for_note(note.id)
+            runs_by = by_note.get(note.id, [])
             shaped.append(
                 as_shape(NoteInfo, note).model_copy(
-                    update={"runs": [mentions.mention_run_info(one) for one in found]}
+                    update={"runs": [mentions.mention_run_info(one) for one in runs_by]}
                 )
             )
         return shaped
@@ -3224,6 +3261,10 @@ class Orch(AppPlugin[OrchSettings]):
             if runners is not None:
                 for status in runners.items:
                     if status.health.problems:
+                        continue
+                    if not _runner_keeps_only_udl_tools(service, status.runner):
+                        continue
+                    if status.host != "local" and not self.settings.hub_url:
                         continue
                     for model in status.models:
                         found.append(

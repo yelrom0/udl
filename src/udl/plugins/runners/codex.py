@@ -46,7 +46,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 # Local Imports
 from udl.clock import Clock
-from udl.errors import OverCap, PluginFailed, ToolUnavailable
+from udl.errors import NotAllowed, OverCap, PluginFailed, ToolUnavailable
 from udl.hosts.shell import HostShell, Interaction
 from udl.plugins.requirements import Requirement
 from udl.plugins.runners.base import (
@@ -301,6 +301,8 @@ class Codex(AgentRunner[CodexOptions]):
 
     async def start(self, spec: SessionSpec) -> SessionRef:
         """A session udl can send turns to (Codex's own thread is named by the first turn)."""
+        if spec.only_udl_tools:
+            raise NotAllowed(f"{self.name} cannot switch off its own tools")
         session = SessionRef(
             runner=self.name, id=str(uuid4()), cwd=spec.cwd, host=self.shell.host.name
         )
