@@ -768,7 +768,7 @@ describe("accounts: what a person sees at the edges", () => {
 		fake.handle("list_accounts", () => ({
 			accounts: [account("github", "work", { method: "app", options: {} })],
 		}));
-		fake.handle("github_installations", () => ({ installations: [{ id: 1, account: "acme" }] }));
+		fake.handle("github_installations", () => ({ installations: [{ id: 1, account: "acme", suspended: false }] }));
 
 		await screen.findByText("github:work");
 		fireEvent.click(screen.getByRole("button", { name: "Choose the repos" }));
