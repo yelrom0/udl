@@ -3,8 +3,9 @@
 # System Imports
 import asyncio
 import contextlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from enum import StrEnum
+from typing import Final
 
 # Package Imports
 from pydantic import BaseModel, ConfigDict
@@ -99,15 +100,11 @@ async def run_plan(a_plan: GuardPlan, run_one: RunOne, on_change: OnChange) -> l
         await set_result(index, results[index].model_copy(update={"state": GuardState.RUNNING}))
         try:
             out = await run_one(placed)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:  # noqa: BLE001 - (an error from a guard is its failure)
-            failed = results[index].model_copy(
-                update={
-                    "state": GuardState.FAILED,
-                    "why": str(error) or type(error).__name__,
-                }
-            )
+        except (Exception, asyncio.CancelledError) as error:  # (an error of a guard is its failure)
+            if isinstance(error, asyncio.CancelledError) and _is_cancelled():
+                raise
+            why = str(error) or type(error).__name__
+            failed = results[index].model_copy(update={"state": GuardState.FAILED, "why": why})
             await set_result(index, failed)
             return failed
         update: dict[str, object] = {
@@ -123,99 +120,80 @@ async def run_plan(a_plan: GuardPlan, run_one: RunOne, on_change: OnChange) -> l
         await set_result(index, out)
         return out
 
-    active: set[asyncio.Task[GuardResult]] = set()
-    try:
-        await notify()
-        stop_name: str | None = None
-        for entries in steps:
-            if stop_name is not None:
-                for index, _ in entries:
-                    await set_result(
-                        index,
-                        results[index].model_copy(
-                            update={"state": GuardState.NOT_RUN, "why": f"{stop_name} failed"}
-                        ),
-                    )
-                continue
-            tasks: dict[asyncio.Task[GuardResult], tuple[int, PlacedGuard]] = {}
-            for index, placed in entries:
-                task = asyncio.create_task(do(index, placed))
-                tasks[task] = (index, placed)
-                active.add(task)
-            pending: set[asyncio.Task[GuardResult]] = set(tasks)
+    async def run_step(entries: list[tuple[int, PlacedGuard]]) -> str | None:
+        """Run a step's guards side by side: the name of the required one that failed, if any."""
+        tasks = {asyncio.create_task(do(index, placed)): index for index, placed in entries}
+        pending: set[asyncio.Task[GuardResult]] = set(tasks)
+        try:
             while pending:
                 done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
-                    active.discard(task)
-                failed_required: list[tuple[int, str]] = []
-                for task in done:
-                    index, placed = tasks[task]
-                    try:
-                        finished = task.result()
-                    except asyncio.CancelledError:
-                        continue
-                    if finished.state is GuardState.FAILED and finished.required:
-                        failed_required.append((index, placed.name))
-                if not failed_required:
-                    continue
-                # (Let another guard of this step that failed at the same moment finish too, so
-                # the first in the plan's order names the stop, whichever task woke first.)
-                await asyncio.sleep(0)
-                for task in list(pending):
-                    if task.done():
-                        pending.discard(task)
-                        active.discard(task)
-                        done.add(task)
-                for task in done:
-                    if task not in tasks:
-                        continue
-                    index, placed = tasks[task]
-                    if task.cancelled():
-                        continue
-                    try:
-                        finished = task.result()
-                    except asyncio.CancelledError:
-                        continue
-                    if (
-                        finished.state is GuardState.FAILED
-                        and finished.required
-                        and (index, placed.name) not in failed_required
-                    ):
-                        failed_required.append((index, placed.name))
-                failed_required.sort()
-                stop_name = failed_required[0][1]
-                if pending:
-                    for task in pending:
-                        task.cancel()
-                    await asyncio.gather(*pending, return_exceptions=True)
-                    for task in pending:
-                        active.discard(task)
-                        index, _ = tasks[task]
-                        if results[index].state in (GuardState.WAITING, GuardState.RUNNING):
-                            await set_result(
-                                index,
-                                results[index].model_copy(
-                                    update={
-                                        "state": GuardState.STOPPED,
-                                        "why": f"{stop_name} failed",
-                                    }
-                                ),
-                            )
-                pending = set()
-                break
+                    task.result()  # (an error that is not a guard's own ends the run)
+                if name := _first_failed(results, entries):
+                    # (Two that failed at the same moment: the first in the plan's order is named.)
+                    await asyncio.sleep(0)
+                    return _first_failed(results, entries) or name
+            return None
+        finally:
+            await _end(pending)
+
+    try:
+        await notify()
+        failed: str | None = None
+        for entries in steps:
+            if failed is None:
+                failed = await run_step(entries)
+            for index, _ in entries:
+                state = _UNFINISHED.get(results[index].state)
+                if failed is not None and state is not None:
+                    left_so = {"state": state, "why": f"{failed} failed"}
+                    await set_result(index, results[index].model_copy(update=left_so))
         return results
     except asyncio.CancelledError:
-        if active:
-            running = list(active)
-            for task in running:
-                task.cancel()
-            await asyncio.gather(*running, return_exceptions=True)
-            active.clear()
         for index, result in enumerate(results):
-            if result.state in (GuardState.WAITING, GuardState.RUNNING):
-                results[index] = result.model_copy(
-                    update={"state": GuardState.STOPPED, "why": "cancelled"}
-                )
+            if result.state in _UNFINISHED:
+                stopped = {"state": GuardState.STOPPED, "why": "cancelled"}
+                results[index] = result.model_copy(update=stopped)
         with contextlib.suppress(asyncio.CancelledError):
             await notify()
         raise
+
+
+_UNFINISHED: Final = {
+    GuardState.WAITING: GuardState.NOT_RUN,
+    GuardState.RUNNING: GuardState.STOPPED,
+}
+"""What a guard that has not ended becomes when a required one failed."""
+
+
+def _is_cancelled() -> bool:
+    """Whether this task itself is being cancelled (rather than something in it having been)."""
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
+def _first_failed(
+    results: Sequence[GuardResult], entries: Sequence[tuple[int, PlacedGuard]]
+) -> str | None:
+    """The first required guard of a step that failed, in the plan's order."""
+    for index, placed in entries:
+        if placed.guard.required and results[index].state is GuardState.FAILED:
+            return placed.name
+    return None
+
+
+async def _end(tasks: Collection[asyncio.Task[GuardResult]]) -> None:
+    """Cancel `tasks` and wait until every one has ended, also when cancelled meanwhile."""
+    for task in tasks:
+        task.cancel()
+    again: asyncio.CancelledError | None = None
+    while any(not task.done() for task in tasks):
+        try:
+            await asyncio.wait(tasks)
+        except asyncio.CancelledError as error:
+            again = error
+    for task in tasks:
+        if not task.cancelled():
+            task.exception()  # (read, so that asyncio does not report it as never looked at)
+    if again is not None:
+        raise again

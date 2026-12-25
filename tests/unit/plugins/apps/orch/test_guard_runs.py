@@ -2,6 +2,7 @@
 
 # System Imports
 import asyncio
+import contextlib
 
 # Package Imports
 import pytest
@@ -249,3 +250,73 @@ async def test_each_state_change_is_reported() -> None:
 
     await run_plan(a_plan, run_one, changed)
     assert states == [GuardState.WAITING, GuardState.RUNNING, GuardState.PASSED]
+
+
+def one_guard(name: str, *, step: int = 1) -> PlacedGuard:
+    return PlacedGuard(name, Guard(command=["true"], step=step), "repo")
+
+
+async def no_change(results: list[GuardResult]) -> None:
+    del results
+
+
+async def test_a_state_that_cannot_be_stored_leaves_no_guard_running() -> None:
+    alive: set[str] = set()
+    b_runs = asyncio.Event()
+
+    async def run_one(placed: PlacedGuard) -> GuardResult:
+        alive.add(placed.name)
+        try:
+            if placed.name == "b":
+                b_runs.set()
+                await asyncio.Event().wait()
+            await b_runs.wait()
+            return GuardResult(name=placed.name, state=GuardState.PASSED, exit_code=0)
+        finally:
+            alive.discard(placed.name)
+
+    async def on_change(results: list[GuardResult]) -> None:
+        if any(one.state is GuardState.PASSED for one in results):
+            raise RuntimeError("the database is away")
+
+    with pytest.raises(RuntimeError, match="away"):
+        await run_plan(plan([one_guard("a"), one_guard("b")], []), run_one, on_change)
+    assert alive == set()
+
+
+async def test_a_guard_that_ends_as_cancelled_by_itself_has_failed() -> None:
+    ran: list[str] = []
+
+    async def run_one(placed: PlacedGuard) -> GuardResult:
+        ran.append(placed.name)
+        raise asyncio.CancelledError
+
+    guards = [one_guard("a"), one_guard("b", step=2)]
+    found = await run_plan(plan(guards, []), run_one, no_change)
+    assert ran == ["a"]
+    assert [one.state for one in found] == [GuardState.FAILED, GuardState.NOT_RUN]
+
+
+async def test_a_run_cancelled_twice_still_waits_for_its_guards() -> None:
+    started, stopping, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    ended: list[str] = []
+
+    async def run_one(placed: PlacedGuard) -> GuardResult:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopping.set()
+            await release.wait()
+            ended.append(placed.name)
+        return GuardResult(name=placed.name, state=GuardState.PASSED)
+
+    task = asyncio.create_task(run_plan(plan([one_guard("a")], []), run_one, no_change))
+    await started.wait()
+    task.cancel()
+    await stopping.wait()
+    task.cancel()
+    asyncio.get_running_loop().call_soon(release.set)
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    assert ended == ["a"]
