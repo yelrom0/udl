@@ -459,6 +459,22 @@ class AccountManager:
         """Set some of an account's options (null takes one away), or whether udl uses it."""
         account = await self.get(request.account)
         plugin = self._service.integrations.plugin(account.integration)
+        if account.method is ConnectMethod.APP and any(
+            name in request.options
+            for name in (
+                "app_id",
+                "app_slug",
+                "client_id",
+                "app_owner",
+                "app_name",
+                "app_workflows",
+            )
+        ):
+            raise NotAllowed(
+                "A GitHub App's id, slug, client id, owner, name and workflow choice are fixed "
+                "when it is created",
+                hint="Disconnect it and create a new app to change those.",
+            )
         merged = {**account.options, **request.options}
         given: JsonObject = {name: value for name, value in merged.items() if value is not None}
         update: dict[str, Any] = {"options": _options(plugin, account.name, given)}

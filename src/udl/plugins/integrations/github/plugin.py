@@ -20,6 +20,7 @@ an agent is never offered it, and it refuses an MCP or automation caller itself.
 
 # System Imports
 import hashlib
+import ipaddress
 import json
 import re
 import secrets
@@ -27,6 +28,7 @@ import string
 from collections.abc import Sequence
 from datetime import timedelta
 from typing import Annotated, Any, Final
+from urllib.parse import urlsplit
 
 # Package Imports
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, SecretStr
@@ -620,10 +622,19 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         if workflows:
             permissions["workflows"] = "write"
         base = callback_url.split("/accounts/callback")[0]
+        parsed = urlsplit(base)
+        host = parsed.hostname or ""
+        try:
+            local = (
+                ipaddress.ip_address(host).is_loopback or ipaddress.ip_address(host).is_unspecified
+            )
+        except ValueError:
+            local = host == "localhost"
+        public = parsed.scheme == "https" and not local
         manifest: JsonObject = {
             "name": str(chosen)[:34],
             "url": base,
-            "hook_attributes": {"url": f"{base}/webhook", "active": False},
+            **({"hook_attributes": {"url": f"{base}/webhook", "active": False}} if public else {}),
             "redirect_url": callback_url,
             "setup_url": setup_url,
             "public": False,
@@ -655,10 +666,13 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     def disconnect_note(self, account: Account, credentials: BaseModel | None) -> str | None:
         """Where the person deletes the app on GitHub: disconnecting only forgets it here."""
         if isinstance(credentials, GitHubAppCredentials):
-            return (
-                f"udl forgot this app's key. Delete the app itself on GitHub: "
-                f"https://github.com/settings/apps/{credentials.slug}"
+            owner = account.options.get("app_owner")
+            page = (
+                f"https://github.com/organizations/{owner}/settings/apps/{credentials.slug}"
+                if owner
+                else f"https://github.com/settings/apps/{credentials.slug}"
             )
+            return f"udl forgot this app's key. Delete the app itself on GitHub: {page}"
         return None
 
     @integration_operation(

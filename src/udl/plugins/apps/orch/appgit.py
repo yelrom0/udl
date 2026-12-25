@@ -64,7 +64,7 @@ _HOST_FETCH: Final = (
     _UNSET_GIT
     + 'f=$(mktemp) || exit 1; r=$(mktemp) || exit 1; trap \'rm -f "$f" "$r"\' EXIT; rc=0; '
     'IFS= read -r n; head -c "$n" | base64 -d > "$f"; '
-    'tail -c +$((n + 2)) > "$r"; '
+    'tail -c +2 > "$r"; '
     'if [ -s "$f" ]; then '
     f'{_SAFE_GIT} -C "$1" fetch "$f" "+refs/heads/*:refs/remotes/origin/*" || rc=$?; fi; '
     'if [ $rc -eq 0 ] && [ -s "$r" ]; then '
@@ -84,10 +84,10 @@ def _lock(path: Path) -> asyncio.Lock:
     return lock
 
 
-def bare_path(project: str, github: str) -> Path:
-    """The bare repository udl keeps for `github` (owner/repo) of `project`."""
+def bare_path(workspace: str, project: str, github: str) -> Path:
+    """The bare repository udl keeps for `github` (owner/repo) of `project` in `workspace`."""
     owner, name = github.split("/", 1)
-    return data_dir() / "orch" / "git" / project / owner / f"{name}.git"
+    return data_dir() / "orch" / "git" / workspace / project / owner / f"{name}.git"
 
 
 async def app_url(service: UDLService, repo: RepoLike) -> str:
@@ -233,7 +233,7 @@ async def fetch_to_host(
 
     token = await _token(service, repo, write=False)
     local = await service.hosts.shell("local")
-    path = bare_path(repo.project, repo.github)
+    path = bare_path(getattr(service, "workspace", None) or "default", repo.project, repo.github)
     url = await app_url(service, repo)
     hex_sha = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     async with _lock(path):
@@ -335,7 +335,7 @@ async def push_from_host(
     repository and push exactly `sha` to `branch` with the lease `origin_sha`."""
     token = await _token(service, repo, write=True)
     local = await service.hosts.shell("local")
-    path = bare_path(repo.project, repo.github)
+    path = bare_path(getattr(service, "workspace", None) or "default", repo.project, repo.github)
     url = await app_url(service, repo)
     async with _lock(path):
         await _ensure_bare(local, path, within)
@@ -502,7 +502,7 @@ async def remote_branch_sha(
 ) -> str | None:
     """The commit udl's bare repository last fetched for `branch` on the app's remote (None: it
     does not exist there)."""
-    path = bare_path(repo.project, repo.github)
+    path = bare_path(getattr(service, "workspace", None) or "default", repo.project, repo.github)
     shell = await service.hosts.shell("local")
     found = await _local(
         shell,
