@@ -331,7 +331,8 @@ async def test_an_app_begun_in_a_second_workspace_is_stored_there(tmp_path: Path
             headers={"X-UDL-Workspace": "b"},
         )
         assert begun.status_code == 201, begun.text
-        query: dict[str, list[str]] = parse_qs(urlsplit(begun.json()["authorization_url"]).query)
+        begun_body: dict[str, str] = begun.json()
+        query: dict[str, list[str]] = parse_qs(urlsplit(begun_body["authorization_url"]).query)
         state = query["state"][0]
         fake.manifest("code-1", begun.json()["manifest"])
         page = await client.get(
