@@ -760,6 +760,8 @@ def _app_permissions(method: str, url: str) -> dict[str, str]:
             return {"pull_requests": "read"}
         if rest.startswith("/commits/") and "/check-runs" in rest:
             return {"checks": "read"}
+        if "/check-runs/" in rest and rest.endswith("/annotations"):
+            return {"checks": "read"}
         if rest.startswith("/commits/"):
             return {"contents": "read"}
         raise ConfigError(f"The GitHub App has no permission for GET {path}")
