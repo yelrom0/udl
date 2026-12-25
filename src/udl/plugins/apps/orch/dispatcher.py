@@ -786,24 +786,9 @@ class Dispatcher:
 
     async def _powers_of(self, agent: stored.Agent) -> ManagerPowers:
         """An agent's manager powers, from the same statements its calls are checked with (57.4)."""
-        from udl.people.grants import statements_for
-        from udl.people.principals import Principal, PrincipalKind
-        from udl.plugins.apps.orch.agents import powers_for_statements
+        from udl.plugins.apps.orch.agents import powers_of
 
-        who = Principal(
-            kind=PrincipalKind.AGENT,
-            name=agent.name,
-            role=str(agent.role),
-            roles=agent.access_roles(),
-        )
-        statements = await statements_for(
-            who,
-            self._service.workspace,
-            hub=self._service.hub_db,
-            db=self._service.db,
-            registry=self._service.registry,
-        )
-        return powers_for_statements(statements)
+        return await powers_of(self._service, agent)
 
     async def _managing(self, agent: stored.Agent) -> bool:
         """One manager's turn, when its reports need something (27.8): what they need is the

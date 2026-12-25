@@ -21,12 +21,29 @@ holds them as records, with the same fields, so a stored agent is the same shape
 """
 
 # System Imports
+from __future__ import annotations
+
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from udl.core.service import UDLService
+
+
+class AgentAccess(Protocol):
+    """What an agent's powers are read from (its stored record or its shape)."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def role(self) -> object: ...
+
+    def access_roles(self) -> tuple[str, ...]: ...
 
 # Package Imports
 from pydantic import (
@@ -177,6 +194,29 @@ def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
     return powers_for_statements(
         [statement for name in roles for statement in workspace_statements(name)]
     )
+
+
+async def powers_of(service: UDLService, agent: AgentAccess) -> ManagerPowers:
+    """An agent's manager powers, read from the same statements its calls are checked with:
+    the built-in access roles and the workspace's own roles and bindings."""
+    from udl.core.service import operation_workspace
+    from udl.people.grants import statements_for
+    from udl.people.principals import Principal, PrincipalKind
+
+    who = Principal(
+        kind=PrincipalKind.AGENT,
+        name=agent.name,
+        role=str(agent.role),
+        roles=agent.access_roles(),
+    )
+    statements = await statements_for(
+        who,
+        operation_workspace(service),
+        hub=service.hub_db,
+        db=service.db,
+        registry=service.registry,
+    )
+    return powers_for_statements(statements)
 
 
 class _Model(BaseModel):

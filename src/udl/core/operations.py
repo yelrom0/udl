@@ -599,10 +599,12 @@ def _role_bound(method: OperationMethod, name: str, hints: OperationHints) -> Op
             service.require_local()
         who = current_principal.get()
         if who is not None:
-            from udl.core.service import guard_operation
+            refuse_scopes(who, name, hints)
+            if who.is_agent:
+                from udl.core.service import guard_operation
 
-            op = service.operations.get(name)
-            await guard_operation(service, who, op, request)
+                op = service.operations.get(name)
+                await guard_operation(service, who, op, request)
         return await method(service, request, **extra)
 
     setattr(refuse, "_udl_role_bound", True)  # noqa: B010  (a marker, so it is not wrapped twice)

@@ -422,3 +422,17 @@ def test_the_filtering_lists_declare_filters_itself() -> None:
     for operation in operations:
         if operation.name.startswith("orch_") and operation.name[len("orch_") :] in filtering:
             assert operation.hints.filters_itself, operation.name
+
+
+def test_the_ceiling_does_not_count_a_narrow_permission() -> None:
+    from udl.core.operations import Touches
+    from udl.people.grants import allowed_anywhere, permitted
+    from udl.people.policy import Statement
+
+    own = (Statement(effect="allow", permissions=("orch.write",), resources=("*",)),)
+    ceiling = (Statement(effect="allow", permissions=("orch.work",), resources=("*",)),)
+    touches = Touches(on=("project:udl",))
+    assert permitted(own, "orch.write", touches, narrow="orch.work") is True
+    assert permitted(own, "orch.write", touches, ceiling=ceiling, narrow="orch.work") is False
+    assert allowed_anywhere(own, "orch.write", narrow="orch.work") is True
+    assert allowed_anywhere(own, "orch.write", ceiling=ceiling, narrow="orch.work") is False

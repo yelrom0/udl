@@ -93,7 +93,6 @@ from udl.plugins.apps.orch.agents import (
     SessionState,
     SetAgentRequest,
     StopSessionRequest,
-    powers_for_statements,
 )
 from udl.plugins.apps.orch.agents import (
     AgentSession as AgentSessionShape,
@@ -5165,25 +5164,11 @@ class Orch(AppPlugin[OrchSettings]):
     async def _powers_of(self, agent: stored.Agent) -> ManagerPowers:
         """An agent's manager powers, from the same statements its call is checked with (57.4),
         so a workspace's own role bound to it counts as much as a built-in one."""
-        from udl.people.grants import statements_for
-        from udl.people.principals import Principal, PrincipalKind
+        from udl.plugins.apps.orch.agents import powers_of
 
         if self.service is None:
             return agent.powers()
-        who = Principal(
-            kind=PrincipalKind.AGENT,
-            name=agent.name,
-            role=str(agent.role),
-            roles=agent.access_roles(),
-        )
-        statements = await statements_for(
-            who,
-            self.service.workspace or "default",
-            hub=self.service.hub_db,
-            db=self.service.db,
-            registry=self.service.registry,
-        )
-        return powers_for_statements(statements)
+        return await powers_of(self.service, agent)
 
     async def _reviewed(
         self, project: str, task: stored.Task, head: str

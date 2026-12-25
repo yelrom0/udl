@@ -329,7 +329,7 @@ def permitted(
     the whole `on`, never as one of several."""
     if not _permitted_by(statements, permission, touches, narrow):
         return False
-    return ceiling is None or _permitted_by(ceiling, permission, touches, narrow)
+    return ceiling is None or _permitted_by(ceiling, permission, touches, None)
 
 
 def owner_refusal(who: Principal, permission: str, statements: Sequence[Statement]) -> OwnerMayNot:
@@ -506,7 +506,7 @@ def allowed_anywhere(
     a request is validated, so a stranger learns nothing from it)."""
     if not _has_allowed(statements, permission, WORKSPACE, narrow):
         return False
-    return ceiling is None or _has_allowed(ceiling, permission, WORKSPACE, narrow)
+    return ceiling is None or _has_allowed(ceiling, permission, WORKSPACE, None)
 
 
 def needs_permission_check(who: Principal | None) -> bool:
@@ -621,11 +621,11 @@ async def require_permission(
         touches = Touches(on=values) if values else None
     if isinstance(resource, str) and resource == ANYWHERE:
         own_ok = allowed_anywhere(statements, permission, narrow=narrow)
-        ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission, narrow=narrow)
+        ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
     else:
         own_ok = touches is not None and permitted(statements, permission, touches, narrow=narrow)
         ceiling_ok = ceiling is None or (
-            touches is not None and permitted(ceiling, permission, touches, narrow=narrow)
+            touches is not None and permitted(ceiling, permission, touches)
         )
     if not own_ok:
         if who.is_agent:

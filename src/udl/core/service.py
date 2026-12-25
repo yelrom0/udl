@@ -18,6 +18,7 @@ import functools
 import logging
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Final, Self
 from urllib.parse import urlsplit, urlunsplit
@@ -308,6 +309,11 @@ _PREVIEWS: Final[int] = 5  # media of a tested chain whose type and size are ask
 _OBJECTS: Final = TypeAdapter(dict[str, object])
 _ITEMS: Final = TypeAdapter(list[object])
 _MEMBERS: Final = TypeAdapter(set[object])
+
+
+_checked_call: ContextVar[tuple[str, BaseModel] | None] = ContextVar(
+    "udl_checked_call", default=None
+)
 
 
 class UDLService:
@@ -642,9 +648,13 @@ class UDLService:
                 f"not a {type(request).__name__}"
             )
         await _check_permission(self, op, statements, request)
-        if on_event is not None:
-            return await op.method(self, request, on_event=on_event)
-        return await op.method(self, request)
+        token = _checked_call.set((name, request))
+        try:
+            if on_event is not None:
+                return await op.method(self, request, on_event=on_event)
+            return await op.method(self, request)
+        finally:
+            _checked_call.reset(token)
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""
@@ -2855,11 +2865,21 @@ async def _call_statements(
             who = who.model_copy(update={"roles": found.access_roles()})
     return await statements_for(
         who,
-        service.workspace or "default",
+        operation_workspace(service),
         hub=service.hub_db,
         db=service.db,
         registry=service.registry,
     )
+
+
+def operation_workspace(service: UDLService) -> str | None:
+    """The workspace whose statements apply to an operation call: the service's own, or
+    `default` on a standalone node (which has no hub and no workspace name). On a hub an
+    app's own service without a workspace belongs to no workspace and has no workspace's
+    rights."""
+    if service.workspace is not None:
+        return service.workspace
+    return "default" if service.hub_db is None else None
 
 
 async def guard_operation(
@@ -2868,10 +2888,15 @@ async def guard_operation(
     op: Operation,
     request: BaseModel | None,
 ) -> None:
-    """The one guard a service's operation method runs when called directly, as
-    `UDLService.call` runs it: the caller's own refusal, then the operation's permission
-    checked against the same statements and its owner's ceiling."""
-    await _refuse_caller(service, who, op.name, admin=op.hints.admin, hints=op.hints)
+    """Hold an agent calling a service's operation method directly to the same check
+    `UDLService.call` makes. A person is held to the operation's scopes by the wrapper, as
+    before; an agent whose call `call` has just checked is not checked a second time."""
+    if not who.is_agent:
+        return
+    current = _checked_call.get()
+    if current is not None and current[0] == op.name and current[1] is request:
+        return
+    await _refuse_caller(service, who, op.name, admin=op.hints.admin, hints=None)
     statements = await _call_statements(service, who)
     await _check_permission(service, op, statements, request)
 
@@ -2897,7 +2922,7 @@ async def _check_permission(
         if who is None
         else await ceiling_for(
             who,
-            service.workspace,
+            operation_workspace(service),
             hub=service.hub_db,
             db=service.db,
             registry=service.registry,
@@ -2909,7 +2934,7 @@ async def _check_permission(
     checked: tuple[str, ...] = ()
     if request is None:
         own_ok = allowed_anywhere(statements, permission, narrow=narrow)
-        ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission, narrow=narrow)
+        ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
     else:
         resources: str | Sequence[str] | Touches
         if op.hints.resource_async is not None:
@@ -2921,7 +2946,7 @@ async def _check_permission(
         if resources == ANYWHERE:
             checked = ()
             own_ok = allowed_anywhere(statements, permission, narrow=narrow)
-            ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission, narrow=narrow)
+            ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
         else:
             touches: Touches | None
             if isinstance(resources, Touches):
@@ -2936,9 +2961,7 @@ async def _check_permission(
             else:
                 checked = touches.on
                 own_ok = permitted(statements, permission, touches, narrow=narrow)
-                ceiling_ok = ceiling is None or permitted(
-                    ceiling, permission, touches, narrow=narrow
-                )
+                ceiling_ok = ceiling is None or permitted(ceiling, permission, touches)
     if (
         not own_ok
         and request is not None
@@ -2947,7 +2970,7 @@ async def _check_permission(
     ):
         own_ok = True
         if ceiling is not None:
-            ceiling_ok = allowed_anywhere(ceiling, permission, narrow=narrow)
+            ceiling_ok = allowed_anywhere(ceiling, permission)
     allowed = own_ok and ceiling_ok
     if not allowed:
         from udl.people.permissions import area_of
