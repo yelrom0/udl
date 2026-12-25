@@ -668,16 +668,32 @@ class Guard(_Model):
     """Where it runs: the host, or a container (None: the project's or repo's default)."""
     image: str | None = None
     """The container image, for a guard that runs in a container."""
+    image_tag: str | None = None
+    """The tag an image digest came from (for asking whether a newer one is out)."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for a guard that runs in a container."""
     network: Literal["open", "none"] = "open"
     """A container guard's network: open, or none."""
 
     @model_validator(mode="after")
     def _container_needs_an_image(self) -> Guard:
         if self.run_in == "container":
-            if self.image is None or self.image.strip() == "":
-                raise ValueError("a guard that runs in a container needs an image")
-        elif self.image is not None:
-            raise ValueError("an image is only for a guard that runs in a container")
+            has_image = self.image is not None and self.image.strip() != ""
+            has_file = self.containerfile is not None and self.containerfile.strip() != ""
+            if has_image == has_file:
+                raise ValueError(
+                    "a guard that runs in a container needs an image or a containerfile"
+                )
+            if (
+                has_file
+                and (self.containerfile or "").startswith("/")
+                or ".." in (self.containerfile or "").split("/")
+            ):
+                raise ValueError("a containerfile path must be inside the repo")
+        elif self.image is not None or self.containerfile is not None:
+            raise ValueError(
+                "an image or containerfile is only for a guard that runs in a container"
+            )
         if self.image is not None:
             check_image(self.image)
         return self
@@ -865,12 +881,18 @@ class Project(_Model):
     """Where its guards run by default: the host or a container (None: the host)."""
     image: str | None = None
     """The container image for its guards that run in a container."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for its guards that run in a container."""
 
     @model_validator(mode="after")
     def _container_default(self) -> Project:
-        if self.run_in == "container" and (self.image is None or self.image.strip() == ""):
-            raise ValueError("a project whose guards run in a container needs an image")
-        if self.run_in != "container" and self.image is not None:
+        if self.run_in == "container" and not (self.image or self.containerfile):
+            raise ValueError(
+                "a project whose guards run in a container needs an image or a containerfile"
+            )
+        if self.run_in != "container" and (
+            self.image is not None or self.containerfile is not None
+        ):
             raise ValueError("an image is only for guards that run in a container")
         return self
 
@@ -942,12 +964,18 @@ class Repo(_Model):
     """Where its guards run by default: the host or a container (None: the project's, else host)."""
     image: str | None = None
     """The container image for its guards that run in a container."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for its guards that run in a container."""
 
     @model_validator(mode="after")
     def _container_default(self) -> Repo:
-        if self.run_in == "container" and (self.image is None or self.image.strip() == ""):
-            raise ValueError("a repo whose guards run in a container needs an image")
-        if self.run_in != "container" and self.image is not None:
+        if self.run_in == "container" and not (self.image or self.containerfile):
+            raise ValueError(
+                "a repo whose guards run in a container needs an image or a containerfile"
+            )
+        if self.run_in != "container" and (
+            self.image is not None or self.containerfile is not None
+        ):
             raise ValueError("an image is only for guards that run in a container")
         return self
 
@@ -1586,6 +1614,8 @@ class TestCommand(_Model):
 class GateRun(_Model):
     """The gate a push ran: how it ended, and the end of what it printed."""
 
+    image: str | None = None
+    """The image the guard ran in, by digest (None: ran on the host)."""
     exit_code: int
     """Its exit code (0: it passed, which is the only way a push goes on)."""
     output: str
@@ -2628,6 +2658,36 @@ class ListGuardsRequest(_Model):
     """The repo whose guards to list (None: the project's own guards)."""
     defaults: bool = False
     """Also answer the default guards that fit the repo's checkout (`Guards.defaults`)."""
+
+
+class CheckGuardImageRequest(_Model):
+    """Ask whether a newer image is out for one container guard (62.6)."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guard to check (None: the project's own guard)."""
+    name: Name
+    """The guard's name."""
+    host: HostName = "local"
+    """The host whose engine looks the image up."""
+
+
+class GuardImageCheck(_Model):
+    """Whether a newer image is out for a guard (62.6): only when somebody asks."""
+
+    name: Name
+    """The guard's name."""
+    image: str | None = None
+    """The image stored on the guard (by digest)."""
+    tag: str | None = None
+    """The tag it came from, if any."""
+    digest: str | None = None
+    """The digest the tag points at now, when asked."""
+    newer: bool = False
+    """Whether the tag points at another digest than the guard's."""
+    problem: str | None = None
+    """Why the newer image could not be looked up, in one line."""
 
 
 class SetGuardRequest(_Model):

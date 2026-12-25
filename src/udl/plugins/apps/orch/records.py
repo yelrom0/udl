@@ -198,12 +198,18 @@ class Project(Record):
     """Where its guards run by default: the host or a container (None: the host)."""
     image: str | None = None
     """The container image for its guards that run in a container."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for its guards that run in a container."""
 
     @model_validator(mode="after")
     def _container_default(self) -> Self:
-        if self.run_in == "container" and (self.image is None or self.image.strip() == ""):
-            raise ValueError("a project whose guards run in a container needs an image")
-        if self.run_in != "container" and self.image is not None:
+        if self.run_in == "container" and not (self.image or self.containerfile):
+            raise ValueError(
+                "a project whose guards run in a container needs an image or a containerfile"
+            )
+        if self.run_in != "container" and (
+            self.image is not None or self.containerfile is not None
+        ):
             raise ValueError("an image is only for guards that run in a container")
         return self
 
@@ -283,12 +289,18 @@ class Repo(Record):
     """Where its guards run by default: the host or a container (None: the project's, else host)."""
     image: str | None = None
     """The container image for its guards that run in a container."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for its guards that run in a container."""
 
     @model_validator(mode="after")
     def _container_default(self) -> Self:
-        if self.run_in == "container" and (self.image is None or self.image.strip() == ""):
-            raise ValueError("a repo whose guards run in a container needs an image")
-        if self.run_in != "container" and self.image is not None:
+        if self.run_in == "container" and not (self.image or self.containerfile):
+            raise ValueError(
+                "a repo whose guards run in a container needs an image or a containerfile"
+            )
+        if self.run_in != "container" and (
+            self.image is not None or self.containerfile is not None
+        ):
             raise ValueError("an image is only for guards that run in a container")
         return self
 

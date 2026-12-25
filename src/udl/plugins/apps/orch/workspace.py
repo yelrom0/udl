@@ -48,6 +48,7 @@ from udl.hosts.container import (
     remove_copy,
     udl_id,
 )
+from udl.hosts.images import ensure_built_image, resolve_image
 from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
@@ -639,6 +640,7 @@ async def run_gate(
     env: Mapping[str, str] | None = None,
     run_in: str = "host",
     image: str | None = None,
+    containerfile: str | None = None,
     sha: str | None = None,
     network: str = "open",
 ) -> GateRun:
@@ -684,8 +686,10 @@ async def run_gate(
 
         run_shell: HostShell = shell
         cache_note: str | None = None
+        resolved_image: str | None = None
+        build_log = ""
         if run_in == "container":
-            if not image:
+            if not image and not containerfile:
                 raise NotAllowed("A guard that runs in a container needs an image")
             if sha is None:
                 raise NotAllowed("A container guard needs the job's commit")
@@ -695,6 +699,20 @@ async def run_gate(
                 raise NotAllowed("A container guard needs the job's own folder")
             copy_path = f"{tmp_dir}/copy"
             await make_copy(shell, source=task.worktree or "", sha=sha, dest=copy_path)
+            chosen_image = image
+            if containerfile is not None:
+                chosen_image, build_log = await ensure_built_image(
+                    shell,
+                    engine=engine.binary,
+                    copy=copy_path,
+                    sha=sha,
+                    containerfile=containerfile,
+                    tmp_dir=tmp_dir,
+                    labels=[f"udl-guard={temp_job_id}"],
+                )
+            if not chosen_image:
+                raise NotAllowed("A guard that runs in a container needs an image")
+            resolved_image = await resolve_image(shell, engine=engine.binary, image=chosen_image)
             if engine.name == "docker":
                 user = await docker_user(shell, engine=engine.binary)
                 if user is None:
@@ -705,10 +723,11 @@ async def run_gate(
                     )
             else:
                 user = None
+            assert resolved_image is not None
             mounts = await cache_mounts(
                 shell,
                 engine=engine.binary,
-                image=image,
+                image=resolved_image,
                 project=task.project,
                 repo_name=repo.name,
                 task=task.key,
@@ -722,7 +741,7 @@ async def run_gate(
                 shell,
                 engine=engine.binary,
                 engine_name=engine.name,
-                image=image,
+                image=resolved_image,
                 job_id=str(temp_job_id),
                 copy=copy_path,
                 mounts=mounts,
@@ -779,11 +798,14 @@ async def run_gate(
     if created is not None and (capped is not None or gate.returncode == 0):
         await job_tmp.remove(shell, created, temp_job_id)
     output = _tails(gate.stdout, gate.stderr)
+    if build_log.strip():
+        output = _said(build_log, output)
     if cache_note:
         output = _said(output, cache_note)
     if capped is not None and cleanup:
         output = _said(output, await _cleanup(shell, cleanup, task.worktree or ""))
     ran = GateRun(
+        image=resolved_image,
         exit_code=gate.returncode,
         output=output,
         seconds=round((service.clock.now() - started).total_seconds(), 1),

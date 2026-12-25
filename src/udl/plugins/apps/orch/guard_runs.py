@@ -55,6 +55,7 @@ class GuardResult(BaseModel):
     ran_on: str | None = None
     why: str | None = None
     output: str = ""
+    image: str | None = None
     used_again: bool = False
     run_id: UUID | None = None
     unit: str = ""

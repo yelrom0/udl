@@ -3987,6 +3987,51 @@
         "title": "ChatPermissionState",
         "type": "string"
       },
+      "CheckGuardImageRequest": {
+        "additionalProperties": false,
+        "description": "Ask whether a newer image is out for one container guard (62.6).",
+        "properties": {
+          "host": {
+            "default": "local",
+            "description": "The host whose engine looks the image up.",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Host",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The guard's name."
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its project's name (None: the only one, while udl has one)."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo whose guard to check (None: the project's own guard)."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CheckGuardImageRequest",
+        "type": "object"
+      },
       "CheckInfo": {
         "additionalProperties": false,
         "description": "One of a commit's checks.",
@@ -7705,6 +7750,18 @@
             "title": "Exit Code",
             "type": "integer"
           },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The image the guard ran in, by digest (None: ran on the host).",
+            "title": "Image"
+          },
           "output": {
             "description": "The last of its output (the end, which is where a failure says why).",
             "title": "Output",
@@ -8755,6 +8812,18 @@
             "title": "Command",
             "type": "array"
           },
+          "containerfile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A Containerfile path in the repo, for a guard that runs in a container.",
+            "title": "Containerfile"
+          },
           "enabled": {
             "default": true,
             "description": "Whether it is switched on.",
@@ -8781,6 +8850,18 @@
             "description": "The container image, for a guard that runs in a container.",
             "title": "Image"
           },
+          "image_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tag an image digest came from (for asking whether a newer one is out).",
+            "title": "Image Tag"
+          },
           "memory": {
             "anyOf": [
               {
@@ -8793,6 +8874,16 @@
             ],
             "description": "Its memory limit in bytes (None: the host's gate limit).",
             "title": "Memory"
+          },
+          "network": {
+            "default": "open",
+            "description": "A container guard's network: open, or none.",
+            "enum": [
+              "open",
+              "none"
+            ],
+            "title": "Network",
+            "type": "string"
           },
           "on": {
             "default": "push",
@@ -8866,6 +8957,75 @@
           "command"
         ],
         "title": "Guard",
+        "type": "object"
+      },
+      "GuardImageCheck": {
+        "additionalProperties": false,
+        "description": "Whether a newer image is out for a guard (62.6): only when somebody asks.",
+        "properties": {
+          "digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The digest the tag points at now, when asked.",
+            "title": "Digest"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The image stored on the guard (by digest).",
+            "title": "Image"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The guard's name."
+          },
+          "newer": {
+            "default": false,
+            "description": "Whether the tag points at another digest than the guard's.",
+            "title": "Newer",
+            "type": "boolean"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the newer image could not be looked up, in one line.",
+            "title": "Problem"
+          },
+          "tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tag it came from, if any.",
+            "title": "Tag"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "GuardImageCheck",
         "type": "object"
       },
       "GuardLast": {
@@ -13973,6 +14133,18 @@
             "title": "Auto Merge",
             "type": "boolean"
           },
+          "containerfile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A Containerfile path in the repo, for its guards that run in a container.",
+            "title": "Containerfile"
+          },
           "description": {
             "default": "",
             "description": "What it is, in a line or two.",
@@ -15558,6 +15730,18 @@
             },
             "title": "Checkouts",
             "type": "object"
+          },
+          "containerfile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A Containerfile path in the repo, for its guards that run in a container.",
+            "title": "Containerfile"
           },
           "gate_cleanup": {
             "anyOf": [
@@ -35490,6 +35674,103 @@
           }
         ],
         "summary": "End a chat: its harness's session ends, and a turn it was in is ended with it.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/check_guard_image": {
+      "post": {
+        "description": "Ask the engine whether the guard's tag points at a newer image than it kept.",
+        "operationId": "orch_check_guard_image",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckGuardImageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardImageCheck"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Ask the engine whether the guard's tag points at a newer image than it kept.",
         "tags": [
           "orch"
         ]

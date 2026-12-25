@@ -209,6 +209,8 @@ from udl.plugins.apps.orch.models import (
     GetQuestionRequest,
     GetTaskRequest,
     Guard,
+    CheckGuardImageRequest,
+    GuardImageCheck,
     GuardLast,
     Guards,
     HostHealth,
@@ -1218,6 +1220,7 @@ _PROJECT_OPERATIONS: Final = (
     "set_auto_merge",
     "delete_repo",
     "list_guards",
+    "check_guard_image",
     "set_guard",
     "remove_guard",
     "list_features",
@@ -1248,6 +1251,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "set_project": _set_project_resource,
     "set_repo": _project_and_account_resource,
     "list_guards": _project_resource,
+    "check_guard_image": _project_resource,
     "set_guard": _project_resource,
     "remove_guard": _project_resource,
     # Tasks and features named by the request.
@@ -1892,6 +1896,12 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=OperationHints(read_only=True),
                 cli=CLISpec(path=(*_GUARDS, "list")),
                 ui=UISpec(group="Repos", order=2),
+            ),
+            cls.operation(
+                "check_guard_image",
+                title="Ask whether a newer image is out for a guard",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=(*_GUARDS, "check-image")),
             ),
             cls.operation(
                 "set_guard",
@@ -3528,6 +3538,43 @@ class Orch(AppPlugin[OrchSettings]):
             defaults_problem=problem,
             last={name: one for name, one in last.items() if name in names},
             may_change=may_change,
+        )
+
+    async def check_guard_image(self, request: CheckGuardImageRequest) -> GuardImageCheck:
+        """Ask the engine whether the guard's tag points at a newer image than it kept."""
+        from udl.hosts.container import choose_engine
+        from udl.hosts.images import is_digest, resolve_image
+
+        project, repo = await self._guard_place(request.project, request.repo)
+        guards = project.guards if repo is None else repo.guards
+        found = guards.get(request.name)
+        if not isinstance(found, Guard):
+            return GuardImageCheck(name=request.name, problem="there is no such container guard")
+        tag = found.image_tag or (
+            found.image if found.image and not is_digest(found.image) else None
+        )
+        if tag is None:
+            return GuardImageCheck(name=request.name, image=found.image, newer=False)
+        service = self.service
+        if service is None:
+            return GuardImageCheck(
+                name=request.name, image=found.image, tag=tag, problem="no service"
+            )
+        try:
+            host = await service.hosts.get(request.host)
+            shell = await service.hosts.shell(request.host)
+            engine = await choose_engine(shell, host.container_engine)
+            digest = await resolve_image(shell, engine=engine.binary, image=tag)
+        except Exception as error:  # noqa: BLE001 - (the page shows the one-line reason)
+            return GuardImageCheck(
+                name=request.name, image=found.image, tag=tag, problem=str(error)
+            )
+        return GuardImageCheck(
+            name=request.name,
+            image=found.image,
+            tag=tag,
+            digest=digest,
+            newer=found.image is not None and digest != found.image,
         )
 
     async def set_guard(self, request: SetGuardRequest) -> Guards:

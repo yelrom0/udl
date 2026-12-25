@@ -2241,6 +2241,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/check_guard_image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask the engine whether the guard's tag points at a newer image than it kept.
+         * @description Ask the engine whether the guard's tag points at a newer image than it kept.
+         */
+        post: operations["orch_check_guard_image"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/clear_outage": {
         parameters: {
             query?: never;
@@ -6769,6 +6789,24 @@ export interface components {
          */
         ChatPermissionState: "pending" | "allowed" | "denied";
         /**
+         * CheckGuardImageRequest
+         * @description Ask whether a newer image is out for one container guard (62.6).
+         */
+        CheckGuardImageRequest: {
+            /**
+             * Host
+             * @description The host whose engine looks the image up.
+             * @default local
+             */
+            host: string;
+            /** @description The guard's name. */
+            name: components["schemas"]["Name"];
+            /** @description Its project's name (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The repo whose guard to check (None: the project's own guard). */
+            repo?: components["schemas"]["Name"] | null;
+        };
+        /**
          * CheckInfo
          * @description One of a commit's checks.
          */
@@ -8774,6 +8812,11 @@ export interface components {
              */
             exit_code: number;
             /**
+             * Image
+             * @description The image the guard ran in, by digest (None: ran on the host).
+             */
+            image?: string | null;
+            /**
              * Output
              * @description The last of its output (the end, which is where a failure says why).
              */
@@ -9402,6 +9445,11 @@ export interface components {
              */
             command: string[];
             /**
+             * Containerfile
+             * @description A Containerfile path in the repo, for a guard that runs in a container.
+             */
+            containerfile?: string | null;
+            /**
              * Enabled
              * @description Whether it is switched on.
              * @default true
@@ -9420,10 +9468,22 @@ export interface components {
              */
             image?: string | null;
             /**
+             * Image Tag
+             * @description The tag an image digest came from (for asking whether a newer one is out).
+             */
+            image_tag?: string | null;
+            /**
              * Memory
              * @description Its memory limit in bytes (None: the host's gate limit).
              */
             memory?: number | null;
+            /**
+             * Network
+             * @description A container guard's network: open, or none.
+             * @default open
+             * @enum {string}
+             */
+            network: "open" | "none";
             /**
              * On
              * @description When it runs: before each push, or only when asked for.
@@ -9464,6 +9524,40 @@ export interface components {
              * @description Its time limit in minutes, 1 to 1440 (None: the host's gate limit).
              */
             within?: number | null;
+        };
+        /**
+         * GuardImageCheck
+         * @description Whether a newer image is out for a guard (62.6): only when somebody asks.
+         */
+        GuardImageCheck: {
+            /**
+             * Digest
+             * @description The digest the tag points at now, when asked.
+             */
+            digest?: string | null;
+            /**
+             * Image
+             * @description The image stored on the guard (by digest).
+             */
+            image?: string | null;
+            /** @description The guard's name. */
+            name: components["schemas"]["Name"];
+            /**
+             * Newer
+             * @description Whether the tag points at another digest than the guard's.
+             * @default false
+             */
+            newer: boolean;
+            /**
+             * Problem
+             * @description Why the newer image could not be looked up, in one line.
+             */
+            problem?: string | null;
+            /**
+             * Tag
+             * @description The tag it came from, if any.
+             */
+            tag?: string | null;
         };
         /**
          * GuardLast
@@ -12340,6 +12434,11 @@ export interface components {
              */
             auto_merge: boolean;
             /**
+             * Containerfile
+             * @description A Containerfile path in the repo, for its guards that run in a container.
+             */
+            containerfile?: string | null;
+            /**
              * Description
              * @description What it is, in a line or two.
              * @default
@@ -13274,6 +13373,11 @@ export interface components {
             checkouts?: {
                 [key: string]: string;
             };
+            /**
+             * Containerfile
+             * @description A Containerfile path in the repo, for its guards that run in a container.
+             */
+            containerfile?: string | null;
             /**
              * Gate Cleanup
              * @description An argv run in the worktree after a gate that was stopped (by its memory cap or its time,
@@ -26394,6 +26498,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChatInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_check_guard_image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckGuardImageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuardImageCheck"];
                 };
             };
             /** @description Bad Request */

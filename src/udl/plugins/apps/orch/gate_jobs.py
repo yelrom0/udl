@@ -47,6 +47,7 @@ from udl.plugins.apps.orch.models import (
     GateRun,
     GateState,
     GateSummary,
+    Guard,
     PushResult,
 )
 from udl.plugins.apps.orch.records import (
@@ -55,6 +56,7 @@ from udl.plugins.apps.orch.records import (
     Project,
     ProjectRecords,
     Repo,
+    RepoRecords,
     Task,
     TaskRecords,
 )
@@ -1132,6 +1134,7 @@ class GateJobs:
                 seconds: float | None,
                 why: str | None = None,
                 output: str = "",
+                image: str | None = None,
             ) -> GuardResult:
                 return GuardResult(
                     name=chosen.name,
@@ -1149,9 +1152,12 @@ class GateJobs:
                     seconds=seconds,
                     why=why,
                     output=output,
+                    image=image,
                     fingerprint=fingerprint,
                 )
 
+            containerfile = guard_plan.effective_containerfile(guard, project, repo)
+            extra = {"containerfile": containerfile} if containerfile is not None else {}
             try:
                 ran = await workspace.run_gate(
                     task,
@@ -1175,6 +1181,7 @@ class GateJobs:
                     image=image,
                     sha=job.sha,
                     network=guard.network,
+                    **extra,
                 )
             except NotAllowed as failed:
                 if isinstance(failed, workspace.GateCapped):
@@ -1186,11 +1193,33 @@ class GateJobs:
                     why=failed.message,
                     output=failed.hint or "",
                 )
+            if ran.image is not None and guard.image != ran.image:
+                fresh_repo = await RepoRecords(self._records).repo(repo.project, repo.name)
+                if fresh_repo is not None:
+                    stored_guard = fresh_repo.guards.get(chosen.name)
+                    if isinstance(stored_guard, Guard):
+                        updated = stored_guard.model_copy(
+                            update={
+                                "image": ran.image,
+                                "image_tag": guard.image_tag
+                                or (
+                                    guard.image
+                                    if guard.image and "@sha256:" not in guard.image
+                                    else None
+                                ),
+                            }
+                        )
+                        await RepoRecords(self._records).save_repo(
+                            fresh_repo.model_copy(
+                                update={"guards": {**fresh_repo.guards, chosen.name: updated}}
+                            )
+                        )
             return answer(
                 GuardState.PASSED,
                 exit_code=ran.exit_code,
                 seconds=ran.seconds,
                 output=ran.output,
+                image=ran.image,
             )
 
         changed_worktree: list[tuple[list[str], str]] = []

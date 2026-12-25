@@ -21,6 +21,7 @@ interface GuardView {
 	readonly env: Readonly<Record<string, string>>;
 	readonly run_in: "host" | "container";
 	readonly image: string | null;
+	readonly containerfile: string | null;
 }
 
 interface LastView {
@@ -70,6 +71,7 @@ interface Draft {
 	env: string;
 	runIn: "host" | "container";
 	image: string;
+	containerfile: string;
 }
 
 function guardOf(value: JsonValue | undefined): GuardView | null {
@@ -99,6 +101,7 @@ function guardOf(value: JsonValue | undefined): GuardView | null {
 		env,
 		run_in: asText(one.run_in) === "container" ? "container" : "host",
 		image: asText(one.image) || null,
+		containerfile: asText(one.containerfile) || null,
 	};
 }
 
@@ -181,6 +184,7 @@ function draftOf(
 			.join("\n"),
 		runIn: guard?.run_in ?? "host",
 		image: guard?.image ?? "",
+		containerfile: guard?.containerfile ?? "",
 	};
 }
 
@@ -229,10 +233,16 @@ function guardBody(draft: Draft): JsonObject {
 		run_in: draft.runIn,
 	};
 	if (draft.runIn === "container") {
-		if (draft.image.trim() === "") {
-			throw new Error("A guard that runs in a container needs an image");
+		const image = draft.image.trim();
+		const containerfile = draft.containerfile.trim();
+		if ((image === "") === (containerfile === "")) {
+			throw new Error("A guard that runs in a container needs an image or a containerfile");
 		}
-		body.image = draft.image.trim();
+		if (image !== "") {
+			body.image = image;
+		} else {
+			body.containerfile = containerfile;
+		}
 	}
 	if (draft.within.trim() !== "") {
 		const within = Number(draft.within);
@@ -265,6 +275,7 @@ function guardJson(guard: GuardView): JsonObject {
 		env: { ...guard.env },
 		run_in: guard.run_in,
 		image: guard.image,
+		containerfile: guard.containerfile,
 	};
 }
 
@@ -391,16 +402,28 @@ function GuardForm({
 				</select>
 			</label>
 			{draft.runIn === "container" && (
-				<label className="flex flex-col gap-1">
-					<span>Image</span>
-					<input
-						className="input input-sm input-bordered"
-						onChange={(event) => {
-							onChange({ ...draft, image: event.target.value });
-						}}
-						value={draft.image}
-					/>
-				</label>
+				<>
+					<label className="flex flex-col gap-1">
+						<span>Image</span>
+						<input
+							className="input input-sm input-bordered"
+							onChange={(event) => {
+								onChange({ ...draft, image: event.target.value });
+							}}
+							value={draft.image}
+						/>
+					</label>
+					<label className="flex flex-col gap-1">
+						<span>Containerfile</span>
+						<input
+							className="input input-sm input-bordered"
+							onChange={(event) => {
+								onChange({ ...draft, containerfile: event.target.value });
+							}}
+							value={draft.containerfile}
+						/>
+					</label>
+				</>
 			)}
 			<label className="flex items-center gap-2">
 				<input

@@ -72,6 +72,9 @@ class _ProjectGuards(Protocol):
     @property
     def image(self) -> str | None: ...
 
+    @property
+    def containerfile(self) -> str | None: ...
+
 
 class _RepoGuards(Protocol):
     @property
@@ -82,6 +85,9 @@ class _RepoGuards(Protocol):
 
     @property
     def image(self) -> str | None: ...
+
+    @property
+    def containerfile(self) -> str | None: ...
 
 
 class GitShell(Protocol):
@@ -104,6 +110,17 @@ def guards_of(project: _ProjectGuards, repo: _RepoGuards) -> list[PlacedGuard]:
         else:
             placed[name] = PlacedGuard(name=name, guard=value, source="repo")
     return [one for one in placed.values() if one.guard.enabled]
+
+
+def effective_containerfile(guard: Guard, project: _ProjectGuards, repo: _RepoGuards) -> str | None:
+    """The Containerfile for `guard`: its own, else the repo's, else the project's."""
+    if guard.containerfile is not None:
+        return guard.containerfile
+    for owner in (repo, project):
+        value = getattr(owner, "containerfile", None)
+        if value is not None:
+            return value if isinstance(value, str) else None
+    return None
 
 
 def effective_run_in(

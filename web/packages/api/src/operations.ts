@@ -119,6 +119,7 @@ export const operations = {
 	orch_chat_start: { method: "post", path: "/plugins/orch/chat_start" },
 	orch_chat_stop: { method: "post", path: "/plugins/orch/chat_stop" },
 	orch_chat_stream: { method: "get", path: "/orch/chats/{chat}/stream" },
+	orch_check_guard_image: { method: "post", path: "/plugins/orch/check_guard_image" },
 	orch_clear_outage: { method: "post", path: "/plugins/orch/clear_outage" },
 	orch_close_question: { method: "post", path: "/plugins/orch/close_question" },
 	orch_delete_agent: { method: "post", path: "/plugins/orch/delete_agent" },
