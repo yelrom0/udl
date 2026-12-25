@@ -441,7 +441,8 @@ async def test_bad_or_reused_or_expired_state_and_no_code_leave_no_connected_acc
             integration="github", name="work", method=ConnectMethod.APP, options={"api_url": BASE}
         )
     )
-    assert connection.authorization_url is not None and connection.manifest is not None
+    assert connection.authorization_url is not None
+    assert connection.manifest is not None
     state = parse_qs(urlsplit(connection.authorization_url).query)["state"][0]
     fake.manifest("code-1", connection.manifest)
     done = await service.accounts.complete({"code": "code-1", "state": state})
@@ -457,7 +458,8 @@ async def test_bad_or_reused_or_expired_state_and_no_code_leave_no_connected_acc
             options={"api_url": BASE, "app_name": "udl-other"},
         )
     )
-    assert second.authorization_url is not None and second.manifest is not None
+    assert second.authorization_url is not None
+    assert second.manifest is not None
     second_state = parse_qs(urlsplit(second.authorization_url).query)["state"][0]
     fake.manifest("code-2", second.manifest)
     await clock.advance(timedelta(hours=2))
@@ -489,7 +491,8 @@ async def test_bad_or_reused_or_expired_state_and_no_code_leave_no_connected_acc
             options={"api_url": BASE, "app_name": existing_name},
         )
     )
-    assert fourth.authorization_url is not None and fourth.manifest is not None
+    assert fourth.authorization_url is not None
+    assert fourth.manifest is not None
     fourth_state = parse_qs(urlsplit(fourth.authorization_url).query)["state"][0]
     fake.manifest("code-4", fourth.manifest)
     with pytest.raises((NotAllowed, ConfigError)):
