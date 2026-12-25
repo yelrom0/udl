@@ -250,6 +250,7 @@ export function Comments({
 		readonly replyTo: string | null;
 	} | null>(null);
 	const box = useRef<HTMLTextAreaElement>(null);
+	const backFrame = useRef<number | null>(null);
 	const currentItem = useRef(item);
 	currentItem.current = item;
 	const currentText = useRef(text);
@@ -263,12 +264,26 @@ export function Comments({
 		},
 		[],
 	);
+	const cancelBack = (): void => {
+		if (backFrame.current !== null) {
+			cancelAnimationFrame(backFrame.current);
+			backFrame.current = null;
+		}
+	};
 	const back = (at: number): void => {
-		requestAnimationFrame(() => {
+		cancelBack();
+		backFrame.current = requestAnimationFrame(() => {
+			backFrame.current = null;
 			box.current?.focus();
 			box.current?.setSelectionRange(at, at);
 		});
 	};
+	useEffect(
+		() => () => {
+			if (backFrame.current !== null) cancelAnimationFrame(backFrame.current);
+		},
+		[],
+	);
 
 	useEffect(() => {
 		if (loadedItem === item) return;
@@ -389,6 +404,7 @@ export function Comments({
 	}, [asking, offered]);
 
 	const change = (value: string, next: number): void => {
+		cancelBack();
 		setText(value);
 		setCaret(next);
 		setPicking(true);
