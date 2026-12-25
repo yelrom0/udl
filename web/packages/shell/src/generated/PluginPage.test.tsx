@@ -428,8 +428,8 @@ describe("a plugin's generated page", () => {
 			name: "udl",
 			title: "udl",
 			description: "",
-			rules: "",
 			merge: "human" as const,
+			rules: "",
 			auto_merge: false,
 			stack: true,
 		}));

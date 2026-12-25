@@ -15,6 +15,7 @@ import { Contents, entryOf, Section, specEntry } from "../sections";
 import { SizeChip } from "../sizeChip";
 import { TagChips } from "../tagChip";
 import { Keys, PullCard, SessionLine, StateBox } from "./parts";
+import { TestsHere } from "./tests";
 
 /**
  * A task (29.5): where it sits (a breadcrumb back to its feature), its spec, its state and the
@@ -39,6 +40,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 		entryOf("needs", "Needs"),
 		entryOf("unblocks", "Unblocks"),
 		entryOf("pull", "Pull"),
+		entryOf("tests", "Tests here"),
 		entryOf("links", "Links"),
 		entryOf("questions", "Questions"),
 		entryOf("session", "Session"),
@@ -156,6 +158,9 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								name="Unblocks"
 							/>
 							<PullCard id="pull" links={info.links} page={page} readiness={readiness} />
+							<Section id="tests" page={page} title="Tests here">
+								<TestsHere ctx={ctx} project={project} repo={task.repo ?? ""} task={key} />
+							</Section>
 							<Links
 								id="links"
 								page={page}
