@@ -83,6 +83,8 @@ __all__ = [
     "ChatAbout",
     "ChatPermissionState",
     "CloseQuestionRequest",
+    "DayProgress",
+    "DayTask",
     "DeleteProjectRequest",
     "DeleteRepoRequest",
     "DropActionRequest",
@@ -2607,6 +2609,34 @@ class RecentTask(_Model):
     """How long it really took (its working time)."""
 
 
+class DayTask(_Model):
+    """One task merged on a day: what the day's list says it was."""
+
+    key: Key
+    """Its key."""
+    title: Title
+    """What it is called."""
+    feature: Key
+    """The feature it is part of."""
+    size: Size | None = None
+    """How big it was (None: not sized)."""
+    points: NonNegativeInt = 0
+    """What its size is worth."""
+    merged_at: AwareDatetime
+    """When it merged that day."""
+
+
+class DayProgress(_Model):
+    """The tasks merged on the day asked for (45.5): the day's list behind the burn-up's jump."""
+
+    day: date
+    """The day."""
+    points: NonNegativeInt = 0
+    """The points merged that day."""
+    tasks: list[DayTask] = Field(default_factory=list[DayTask])
+    """The tasks merged that day, by key (unsized ones have size None and 0 points)."""
+
+
 class Progress(_Model):
     """A project's progress (27.10): its burn-up, its pace, its forecast, its features, its
     models and the tasks merged lately."""
@@ -2631,6 +2661,8 @@ class Progress(_Model):
     """The last 20 merged, sized tasks."""
     estimate_ratio: float = 0.0
     """The median of actual ÷ estimated over them (how far the estimates are off)."""
+    day: DayProgress | None = None
+    """The tasks merged on the day asked for (None when no day was asked for)."""
 
 
 class ProgressRequest(_Model):
@@ -2639,7 +2671,11 @@ class ProgressRequest(_Model):
     project: Name
     """The project."""
     since: AwareDatetime | None = None
-    """The day the series starts (None: thirty days before now)."""
+    """The day the series starts (None: thirty days before now; ignored when `all` is true)."""
+    all: bool = False
+    """Start the series at the earliest task day, not thirty days before now (ignores `since`)."""
+    day: date | None = None
+    """The day whose merged tasks to list (None: none)."""
 
 
 class Estimate(_Model):

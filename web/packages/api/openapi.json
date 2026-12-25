@@ -4734,6 +4734,103 @@
         "title": "DatabaseList",
         "type": "object"
       },
+      "DayProgress": {
+        "additionalProperties": false,
+        "description": "The tasks merged on the day asked for (45.5): the day's list behind the burn-up's jump.",
+        "properties": {
+          "day": {
+            "description": "The day.",
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "points": {
+            "default": 0,
+            "description": "The points merged that day.",
+            "minimum": 0.0,
+            "title": "Points",
+            "type": "integer"
+          },
+          "tasks": {
+            "description": "The tasks merged that day, by key (unsized ones have size None and 0 points).",
+            "items": {
+              "$ref": "#/components/schemas/DayTask"
+            },
+            "title": "Tasks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "day"
+        ],
+        "title": "DayProgress",
+        "type": "object"
+      },
+      "DayTask": {
+        "additionalProperties": false,
+        "description": "One task merged on a day: what the day's list says it was.",
+        "properties": {
+          "feature": {
+            "description": "The feature it is part of.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Feature",
+            "type": "string"
+          },
+          "key": {
+            "description": "Its key.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "merged_at": {
+            "description": "When it merged that day.",
+            "format": "date-time",
+            "title": "Merged At",
+            "type": "string"
+          },
+          "points": {
+            "default": 0,
+            "description": "What its size is worth.",
+            "minimum": 0.0,
+            "title": "Points",
+            "type": "integer"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "enum": [
+                  "S",
+                  "M",
+                  "L",
+                  "XL"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How big it was (None: not sized).",
+            "title": "Size"
+          },
+          "title": {
+            "description": "What it is called.",
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "feature",
+          "merged_at"
+        ],
+        "title": "DayTask",
+        "type": "object"
+      },
       "DecidedBy": {
         "description": "Who made the decision: a person, an AI, or udl's own rule.",
         "enum": [
@@ -13143,6 +13240,17 @@
         "additionalProperties": false,
         "description": "A project's progress (27.10): its burn-up, its pace, its forecast, its features, its\nmodels and the tasks merged lately.",
         "properties": {
+          "day": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DayProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tasks merged on the day asked for (None when no day was asked for)."
+          },
           "estimate_ratio": {
             "default": 0.0,
             "description": "The median of actual \u00f7 estimated over them (how far the estimates are off).",
@@ -13221,6 +13329,25 @@
         "additionalProperties": false,
         "description": "Asking for a project's progress.",
         "properties": {
+          "all": {
+            "default": false,
+            "description": "Start the series at the earliest task day, not thirty days before now (ignores `since`).",
+            "title": "All",
+            "type": "boolean"
+          },
+          "day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The day whose merged tasks to list (None: none).",
+            "title": "Day"
+          },
           "project": {
             "$ref": "#/components/schemas/Name",
             "description": "The project."
@@ -13235,7 +13362,7 @@
                 "type": "null"
               }
             ],
-            "description": "The day the series starts (None: thirty days before now).",
+            "description": "The day the series starts (None: thirty days before now; ignored when `all` is true).",
             "title": "Since"
           }
         },

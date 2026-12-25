@@ -3380,7 +3380,7 @@ class Orch(AppPlugin[OrchSettings]):
         """A project's progress (27.10): its burn-up, its pace, its forecast, each feature's
         points, what a point costs each model, and the tasks merged lately."""
         return await Reporting(self.records, now=self.clock.now()).progress(
-            request.project, since=request.since
+            request.project, since=request.since, all_days=request.all, day=request.day
         )
 
     async def estimate(self, request: EstimateRequest) -> Estimate:

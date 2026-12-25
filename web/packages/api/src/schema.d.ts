@@ -7037,6 +7037,67 @@ export interface components {
             databases: components["schemas"]["DatabaseInfo"][];
         };
         /**
+         * DayProgress
+         * @description The tasks merged on the day asked for (45.5): the day's list behind the burn-up's jump.
+         */
+        DayProgress: {
+            /**
+             * Day
+             * Format: date
+             * @description The day.
+             */
+            day: string;
+            /**
+             * Points
+             * @description The points merged that day.
+             * @default 0
+             */
+            points: number;
+            /**
+             * Tasks
+             * @description The tasks merged that day, by key (unsized ones have size None and 0 points).
+             */
+            tasks?: components["schemas"]["DayTask"][];
+        };
+        /**
+         * DayTask
+         * @description One task merged on a day: what the day's list says it was.
+         */
+        DayTask: {
+            /**
+             * Feature
+             * @description The feature it is part of.
+             */
+            feature: string;
+            /**
+             * Key
+             * @description Its key.
+             */
+            key: string;
+            /**
+             * Merged At
+             * Format: date-time
+             * @description When it merged that day.
+             */
+            merged_at: string;
+            /**
+             * Points
+             * @description What its size is worth.
+             * @default 0
+             */
+            points: number;
+            /**
+             * Size
+             * @description How big it was (None: not sized).
+             */
+            size?: ("S" | "M" | "L" | "XL") | null;
+            /**
+             * Title
+             * @description What it is called.
+             */
+            title: string;
+        };
+        /**
          * DecidedBy
          * @description Who made the decision: a person, an AI, or udl's own rule.
          * @enum {string}
@@ -11713,6 +11774,8 @@ export interface components {
          *     models and the tasks merged lately.
          */
         Progress: {
+            /** @description The tasks merged on the day asked for (None when no day was asked for). */
+            day?: components["schemas"]["DayProgress"] | null;
             /**
              * Estimate Ratio
              * @description The median of actual ÷ estimated over them (how far the estimates are off).
@@ -11767,11 +11830,22 @@ export interface components {
          * @description Asking for a project's progress.
          */
         ProgressRequest: {
+            /**
+             * All
+             * @description Start the series at the earliest task day, not thirty days before now (ignores `since`).
+             * @default false
+             */
+            all: boolean;
+            /**
+             * Day
+             * @description The day whose merged tasks to list (None: none).
+             */
+            day?: string | null;
             /** @description The project. */
             project: components["schemas"]["Name"];
             /**
              * Since
-             * @description The day the series starts (None: thirty days before now).
+             * @description The day the series starts (None: thirty days before now; ignored when `all` is true).
              */
             since?: string | null;
         };

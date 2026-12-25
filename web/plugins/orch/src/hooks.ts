@@ -164,11 +164,11 @@ const NO_PROGRESS: ProgressState = {
 export function useProgress(
 	ctx: UIContext,
 	project: string,
-	since: string,
+	range: string,
 ): Refreshable<ProgressState> {
 	const make = useCallback(
-		(one: UIContext) => progressStore(one, project, since),
-		[project, since],
+		(one: UIContext) => progressStore(one, project, range),
+		[project, range],
 	);
 	return useLoaded(ctx, make, NO_PROGRESS);
 }
