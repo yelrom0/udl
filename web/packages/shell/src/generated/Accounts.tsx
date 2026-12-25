@@ -291,7 +291,13 @@ function ConnectForm({
 
 	const tokensWanted = method === "tokens";
 	const appWanted = method === "app";
-	const optionsFields = fieldsOf(optionsSchema);
+	const optionsFields = fieldsOf(optionsSchema).filter((one) => {
+		const name = String(one.name);
+		if (name === "app_id" || name === "app_slug" || name === "client_id") return false;
+		if (["app_owner", "app_name", "app_workflows"].includes(name)) return appWanted;
+		if (name === "repos") return tokensWanted;
+		return true;
+	});
 
 	const connect = async () => {
 		setBusy(true);

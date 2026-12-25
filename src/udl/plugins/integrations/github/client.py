@@ -729,28 +729,31 @@ def _app_permissions(method: str, url: str) -> dict[str, str]:
     """The permissions an app's call needs: only those the endpoint and method require.
     An address without a permission here is refused at once rather than asked for with
     metadata only and failing later with a riddle."""
-    path = url.split("?", 1)[0]
+    raw = url.split("?", 1)[0]
+    path = raw[raw.index("/", 8) :] if raw.startswith(("http://", "https://")) else raw
+    found = re.match(r"^/repos/[^/]+/[^/]+", path)
+    rest = path[found.end() :] if found is not None else path
     if method == "GET":
-        if path.endswith("/user") or re.search(r"/repos/[^/]+/[^/]+$", path):
+        if rest == "/user" or (found is not None and rest == ""):
             return {"metadata": "read"}
-        if "/pulls" in path or "/issues/" in path:
+        if rest.startswith("/pulls") or rest.startswith("/issues/"):
             return {"pull_requests": "read"}
-        if "/check-runs" in path:
+        if rest.startswith("/commits/") and "/check-runs" in rest:
             return {"checks": "read"}
-        if "/commits/" in path:
+        if rest.startswith("/commits/"):
             return {"contents": "read"}
         raise ConfigError(f"The GitHub App has no permission for GET {path}")
     if method == "POST":
-        if "/actions/runs/" in path and "/rerun" in path:
+        if rest.startswith("/actions/runs/") and "/rerun" in rest:
             return {"actions": "write"}
-        if "/comments" in path or path.endswith("/pulls"):
+        if "/comments" in rest or rest == "/pulls":
             return {"pull_requests": "write"}
         raise ConfigError(f"The GitHub App has no permission for POST {path}")
     if method == "PATCH":
-        if "/pulls/" in path:
+        if rest.startswith("/pulls/"):
             return {"pull_requests": "write"}
         raise ConfigError(f"The GitHub App has no permission for PATCH {path}")
-    if method == "PUT" and "/merge" in path:
+    if method == "PUT" and "/merge" in rest:
         return {"pull_requests": "write", "contents": "write"}
     raise ConfigError(f"The GitHub App has no permission for {method} {path}")
 
