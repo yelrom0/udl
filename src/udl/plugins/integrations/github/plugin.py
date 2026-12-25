@@ -302,6 +302,8 @@ class CheckInfo(_Model):
     started_at: AwareDatetime | None = None
     """When it started (None: GitHub did not say). The earliest of a head's checks is when its
     push was: what a review bot's comment without a sha is compared against (27.6)."""
+    output: str = ""
+    """What the check printed (its output's title and summary), to explain a failure."""
 
     @classmethod
     def of(cls, run: GhCheckRun) -> CheckInfo:
@@ -310,6 +312,14 @@ class CheckInfo(_Model):
             status=run.status,
             conclusion=run.conclusion,
             started_at=run.started_at,
+            output=" ".join(
+                part
+                for part in (
+                    run.output.title if run.output else None,
+                    run.output.summary if run.output else None,
+                )
+                if part
+            ),
         )
 
 

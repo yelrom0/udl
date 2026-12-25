@@ -128,6 +128,7 @@ class Check(BaseModel):
     status: str = ""
     conclusion: str | None = None
     started_at: AwareDatetime | None = None
+    output: str = ""
 
 
 class Comment(BaseModel):
@@ -277,7 +278,23 @@ def _blockers(
         waiting.append(found[-1])
         kinds.append("checks")
     if failed:
-        found.append(f"its checks failed: {', '.join(failed)}")
+        line = f"its checks failed: {', '.join(failed)}"
+        bots = [
+            check.name
+            for check in pull.checks
+            if check.name in failed
+            and (
+                "allowed_bots" in (getattr(check, "output", "") or "").lower()
+                or "not allowed to create pull requests"
+                in (getattr(check, "output", "") or "").lower()
+            )
+        ]
+        if bots:
+            line += (
+                f" (the review bot is not named in allowed_bots in {', '.join(bots)}:"
+                " add it to allowed_bots in the workflow)"
+            )
+        found.append(line)
     if bot is not None:
         theirs, later = _bot_blockers(pull, bot=bot)
         found += theirs
