@@ -192,3 +192,17 @@ describe("github_list_pulls (11.4's fan-out)", () => {
 		expect(within(table).getByText("A pull")).toBeDefined();
 	});
 });
+
+describe("SetProjectRequest", () => {
+	it("offers the stack switch on the project's form", () => {
+		const document = OPENAPI as Readonly<Record<string, JsonValue>>;
+		const components = document.components as Readonly<Record<string, JsonValue>>;
+		const schemas = components.schemas as Readonly<Record<string, JsonValue>>;
+		const request = schemas.SetProjectRequest as Readonly<Record<string, JsonValue>>;
+		const properties = request.properties as Readonly<Record<string, JsonValue>>;
+		const stack = properties.stack as Readonly<Record<string, JsonValue>>;
+		const ui = stack["x-udl-ui"] as Readonly<Record<string, JsonValue>>;
+
+		expect(ui.label).toBe("Stack tasks");
+	});
+});
