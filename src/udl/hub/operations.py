@@ -133,7 +133,13 @@ from udl.people.operations import (
     UserList,
     UserSummary,
 )
-from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
+from udl.people.principals import (
+    OWNER,
+    Principal,
+    PrincipalKind,
+    browser_caller,
+    current_principal,
+)
 from udl.people.records import (
     INVITE_LIFETIME,
     RESET_LIFETIME,
@@ -285,13 +291,6 @@ def _browser_page(name: str) -> str | None:
     return page_for_operation(name)
 
 
-def _browser_caller(who: Principal | None) -> bool:
-    """Whether `who` is a signed-in browser session or the server's own key."""
-    if who is None or who.kind is PrincipalKind.OWNER:
-        return True
-    return who.kind is PrincipalKind.USER and who.scopes is None
-
-
 def browser_hint(settings: Settings, name: str) -> str:
     """Where in a browser the operation `name` is done."""
     page = _browser_page(name)
@@ -379,7 +378,7 @@ class HubOperations:
         outcome_error: BaseException | None = None
         result: BaseModel | None = None
         try:
-            if op.hints.browser_only and not _browser_caller(who):
+            if op.hints.browser_only and not browser_caller(who):
                 raise NotAllowed(
                     f"{name} is done in a browser",
                     hint=browser_hint(self.settings, name),

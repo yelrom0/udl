@@ -7,9 +7,15 @@
 
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
+import { scopedKey } from "../workspace";
 
 /** Where the choice is kept. */
 export const KEY = "udl.panels";
+
+/** The key for this page's workspace: the plain key for `default`, a scoped one otherwise. */
+function storageKey(): string {
+	return scopedKey(KEY);
+}
 
 /** How wide a docked panel is until it is dragged. */
 export const DEFAULT_WIDTH = 400;
@@ -37,7 +43,7 @@ function widthOf(value: unknown): number | null {
 /** What this browser kept, as the page's panels start. */
 function initial(): PanelsState {
 	try {
-		const saved: unknown = JSON.parse(localStorage.getItem(KEY) ?? "null");
+		const saved: unknown = JSON.parse(localStorage.getItem(storageKey()) ?? "null");
 		if (typeof saved !== "object" || saved === null) {
 			return { open: [], width: DEFAULT_WIDTH };
 		}
@@ -57,7 +63,7 @@ export const panels = createStore<PanelsState>(() => initial());
 /** Keep the state in this browser (private mode, and a full store, only last this visit). */
 function remember(state: PanelsState): void {
 	try {
-		localStorage.setItem(KEY, JSON.stringify(state));
+		localStorage.setItem(storageKey(), JSON.stringify(state));
 	} catch {
 		// (Nothing to do: the choice lasts this visit.)
 	}

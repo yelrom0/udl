@@ -23,16 +23,26 @@ import ipaddress
 import json
 import logging
 import math
+import asyncio
+import importlib.metadata
+import ipaddress
+import json
+import logging
+import math
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Final, TypeIs
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
+
 
 # Package Imports
 from fastapi import FastAPI, Request, Response, Security
 from fastapi.responses import JSONResponse
+from fastapi.routing import iter_route_contexts
 from fastapi.security import APIKeyHeader
+from fastapi.sse import EventSourceResponse
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.datastructures import Headers, MutableHeaders
@@ -375,7 +385,15 @@ def create_app(
         failed = ErrorInfo(code=ErrorCode.UDL_ERROR, message="udl failed; its log says why")
         return JSONResponse(failed.model_dump(mode="json"), 500)
 
-    app.add_middleware(CalledThroughTheAPI)
+    # (The stream patterns are read once, after every route is there: a route added later is
+    # not a stream the middleware knows.)
+    stream_patterns = tuple(
+        route.path_regex
+        for route in iter_route_contexts(app.routes)
+        if getattr(route, "response_class", None) is EventSourceResponse
+        and hasattr(route, "path_regex")
+    )
+    app.add_middleware(CalledThroughTheAPI, stream_patterns=stream_patterns)
     app.add_middleware(ForwardedHeaders, trusted_proxies=settings.hub.trusted_proxies)
     if is_local(settings.api.host) or (settings.hub.enabled and public_host is not None):
         app.add_middleware(LocalHostsOnly, public_host=public_host)
@@ -717,14 +735,33 @@ class CalledThroughTheAPI:
     """Marks the operations a request runs as the API's (current_caller), in the request's own
     task (a plain ASGI middleware, unlike Starlette's BaseHTTPMiddleware)."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, stream_patterns: tuple[re.Pattern[str], ...] = ()) -> None:
         self.app = app
+        self.stream_patterns = stream_patterns
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
+        header_workspace = headers.get(WORKSPACE_HEADER)
+        query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+        asked = [value for value in query.get("workspace", []) if value]
+        is_stream = any(pattern.match(scope.get("path", "")) for pattern in self.stream_patterns)
+        workspace = header_workspace or "default"
+        if asked and is_stream:
+            if len(set(asked)) > 1 or (
+                header_workspace is not None and any(value != header_workspace for value in asked)
+            ):
+                refused = ErrorInfo(
+                    code=ErrorCode.NOT_ALLOWED,
+                    message="The workspace in the address and the header are different",
+                    hint="Ask for one workspace: choose another from the menu instead.",
+                )
+                response = JSONResponse(refused.model_dump(mode="json"), 403)
+                await response(scope, receive, send)
+                return
+            workspace = asked[0]
         request_id = headers.get("x-request-id") or uuid4().hex
         client = scope.get("client")
         origin_data = RequestOrigin(
@@ -733,7 +770,10 @@ class CalledThroughTheAPI:
             request_id=request_id,
         )
         called = current_caller.set(Caller.API)
-        chosen = current_workspace.set(headers.get(WORKSPACE_HEADER) or "default")
+        chosen = current_workspace.set(workspace)
+        principal = current_principal.set(None)
+        origin = current_origin.set(origin_data)
+
         principal = current_principal.set(None)
         origin = current_origin.set(origin_data)
 

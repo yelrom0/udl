@@ -14,6 +14,7 @@ import { wrote } from "../parts/writing";
 import { Contents, entryOf, Section, specEntry } from "../sections";
 import { SizeChip } from "../sizeChip";
 import { TagChips } from "../tagChip";
+import { workspaceHref } from "../workspace";
 import { Keys, PullCard, SessionLine, StateBox } from "./parts";
 
 /**
@@ -112,7 +113,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								) : agents.includes(task.assignee) ? (
 									<a
 										className="link link-hover text-sm"
-										href={`/ui/p/orch/agents/${encodeURIComponent(task.assignee)}`}
+										href={workspaceHref(`/ui/p/orch/agents/${encodeURIComponent(task.assignee)}`)}
 									>
 										{task.assignee}
 									</a>

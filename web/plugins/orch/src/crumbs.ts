@@ -5,10 +5,11 @@
  */
 
 import type { Crumb } from "./page";
+import { workspaceHref } from "./workspace";
 
 /** Where a page of this plugin is drawn. */
 export function at(route: string): string {
-	return `/ui/p/orch/${route}`;
+	return workspaceHref(`/ui/p/orch/${route}`);
 }
 
 /** The plugin's home: the inbox, the page a person reads first. */

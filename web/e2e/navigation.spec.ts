@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { SIGNED_OUT, signIn } from "./helpers";
+import { gotoWorkspace, SIGNED_OUT, signIn } from "./helpers";
 
 // The nav's every item, in both themes (the config's two projects), down to a phone's width:
 // the page each one names is reachable, and the theme can be switched and is remembered.
@@ -25,7 +25,7 @@ const SETTINGS_PAGES = [
 ];
 
 test("every page of the nav is reachable", async ({ page }) => {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 
 	for (const { label, heading } of PAGES) {
 		await page.getByRole("link", { name: label, exact: true }).first().click();
@@ -41,7 +41,7 @@ test("every page of the nav is reachable", async ({ page }) => {
 
 test("the nav is reachable at a phone's width", async ({ page }) => {
 	await page.setViewportSize({ width: 390, height: 844 });
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 
 	// (The nav is behind the menu button until it is opened.)
 	await page.getByRole("button", { name: "Menu" }).click();
@@ -57,7 +57,7 @@ test("the nav is reachable at a phone's width", async ({ page }) => {
 });
 
 test("the theme is switched, and stays switched", async ({ page }) => {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 
 	await page.getByRole("combobox", { name: "Theme" }).selectOption("dark");
 	await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
@@ -94,7 +94,7 @@ test.describe("a browser that has not signed in", () => {
 	test.use({ storageState: SIGNED_OUT });
 
 	test("a page that is not signed in goes to the login page", async ({ page }) => {
-		await page.goto("/ui/downloads");
+		await gotoWorkspace(page, "/ui/downloads");
 
 		await expect(page.getByText("This browser isn't paired with udl yet.")).toBeVisible();
 		await expect(page.getByRole("button", { name: "Use the API key instead" })).toBeVisible();

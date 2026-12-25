@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 /**
  * 18.10's proof, in a real browser: `web/examples/shadcn` is a UI plugin written with React and
@@ -66,7 +67,7 @@ async function shellStyles(page: Page): Promise<Record<string, string>> {
 }
 
 test("the shadcn/ui plugin's page draws with its own styles", async ({ page }) => {
-	await page.goto("/ui/p/shadcn/gallery");
+	await gotoWorkspace(page, "/ui/p/shadcn/gallery");
 
 	// (Its own Tailwind build reached the shadow root, and shadcn's `--primary` is daisyUI's:
 	// the button is the shell's primary colour, whatever that theme's is.)
@@ -87,12 +88,12 @@ test("the plugin follows the theme switch, and leaves the shell's styles alone",
 }) => {
 	// (The shell's own page first, before any of the plugin's CSS has been adopted. Both projects
 	// run this test, so the theme it switches to is the other one of the two.)
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	const shellBefore = await shellStyles(page);
 	const was = await page.locator("html").getAttribute("data-theme");
 	const other = was === "dark" ? "light" : "dark";
 
-	await page.goto("/ui/p/shadcn/gallery");
+	await gotoWorkspace(page, "/ui/p/shadcn/gallery");
 	const firstPrimary = await colourOf(page, "--color-primary");
 	await expect.poll(() => drawn(page, "shadcn-button", "backgroundColor")).toBe(firstPrimary);
 
@@ -119,7 +120,7 @@ test("the plugin follows the theme switch, and leaves the shell's styles alone",
 });
 
 test("the plugin's widget is on the dashboard, with its own components", async ({ page }) => {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 
 	// (The dashboard's slot: the plugin's card, drawn by the same shadcn components.)
 	await expect.poll(() => drawn(page, "shadcn-widget", "text")).toContain("shadcn/ui");

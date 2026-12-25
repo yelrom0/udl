@@ -11,6 +11,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useState } from "react";
 import type { MergeList, MergeRow } from "../model";
+import { workspaceHref } from "../workspace";
 
 /** What the page is given: the list, the project, and what it does with a merge. */
 export interface MergeProps {
@@ -24,7 +25,7 @@ export interface MergeProps {
 /** A task or a feature, linked to its own page (29.5's). */
 function Key({ kind, name }: { readonly kind: string; readonly name: string }) {
 	return (
-		<a className="link" href={`/ui/p/orch/${kind}/${name}`}>
+		<a className="link" href={workspaceHref(`/ui/p/orch/${kind}/${name}`)}>
 			{name}
 		</a>
 	);
