@@ -50,6 +50,7 @@ from udl.plugins.apps.orch.models import (
     AgentRole,
     AgentStatus,
     HostName,
+    Key,
     ModelOutageShape,
     QueueEntry,
     Title,
@@ -80,6 +81,7 @@ __all__ = [
     "GetSessionRequest",
     "ListAgentsRequest",
     "ManagerPowers",
+    "OpenTask",
     "PauseAgentRequest",
     "ResumeAgentRequest",
     "Said",
@@ -361,6 +363,30 @@ class SessionInfo(_Model):
     """How many events its transcript has."""
 
 
+class OpenTask(_Model):
+    """One task an agent has open (63.5): what it is doing, or what it waits for and since when."""
+
+    project: str = ""
+    """The project it is in."""
+    key: Key
+    """Its key within the project."""
+    title: Title
+    """What it is, in a line."""
+    state: Literal["working", "waiting", "set_aside", "idle"]
+    """What the agent is doing with it: working on it, waiting for something, set aside, or idle
+    (in progress with no running session)."""
+    waits_for: Literal["tests", "ci", "bot", "manager", "answer", "limit"] | None = None
+    """What it waits for, when it waits."""
+    since: AwareDatetime | None = None
+    """When that began."""
+    job: UUID | None = None
+    """The gate or test job it waits for, when it waits on one."""
+    pull: str | None = None
+    """The pull request it is on, when it has one."""
+    stacked_on: Key | None = None
+    """The task its branch is built on, when it is stacked (63.4)."""
+
+
 class AgentInfo(_Model):
     """An agent as an operation answers it: what it is, what it is doing, its session, its queue
     and the agents that report to it."""
@@ -374,6 +400,10 @@ class AgentInfo(_Model):
     its transcript — `orch_get_session` reads that)."""
     queue: list[QueueEntry] = Field(default_factory=list[QueueEntry])
     """Its tasks, in the order it will work them."""
+    open: list[OpenTask] = Field(default_factory=list[OpenTask])
+    """Its open (`in_progress`) tasks, in queue order (63.5)."""
+    limit: int = 3
+    """How many tasks it may have open at once (`max_open_tasks`)."""
     reports: list[Name] = Field(default_factory=list[Name])
     """The agents that report to it."""
     usage: str = ""
@@ -408,6 +438,9 @@ class Agents(_Model):
 
     items: list[AgentInfo] = Field(default_factory=list[AgentInfo])
     """The agents, by name."""
+    note: str = Field(default="", exclude=True)
+    """A hint for the CLI, never part of the API's answer: when more than two gate jobs wait,
+    it says so and points at `gates_per_host` (63.6)."""
 
 
 class GetAgentRequest(_Model):

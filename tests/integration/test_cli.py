@@ -39,6 +39,7 @@ def test_ctrl_c_cancels_the_downloads_and_the_history_keeps_them(
         stderr=subprocess.PIPE,
         text=True,
         env=os.environ | {"PYTHONUNBUFFERED": "1"},
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
     )
     part = tmp_path / "downloads" / "localhost" / "slow.mp4.part"
     deadline = time.monotonic() + 20
