@@ -3,6 +3,8 @@
 # System Imports
 import asyncio
 import contextlib
+import hashlib
+import json
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from enum import StrEnum
 from typing import Final
@@ -13,8 +15,16 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 # Local Imports
 from udl.plugins.apps.orch.guard_plan import GuardPlan, GuardSource, PlacedGuard
+from udl.plugins.apps.orch.models import Guard
 
-__all__ = ["GuardResult", "GuardState", "run_plan"]
+__all__ = ["GuardResult", "GuardState", "guard_fingerprint", "run_plan"]
+
+
+def guard_fingerprint(guard: Guard) -> str:
+    """A stable fingerprint of everything a guard runs, except its title."""
+    settings = guard.model_dump(mode="json", exclude={"title"})
+    text = json.dumps(settings, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 class GuardState(StrEnum):
@@ -51,6 +61,7 @@ class GuardResult(BaseModel):
     invocation: str = ""
     started_at: AwareDatetime | None = None
     within: int | None = None
+    fingerprint: str = ""
 
 
 RunOne = Callable[[PlacedGuard], Awaitable[GuardResult]]

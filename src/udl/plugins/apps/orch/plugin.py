@@ -6296,6 +6296,9 @@ class Orch(AppPlugin[OrchSettings]):
             host=host.name,
             sha=checked.sha,
             base=checked.base,
+            repo=repo,
+            task_record=task,
+            shell=shell,
         )
         if passed is not None:
             ran = gates_jobs.GateJobs.gate_run(passed)

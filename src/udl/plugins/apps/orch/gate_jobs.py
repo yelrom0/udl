@@ -23,7 +23,12 @@ from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import guard_plan, job_tmp, workspace
 from udl.plugins.apps.orch import reaper as reaper_module
 from udl.plugins.apps.orch.events import GATE_ENDED, GATE_STARTED, GateEnded, GateStarted
-from udl.plugins.apps.orch.guard_runs import GuardResult, GuardState, run_plan
+from udl.plugins.apps.orch.guard_runs import (
+    GuardResult,
+    GuardState,
+    guard_fingerprint,
+    run_plan,
+)
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
@@ -260,9 +265,28 @@ class GateJobs:
                 self._lock_waiters[key] = remaining
 
     async def passed_gate(
-        self, *, project: str, task: str, host: str, sha: str, base: str
+        self,
+        *,
+        project: str,
+        task: str,
+        host: str,
+        sha: str,
+        base: str,
+        repo: Repo | None = None,
+        task_record: Task | None = None,
+        shell: HostShell | None = None,
     ) -> GateJob | None:
-        """A passed `gate` job for the same commit, host and base (63.2), newest first."""
+        """A passed `gate` job for the same commit, host and base (63.2), newest first; with
+        the repo, task and shell, only when all guards of today's plan passed for it."""
+        needed: list[guard_plan.PlacedGuard] = []
+        if repo is not None and task_record is not None and shell is not None:
+            found_project = await ProjectRecords(self._records).project(project)
+            if found_project is None:
+                found_project = Project(name=project, title=project)
+            placed = guard_plan.guards_of(found_project, repo)
+            changed = await guard_plan.changed_files(shell, task_record.worktree or "", base)
+            a_plan = guard_plan.plan(placed, changed)
+            needed = [guard for step in a_plan.steps for guard in step.guards]
         found = await self._jobs.jobs(
             project=project,
             task=task,
@@ -276,6 +300,14 @@ class GateJobs:
                 and one.sha == sha
                 and one.base == base
             ):
+                if one.guards and needed:
+                    passed = {
+                        guard.fingerprint
+                        for guard in one.guards
+                        if guard.state is GuardState.PASSED and guard.fingerprint
+                    }
+                    if not all(guard_fingerprint(guard.guard) in passed for guard in needed):
+                        continue
                 return one
         return None
 
@@ -858,6 +890,29 @@ class GateJobs:
             if await self._records.swap(fresh, updated):
                 return
 
+    async def _reused_guards(self, job: GateJob) -> dict[str, GuardResult]:
+        """Guard results that passed before for the same commit, base, host and settings."""
+        found: dict[str, GuardResult] = {}
+        history = await self._jobs.jobs(project=job.project, task=job.task)
+        for previous in history:
+            if (
+                previous.id == job.id
+                or previous.purpose is not GatePurpose.PUSH
+                or previous.host != job.host
+                or previous.sha != job.sha
+                or previous.base != job.base
+                or previous.state in (GateState.VOID, GateState.WAITING, GateState.RUNNING)
+            ):
+                continue
+            for one in previous.guards:
+                if (
+                    one.state is GuardState.PASSED
+                    and one.fingerprint
+                    and one.fingerprint not in found
+                ):
+                    found[one.fingerprint] = one
+        return found
+
     async def run_push_guards(
         self,
         job: GateJob,
@@ -904,8 +959,27 @@ class GateJobs:
             if persist:
                 await self._store_guards(job.id, results)
 
+        reuse = await self._reused_guards(job) if only is None else {}
+
         async def run_one(chosen: guard_plan.PlacedGuard) -> GuardResult:
             guard = chosen.guard
+            fingerprint = guard_fingerprint(guard)
+            if only is None and fingerprint in reuse:
+                old = reuse[fingerprint]
+                return GuardResult(
+                    name=chosen.name,
+                    title=guard.title,
+                    source=chosen.source,
+                    step=guard.step,
+                    required=guard.required,
+                    state=GuardState.PASSED,
+                    exit_code=old.exit_code,
+                    seconds=old.seconds,
+                    ran_on=old.ran_on,
+                    output=old.output,
+                    used_again=True,
+                    fingerprint=fingerprint,
+                )
             run_id = uuid4()
             started_at = self._clock.now()
             unit = unit_name("udl-gate", task.project, task.key, run_id.hex[:8])
@@ -968,6 +1042,7 @@ class GateJobs:
                     seconds=seconds,
                     why=why,
                     output=output,
+                    fingerprint=fingerprint,
                 )
 
             try:
