@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 # Package Imports
+import anyio
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from udl.audit.contents import content_digest, store_content
@@ -237,18 +238,19 @@ async def finished[T](coro: Coroutine[object, object, T], *, seconds: float | No
     task = asyncio.ensure_future(bounded())
     answers: list[T] = []
     cancelled: asyncio.CancelledError | None = None
-    while True:
-        try:
-            answers.append(await asyncio.shield(task))
-            break
-        except asyncio.CancelledError as error:
-            cancelled = error
-            if task.done():
+    with anyio.CancelScope(shield=True):
+        while True:
+            try:
+                answers.append(await asyncio.shield(task))
                 break
-        except BaseException:
-            if cancelled is not None:
-                raise cancelled from None
-            raise
+            except asyncio.CancelledError as error:
+                cancelled = error
+                if task.done():
+                    break
+            except BaseException:
+                if cancelled is not None:
+                    raise cancelled from None
+                raise
     if cancelled is not None:
         if task.done() and not task.cancelled():
             task.exception()
