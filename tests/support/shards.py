@@ -1,12 +1,16 @@
-"""Deal test files out over equal-work parts (63.12).
+"""
+-------------------------
+- shards.py -
+-------------------------
 
-Whole files only: each part gets about the same sum of seconds from tests/shards.json. A file
-that is not in the table counts with the average. The order is fixed (heaviest first, then by
-path), so every runner deals the same way.
+63.12: deal whole test files out over equal-work parts.
+
+Each part gets about the same sum of seconds from tests/shards.json. A file that is not in the
+table counts with the average. The order is fixed (heaviest first, then by path), so every
+runner deals the same way.
 """
 
-from __future__ import annotations
-
+# System Imports
 import argparse
 import json
 import re

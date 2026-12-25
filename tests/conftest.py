@@ -354,10 +354,14 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     root = TESTS_DIR.parent
     files = sorted(str(path.relative_to(root)) for path in TESTS_DIR.rglob("test_*.py"))
     chosen = shards.for_part(files, shards.load_weights(), part, total)
+    known = set(files)
     keep: list[pytest.Item] = []
     dropped: list[pytest.Item] = []
     for item in items:
-        if str(item.path.relative_to(root)) in chosen:
+        relative = str(item.path.relative_to(root))
+        if relative not in known:
+            raise pytest.UsageError(f"{relative} is not a test file the shard deals (test_*.py)")
+        if relative in chosen:
             keep.append(item)
         else:
             dropped.append(item)

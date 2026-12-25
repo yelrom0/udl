@@ -1,11 +1,18 @@
-"""63.12: test files are dealt out over parts, always the same way."""
+"""
+-------------------------
+- test_shards.py -
+-------------------------
 
-from __future__ import annotations
+63.12: test files are dealt out over parts, always the same way.
+"""
 
+# System Imports
 from pathlib import Path
 
+# Package Imports
 import pytest
 
+# Local Imports
 from support import shards
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -20,9 +27,11 @@ def test_every_file_is_in_exactly_one_part() -> None:
     weights = shards.load_weights()
     for total in (2, 3, 4):
         parts = [shards.for_part(files, weights, part, total) for part in range(1, total + 1)]
-        assert set().union(*parts) == set(files)
+        chosen: set[str] = set()
+        for part in parts:
+            chosen.update(part)
+        assert chosen == set(files)
         assert sum(len(part) for part in parts) == len(files)
-        assert len(set().union(*parts)) == len(files)
 
 
 def test_the_same_input_deals_the_same_way() -> None:
@@ -37,7 +46,10 @@ def test_a_new_file_is_dealt_too() -> None:
     files = [*_files(), "tests/unit/test_a_brand_new_file.py"]
     weights = shards.load_weights()
     parts = [shards.for_part(files, weights, part, 4) for part in range(1, 5)]
-    assert "tests/unit/test_a_brand_new_file.py" in set().union(*parts)
+    chosen: set[str] = set()
+    for part in parts:
+        chosen.update(part)
+    assert "tests/unit/test_a_brand_new_file.py" in chosen
 
 
 @pytest.mark.parametrize("value", ["5/4", "0/4", "x", "1/0", "1", "1/2/3"])
@@ -51,7 +63,7 @@ def test_no_part_has_over_130_percent_of_the_average() -> None:
     weights = shards.load_weights()
     average_weight = sum(weights.values()) / len(weights) if weights else 1.0
     for total in (2, 3, 4):
-        loads = []
+        loads: list[float] = []
         for part in range(1, total + 1):
             chosen = shards.for_part(files, weights, part, total)
             loads.append(sum(weights.get(name, average_weight) for name in chosen))

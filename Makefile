@@ -12,18 +12,17 @@ PYTEST_WORKERS ?= 4
 
 check: check-py check-openapi check-web
 
-# The lint and web gates, without the Python tests (CI's `lint` job).
-check-lint: check-openapi check-web
+# The four static checks, shared by `make check` and CI's `lint` job.
+check-static:
 	uv lock --check
 	uv run ruff format --check .
 	uv run ruff check .
 	uv run pyright
 
-check-py:
-	uv lock --check
-	uv run ruff format --check .
-	uv run ruff check .
-	uv run pyright
+# The lint and web gates, without the Python tests (CI's `lint` job).
+check-lint: check-static check-openapi check-web
+
+check-py: check-static
 	uv run pytest --cov -n $(PYTEST_WORKERS)
 
 # The API's schema, and the web client's types and fixtures, which are made from it: committed,
@@ -56,6 +55,7 @@ test-part:
 # Combine the parts' coverage files and hold the 90 % gate (CI's `check` job).
 COVERAGE_PATHS ?=
 check-coverage:
+	@if [ -n "$(COVERAGE_PATHS)" ]; then n=$$(ls $(COVERAGE_PATHS) 2>/dev/null | wc -l); if [ $$n -lt 4 ]; then echo "fewer than four coverage files: $$n" >&2; exit 1; fi; fi
 	uv run coverage combine $(COVERAGE_PATHS)
 	uv run coverage report
 
