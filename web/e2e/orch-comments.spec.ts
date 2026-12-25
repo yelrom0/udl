@@ -290,11 +290,13 @@ test("a comment chat moves to the side panel, a window, and back to the box with
 	await inside(page, "Folder").fill("/tmp");
 	await page.getByRole("button", { name: "Start the chat" }).click();
 	await expect(inside(page, "Transcript")).toBeVisible();
-	const panelMessage = inside(page, "Message");
+	const panelMessage = panel(page).getByLabel("Message");
 	await panelMessage.fill("Another chat in the panel");
 	await panelMessage.press("Enter");
-	await expect(inside(page, "Transcript")).toContainText("Panel answer.", { timeout: 30_000 });
-	await inside(page, "Close the chat").click();
+	await expect(panel(page).getByLabel("Transcript")).toContainText("Panel answer.", {
+		timeout: 30_000,
+	});
+	await panel(page).getByLabel("Close the chat").click();
 	await expect(panel(page)).toBeHidden();
 
 	// (Popped out straight from the box: it is this chat, not the one the panel showed last.)
@@ -315,13 +317,13 @@ test("a comment chat moves to the side panel, a window, and back to the box with
 	await expect(panel(page)).toBeHidden();
 	const boxQuestion = page.locator('.udl-plugin-slot textarea[aria-label="Question"]');
 	await expect(boxQuestion).toBeVisible({ timeout: 30_000 });
-	await expect(page.locator('.udl-plugin-slot [aria-label="Answer"]')).toContainText(
+	await expect(page.locator('.udl-plugin-slot [aria-label="Answer"]').last()).toContainText(
 		"Window answer.",
 	);
 	await box.fill("Draft goes with it");
 	await boxQuestion.fill("Use my draft");
 	await boxQuestion.press("Enter");
-	await expect(page.locator('.udl-plugin-slot [aria-label="Answer"]')).toContainText(
+	await expect(page.locator('.udl-plugin-slot [aria-label="Answer"]').last()).toContainText(
 		"I saw the draft.",
 	);
 
