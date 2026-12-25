@@ -1,7 +1,8 @@
 /** The signing key of a GitHub account: make, replace, remove, or only read it. */
 
 import type { UdlApi } from "@udl/api";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { TimeAgo } from "../components/TimeAgo";
 import { ask } from "../stores/confirms";
 import { saidBy } from "./run";
 
@@ -14,15 +15,18 @@ interface Key {
 export interface SigningKeyProps {
 	readonly account: string;
 	readonly api: UdlApi;
-	readonly canChange?: boolean;
 }
 
 /** The signing key part of a GitHub account's row, closed by default. */
-export function SigningKey({ account, api, canChange = true }: SigningKeyProps) {
+export function SigningKey({ account, api }: SigningKeyProps) {
 	const [key, setKey] = useState<Key | null>(null);
+	const [loading, setLoading] = useState(false);
+	const [busy, setBusy] = useState(false);
 	const [said, setSaid] = useState<{ message: string; hint: string | null } | null>(null);
+	const [copied, setCopied] = useState<string | null>(null);
 
-	const read = useCallback(async () => {
+	const read = async () => {
+		setLoading(true);
 		try {
 			const answered = await api.call("github_signing_key", { account });
 			setKey({
@@ -30,14 +34,14 @@ export function SigningKey({ account, api, canChange = true }: SigningKeyProps) 
 				made_at: answered.made_at ?? null,
 				steps: answered.steps ?? [],
 			});
+			setSaid(null);
 		} catch (error) {
+			setKey(null);
 			setSaid(saidBy(error));
+		} finally {
+			setLoading(false);
 		}
-	}, [account, api]);
-
-	useEffect(() => {
-		void read();
-	}, [read]);
+	};
 
 	const make = async (replace: boolean) => {
 		if (replace) {
@@ -49,12 +53,15 @@ export function SigningKey({ account, api, canChange = true }: SigningKeyProps) 
 				return;
 			}
 		}
+		setBusy(true);
 		try {
 			await api.call("github_make_signing_key", { account, replace });
 			setSaid(null);
 			await read();
 		} catch (error) {
 			setSaid(saidBy(error));
+		} finally {
+			setBusy(false);
 		}
 	};
 
@@ -66,23 +73,45 @@ export function SigningKey({ account, api, canChange = true }: SigningKeyProps) 
 		if (!yes) {
 			return;
 		}
+		setBusy(true);
 		try {
 			await api.call("github_remove_signing_key", { account });
 			setSaid(null);
 			await read();
 		} catch (error) {
 			setSaid(saidBy(error));
+		} finally {
+			setBusy(false);
 		}
 	};
 
 	const copy = async () => {
-		if (key?.public_key) {
-			await navigator.clipboard.writeText(key.public_key);
+		const text = key?.public_key;
+		if (!text) {
+			return;
+		}
+		const byHand = "Select the field and copy it by hand.";
+		if (navigator.clipboard?.writeText === undefined) {
+			setCopied(byHand);
+			return;
+		}
+		try {
+			await navigator.clipboard.writeText(text);
+			setCopied("Copied");
+		} catch {
+			setCopied(byHand);
 		}
 	};
 
 	return (
-		<details className="collapse collapse-arrow border border-base-300">
+		<details
+			className="collapse collapse-arrow border border-base-300"
+			onToggle={(event) => {
+				if (event.currentTarget.open) {
+					void read();
+				}
+			}}
+		>
 			<summary className="collapse-title cursor-pointer font-medium">Signing key</summary>
 			<div className="collapse-content flex flex-col gap-3">
 				{said !== null && (
@@ -93,18 +122,21 @@ export function SigningKey({ account, api, canChange = true }: SigningKeyProps) 
 						</span>
 					</div>
 				)}
-				{key === null ? (
-					<span className="loading loading-spinner loading-sm" />
-				) : key.public_key === null ? (
+				{loading && <span className="loading loading-spinner loading-sm" />}
+				{!loading && key !== null && key.public_key === null && (
 					<>
 						<p>udl can sign the commits its agents push, with a key that can do nothing else.</p>
-						{canChange && (
-							<button type="button" className="btn btn-sm" onClick={() => void make(false)}>
-								Make a signing key
-							</button>
-						)}
+						<button
+							type="button"
+							className="btn btn-sm"
+							disabled={busy}
+							onClick={() => void make(false)}
+						>
+							Make a signing key
+						</button>
 					</>
-				) : (
+				)}
+				{!loading && key !== null && key.public_key !== null && (
 					<>
 						<label className="form-control">
 							<span className="label-text">Public key</span>
@@ -115,13 +147,14 @@ export function SigningKey({ account, api, canChange = true }: SigningKeyProps) 
 							/>
 						</label>
 						<div className="flex flex-wrap items-center gap-2">
-							{canChange && (
-								<button type="button" className="btn btn-xs" onClick={() => void copy()}>
-									Copy
-								</button>
-							)}
+							<button type="button" className="btn btn-xs" onClick={() => void copy()}>
+								Copy
+							</button>
+							{copied !== null && <span className="text-xs opacity-70">{copied}</span>}
 							{key.made_at !== null && (
-								<span className="text-xs opacity-70">Made {key.made_at}</span>
+								<span className="text-xs opacity-70">
+									Made <TimeAgo at={key.made_at} />
+								</span>
 							)}
 						</div>
 						<ol className="list-decimal pl-5 text-sm">
@@ -129,20 +162,24 @@ export function SigningKey({ account, api, canChange = true }: SigningKeyProps) 
 								<li key={step}>{step}</li>
 							))}
 						</ol>
-						{canChange && (
-							<div className="flex gap-2">
-								<button type="button" className="btn btn-xs" onClick={() => void make(true)}>
-									Replace
-								</button>
-								<button
-									type="button"
-									className="btn btn-xs btn-error"
-									onClick={() => void remove()}
-								>
-									Remove
-								</button>
-							</div>
-						)}
+						<div className="flex gap-2">
+							<button
+								type="button"
+								className="btn btn-xs"
+								disabled={busy}
+								onClick={() => void make(true)}
+							>
+								Replace
+							</button>
+							<button
+								type="button"
+								className="btn btn-xs btn-error"
+								disabled={busy}
+								onClick={() => void remove()}
+							>
+								Remove
+							</button>
+						</div>
 					</>
 				)}
 			</div>

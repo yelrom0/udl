@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { FakeUdl } from "@udl/api/testing";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmHost } from "../components/ConfirmHost";
 import { confirms } from "../stores/confirms";
 import { SigningKey } from "./SigningKey";
@@ -12,13 +12,17 @@ const KEY = {
 };
 const NONE = { public_key: null, made_at: null, steps: [] };
 
-function draw(fake: FakeUdl, canChange = true) {
+function draw(fake: FakeUdl) {
 	render(
 		<>
-			<SigningKey account="github:work" api={fake.api()} canChange={canChange} />
+			<SigningKey account="github:work" api={fake.api()} />
 			<ConfirmHost />
 		</>,
 	);
+}
+
+function open() {
+	fireEvent.click(screen.getByText("Signing key"));
 }
 
 beforeEach(() => {
@@ -26,6 +30,47 @@ beforeEach(() => {
 });
 
 describe("an account's signing key", () => {
+	it("reads only when it is opened", async () => {
+		const fake = new FakeUdl();
+		let calls = 0;
+		fake.handle("github_signing_key", () => {
+			calls += 1;
+			return KEY;
+		});
+		draw(fake);
+		expect(calls).toBe(0);
+		open();
+		expect(await screen.findByDisplayValue(KEY.public_key)).toBeDefined();
+		expect(calls).toBe(1);
+	});
+
+	it("shows a failed read's text, no spinner, and retries on opening again", async () => {
+		const fake = new FakeUdl();
+		let fail = true;
+		fake.handle("github_signing_key", () => {
+			if (fail) {
+				throw new Error("the store is locked");
+			}
+			return NONE;
+		});
+		draw(fake);
+		open();
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			expect.stringContaining("the store is locked"),
+		);
+		expect(document.querySelector(".loading")).toBeNull();
+		fail = false;
+		open();
+		open();
+		expect(
+			await screen.findByText(
+				"udl can sign the commits its agents push, with a key that can do nothing else.",
+			),
+		).toBeDefined();
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
 	it("offers to make one when there is none", async () => {
 		const fake = new FakeUdl();
 		let current: { public_key: string | null; made_at: string | null; steps: string[] } = NONE;
@@ -35,7 +80,7 @@ describe("an account's signing key", () => {
 			return KEY;
 		});
 		draw(fake);
-
+		open();
 		expect(
 			await screen.findByText(
 				"udl can sign the commits its agents push, with a key that can do nothing else.",
@@ -45,26 +90,59 @@ describe("an account's signing key", () => {
 		expect(await screen.findByDisplayValue(KEY.public_key)).toBeDefined();
 	});
 
-	it("shows the public key, when it was made and the steps, with replace and remove", async () => {
+	it("shows the public key, when it was made and the steps, with copy, replace and remove", async () => {
 		const fake = new FakeUdl();
 		fake.handle("github_signing_key", () => KEY);
 		draw(fake);
+		open();
 
 		expect(await screen.findByDisplayValue(KEY.public_key)).toBeDefined();
 		expect(screen.getByText(KEY.steps[0] ?? "")).toBeDefined();
 		expect(screen.getByRole("button", { name: "Copy" })).toBeDefined();
 		expect(screen.getByRole("button", { name: "Replace" })).toBeDefined();
 		expect(screen.getByRole("button", { name: "Remove" })).toBeDefined();
+		expect(screen.getByText(/Made/).querySelector("time")?.getAttribute("datetime")).toBe(
+			KEY.made_at,
+		);
+		expect(screen.queryByText(KEY.made_at)).toBeNull();
 	});
 
-	it("shows the key and steps without buttons to somebody who may not change it", async () => {
+	it("copies the key and says so, and says how to copy by hand without a clipboard", async () => {
 		const fake = new FakeUdl();
 		fake.handle("github_signing_key", () => KEY);
-		draw(fake, false);
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, "clipboard", {
+			value: { writeText },
+			configurable: true,
+		});
+		draw(fake);
+		open();
+		fireEvent.click(await screen.findByRole("button", { name: "Copy" }));
+		expect(writeText).toHaveBeenCalledWith(KEY.public_key);
+		expect(await screen.findByText("Copied")).toBeDefined();
 
-		expect(await screen.findByDisplayValue(KEY.public_key)).toBeDefined();
-		expect(screen.queryByRole("button", { name: "Replace" })).toBeNull();
-		expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+		Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+		fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+		expect(await screen.findByText(/copy it by hand/i)).toBeDefined();
+	});
+
+	it("disables its buttons while a call runs", async () => {
+		const fake = new FakeUdl();
+		let finish: (value: typeof NONE) => void = () => {};
+		fake.handle("github_signing_key", () => NONE);
+		fake.handle(
+			"github_make_signing_key",
+			() =>
+				new Promise<typeof NONE>((done) => {
+					finish = done;
+				}),
+		);
+		draw(fake);
+		open();
+		const button = await screen.findByRole("button", { name: "Make a signing key" });
+		fireEvent.click(button);
+		await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
+		finish(NONE);
 	});
 
 	it("shows a refusal as text", async () => {
@@ -74,6 +152,7 @@ describe("an account's signing key", () => {
 			throw new Error("Confirm it's you first");
 		});
 		draw(fake);
+		open();
 
 		fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
 		const dialog = await screen.findByRole("dialog");
