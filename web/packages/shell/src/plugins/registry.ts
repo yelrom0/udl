@@ -102,6 +102,8 @@ export interface NavEntry {
 	/** Whether a person needs the area's `<area>.read` permission (the default) or its
 	 * `<area>.admin` permission to see this page (32.10). */
 	readonly needs?: "read" | "admin";
+	/** Where the page sits: the main menu (the default) or the Settings list (45.7). */
+	readonly section?: "main" | "settings";
 }
 
 /**

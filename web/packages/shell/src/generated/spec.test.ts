@@ -133,6 +133,14 @@ describe("what udl answered", () => {
 		expect(generatedUI(answer({ needs: "write" as never }))).toBeNull();
 	});
 
+	it("accepts a page's section, and refuses one the shell does not have", () => {
+		expect(generatedUI(answer({ section: "settings" }))).toEqual({
+			plugins: [plugin({ section: "settings" })],
+		});
+		expect(generatedUI(answer({ section: "main" }))).not.toBeNull();
+		expect(generatedUI(answer({ section: "sidebar" as never }))).toBeNull();
+	});
+
 	it("is not one when an operation's view is not one of the four", () => {
 		expect(
 			generatedUI(answer({ operations: [operation("list_sites", { view: "grid" as never })] })),

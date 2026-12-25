@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { preferences } from "../stores/preferences";
 import * as peopleApi from "./api";
 
 /**
@@ -192,4 +193,5 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 
 export function resetPeopleForTests(): void {
 	usePeople.getState().resetPeople();
+	preferences.getState().clear();
 }
