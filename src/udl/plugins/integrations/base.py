@@ -415,6 +415,10 @@ class Integration[S: IntegrationSettings, A: AccountOptions](ABC):
         """What to tell the person when an account is disconnected (e.g. where its app lives)."""
         return None
 
+    def forget_app(self, credentials: Credentials = None) -> None:
+        """Drop any cached app credentials (when the account is forgotten or connected again)."""
+        del credentials
+
     @classmethod
     def event_types(cls) -> Sequence[EventType[Any]]:
         """The event types it publishes, each named <its name>.<what> (e.g.

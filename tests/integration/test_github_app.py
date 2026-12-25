@@ -14,7 +14,7 @@ from support.clock import FakeClock
 from support.github import BASE, FakeGitHub
 from support.interfaces import Harness
 from udl.core.service import UDLService
-from udl.errors import NotAllowed, ReauthRequired
+from udl.errors import ConfigError, NotAllowed, ReauthRequired
 from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.plugins.integrations.base import AccountStatus, ConnectMethod
 from udl.plugins.integrations.github import app as github_app
@@ -153,6 +153,278 @@ async def test_tokens_are_reused_until_five_minutes_before_they_expire(
     await clock.advance(timedelta(minutes=56))
     await service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7})
     assert len(fake.token_requests) == first * 2
+
+
+async def test_only_a_browser_caller_may_start_or_disconnect_an_app(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    token = current_principal.set(Principal(kind=PrincipalKind.AGENT, name="agent"))
+    try:
+        with pytest.raises(NotAllowed):
+            await service.call(
+                "connect_account",
+                {
+                    "integration": "github",
+                    "name": "work",
+                    "method": "app",
+                    "options": {"api_url": BASE},
+                },
+            )
+    finally:
+        current_principal.reset(token)
+    account_id = await connect_app(service, fake)
+    assert account_id
+    token = current_principal.set(
+        Principal(kind=PrincipalKind.USER, name="alice", scopes=("read",))
+    )
+    try:
+        with pytest.raises(NotAllowed):
+            await service.call("disconnect_account", {"account": "github:work"})
+    finally:
+        current_principal.reset(token)
+
+
+async def test_the_manifest_code_is_validated_and_never_shown(
+    service: UDLService, fake: FakeGitHub, caplog: pytest.LogCaptureFixture
+) -> None:
+    connection = await service.connect_account(
+        ConnectAccountRequest(
+            integration="github",
+            name="work",
+            method=ConnectMethod.APP,
+            options={"api_url": BASE},
+        )
+    )
+    assert connection.authorization_url is not None
+    state = parse_qs(urlsplit(connection.authorization_url).query)["state"][0]
+    with pytest.raises((NotAllowed, ConfigError)) as raised:
+        await service.accounts.complete({"code": "bad/code", "state": state})
+    assert "bad/code" not in raised.value.message
+    assert "bad/code" not in (raised.value.hint or "")
+    assert "bad/code" not in caplog.text
+
+
+async def test_app_names_and_owners_are_validated(service: UDLService) -> None:
+    from udl.errors import ConfigError
+
+    with pytest.raises(ConfigError):
+        await service.connect_account(
+            ConnectAccountRequest(
+                integration="github",
+                name="work",
+                method=ConnectMethod.APP,
+                options={"api_url": BASE, "app_name": "x" * 35},
+            )
+        )
+    with pytest.raises(ConfigError):
+        await service.connect_account(
+            ConnectAccountRequest(
+                integration="github",
+                name="work",
+                method=ConnectMethod.APP,
+                options={"api_url": BASE, "app_owner": "bad--owner"},
+            )
+        )
+
+
+async def test_forgetting_an_app_drops_its_cached_tokens(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    await connect_app(service, fake)
+    integration = await service.integrations.get("github")
+    assert isinstance(integration, GitHubIntegration)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+    await service.call("github_installations", {"account": "github:work"})
+    assert integration._app_tokens
+    await service.call("disconnect_account", {"account": "github:work"})
+    assert not integration._app_tokens
+
+
+async def test_a_valid_manifest_code_is_masked_in_every_log_line(
+    fake: FakeGitHub, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from udl.errors import NotAllowed
+    from udl.plugins.integrations.github.app import convert_manifest
+
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(NotAllowed):
+        await convert_manifest(fake.http(), BASE, "SECRETCODE")
+    assert "SECRETCODE" not in caplog.text
+    assert "/app-manifests/<code>/conversions" in caplog.text
+
+    caplog.clear()
+    manifest = {
+        "name": "udl-test",
+        "url": "https://example.test",
+        "hook_attributes": {"url": "https://example.test/hook"},
+        "redirect_url": "https://example.test/callback",
+        "public": False,
+        "default_permissions": {"contents": "read"},
+        "default_events": [],
+    }
+    fake.manifest("SECRETCODE", manifest)
+    credentials, _ = await convert_manifest(fake.http(), BASE, "SECRETCODE")
+    assert credentials.app_id
+    assert "SECRETCODE" not in caplog.text
+    assert "/app-manifests/<code>/conversions" in caplog.text
+
+
+async def test_an_app_cannot_be_connected_again_by_an_agent(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    await connect_app(service, fake)
+    token = current_principal.set(Principal(kind=PrincipalKind.AGENT, name="agent"))
+    try:
+        with pytest.raises(NotAllowed):
+            await service.call(
+                "connect_account",
+                {
+                    "integration": "github",
+                    "name": "work",
+                    "method": "app",
+                    "reconnect": True,
+                    "options": {"api_url": BASE},
+                },
+            )
+    finally:
+        current_principal.reset(token)
+
+
+async def test_installations_and_repos_follow_all_three_pages(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    repos = [f"acme/r{index}" for index in range(65)]
+    fake.install_app(app_id, 42, "acme", repos)
+    for extra in range(1, 65):
+        fake.installations[1000 + extra] = {
+            "id": 1000 + extra,
+            "app_id": app_id,
+            "account": f"org{extra}",
+            "repos": [],
+            "suspended": True,
+        }
+    found = await service.call("github_installations", {"account": "github:work"})
+    assert isinstance(found, github_app.GitHubInstallations)
+    assert len(found.installations) == 65
+    main = next(one for one in found.installations if one.id == 42)
+    assert len(main.repos) == 65
+    assert set(main.repos) == set(repos)
+
+
+async def test_an_app_installed_anew_is_found_after_the_old_id_is_forgotten(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+    first = await service.call(
+        "github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}
+    )
+    assert isinstance(first, PullDetail)
+    del fake.installations[42]
+    fake.install_app(app_id, 99, "acme", [REPO])
+    second = await service.call(
+        "github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}
+    )
+    assert isinstance(second, PullDetail)
+    assert second.number == 7
+
+
+def test_every_known_github_call_has_a_permission_and_unknown_ones_are_refused() -> None:
+    from udl.plugins.integrations.github.client import _app_permissions
+
+    assert _app_permissions("GET", "https://api.github.com/repos/a/b/pulls") == {
+        "pull_requests": "read"
+    }
+    assert _app_permissions("POST", "https://api.github.com/repos/a/b/pulls") == {
+        "pull_requests": "write"
+    }
+    assert _app_permissions("PUT", "https://api.github.com/repos/a/b/pulls/1/merge") == {
+        "pull_requests": "write",
+        "contents": "write",
+    }
+    with pytest.raises(ConfigError):
+        _app_permissions("GET", "https://api.github.com/repos/a/b/unknown")
+    with pytest.raises(ConfigError):
+        _app_permissions("DELETE", "https://api.github.com/repos/a/b/pulls/1")
+
+
+async def test_every_public_github_client_call_has_a_permission(
+    fake: FakeGitHub,
+) -> None:
+    import inspect
+
+    from pydantic import SecretStr
+
+    from udl.plugins.integrations.github.client import GitHubClient, new_client
+
+    client = new_client(SecretStr("token"), api_url=BASE, http=fake.http())
+    assert isinstance(client, GitHubClient)
+    calls = {
+        "user": (),
+        "get_repo": ("acme", "widgets"),
+        "list_pulls": ("acme/widgets",),
+        "pulls_page": ("acme/widgets",),
+        "get_pull": ("acme/widgets", 7),
+        "get_commit": ("acme/widgets", "abc"),
+        "pulls_if_changed": ("acme/widgets", None),
+        "open_pull": ("acme/widgets", "branch", "main", "Title"),
+        "update_pull": ("acme/widgets", 7, "Title"),
+        "merge_pull": ("acme/widgets", 7),
+        "list_check_runs": ("acme/widgets", "abc"),
+        "checks_if_changed": ("acme/widgets", "abc", None),
+        "comments_if_changed": ("acme/widgets", 7, None),
+        "review_comments_if_changed": ("acme/widgets", 7, None),
+        "list_comments": ("acme/widgets", 7),
+        "add_comment": ("acme/widgets", 7, "body"),
+        "list_review_comments": ("acme/widgets", 7),
+        "rerun_failed_jobs": ("acme/widgets", 1),
+    }
+    for name, method in inspect.getmembers(client, inspect.iscoroutinefunction):
+        if name.startswith("_") or name in {"paginate", "token"}:
+            continue
+        assert name in calls, f"new public call {name} needs a permission test"
+        try:
+            await method(*calls[name])
+        except Exception as error:
+            assert "no permission is known" not in str(error).lower(), name
+            assert "has no permission" not in str(error).lower(), name
+
+
+async def test_reconnecting_an_app_account_over_mcp_is_refused_and_the_old_one_still_works(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    token = current_principal.set(Principal(kind=PrincipalKind.AGENT, name="agent-1"))
+    try:
+        with pytest.raises(NotAllowed):
+            await service.connect_account(
+                ConnectAccountRequest(
+                    integration="github",
+                    name="work",
+                    method=ConnectMethod.APP,
+                    reconnect=True,
+                )
+            )
+    finally:
+        current_principal.reset(token)
+    found = await service.call("github_installations", {"account": "github:work"})
+    assert isinstance(found, github_app.GitHubInstallations)
 
 
 async def test_app_git_token_asks_for_read_on_fetch_and_write_on_push(
