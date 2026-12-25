@@ -748,6 +748,141 @@ async def _secret_values(secret_store: SecretStore) -> tuple[list[str], bool]:
     return values, True
 
 
+def _outcome_and_code(error: BaseException | None) -> tuple[AuditOutcome, ErrorCode | None]:
+    """The outcome and error code an entry records for a call that ended with `error`."""
+    if error is None:
+        return AuditOutcome.OK, None
+    if isinstance(error, UDLError):
+        outcome = (
+            AuditOutcome.REFUSED
+            if error.code
+            in {
+                ErrorCode.NOT_ALLOWED,
+                ErrorCode.UNAUTHORIZED,
+                ErrorCode.DOES_NOT_EXIST,
+                ErrorCode.CONFLICT,
+                ErrorCode.NOT_FOUND,
+                ErrorCode.ALREADY_EXISTS,
+                ErrorCode.IN_USE,
+                ErrorCode.INVALID_FILTER,
+            }
+            else AuditOutcome.FAILED
+        )
+        return outcome, error.code
+    if isinstance(error, ValidationError):
+        return AuditOutcome.REFUSED, ErrorCode.UDL_ERROR
+    return AuditOutcome.FAILED, ErrorCode.UDL_ERROR
+
+
+def _small_entry(
+    *,
+    state: AuditState,
+    log_name: str,
+    audit: AuditSettings,
+    clock: Clock,
+    op: Operation,
+    who: Principal | None,
+    error: BaseException | None,
+    failure: BaseException,
+    reason: str,
+) -> AuditEntry:
+    """The small pending entry kept when the whole entry cannot be written."""
+    at = clock.now()
+    outcome, code = _outcome_and_code(error)
+    by = decided_by(who, _audit_via(who, current_caller.get()))
+    minimal = AuditEntry(
+        log=log_name,
+        at=at,
+        actor=_principal_label(who),
+        on_behalf_of=_on_behalf_of(who),
+        via=_audit_via(who, current_caller.get()),
+        credential=who.credential if who is not None else None,
+        action=op.name,
+        request={"left_out": reason},
+        outcome=outcome,
+        error=code,
+        by=by,
+        keep_until=None if audit.retention is None else at + audit.retention,
+    )
+    state.pending.append(minimal)
+    state.blocked = str(failure)
+    return minimal
+
+
+async def write_or_keep_small(
+    *,
+    state: AuditState,
+    db: DBManager,
+    log_name: str,
+    audit: AuditSettings,
+    enabled: bool,
+    clock: Clock,
+    op: Operation,
+    who: Principal | None,
+    request: BaseModel | Mapping[str, object] | None,
+    result: BaseModel | None,
+    error: BaseException | None,
+    service: PermissionService | None = None,
+    workspace: str | None = None,
+    key_store: SecretStore | None = None,
+    keys_db: DBManager | None = None,
+    hub_key: str = "",
+    hub_key_reader: Callable[[], Awaitable[str]] | None = None,
+    secret_store: SecretStore | None = None,
+    seconds: float | None = None,
+) -> None:
+    """Write the call's entry, or keep a small pending one if it cannot be written in time.
+
+    An AI's read answer is withheld when its entry is lost, even if only the small entry was
+    kept. Every caller that writes a call's entry goes through here, so a timeout ends the same
+    way as any other write failure."""
+    try:
+        await finished(
+            audit_call(
+                state=state,
+                db=db,
+                log_name=log_name,
+                audit=audit,
+                enabled=enabled,
+                clock=clock,
+                op=op,
+                who=who,
+                request=request,
+                result=result,
+                error=error,
+                service=service,
+                workspace=workspace,
+                key_store=key_store,
+                keys_db=keys_db,
+                hub_key=hub_key,
+                hub_key_reader=hub_key_reader,
+                secret_store=secret_store,
+            ),
+            seconds=seconds,
+        )
+    except AuditAnswerWithheld:
+        raise
+    except Exception as write_error:
+        log.error("Could not write the audit entry for %s: %s", op.name, write_error)
+        _small_entry(
+            state=state,
+            log_name=log_name,
+            audit=audit,
+            clock=clock,
+            op=op,
+            who=who,
+            error=error,
+            failure=write_error,
+            reason="the entry could not be built",
+        )
+        by = decided_by(who, _audit_via(who, current_caller.get()))
+        if by is DecidedBy.AI and op.hints.read_only:
+            raise AuditAnswerWithheld(
+                f"The audit log cannot be written, so the answer is withheld: {write_error}",
+                hint="Fix the audit log's database and try again.",
+            ) from write_error
+
+
 async def audit_call(
     *,
     state: AuditState,
@@ -838,32 +973,7 @@ async def audit_call(
         via = _audit_via(who, current_caller.get())
         at = clock.now()
         retention = audit.retention
-        if error is None:
-            outcome = AuditOutcome.OK
-            code = None
-        elif isinstance(error, UDLError):
-            outcome = (
-                AuditOutcome.REFUSED
-                if error.code
-                in {
-                    ErrorCode.NOT_ALLOWED,
-                    ErrorCode.UNAUTHORIZED,
-                    ErrorCode.DOES_NOT_EXIST,
-                    ErrorCode.CONFLICT,
-                    ErrorCode.NOT_FOUND,
-                    ErrorCode.ALREADY_EXISTS,
-                    ErrorCode.IN_USE,
-                    ErrorCode.INVALID_FILTER,
-                }
-                else AuditOutcome.FAILED
-            )
-            code = error.code
-        elif isinstance(error, ValidationError):
-            outcome = AuditOutcome.REFUSED
-            code = ErrorCode.UDL_ERROR
-        else:
-            outcome = AuditOutcome.FAILED
-            code = ErrorCode.UDL_ERROR
+        outcome, code = _outcome_and_code(error)
         asked_raw: JsonValue | None = None
         answered_raw: JsonValue | None = None
         if by is DecidedBy.AI and secrets_readable:
@@ -921,23 +1031,24 @@ async def audit_call(
             correlation=correlation,
             keep_until=None if retention is None else at + retention,
         )
-    except Exception as build_error:  # noqa: BLE001 - a failed entry is kept as pending
+    except Exception as build_error:
         log.error("Could not build the audit entry for %s: %s", op.name, build_error)
-        minimal = AuditEntry(
-            log=log_name,
-            at=at,
-            actor=_principal_label(who),
-            on_behalf_of=_on_behalf_of(who),
-            via=via,
-            credential=who.credential if who is not None else None,
-            action=op.name,
-            request={"left_out": "the entry could not be built"},
-            outcome=AuditOutcome.FAILED,
-            by=by,
-            keep_until=None if audit.retention is None else at + audit.retention,
+        _small_entry(
+            state=state,
+            log_name=log_name,
+            audit=audit,
+            clock=clock,
+            op=op,
+            who=who,
+            error=error,
+            failure=build_error,
+            reason="the entry could not be built",
         )
-        state.pending.append(minimal)
-        state.blocked = str(build_error)
+        if by is DecidedBy.AI and op.hints.read_only:
+            raise AuditAnswerWithheld(
+                f"The audit log cannot be written, so the answer is withheld: {build_error}",
+                hint="Fix the audit log's database and try again.",
+            ) from build_error
         return
     for attempt in range(2):
         try:

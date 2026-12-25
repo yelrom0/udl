@@ -32,11 +32,10 @@ from udl.audit.operations import StreamAuditRequest
 from udl.audit.writer import (
     AUDIT_WRITE_SECONDS,
     AuditState,
-    audit_call,
     audit_enabled,
     check_audit,
-    finished,
     sync_audit_config,
+    write_or_keep_small,
 )
 from udl.automations.apps import AppSupervisor
 from udl.automations.bus import EventBus, NewEvent
@@ -164,7 +163,6 @@ from udl.db.models import DownloadQuery, JobStatus, Site, SiteQuery, Strategy, S
 from udl.db.records import RecordQuery
 from udl.db.sync import sync
 from udl.errors import (
-    AuditAnswerWithheld,
     AuthRequired,
     DatabaseError,
     DoesNotExist,
@@ -589,13 +587,13 @@ class UDLService:
         """Write the entry for a stream opening or closing, when the audit log is on.
         Returns whether the log is on."""
         from udl.audit.operations import STREAM_CLOSED, STREAM_OPENED
-        from udl.audit.writer import audit_call, audit_enabled
+        from udl.audit.writer import audit_enabled
 
         state = self._audit_state
         audit = self.settings.audit
         if not await audit_enabled(state, audit):
             return False
-        await audit_call(
+        await write_or_keep_small(
             state=state,
             db=self.db,
             log_name=self.audit_log,
@@ -612,6 +610,7 @@ class UDLService:
             keys_db=self.audit_keys_db or self.db,
             hub_key_reader=self._audit_hub_key,
             secret_store=self._lazy_secrets,
+            seconds=AUDIT_WRITE_SECONDS * 4,
         )
         return True
 
@@ -793,35 +792,26 @@ class UDLService:
             raise
         finally:
             if enabled:
-
-                async def write_entry() -> None:
-                    await audit_call(
-                        state=self._audit_state,
-                        db=self.db,
-                        log_name=self.audit_log,
-                        audit=self.settings.audit,
-                        enabled=True,
-                        clock=self.clock,
-                        op=op,
-                        who=who,
-                        request=request,
-                        result=result,
-                        error=outcome_error,
-                        service=self,
-                        workspace=self.workspace or "default",
-                        key_store=self.audit_key_store or self._lazy_secrets,
-                        keys_db=self.audit_keys_db or self.db,
-                        hub_key_reader=self._audit_hub_key,
-                        secret_store=self._lazy_secrets,
-                    )
-
-                try:
-                    await finished(write_entry(), seconds=AUDIT_WRITE_SECONDS * 4)
-                except AuditAnswerWithheld:
-                    raise
-                except Exception as write_error:  # noqa: BLE001 - a failed entry never loses the result
-                    log.error("Could not write the audit entry for %s: %s", name, write_error)
-                    self._audit_state.blocked = str(write_error)
+                await write_or_keep_small(
+                    state=self._audit_state,
+                    db=self.db,
+                    log_name=self.audit_log,
+                    audit=self.settings.audit,
+                    enabled=True,
+                    clock=self.clock,
+                    op=op,
+                    who=who,
+                    request=request,
+                    result=result,
+                    error=outcome_error,
+                    service=self,
+                    workspace=self.workspace or "default",
+                    key_store=self.audit_key_store or self._lazy_secrets,
+                    keys_db=self.audit_keys_db or self.db,
+                    hub_key_reader=self._audit_hub_key,
+                    secret_store=self._lazy_secrets,
+                    seconds=AUDIT_WRITE_SECONDS * 4,
+                )
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""

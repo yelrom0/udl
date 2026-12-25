@@ -432,6 +432,39 @@ async def test_a_failed_entry_build_keeps_a_small_pending_entry_and_blocks_until
         entries = await AuditLog(services.hub, "hub").entries()
         assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
         assert entries[0].request.get("left_out") == "the entry could not be built"
+        assert entries[0].outcome is AuditOutcome.OK
+        assert entries[0].error is None
+
+
+async def test_a_write_that_runs_out_of_time_keeps_a_small_pending_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        await services.hub.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=True))
+        ops = HubOperations(services)
+        original = AuditLog.append
+
+        async def hangs(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+            await asyncio.sleep(30)
+            return await original(self, entry)
+
+        monkeypatch.setattr(AuditLog, "append", hangs)
+        monkeypatch.setattr("udl.audit.writer.AUDIT_WRITE_SECONDS", 0.01)
+        created = await ops.call("create_workspace", CreateWorkspaceRequest(name="timed"))
+        assert isinstance(created, Workspace)
+        assert services.audit_state.blocked is not None
+        assert len(services.audit_state.pending) == 1
+        with pytest.raises(DatabaseError, match="audit log cannot be written"):
+            await ops.call("create_workspace", CreateWorkspaceRequest(name="second"))
+        monkeypatch.setattr(AuditLog, "append", original)
+        monkeypatch.setattr("udl.audit.writer.AUDIT_WRITE_SECONDS", 5.0)
+        second = await ops.call("create_workspace", CreateWorkspaceRequest(name="second"))
+        assert isinstance(second, Workspace)
+        entries = await AuditLog(services.hub, "hub").entries()
+        assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
+        assert entries[0].outcome is AuditOutcome.OK
 
 
 @pytest.mark.parametrize("times", [1, 2])
