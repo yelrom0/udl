@@ -44,6 +44,7 @@ from udl.hosts.container import (
     choose_engine,
     docker_user,
     make_copy,
+    remember_container_host,
     remove_copy,
     udl_id,
 )
@@ -687,6 +688,7 @@ async def run_gate(
         if sha is None:
             raise NotAllowed("A container guard needs the job's commit")
         engine = await choose_engine(shell, host.container_engine)
+        remember_container_host(host.name)
         if tmp_dir is None:
             raise NotAllowed("A container guard needs the job's own folder")
         copy_path = f"{tmp_dir}/copy"

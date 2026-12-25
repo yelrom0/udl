@@ -36,7 +36,7 @@ ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 def check_image(image: str) -> None:
     """Refuse an image that is an option or otherwise not an image reference."""
-    if not IMAGE_RE.match(image) or image.startswith("-"):
+    if IMAGE_RE.fullmatch(image) is None or image.startswith("-"):
         raise ValueError(f"{image!r} is not a container image reference")
 
 
@@ -423,10 +423,11 @@ class ContainerShell:
             await asyncio.shield(self.remove(name))
         if started.returncode == 127 and self.engine in (started.stderr or started.stdout):
             raise ToolUnavailable(f"{self.engine_name} is not installed on {self.host.name}")
-        if oom and self.memory is not None:
+        capped = oom and self.memory is not None
+        if capped:
             code = 137
-        if self.memory is not None and code == 137 and check:
-            raise OverCap(f"The program passed its memory cap of {size_words(self.memory)}")
+        if capped and check:
+            raise OverCap(f"The program passed its memory cap of {size_words(self.memory or 0)}")
         if check and code != 0:
             lines = [one for one in (started.stderr or started.stdout).strip().splitlines() if one]
             detail = f": {lines[-1]}" if lines else ""
@@ -439,7 +440,7 @@ class ContainerShell:
             stdout=started.stdout,
             stderr=started.stderr,
             truncated=started.truncated,
-            limits="enforced" if self.memory is not None else started.limits,
+            limits="enforced" if capped else "unenforced",
         )
 
     def stream(
@@ -638,10 +639,26 @@ def _remove_tree(folder: Path) -> None:
 
 
 def udl_id() -> str:
-    """This udl's own id, stable across restarts, for labels on its containers."""
+    """This udl's own id, made once and kept in its data folder (0600), for labels."""
     from udl.config import data_dir
 
-    return hashlib.sha256(str(data_dir()).encode()).hexdigest()[:16]
+    folder = data_dir()
+    path = folder / "udl-id"
+    try:
+        found = path.read_text().strip()
+        if found:
+            return found
+    except FileNotFoundError:
+        pass
+    folder.mkdir(parents=True, exist_ok=True)
+    made = uuid4().hex
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return path.read_text().strip() or made
+    with os.fdopen(fd, "w") as handle:
+        handle.write(made)
+    return made
 
 
 async def host_user(base: HostShell) -> str | None:
@@ -799,6 +816,31 @@ async def cache_mounts(
                 "could not fill the cache volume %s from %s: %s", task_volume, repo_volume, err
             )
     return [Mount(task_volume, CACHE_TARGET, kind="volume")]
+
+
+def remember_container_host(host_name: str) -> None:
+    """Remember a host where a container guard has run, so start-up looks only there."""
+    from udl.config import data_dir
+
+    folder = data_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "orch-container-hosts"
+    found = container_hosts()
+    if host_name in found:
+        return
+    found.add(host_name)
+    path.write_text("\n".join(sorted(found)) + "\n")
+
+
+def container_hosts() -> set[str]:
+    """The hosts where a container guard has run."""
+    from udl.config import data_dir
+
+    try:
+        text = (data_dir() / "orch-container-hosts").read_text()
+    except FileNotFoundError:
+        return set()
+    return {one.strip() for one in text.splitlines() if one.strip()}
 
 
 async def cleanup_ended_containers(

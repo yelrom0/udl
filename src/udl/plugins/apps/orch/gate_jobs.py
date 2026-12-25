@@ -19,7 +19,12 @@ from udl.clock import Clock
 from udl.core.service import UDLService
 from udl.errors import NotAllowed, PluginFailed, ToolUnavailable, UDLError
 from udl.hosts import Host
-from udl.hosts.container import choose_engine, cleanup_ended_containers, udl_id
+from udl.hosts.container import (
+    choose_engine,
+    cleanup_ended_containers,
+    container_hosts,
+    udl_id,
+)
 from udl.hosts.shell import HostShell, LocalShell, ResourceLimits, enforces, unit_name
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import guard_plan, job_tmp, workspace
@@ -127,6 +132,7 @@ class GateJobs:
         self._lock_waiters: dict[tuple[str, str], int] = {}
         self._temps: dict[UUID, tuple[HostShell, str]] = {}
         self._test_lock = asyncio.Lock()
+        self._stale_task: asyncio.Task[None] | None = None
         self._reaper = reaper_module.Reaper(
             records=records, clock=clock, settings=settings, service=service, gates=self
         )
@@ -597,21 +603,33 @@ class GateJobs:
         except Exception:
             log.warning("watching task changes for gate jobs", exc_info=True)
 
+    async def _clean_containers_on(self, host: Host, owner: str) -> None:
+        """Remove stale guard containers on one host, with its own time limit and try."""
+        try:
+            shell = await asyncio.wait_for(self._service.hosts.shell(host.name), timeout=15)
+            engine = await asyncio.wait_for(choose_engine(shell, host.container_engine), timeout=15)
+            active = {str(one.id) for one in await self._jobs.running()}
+            await asyncio.wait_for(
+                cleanup_ended_containers(
+                    shell, engine=engine.binary, active_jobs=active, owner_id=owner
+                ),
+                timeout=60,
+            )
+        except Exception:
+            log.warning("removing stale guard containers on %s", host.name, exc_info=True)
+
     async def _remove_stale_containers(self) -> None:
         """Remove this udl's guard containers left by jobs that ended with the old process."""
         owner = udl_id()
-        for host in await self._service.hosts.all():
-            shell = await self._service.hosts.shell(host.name)
-            try:
-                engine = await choose_engine(shell, host.container_engine)
-            except NotAllowed:
-                continue
-            try:
-                await cleanup_ended_containers(
-                    shell, engine=engine.binary, active_jobs=set(), owner_id=owner
-                )
-            except Exception:
-                log.warning("removing stale guard containers on %s", host.name, exc_info=True)
+        names = container_hosts()
+        if not names:
+            return
+        try:
+            hosts = [one for one in await self._service.hosts.all() if one.name in names]
+        except Exception:
+            log.warning("listing hosts for stale guard containers", exc_info=True)
+            return
+        await asyncio.gather(*(self._clean_containers_on(one, owner) for one in hosts))
 
     async def recover(self) -> None:
         """Give back jobs that were running when udl stopped; fail one stopped twice."""
@@ -619,7 +637,8 @@ class GateJobs:
             await self._reaper.recover()
         except Exception:
             log.warning("recovering gate jobs", exc_info=True)
-        await self._remove_stale_containers()
+        if self._stale_task is None or self._stale_task.done():
+            self._stale_task = asyncio.create_task(self._remove_stale_containers())
         running = await self._jobs.running()
         active = {one.id for one in running}
         for found in running:

@@ -45,6 +45,7 @@ from udl.db.models import JsonObject
 from udl.db.records import Name
 
 # Local Imports
+from udl.hosts.container import check_image
 
 __all__ = [
     "AFTER",
@@ -625,7 +626,6 @@ _SECRET_WORDS: Final = (
 )
 _SECRET_WORD_PARTS: Final = {"AUTH", "KEY", "PAT", "PWD", "PASS"}
 _LOGIN_IN_URL: Final = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
-_IMAGE_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]*$")
 
 
 def _looks_like_secret(name: str) -> bool:
@@ -678,8 +678,8 @@ class Guard(_Model):
                 raise ValueError("a guard that runs in a container needs an image")
         elif self.image is not None:
             raise ValueError("an image is only for a guard that runs in a container")
-        if self.image is not None and not _IMAGE_RE.match(self.image):
-            raise ValueError(f"{self.image!r} is not a container image reference")
+        if self.image is not None:
+            check_image(self.image)
         return self
 
     @field_validator("env")
