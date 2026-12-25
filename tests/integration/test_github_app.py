@@ -400,3 +400,28 @@ async def test_every_public_github_client_call_has_a_permission(
         except Exception as error:
             assert "no permission is known" not in str(error).lower(), name
             assert "has no permission" not in str(error).lower(), name
+
+
+async def test_reconnecting_an_app_account_over_mcp_is_refused_and_the_old_one_still_works(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    token = current_principal.set(Principal(kind=PrincipalKind.AGENT, name="agent-1"))
+    try:
+        with pytest.raises(NotAllowed):
+            await service.connect_account(
+                ConnectAccountRequest(
+                    integration="github",
+                    name="work",
+                    method=ConnectMethod.APP,
+                    reconnect=True,
+                )
+            )
+    finally:
+        current_principal.reset(token)
+    found = await service.call("github_installations", {"account": "github:work"})
+    assert isinstance(found, github_app.GitHubInstallations)
