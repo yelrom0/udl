@@ -33,6 +33,7 @@ from udl.db.manager import DBManager
 from udl.errors import (
     ConfigError,
     DoesNotExist,
+    GateCapped,
     NotAllowed,
     PluginFailed,
     ToolUnavailable,
@@ -611,10 +612,6 @@ async def stop_gate_unit(
 ) -> str:
     """Stop a job's own unit (when the same invocation still runs) and run the repo's clean-up."""
     return await _stopped_gate(shell, job, cleanup=cleanup, path=path)
-
-
-class GateCapped(NotAllowed):
-    """A gate hit its time or memory cap: it ran and was stopped by its limit."""
 
 
 async def run_gate(
