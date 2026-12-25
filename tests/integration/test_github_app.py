@@ -257,7 +257,6 @@ async def test_a_valid_manifest_code_is_masked_in_every_log_line(
     fake: FakeGitHub, caplog: pytest.LogCaptureFixture
 ) -> None:
 
-
     caplog.set_level(logging.DEBUG)
     with pytest.raises(NotAllowed):
         await convert_manifest(fake.http(), BASE, "SECRETCODE")
@@ -367,8 +366,6 @@ def test_every_known_github_call_has_a_permission_and_unknown_ones_are_refused()
 async def test_every_public_github_client_call_has_a_permission(
     fake: FakeGitHub,
 ) -> None:
-
-
 
     client = new_client(SecretStr("token"), api_url=BASE, http=fake.http())
     assert isinstance(client, GitHubClient)
@@ -544,7 +541,6 @@ async def test_two_calls_at_once_for_one_repo_ask_github_once_and_for_two_twice(
 async def test_the_private_key_tokens_and_manifest_code_are_in_no_record_log_or_error(
     service: UDLService, fake: FakeGitHub, caplog: pytest.LogCaptureFixture
 ) -> None:
-
 
     caplog.set_level(logging.DEBUG)
     await connect_app(service, fake)
