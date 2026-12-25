@@ -18,6 +18,7 @@ from pydantic import SecretStr
 from starlette.requests import Request
 
 # Local Imports
+from support.accounts import connected
 from support.git import git
 from support.github import BASE, FakeGitHub
 from support.interfaces import Harness
@@ -45,7 +46,7 @@ from udl.plugins.apps.orch.records import (
     TaskRecords,
 )
 from udl.plugins.apps.orch.workspace import PushCheck, finish_push
-from udl.plugins.integrations.base import ConnectMethod
+from udl.plugins.integrations.base import AccountStatus, ConnectMethod
 from udl.plugins.integrations.github.plugin import GitHubIntegration
 from udl.plugins.registry import APPS, INTEGRATIONS
 
@@ -65,12 +66,12 @@ class TwoAccountsGitHub(FakeGitHub):
         return super()._app_token_ok(request)
 
 
-def last_auth(fake: FakeGitHub) -> str | None:
-    """The Authorization header GitHub last saw."""
-    for headers in reversed(fake.sent):
-        if "authorization" in headers:
-            return str(headers["authorization"])
-    return None
+def asked_with(fake: FakeGitHub) -> set[str]:
+    """The Authorization headers GitHub saw since the last call, asserting there was one."""
+    seen = [str(headers["authorization"]) for headers in fake.sent if "authorization" in headers]
+    fake.sent.clear()
+    assert seen, "GitHub was not asked"
+    return set(seen)
 
 
 async def connect(service: UDLService, name: str, token: str) -> None:
@@ -137,14 +138,17 @@ async def test_two_accounts_use_the_repo_s_own_account(
 
     # refresh
     link = (await LinkRecords(records).for_url(PULL))[0]
+    fake.sent.clear()
     await LinkRecords(records).refresh(link, github=service, service=service)
-    assert last_auth(fake) == f"Bearer {WORK}"
+    assert asked_with(fake) == {f"Bearer {WORK}"}
 
     # readiness
+    fake.sent.clear()
     await service.call("orch_readiness", {"project": "udl", "key": "F-1.1"})
-    assert last_auth(fake) == f"Bearer {WORK}"
+    assert asked_with(fake) == {f"Bearer {WORK}"}
 
     # closing comment (a pull closed without merging)
+    fake.sent.clear()
     await app.pull_happened(
         AppEvent(
             type="github.pr.closed",
@@ -154,7 +158,7 @@ async def test_two_accounts_use_the_repo_s_own_account(
         PULL,
         service=service,
     )
-    assert last_auth(fake) == f"Bearer {WORK}"
+    assert asked_with(fake) == {f"Bearer {WORK}"}
     tasks = TaskRecords(records)
     closed = await tasks.task("udl", "F-1.1")
     assert closed is not None
@@ -162,15 +166,17 @@ async def test_two_accounts_use_the_repo_s_own_account(
         await tasks.move(closed, READY, by=Who(kind="system", role="ready"))
 
     # suggestion row (merge list)
+    fake.sent.clear()
     await service.call("orch_merge_list", {"project": "udl"})
-    assert last_auth(fake) == f"Bearer {WORK}"
+    assert asked_with(fake) == {f"Bearer {WORK}"}
 
     # merge
+    fake.sent.clear()
     await service.call(
         "orch_merge",
         {"project": "udl", "key": "F-1.1", "confirm": f"{REPO}#7", "sha": "abc1234"},
     )
-    assert last_auth(fake) == f"Bearer {WORK}"
+    assert asked_with(fake) == {f"Bearer {WORK}"}
 
     # open (push)
     repo = await RepoRecords(records).repo("udl", "widgets")
@@ -195,6 +201,7 @@ async def test_two_accounts_use_the_repo_s_own_account(
     found = await tasks.task("udl", "F-1.1")
     assert found is not None
     shell = await service.hosts.shell("local")
+    fake.sent.clear()
     await finish_push(
         found,
         check=PushCheck(path=str(checkout), branch="feat/it", origin_sha="", sha=head),
@@ -206,7 +213,7 @@ async def test_two_accounts_use_the_repo_s_own_account(
         body=None,
         ran=GateRun(exit_code=0, output="", seconds=0.1),
     )
-    assert last_auth(fake) == f"Bearer {WORK}"
+    assert asked_with(fake) == {f"Bearer {WORK}"}
 
 
 async def test_an_unconnected_repo_account_goes_without_one(
@@ -215,6 +222,28 @@ async def test_an_unconnected_repo_account_goes_without_one(
     service, fake = repo_service
     await connect(service, "other", OTHER)
 
+    fake.sent.clear()
     await service.call("orch_readiness", {"project": "udl", "key": "F-1.1"})
 
-    assert last_auth(fake) == f"Bearer {OTHER}"
+    assert asked_with(fake) == {f"Bearer {OTHER}"}
+
+
+async def test_an_unfinished_repo_account_goes_without_one(
+    repo_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = repo_service
+    await connected(
+        service,
+        "work",
+        integration="github",
+        method=ConnectMethod.APP,
+        status=AccountStatus.PENDING,
+        connected_at=None,
+        options={"api_url": BASE},
+    )
+    await connect(service, "other", OTHER)
+
+    fake.sent.clear()
+    await service.call("orch_readiness", {"project": "udl", "key": "F-1.1"})
+
+    assert asked_with(fake) == {f"Bearer {OTHER}"}
