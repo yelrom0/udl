@@ -161,13 +161,14 @@ claude mcp add --transport http udl https://hub.example/w/default/mcp
 claude mcp login udl
 ```
 
-For claude.ai (https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp):
+For claude.ai:
 
-- Open https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp, then choose Customize → Connectors, "+" Add, and "Add custom connector".
+- Open https://claude.ai, then choose Customize → Connectors, "+" Add, and "Add custom connector".
 - Enter https://hub.example/w/default/mcp, check the sign-in method Claude found (OAuth), choose Add, then Connect and sign in.
 
 Claude reaches the hub from the internet, so the hub's address must be reachable from there. On a
-Team or Enterprise plan an owner adds the connector first.
+Team or Enterprise plan an owner adds the connector first. Guide:
+https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp.
 
 For Claude Code in the app:
 

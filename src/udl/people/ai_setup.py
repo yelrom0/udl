@@ -135,7 +135,7 @@ def programs(*, address: str, hub: bool) -> list[AIProgram]:
                 name="claude.ai",
                 steps=[
                     _say(
-                        f'Open {CLAUDE_AI_GUIDE}, then choose Customize → Connectors, "+" Add, '
+                        'Open https://claude.ai, then choose Customize → Connectors, "+" Add, '
                         'and "Add custom connector".'
                     ),
                     _say(
@@ -146,7 +146,7 @@ def programs(*, address: str, hub: bool) -> list[AIProgram]:
                 note=(
                     "Claude reaches the hub from the internet, so the hub's address must be "
                     "reachable from there. On a Team or Enterprise plan an owner adds the "
-                    "connector first."
+                    f"connector first. Guide: {CLAUDE_AI_GUIDE}"
                 ),
             ),
             AIProgram(
