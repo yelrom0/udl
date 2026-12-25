@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { holdInbox, inbox } from "./helpers";
+import { gotoWorkspace, holdInbox, inbox } from "./helpers";
 
 /**
  * The drawer's question count (29.7's follow-up): the Q&A entry carries how many questions are
@@ -63,14 +63,14 @@ test("the nav counts the open questions, up when one is asked and down when it i
 	page,
 }) => {
 	const held = await holdInbox(page);
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await seeded(page);
 	await held.held;
 
 	// (The count comes from the new page's own read: the open questions in the response are what
 	// the badge must show, and the badge is read with a poll that can fail — the nav link is
 	// static, so a single read after it races the page's fetch and its re-render.)
-	await page.goto("/ui/p/orch/inbox");
+	await gotoWorkspace(page, "/ui/p/orch/inbox");
 	const said = await inbox(page);
 	held.release();
 	const open = (said.questions ?? []).filter((one) => one.state === "open").length;

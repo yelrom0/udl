@@ -10,6 +10,7 @@
 import { operations } from "@udl/api";
 import type { JsonObject, JsonValue } from "@udl/ui-sdk";
 import { asError } from "../api";
+import { workspaceFetch } from "../workspace";
 
 /** An operation's method and path, as the API's own generated list has them. */
 interface Route {
@@ -67,7 +68,7 @@ function fill(path: string, request: JsonObject): { path: string; rest: JsonObje
 export async function callOperation(
 	name: string,
 	request: JsonObject = {},
-	fetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init),
+	fetch: typeof globalThis.fetch = (input, init) => workspaceFetch(input, init),
 ): Promise<JsonValue> {
 	const route = ROUTES[name];
 	if (route === undefined) {

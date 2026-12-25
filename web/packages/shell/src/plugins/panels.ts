@@ -4,6 +4,8 @@
  * buttons and windows are the rest.
  */
 
+import { basePath } from "../workspace";
+
 /** The key a panel's contribution is registered under. */
 export function panelKey(plugin: string, id: string): string {
 	return `${plugin}/${id}`;
@@ -30,7 +32,7 @@ export function panelUrl(key: string): string {
 	if (parts === null) {
 		return "";
 	}
-	return `/ui/panel/${encodeURIComponent(parts.plugin)}/${encodeURIComponent(parts.id)}`;
+	return `${basePath()}/panel/${encodeURIComponent(parts.plugin)}/${encodeURIComponent(parts.id)}`;
 }
 
 /** What a panel's window is called (opening it twice brings the same one forward). */

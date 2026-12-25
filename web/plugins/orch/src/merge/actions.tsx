@@ -12,6 +12,7 @@ import type { UIContext } from "@udl/ui-sdk";
 import { useState } from "react";
 import type { Action } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
+import { workspaceHref } from "../workspace";
 
 /** What the page is given: the actions, the project, and what it does with a finish. */
 export interface ActionsProps {
@@ -54,7 +55,7 @@ function Row({
 				{action.text !== "" && <span className="text-xs opacity-70">{action.text}</span>}
 			</span>
 			{action.task !== null && (
-				<a className="link text-xs" href={`/ui/p/orch/tasks/${action.task}`}>
+				<a className="link text-xs" href={workspaceHref(`/ui/p/orch/tasks/${action.task}`)}>
 					{action.task}
 				</a>
 			)}

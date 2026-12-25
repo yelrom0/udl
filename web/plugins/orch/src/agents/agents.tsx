@@ -5,6 +5,7 @@ import { pageCrumbs } from "../crumbs";
 import { useAgents } from "../hooks";
 import type { AgentDetail, AgentInfo, AgentUsage } from "../model";
 import { Page, Said } from "../page";
+import { workspaceHref } from "../workspace";
 import { AgentEditor } from "./editor";
 import { carryAgent, carryingAgent, dropped, reportsOf, rootsOf, whereOf } from "./tree";
 import { usageLineOf, usageToneOf } from "./usage";
@@ -89,7 +90,7 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
 				/>
 				<a
 					className="link link-hover font-mono text-sm"
-					href={`/ui/p/orch/agents/${encodeURIComponent(info.agent.name)}`}
+					href={workspaceHref(`/ui/p/orch/agents/${encodeURIComponent(info.agent.name)}`)}
 				>
 					{info.agent.name}
 				</a>

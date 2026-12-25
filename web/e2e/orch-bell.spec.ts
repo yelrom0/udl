@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { holdInbox, inbox } from "./helpers";
+import { gotoWorkspace, holdInbox, inbox } from "./helpers";
 
 /**
  * The notification bell (29.16), in a real browser: it says how many things wait on a person, it
@@ -56,14 +56,14 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 	page,
 }, testInfo) => {
 	const held = await holdInbox(page);
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await seeded(page);
 	await held.held;
 	// (The bell is drawn before the inbox answers, and says 0 until it does: the expected count
 	// is worked out from the new page's own answer, and the bell's own read is waited for with a
 	// poll that can fail — the page's read and the bell's are two POSTs, so the poll is what
 	// waits.)
-	await page.goto("/ui/p/orch/inbox");
+	await gotoWorkspace(page, "/ui/p/orch/inbox");
 	const said = await inbox(page);
 	held.release();
 	const open = (said.questions ?? []).filter((one) => one.state === "open").length;
@@ -80,7 +80,7 @@ test("the bell counts what waits, moves as a question is asked and answered, and
 	await bell(page).click();
 	const link = page.getByRole("link", { name: new RegExp(`^${key}`) }).first();
 	await expect(link).toBeVisible();
-	await expect(link).toHaveAttribute("href", `/ui/p/orch/questions/${key}`);
+	await expect(link).toHaveAttribute("href", `/ui/w/default/p/orch/questions/${key}`);
 
 	// (And answering it takes the count down again, without a reload.)
 	await call(page, "answer", { key, answer: "Yes" });
