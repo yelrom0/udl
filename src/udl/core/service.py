@@ -448,7 +448,11 @@ class UDLService:
         workspace = self.workspace or "default"
 
         async def changed(group: Group, added: list[str], removed: list[str]) -> None:
+            from udl.people.access_changes import notify_access_changed
+
             await publish_group_changed(self.bus, workspace, group.name, added, removed)
+            for member in (*added, *removed):
+                notify_access_changed(handle=member)
 
         return Groups(
             self.hub_db or self.db,
@@ -471,10 +475,15 @@ class UDLService:
         )
 
     async def _access_changed(self, whom: str, what: str) -> None:
+        from udl.people.access_changes import notify_access_changed
         from udl.people.roles import publish_access_changed
 
         who = current_principal.get()
         actor = who.name if who is not None else "owner"
+        if whom.startswith("role:"):
+            notify_access_changed()
+        else:
+            notify_access_changed(handle=whom)
         await publish_access_changed(self.bus, self.workspace or "default", actor, whom, what)
 
     @property

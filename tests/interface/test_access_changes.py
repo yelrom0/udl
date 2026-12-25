@@ -700,12 +700,48 @@ async def test_every_way_of_ending_access_ends_an_mcp_get_stream_at_once(
         await end_stream(task, stream)
 
 
+async def test_an_open_stream_ends_when_its_reader_leaves_the_group_that_gave_it_access(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.GUEST)
+        token = await token_for(hub, "alice", scopes=("read",))
+        admin = {"X-API-Key": KEY, "X-UDL-Workspace": "default"}
+        made = await client.put(
+            "/roles/reader",
+            json={
+                "statements": [
+                    {"effect": "allow", "permissions": ["events.read"], "resources": ["workspace"]}
+                ]
+            },
+            headers=admin,
+        )
+        assert made.status_code == 200, made.text
+        assert (await client.put("/groups/readers", json={}, headers=admin)).status_code == 200
+        bound = await client.post(
+            "/bindings",
+            json={"subject": "group:readers", "role": "reader", "resource": "workspace"},
+            headers=admin,
+        )
+        assert bound.status_code == 200, bound.text
+        joined = await client.post(
+            "/groups/readers/members", json={"member": "user:alice"}, headers=admin
+        )
+        assert joined.status_code == 200, joined.text
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        left = await client.delete("/groups/readers/members/user:alice", headers=admin)
+        assert left.status_code == 200, left.text
+        await end_stream(task, stream)
+
+
 _ACCESS_WAY_KINDS: Final = (
     "AccessToken",
     "OAuthGrant",
     "PersonSession",
     "WebSession",
     "Membership",
+    "GroupMember",
     "AgentToken",
     "ChatToken",
     "ProjectMember",

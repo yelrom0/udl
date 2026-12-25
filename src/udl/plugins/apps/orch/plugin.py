@@ -947,6 +947,19 @@ async def _host_field_resource(service: PermissionService, request: BaseModel) -
     return WORKSPACE
 
 
+async def _gates_resource(service: PermissionService, request: BaseModel) -> str:
+    host = getattr(request, "host", None)
+    if isinstance(host, str) and host:
+        return f"host:{host}"
+    task = getattr(request, "task", None)
+    project = getattr(request, "project", None)
+    if isinstance(task, str) and task:
+        return await _task_resource_for(service, project, task)
+    if isinstance(project, str) and project:
+        return f"project:{project}"
+    return ANYWHERE
+
+
 async def _set_agent_rule(service: PermissionService, request: BaseModel) -> Touches:
     return _set_agent_resource(request)
 
@@ -1126,6 +1139,9 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "push": _key_task_resource,
     "readiness": _key_task_resource,
     "ready": _key_task_resource,
+    "run_checks": _key_task_resource,
+    "run_test": _key_task_resource,
+    "gates": _gates_resource,
     "review_task": _key_task_resource,
     "unassign": _key_task_resource,
     "assign": _task_and_agent_resource,
