@@ -557,7 +557,7 @@ def _person_only(method: OperationMethod, name: str) -> OperationMethod:
     power command), and a prompt-injected agent must not reach it through an action either."""
 
     async def refuse_agents(service: UDLService, request: BaseModel) -> BaseModel:
-        if current_caller.get() in (Caller.MCP, Caller.AUTOMATION):
+        if over_mcp_or_automation(current_caller.get()):
             raise NotAllowed(
                 f"{name} is not a tool for an AI agent: a person runs it",
                 hint="Run it with its command, or from its page.",
@@ -814,6 +814,13 @@ class Caller(StrEnum):
 
 current_caller: ContextVar[Caller | None] = ContextVar("udl_current_caller", default=None)
 """Who is calling the operation that runs: set by each interface; None for udl's own Python."""
+
+
+def over_mcp_or_automation(caller: Caller | None) -> bool:
+    """Whether `caller` is over MCP or an automation: neither may do what only a person may do
+    (change a FileOnly thing, or call a person-only operation)."""
+    return caller in (Caller.MCP, Caller.AUTOMATION)
+
 
 current_workspace: ContextVar[str | None] = ContextVar("udl_current_workspace", default=None)
 """The workspace an operation runs for: set by each interface (`default` on a standalone udl)."""

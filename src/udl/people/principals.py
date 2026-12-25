@@ -35,6 +35,13 @@ class PrincipalKind(StrEnum):
     SYSTEM = "system"  # (udl itself, or a system task)
 
 
+def browser_caller(who: Principal | None) -> bool:
+    """Whether `who` is a signed-in browser session or the server's own key."""
+    if who is None or who.kind is PrincipalKind.OWNER:
+        return True
+    return who.kind is PrincipalKind.USER and who.scopes is None
+
+
 class Principal(BaseModel):
     """Who an operation is being run for: the server's owner, a person, an agent, or a chat.
 
