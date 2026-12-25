@@ -314,7 +314,7 @@ describe("an account's signing key", () => {
 		fake.handle("github_signing_key", () => ({
 			public_key: "",
 			made_at: null,
-			steps: undefined,
+			steps: [],
 		}));
 		draw(fake);
 		open();
