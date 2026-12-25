@@ -66,6 +66,7 @@ from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch import stacking as stack
 from udl.plugins.apps.orch import usage as usage_of
 from udl.plugins.apps.orch import workspace as space
 from udl.plugins.apps.orch.agents import Agent as AgentShape
@@ -74,10 +75,7 @@ from udl.plugins.apps.orch.events import AGENT_IDLE, AgentIdle
 from udl.plugins.apps.orch.gate_jobs import GateJobs
 from udl.plugins.apps.orch.models import (
     BLOCKED,
-    CANCELLED,
-    DONE,
     IN_PROGRESS,
-    MERGED,
     QUEUED,
     READY,
     GatePurpose,
@@ -385,6 +383,11 @@ async def choose_model(
     candidates = [agent.model, *agent.fallbacks]
     allowances = await _allowances_for(records, settings, clock, agent, candidates, cache=cache)
     return models.choose(shape, outages, allowances, now)
+
+
+async def _by_key(tasks: stored.TaskRecords, project: str) -> dict[str, stored.Task]:
+    """Every task of `project`, by key (for the stack chain)."""
+    return {one.key: one for one in await tasks.tasks(project)}
 
 
 class Dispatcher:
@@ -1234,6 +1237,7 @@ class Dispatcher:
             entries, by_key = await self._open_entries(agent, projects)
         queued: list[choosing.QueuedTask] = []
         for project in projects:
+            every = await _by_key(tasks, project)
             for one in await queues.queue_of(tasks, project=project, agent=agent.name):
                 if one.task_kind in ("review", "merge"):
                     continue
@@ -1242,7 +1246,7 @@ class Dispatcher:
                         project=one.project,
                         key=one.key,
                         position=one.position,
-                        allowed=await self._allowed(tasks, one),
+                        allowed=await self._allowed(tasks, one, every),
                     )
                 )
                 by_key.setdefault((one.project, one.key), one)
@@ -1257,13 +1261,59 @@ class Dispatcher:
             return list(agent.projects)
         return [one.name for one in await stored.ProjectRecords(self._records).projects()]
 
-    async def _allowed(self, tasks: stored.TaskRecords, task: stored.Task) -> bool:
-        """Whether every task `task` needs is done, merged or cancelled."""
+    async def _allowed(
+        self,
+        tasks: stored.TaskRecords,
+        task: stored.Task,
+        by_key: dict[str, stored.Task] | None = None,
+    ) -> bool:
+        """Whether `task` may start: every need is done, merged or cancelled, or with the
+        project's stack switch on, exactly one unmerged need is ready or only waiting."""
         for key in task.needs:
-            needed = await tasks.task(task.project, key)
-            if needed is None or needed.state not in (DONE, MERGED, CANCELLED):
+            if await tasks.task(task.project, key) is None:
                 return False
-        return True
+        every = by_key if by_key is not None else await _by_key(tasks, task.project)
+        if not stack.unfinished_needs(task, every):
+            return True
+        return await self._stack_below(task, tasks, by_key=every) is not None
+
+    async def _stackable(self, below: stored.Task) -> bool:
+        """Whether `below` may have a task started on its branch: it has a pull, its gate
+        passed, and it is ready or in progress and only waiting (63.4)."""
+        links = await stored.LinkRecords(self._records).for_owner(
+            below.project, OwnerKind.TASK, below.key
+        )
+        if not any(link.link_kind == "pull" for link in links):
+            return False
+        latest = await stored.GateJobRecords(self._records).latest(below.project, below.key)
+        if latest is None or latest.state is not GateState.PASSED:
+            return False
+        if below.state == READY:
+            return True
+        if below.state != IN_PROGRESS:
+            return False
+        session = await self._session_on(below.assignee or "", below)
+        return await self._waiting_of(below, session) in ("tests", "limit", "ci", "bot")
+
+    async def _stack_below(
+        self,
+        task: stored.Task,
+        tasks: stored.TaskRecords,
+        *,
+        by_key: dict[str, stored.Task] | None = None,
+    ) -> stored.Task | None:
+        """The one unmerged need `task` may start on, or None."""
+        project = await stored.ProjectRecords(self._records).project(task.project)
+        if project is None or not project.stack:
+            return None
+        every = by_key if by_key is not None else await _by_key(tasks, task.project)
+        unfinished = stack.unfinished_needs(task, every)
+        if len(unfinished) != 1:
+            return None
+        below = unfinished[0]
+        if not below.branch or not await self._stackable(below):
+            return None
+        return stack.stack_below(task, every, stack=True, stackable={below.key})
 
     async def _started(self, agent: stored.Agent, task: stored.Task) -> stored.Task:
         """`task` with its worktree made, and moved to `in_progress` if it was only queued."""
@@ -1282,13 +1332,25 @@ class Dispatcher:
             return task
         repo = await self._repo_of(task)
         host = await self._service.hosts.get(agent.host)
+        shell = await self._service.hosts.shell(host.name)
+        tasks = stored.TaskRecords(self._records)
+        below = await self._stack_below(task, tasks)
         found = await space.prepare(
             task,
             repo=repo,
             host=host,
-            shell=await self._service.hosts.shell(host.name),
+            shell=shell,
+            stacked_on=below.branch if below is not None else None,
         )
-        return task.model_copy(update={"branch": found.branch, "worktree": found.path})
+        updates: dict[str, object] = {"branch": found.branch, "worktree": found.path}
+        if below is not None:
+            made = await shell.run(
+                ["git", "-C", found.path, "merge-base", "HEAD", f"origin/{below.branch}"],
+                within=space.GIT_QUIET,
+            )
+            updates["stacked_on"] = below.key
+            updates["base_sha"] = made.stdout.strip()
+        return task.model_copy(update=updates)
 
     async def _repo_of(self, task: stored.Task) -> stored.Repo:
         """The repo a task's work is in: the one it names, or the project's only one."""
