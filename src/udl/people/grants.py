@@ -417,8 +417,7 @@ class ResourceFilter:
         if not _decision(self.statements, self.permission, None, resource).allowed:
             return False
         return (
-            self.ceiling is None
-            or _decision(self.ceiling, self.permission, None, resource).allowed
+            self.ceiling is None or _decision(self.ceiling, self.permission, None, resource).allowed
         )
 
     def may_see(self, resource: str) -> bool:
