@@ -32,7 +32,7 @@ from udl.db.records import Name
 from udl.plugins.ai.base import ProviderHealth
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import Agent, SessionState
-from udl.plugins.apps.orch.records import SessionRecords
+from udl.plugins.apps.orch.records import AgentSession, SessionRecords
 from udl.plugins.runners.base import Usage
 
 __all__ = [
@@ -211,11 +211,19 @@ class _Counts(BaseModel):
     all_cost: Decimal = Decimal(0)
 
 
-async def _counts(sessions: SessionRecords, agent: Agent, since: datetime) -> _Counts:
+async def _counts(
+    sessions: SessionRecords,
+    agent: Agent,
+    since: datetime,
+    *,
+    agent_sessions: Sequence[AgentSession] | None = None,
+) -> _Counts:
     """`agent`'s day and all time: each `Usage` event is one request; the tokens and cost are
-    the harness's own figures, and the day's are those since `since` (00:00 UTC)."""
+    the harness's own figures, and the day's are those since `since` (00:00 UTC). `agent_sessions`
+    is handed in when the caller has read the agent's sessions already."""
     out = _Counts()
-    for session in await sessions.sessions(agent.name):
+    found = agent_sessions if agent_sessions is not None else await sessions.sessions(agent.name)
+    for session in found:
         for event in await sessions.transcript(session.id):
             if not isinstance(event.event, Usage):
                 continue
@@ -277,7 +285,11 @@ async def usage_of_all(
     it has an entry."""
     sessions = sessions or SessionRecords(records)
     since = clock.now().astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    counts = [(one, await _counts(sessions, one, since)) for one in agents]
+    sessions_by_agent = [await sessions.sessions(one.name) for one in agents]
+    counts = [
+        (one, await _counts(sessions, one, since, agent_sessions=found))
+        for one, found in zip(agents, sessions_by_agent, strict=True)
+    ]
     # (The allowance is one account's, and an account is its provider: free agents on different
     # providers (different `health_for` entries) each count their own account's requests.)
     per_account: dict[str, int] = {}
@@ -286,9 +298,9 @@ async def usage_of_all(
             key = provider_of(one.model)
             per_account[key] = per_account.get(key, 0) + counted.today
     out: list[AgentUsage] = []
-    for one, counted in counts:
+    for (one, counted), found in zip(counts, sessions_by_agent, strict=True):
         own = health if health_for is None else health_for.get(provider_of(one.model), health)
-        limited = await _limited_until(sessions, one, clock)
+        limited = await _limited_until(sessions, one, clock, agent_sessions=found)
         account_today = per_account.get(provider_of(one.model)) if _is_free(one.model) else None
         connection = (
             "" if connection_for is None else connection_for.get(provider_of(one.model), "")
@@ -440,10 +452,21 @@ async def _row(
     )
 
 
-async def _limited_until(sessions: SessionRecords, agent: Agent, clock: Clock) -> datetime | None:
+async def _limited_until(
+    sessions: SessionRecords,
+    agent: Agent,
+    clock: Clock,
+    *,
+    agent_sessions: Sequence[AgentSession] | None = None,
+) -> datetime | None:
     """When the agent's harness quota is back, when its current session says (27.7): a session
-    the runner limited carries the time it said, and only a future one counts."""
-    session = await sessions.current_or_waiting(agent.name)
+    the runner limited carries the time it said, and only a future one counts. `agent_sessions`
+    is handed in when the caller has read the agent's sessions already."""
+    session = (
+        sessions.current_or_waiting_in(agent_sessions)
+        if agent_sessions is not None
+        else await sessions.current_or_waiting(agent.name)
+    )
     if session is None or session.limited_until is None:
         return None
     return session.limited_until if session.limited_until > clock.now() else None

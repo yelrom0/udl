@@ -1330,6 +1330,19 @@ class RepoRecords:
         return repo is not None and await self._records.delete(Repo, repo.id)
 
 
+def choose_pull(links: Sequence[Link]) -> Link | None:
+    """The pull that counts among `links` (63.4): an open one before a merged one before a
+    closed one, and of those the newest by `created_at`, then by id; None when there is none."""
+    found = [one for one in links if one.link_kind == "pull"]
+    if not found:
+        return None
+    rank = {"open": 0, "merged": 1, "closed": 2}
+    return max(
+        found,
+        key=lambda one: (-rank.get(one.state.state, 3), one.created_at, str(one.id)),
+    )
+
+
 class LinkRecords:
     """Where orch keeps its links: looked up by owner (what hangs on them) and by URL (what
     finds them), both ways.
@@ -1422,21 +1435,15 @@ class LinkRecords:
         )
         return sorted(found, key=lambda link: link.url)
 
+    async def for_project(self, project: str) -> list[Link]:
+        """Every link of `project`, by URL (45.15: one read for the whole merge list)."""
+        found = await self._records.list(Link, RecordQuery(where={"project": project}))
+        return sorted(found, key=lambda link: link.url)
+
     async def pull_of(self, project: str, key: str) -> Link | None:
         """The pull of task `key` that counts: an open one before a merged one before a closed
         one, and of those the newest by `created_at`, then by id; None when it has no pull."""
-        found = [
-            one
-            for one in await self.for_owner(project, OwnerKind.TASK, key)
-            if one.link_kind == "pull"
-        ]
-        if not found:
-            return None
-        rank = {"open": 0, "merged": 1, "closed": 2}
-        return max(
-            found,
-            key=lambda one: (-rank.get(one.state.state, 3), one.created_at, str(one.id)),
-        )
+        return choose_pull(await self.for_owner(project, OwnerKind.TASK, key))
 
     async def save(self, link: Link) -> Link:
         """Store `link` as it is (what a refresh does)."""
@@ -2172,6 +2179,11 @@ class ReviewRecords:
         )
         return sorted(found, key=lambda one: (one.at, one.created_at), reverse=True)
 
+    async def for_project(self, project: str) -> list[Review]:
+        """Every review of `project`, newest first (45.15: one read for the whole merge list)."""
+        found = await self._records.list(Review, RecordQuery(where={"project": project}))
+        return sorted(found, key=lambda one: (one.at, one.created_at), reverse=True)
+
     async def for_head(self, project: str, task: str, head: str) -> Review | None:
         """The newest review of `head` (None: nobody has looked at this head)."""
         for one in await self.for_task(project, task):
@@ -2444,6 +2456,21 @@ class NoteRecords:
         )
         return sorted(found, key=lambda note: (note.at, note.created_at))
 
+    async def for_owners(
+        self, owner_kind: OwnerKind, owners: Collection[UUID]
+    ) -> dict[UUID, list[Note]]:
+        """The notes on each of `owners`, oldest first, in one read (45.15: one read for the
+        whole merge list). Every owner is in the answer, with an empty list when it has none."""
+        wanted = set(owners)
+        found = await self._records.list(Note, RecordQuery(where={"owner_kind": owner_kind.value}))
+        grouped: dict[UUID, list[Note]] = {owner: [] for owner in wanted}
+        for note in found:
+            if note.owner in wanted:
+                grouped[note.owner].append(note)
+        for notes in grouped.values():
+            notes.sort(key=lambda note: (note.at, note.created_at))
+        return grouped
+
     async def system(self, owner_kind: OwnerKind, owner: UUID, text: str) -> Note:
         """Write what udl itself says about `owner_kind`/`owner` (a state change, a move), as a
         `system` note by `udl`."""
@@ -2670,13 +2697,20 @@ class SessionRecords:
         """The sessions of `agent` that are set aside (`WAITING`), newest first (63.3)."""
         return [one for one in await self.sessions(agent) if one.state is SessionState.WAITING]
 
+    def current_or_waiting_in(self, found: Sequence[AgentSession]) -> AgentSession | None:
+        """The session whose turn it is among `found` (newest first), or else the newest set-aside
+        one (63.3)."""
+        for one in found:
+            if one.state not in (SessionState.ENDED, SessionState.WAITING):
+                return one
+        for one in found:
+            if one.state is SessionState.WAITING:
+                return one
+        return None
+
     async def current_or_waiting(self, agent: str) -> AgentSession | None:
-        """The session whose turn it is, or else the newest set-aside one (63.3)."""
-        current = await self.current(agent)
-        if current is not None:
-            return current
-        waiting = await self.waiting(agent)
-        return waiting[0] if waiting else None
+        """The session whose turn it is, or else the newest set-aside one (63.3), in one read."""
+        return self.current_or_waiting_in(await self.sessions(agent))
 
     async def of_task(self, agent: str, task: str, project: str) -> AgentSession | None:
         """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3).

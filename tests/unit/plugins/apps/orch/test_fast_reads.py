@@ -1,0 +1,170 @@
+"""
+--------------------------------
+- test_fast_reads.py -
+--------------------------------
+
+45.15: the three calls the hub's pages read most make the same number of database reads
+however many tasks a project has.
+"""
+
+# System Imports
+import contextlib
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+# Package Imports
+import pytest
+
+# Local Imports
+from support.engine import settings
+from support.orch import orch_registry
+from udl.core.service import UDLService
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.models import IN_PROGRESS, MERGED, OwnerKind, PullState
+from udl.plugins.apps.orch.records import (
+    Agent,
+    AgentRecords,
+    Feature,
+    FeatureRecords,
+    Link,
+    Note,
+    NoteKind,
+    Project,
+    ProjectRecords,
+    Review,
+    StateChange,
+    Task,
+    TaskRecords,
+    Wait,
+)
+
+NOW = datetime(2026, 12, 26, 9, 0, tzinfo=UTC)
+
+
+async def _seeded(tmp_path: Path, count: int) -> UDLService:
+    """A service with `count` merged tasks, each with a history, a wait, a pull, a review and a
+    note, so every per-task read these calls make has something to read."""
+    running = UDLService(settings(tmp_path), registry=orch_registry())
+    await running.__aenter__()
+    records = AppRecords(running.db)
+    await ProjectRecords(records).save_project(Project(name="udl", title="udl"))
+    await FeatureRecords(records).save_feature(
+        Feature(project="udl", key="63", title="Work", spec="x y " * 1900)
+    )
+    await AgentRecords(records).save_agent(
+        Agent(name="doer", title="doer", runner="fake", model="m")
+    )
+    for i in range(count):
+        key = f"63.{i + 1}"
+        task = await TaskRecords(records).save_task(
+            Task(
+                project="udl",
+                feature="63",
+                key=key,
+                title=f"task {i}",
+                spec="the spec",
+                size="M",
+                assignee="doer",
+            )
+        )
+        task = await TaskRecords(records).import_task(task.model_copy(update={"state": MERGED}))
+        await records.save(
+            StateChange(
+                task=task.id,
+                from_state=IN_PROGRESS,
+                to_state=MERGED,
+                at=NOW - timedelta(days=1, minutes=i),
+                by="doer",
+            )
+        )
+        await records.save(
+            Wait(
+                task=task.id,
+                wait_kind="ci",
+                start=NOW - timedelta(days=1, minutes=i + 1),
+                end=NOW - timedelta(days=1, minutes=i),
+            )
+        )
+        await records.save(
+            Link(
+                project="udl",
+                owner_kind=OwnerKind.TASK,
+                owner=key,
+                link_kind="pull",
+                url=f"https://github.com/o/r/pull/{i + 1}",
+                state=PullState(state="merged"),
+            )
+        )
+        await records.save(
+            Review(
+                project="udl",
+                task=key,
+                head="a" * 40,
+                verdict="approve",
+                reasons="good",
+                by="doer",
+                at=NOW - timedelta(days=1, minutes=i),
+            )
+        )
+        await records.save(
+            Note(
+                owner_kind=OwnerKind.TASK,
+                owner=task.id,
+                note_kind=NoteKind.SYSTEM,
+                text="Merged by doer.",
+                author="udl",
+                at=NOW - timedelta(days=1, minutes=i),
+            )
+        )
+    return running
+
+
+def _count_calls(db: Any) -> dict[str, int]:
+    """Count every database call the service makes, as the speed test does."""
+    import inspect
+
+    count: dict[str, int] = {"n": 0}
+    for name in [
+        x for x in dir(type(db)) if not x.startswith("_") and x not in ("close", "open", "connect")
+    ]:
+        method = getattr(db, name)
+        if not inspect.iscoroutinefunction(method):
+            continue
+
+        def wrap(method: Any = method, name: str = name) -> Any:
+            async def counted(*args: Any, **kwargs: Any) -> Any:
+                count["n"] += 1
+                count[name] = count.get(name, 0) + 1
+                return await method(*args, **kwargs)
+
+            return counted
+
+        with contextlib.suppress(AttributeError):
+            setattr(db, name, wrap())
+    return count
+
+
+@pytest.mark.parametrize(
+    ("operation", "body"),
+    [
+        ("orch_progress", {"project": "udl"}),
+        ("orch_merge_list", {"project": "udl"}),
+        ("orch_inbox", {"project": "udl"}),
+    ],
+)
+async def test_the_three_calls_make_the_same_reads_for_20_and_200_tasks(
+    tmp_path: Path, operation: str, body: dict[str, str]
+) -> None:
+    """45.15: reads do not grow with the number of tasks (at most 15 reads)."""
+    counts: dict[int, int] = {}
+    for count in (20, 200):
+        service = await _seeded(tmp_path / str(count), count)
+        try:
+            calls = _count_calls(service.db)
+            await service.call(operation, body)
+            counts[count] = calls["n"]
+        finally:
+            await service.__aexit__(None, None, None)
+    assert counts[20] == counts[200], (operation, counts)
+    assert counts[200] <= 15, (operation, counts)
