@@ -1604,6 +1604,32 @@ async def test_a_queued_job_does_not_remove_a_running_inline_gates_folder(
     assert Path(inline_path).exists()  # noqa: ASYNC240
 
 
+async def test_a_gate_job_fails_with_the_reason_when_its_folder_cannot_be_made(
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    serving: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = home / "tmp-refuse.sh"
+    script.write_text("exit 0\n")
+    await set_tests(service, {"quick": RepoTest(argv=["sh", str(script)], minutes=1)})
+    job = _job(service, purpose=GatePurpose.TEST, check="quick")
+    await GateJobRecords(AppRecords(service.db)).save(job)
+    gates = _gates(service)
+
+    async def refuse(*args: object, **kwargs: object) -> str:
+        raise NotAllowed("the job's cache folder is a symbolic link")
+
+    monkeypatch.setattr(job_tmp, "create", refuse)
+    await execute(gates, job)
+    final = await GateJobRecords(AppRecords(service.db)).job(job.id)
+    assert final is not None
+    assert final.state is GateState.FAILED
+    assert "symbolic link" in final.why
+
+
 async def test_a_failing_folder_removal_does_not_hide_a_gate_jobs_result(
     service: UDLService,
     worktree: Path,

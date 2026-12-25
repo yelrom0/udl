@@ -239,11 +239,13 @@ async def _clean_remote(
     project: str | None = None,
     task: str | None = None,
     same_task: bool = False,
+    root: str | None = None,
 ) -> None:
-    try:
-        root = await _remote_root(shell)
-    except NotAllowed:
-        return
+    if root is None:
+        try:
+            root = await _remote_root(shell)
+        except NotAllowed:
+            return
     found = await _remote_markers(shell, root)
     chosen = [
         path
@@ -319,6 +321,7 @@ async def _create_remote(
         project=project,
         task=task,
         same_task=same_task_cleanup,
+        root=root,
     )
     folder = f"{root}/{job_id.hex[:8]}"
     marker = _marker_text(job_id=job_id, project=project, task=task, now=now)
