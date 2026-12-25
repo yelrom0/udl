@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 29.9's two generated-page views, in a real browser: the Machines group draws a card per host
@@ -24,11 +24,11 @@ test("the machines are a card per host, and an import says what it made of the p
 	page,
 }) => {
 	// (A page first: a write says where it comes from, and that is the server's own address.)
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	// (The one project the e2e server's other specs seed too: the import leaves it out.)
 	await call(page, "set_project", { name: "udl", title: "udl" });
 
-	await page.goto("/ui/p/orch/");
+	await gotoWorkspace(page, "/ui/p/orch/");
 	await page.getByRole("tab", { name: "operations" }).click();
 
 	// -- the machines, drawn by the plugin rather than as a list's rows ---------------------

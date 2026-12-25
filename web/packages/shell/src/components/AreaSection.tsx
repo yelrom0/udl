@@ -13,6 +13,7 @@ import { api } from "../api";
 import { OperationsTab } from "../generated/Operations";
 import type { GeneratedOperation, GeneratedPlugin } from "../generated/spec";
 import { useGeneratedPlugin } from "../stores/generated";
+import { basePath } from "../workspace";
 
 export interface AreaSectionProps {
 	readonly title: string;
@@ -39,7 +40,7 @@ export function AreaSection({ title, plugin = "udl", task, note, operations }: A
 			<h1 className="text-2xl font-bold">{title}</h1>
 			<p className="opacity-70">
 				{note}{" "}
-				<a className="link" href={`/ui/p/orch/tasks/${task}`} data-task={task}>
+				<a className="link" href={`${basePath()}/p/orch/tasks/${task}`} data-task={task}>
 					{`Task ${task}`}
 				</a>
 			</p>

@@ -199,6 +199,30 @@ async def test_a_hub_connects_accounts_in_their_own_workspaces_through_the_callb
         assert (await hub.accounts("b"))[0].status is AccountStatus.CONNECTED
 
 
+async def test_a_hub_connect_in_a_second_workspace_returns_to_that_workspace_page(
+    hub: Hub,
+) -> None:
+    async with hub.client() as client:
+        started = await client.post(
+            "/accounts",
+            json={
+                "integration": "fake",
+                "name": "work",
+                "return_to": "/ui/w/b/accounts",
+            },
+            headers={"X-UDL-Workspace": "b"},
+        )
+        assert started.status_code == 201, started.text
+        back = path_of(hub.fakes.server.approve(started.json()["authorization_url"]))
+        answered = await client.get(back, follow_redirects=False)
+        assert answered.status_code == 303, answered.text
+        assert answered.headers["location"] == "/ui/w/b/accounts"
+        page = await client.get(answered.headers["location"])
+        assert page.status_code == 200, page.text
+        assert (await hub.accounts("b"))[0].status is AccountStatus.CONNECTED
+        assert await hub.accounts("a") == []
+
+
 async def test_a_hub_callback_url_comes_from_hub_public_url(tmp_path: Path) -> None:
     found = Hub(tmp_path, hub_public_url="https://hub.example.com/")
     await found.seed()

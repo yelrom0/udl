@@ -10,6 +10,7 @@
 
 import { registerGenerated } from "../plugins/shell";
 import { generated, setGenerated } from "../stores/generated";
+import { workspaceFetch } from "../workspace";
 import { generatedUI } from "./spec";
 
 /** Where udl lists what a page generates from (24.3). */
@@ -17,7 +18,7 @@ export const GENERATED_URL = "/ui/generated.json";
 
 /** Read udl's generated UI, and keep it (or why there is none). */
 export async function loadGenerated(
-	fetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init),
+	fetch: typeof globalThis.fetch = (input, init) => workspaceFetch(input, init),
 ): Promise<void> {
 	try {
 		const response = await fetch(GENERATED_URL, { credentials: "same-origin" });

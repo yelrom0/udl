@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 /**
  * 18.9's plugin host, in a real browser: udl serves two UI plugins from
@@ -10,13 +11,13 @@ import { expect, test } from "@playwright/test";
 test("a plugin's nav item is in the drawer, and its page draws in a shadow root", async ({
 	page,
 }) => {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 
 	const item = page.getByRole("link", { name: "Hello" });
 	await expect(item).toBeVisible();
 	await item.click();
 
-	await expect(page).toHaveURL(/\/ui\/p\/hello\/hello$/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/hello\/hello$/);
 	const slot = page.locator(".udl-plugin-slot").filter({ hasText: "Hello" }).first();
 	await expect(slot).toBeVisible();
 	// (Its own root: the slot's shadow root has the plugin's text, and the page's own DOM —
@@ -41,7 +42,7 @@ test("a plugin's stylesheet is adopted, its @property hoisted, and its theme the
 			}
 		});
 	});
-	const response = await page.goto("/ui/p/hello/hello");
+	const response = await gotoWorkspace(page, "/ui/p/hello/hello");
 	const headers = response === null ? {} : await response.allHeaders();
 	const csp = headers["content-security-policy"] ?? "";
 	const theme = await page.evaluate(() => document.documentElement.dataset.theme);
@@ -76,7 +77,7 @@ test("a plugin's stylesheet is adopted, its @property hoisted, and its theme the
 });
 
 test("a plugin's widget is on the dashboard", async ({ page }) => {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 
 	// (Five: this plugin's, 18.10's two — the shadcn/ui example and the template, which is loaded
 	// the same way, so the starting point is proven in the shell it starts from — the
@@ -101,7 +102,7 @@ test("a plugin's widget is on the dashboard", async ({ page }) => {
 });
 
 test("a plugin that throws shows an error card, and the shell carries on", async ({ page }) => {
-	await page.goto("/ui/p/boom/throw");
+	await gotoWorkspace(page, "/ui/p/boom/throw");
 
 	const card = page.getByRole("alert");
 	await expect(card).toBeVisible();
@@ -110,12 +111,12 @@ test("a plugin that throws shows an error card, and the shell carries on", async
 
 	// (The shell is still the shell: its drawer, its pages, its own dashboard.)
 	await page.getByRole("link", { name: "Dashboard" }).click();
-	await expect(page).toHaveURL(/\/ui\/$/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/$/);
 	await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 });
 
 test("a plugin page that does not exist says so", async ({ page }) => {
-	await page.goto("/ui/p/hello/nothing");
+	await gotoWorkspace(page, "/ui/p/hello/nothing");
 
 	await expect(page.getByRole("heading", { name: "hello 0.1.0" })).toBeVisible();
 	await expect(page.getByText(/has no page "nothing"/)).toBeVisible();

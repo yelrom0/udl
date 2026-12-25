@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 29.4's proof, in a real browser: the board draws a project's features, its agents and what is
@@ -39,7 +39,7 @@ interface Seeded {
 /** A project, a feature, an agent and one task nothing waits on: enough for a suggestion. */
 async function seed(page: Page, run: string): Promise<Seeded> {
 	// (A page first: a write says where it comes from, and that is the server's own address.)
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	const feature = `e2e-${run}`;
 	const agent = `fake-${run}`;
 	const task = `${feature}.1`;
@@ -66,7 +66,7 @@ async function seed(page: Page, run: string): Promise<Seeded> {
 test("a suggestion dragged onto an agent is assigned to it (29.4)", async ({ page }, testInfo) => {
 	const { agent, task } = await seed(page, testInfo.project.name);
 
-	await page.goto("/ui/p/orch/board");
+	await gotoWorkspace(page, "/ui/p/orch/board");
 
 	// (Its three panes: the feature with its bar, the agent's column, and what is suggested.)
 	await expect(named(page, "Features")).toBeVisible();
@@ -90,7 +90,7 @@ test("the board's filters are in the URL, and the page is given them (29.4)", as
 }, testInfo) => {
 	await seed(page, testInfo.project.name);
 
-	await page.goto("/ui/p/orch/board?text=nothing-like-this");
+	await gotoWorkspace(page, "/ui/p/orch/board?text=nothing-like-this");
 	// (The text filter is the query's: the page draws nothing that matches it, and says so.)
 	await expect(page.locator(".udl-plugin-slot").getByText("Nothing matches that.")).toBeVisible();
 	// (And the box shows what the URL said, so the page is the one someone was sent.)

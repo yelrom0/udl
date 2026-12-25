@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 29.12's proof, in a real browser: the chat panel opens from the navbar, a person starts a chat
@@ -52,7 +52,7 @@ async function script(turns: unknown[]): Promise<void> {
 
 /** A project, a feature and a task, so `@` has keys to complete. */
 async function seed(page: Page, run: string): Promise<void> {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	const feature = `chat-${run}`;
 	await call(page, "set_project", { name: "udl", title: "udl" });
 	await call(page, "set_feature", { project: "udl", key: feature, title: "Chat" });
@@ -84,7 +84,7 @@ test("the panel is a sheet the whole width of a phone", async ({ page }) => {
 		localStorage.setItem("udl.panels", JSON.stringify({ open: ["orch/chat"], width: 400 }));
 	});
 	await page.setViewportSize({ width: 390, height: 844 });
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 
 	const drawn = panel(page);
 	await expect(drawn).toBeVisible();
@@ -115,7 +115,7 @@ test("a person chats, answers what it asks, and keeps the chat across a reload a
 		},
 	]);
 
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await page.getByRole("button", { name: "Chat" }).click();
 	await started(page);
 
