@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { gotoWorkspace } from "./helpers";
 
@@ -12,6 +15,7 @@ async function call(page: Page, name: string, body: unknown): Promise<void> {
 }
 
 let repo: string | null = null;
+let checkout: string | null = null;
 
 test.afterEach(async ({ page }) => {
 	if (repo === null) {
@@ -19,6 +23,10 @@ test.afterEach(async ({ page }) => {
 	}
 	const name = repo;
 	repo = null;
+	if (checkout !== null) {
+		rmSync(checkout, { recursive: true, force: true });
+		checkout = null;
+	}
 	const headers = { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin };
 	await page.request.post("/plugins/orch/delete_repo", {
 		data: { project: "udl", name },
@@ -37,12 +45,15 @@ for (const width of [1280, 360]) {
 		await page.setViewportSize({ width, height: 900 });
 		await gotoWorkspace(page, "/ui/");
 		repo = `guards-${testInfo.project.name}-${width}`;
+		checkout = mkdtempSync(join(tmpdir(), "udl-guards-"));
+		writeFileSync(join(checkout, "Makefile"), "check:\n\t@true\n");
 		await call(page, "set_project", { name: "udl", title: "udl" });
 		await call(page, "set_repo", {
 			project: "udl",
 			name: repo,
 			github: "acme/widgets",
 			account: "github:work",
+			checkouts: { local: checkout },
 		});
 		await call(page, "remove_guard", { project: "udl", repo, name: "gate" });
 		await gotoWorkspace(page, "/ui/p/orch/guards?project=udl");
@@ -60,5 +71,14 @@ for (const width of [1280, 360]) {
 		const section = page.getByRole("region", { name: repo });
 		await expect(section.getByText("from project")).toBeVisible();
 		await expect(section.getByRole("button", { name: "Switch gate on" })).toBeVisible();
+
+		const checkRow = section.locator("li").filter({ hasText: "check" }).last();
+		await checkRow.getByRole("button", { name: "Edit" }).click();
+		const quoted = "python3 -c 'print(1)'";
+		await page.getByLabel("Command").fill(quoted);
+		await page.getByRole("button", { name: "Save guard" }).click();
+		await expect(checkRow.locator("code")).toContainText("print(1)");
+		await checkRow.getByRole("button", { name: "Back to the default check" }).click();
+		await expect(checkRow.locator("code")).toHaveText("make check");
 	});
 }
