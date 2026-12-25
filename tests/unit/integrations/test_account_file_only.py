@@ -17,7 +17,7 @@ from uuid import uuid4
 
 # Package Imports
 import pytest
-from pydantic import BaseModel, Field, JsonValue, SecretStr
+from pydantic import BaseModel, Field, HttpUrl, JsonValue, SecretStr
 from pydantic.fields import FieldInfo
 
 # Local Imports
@@ -63,6 +63,17 @@ class RequiredIntegration(FakeIntegration):
     name = "required"
     title = "Required"
     account_model = RequiredAccountOptions
+
+
+class HttpUrlAccountOptions(FakeAccountOptions):
+    endpoint: Annotated[HttpUrl, FileOnly()] = HttpUrl("https://api.example.test/")
+    """Where the fake service's API is."""
+
+
+class HttpUrlIntegration(FakeIntegration):
+    name = "httpurl"
+    title = "HttpUrl"
+    account_model = HttpUrlAccountOptions
 
 
 def _file_only_fields(plugin: type[Integration[Any, Any]]) -> list[str]:
@@ -163,6 +174,34 @@ def _who(caller: str) -> tuple[Principal | None, Caller | None]:
         )
     if caller == "owner_over_mcp":
         return Principal(kind=PrincipalKind.OWNER, name="owner", via=Caller.MCP), Caller.MCP
+    if caller == "automation_owner":
+        return (
+            Principal(kind=PrincipalKind.OWNER, name="owner", via=Caller.AUTOMATION),
+            Caller.AUTOMATION,
+        )
+    if caller == "automation_user":
+        return (
+            Principal(kind=PrincipalKind.USER, name="alice", via=Caller.AUTOMATION),
+            Caller.AUTOMATION,
+        )
+    if caller == "automation_person":
+        return (
+            Principal(
+                kind=PrincipalKind.SYSTEM,
+                name="automation",
+                via=Caller.AUTOMATION,
+                on_behalf_of=Principal(kind=PrincipalKind.USER, name="alice"),
+            ),
+            Caller.AUTOMATION,
+        )
+    if caller == "owner_via_none_api":
+        return Principal(kind=PrincipalKind.OWNER, name="owner"), Caller.API
+    if caller == "owner_via_none_mcp":
+        return Principal(kind=PrincipalKind.OWNER, name="owner"), Caller.MCP
+    if caller == "owner_via_none_automation":
+        return Principal(kind=PrincipalKind.OWNER, name="owner"), Caller.AUTOMATION
+    if caller == "none_over_mcp":
+        return None, Caller.MCP
     raise AssertionError(f"unknown caller {caller}")
 
 
@@ -173,6 +212,13 @@ CALLERS = [
     ("mcp_chat", False, False),
     ("agent", False, False),
     ("owner_over_mcp", False, False),
+    ("automation_owner", False, False),
+    ("automation_user", False, False),
+    ("automation_person", False, False),
+    ("owner_via_none_api", True, True),
+    ("owner_via_none_mcp", False, False),
+    ("owner_via_none_automation", False, False),
+    ("none_over_mcp", False, False),
 ]
 
 
@@ -395,3 +441,34 @@ async def test_invalid_stored_non_file_only_option_can_be_changed_by_anyone_who_
 
         assert changed.options["repos"] == ["acme/widgets"]
         assert changed.options["api_url"] == "https://api.github.com"
+
+
+async def test_the_same_http_url_without_its_last_slash_is_not_a_change(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_plugin(HttpUrlIntegration, monkeypatch)
+    harness.registry.register(INTEGRATIONS, HttpUrlIntegration)
+    async with harness.service() as service:
+        await connected(
+            service,
+            name="work",
+            integration=HttpUrlIntegration.name,
+            method=ConnectMethod.NONE,
+            options={"endpoint": "https://api.example.test"},
+        )
+        who = Principal(
+            kind=PrincipalKind.USER,
+            name="alice",
+            scopes=frozenset({"admin", "write", "read"}),
+            via=Caller.API,
+        )
+        async with _as(who, Caller.API):
+            changed = await service.accounts.change(
+                SetAccountRequest(
+                    account=f"{HttpUrlIntegration.name}:work",
+                    options={"endpoint": "https://api.example.test/"},
+                )
+            )
+
+        assert changed.status is AccountStatus.CONNECTED
+        assert str(changed.options["endpoint"]).rstrip("/") == "https://api.example.test"
