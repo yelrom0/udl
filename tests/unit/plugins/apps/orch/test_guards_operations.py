@@ -8,8 +8,6 @@ from typing import Any
 # Package Imports
 import pytest
 
-# System Imports
-# Local Imports
 from udl.core.models import Deleted as DeletedShape
 from udl.core.operations import project_resource
 from udl.core.service import UDLService
@@ -22,6 +20,9 @@ from udl.plugins.apps.orch.models import (
     ListGuardsRequest,
     RemoveGuardRequest,
     SetGuardRequest,
+)
+from udl.plugins.apps.orch.models import (
+    Repo as RepoShape,
 )
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import ProjectRecords, RepoRecords
@@ -254,6 +255,7 @@ async def test_a_new_repo_starts_with_the_defaults_that_fit(
             "checkouts": {"local": str(checkout)},
         },
     )
+    assert isinstance(made, RepoShape)
     assert set(made.guards) == {"check"}
     check = made.guards["check"]
     assert isinstance(check, Guard)
@@ -270,6 +272,7 @@ async def test_a_new_repo_without_a_checkout_keeps_make_check(service: UDLServic
             "account": "github:work",
         },
     )
+    assert isinstance(made, RepoShape)
     assert set(made.guards) == {"gate"}
     gate = made.guards["gate"]
     assert isinstance(gate, Guard)
@@ -286,6 +289,6 @@ async def test_an_existing_repo_never_changes_by_itself(
         "orch_set_repo",
         {"project": "udl", "name": "udl", "checkouts": {"local": str(checkout)}},
     )
-    assert set(
-        (await service.call("orch_list_guards", {"project": "udl", "repo": "udl"})).guards
-    ) == {"gate"}
+    listed = await service.call("orch_list_guards", {"project": "udl", "repo": "udl"})
+    assert isinstance(listed, Guards)
+    assert set(listed.guards) == {"gate"}
