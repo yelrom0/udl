@@ -15,4 +15,9 @@ describe("guard command quoting", () => {
 		expect(() => parseCommand("echo 'open")).toThrow(/unclosed quote/);
 		expect(() => parseCommand('echo "open')).toThrow(/unclosed quote/);
 	});
+
+	it("keeps a backslash before anything but quote, backslash, dollar and backtick", () => {
+		expect(parseCommand('echo "a\\.py"')).toEqual(["echo", "a\\.py"]);
+		expect(parseCommand('echo "a\\$b"')).toEqual(["echo", "a$b"]);
+	});
 });

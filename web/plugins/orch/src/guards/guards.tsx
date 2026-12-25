@@ -198,15 +198,15 @@ function guardBody(draft: Draft): JsonObject {
 	}
 	const env: Record<string, string> = {};
 	for (const line of draft.env.split("\n")) {
-		const trimmed = line.trim();
-		if (trimmed === "") {
+		if (line.trim() === "") {
 			continue;
 		}
-		const at = trimmed.indexOf("=");
-		if (at <= 0) {
-			throw new Error(`Environment line needs KEY=VALUE: ${trimmed}`);
+		const at = line.indexOf("=");
+		const key = at > 0 ? line.slice(0, at).trim() : "";
+		if (at <= 0 || key === "") {
+			throw new Error(`Environment line needs KEY=VALUE: ${line.trim()}`);
 		}
-		env[trimmed.slice(0, at).trim()] = trimmed.slice(at + 1).trim();
+		env[key] = line.slice(at + 1);
 	}
 	const body: JsonObject = {
 		command,
@@ -321,7 +321,7 @@ function GuardForm({
 					// biome-ignore lint/a11y/noAutofocus: the form opens in place of its row
 					autoFocus
 					className="input input-sm input-bordered"
-					disabled={draft.original !== null}
+					disabled={draft.original !== null || draft.fromProject}
 					onChange={(event) => {
 						onChange({ ...draft, name: event.target.value });
 					}}
@@ -340,8 +340,8 @@ function GuardForm({
 			</label>
 			<label className="flex flex-col gap-1">
 				<span>Command</span>
-				<input
-					className="input input-sm input-bordered"
+				<textarea
+					className="textarea textarea-bordered textarea-sm"
 					onChange={(event) => {
 						onChange({ ...draft, command: event.target.value });
 					}}
@@ -713,11 +713,27 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 			setFormError(messageOf(caught));
 			return;
 		}
+		const targetName = draft.name.trim();
+		if (draft.editing === null) {
+			const taken =
+				draft.repo === null
+					? projectAnswer?.guards[targetName] !== undefined
+					: repoViews.some(
+							(view) =>
+								view.repo.name === draft.repo &&
+								(view.answer?.guards[targetName] !== undefined ||
+									projectAnswer?.guards[targetName] !== undefined),
+						);
+			if (taken) {
+				setFormError(`A guard named ${targetName} is already there`);
+				return;
+			}
+		}
 		try {
 			await ctx.call("orch_set_guard", {
 				project,
 				...(draft.repo === null ? {} : { repo: draft.repo }),
-				name: draft.name.trim(),
+				name: targetName,
 				guard: body,
 			});
 			setDraft(null);

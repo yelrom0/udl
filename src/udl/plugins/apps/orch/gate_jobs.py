@@ -1006,6 +1006,7 @@ class GateJobs:
                 await self._store_guards(job.id, results)
 
         reuse = await self._reused_guards(job) if only is None else {}
+        stopped_names: set[str] = set()
 
         async def run_one(chosen: guard_plan.PlacedGuard) -> GuardResult:
             guard = chosen.guard
@@ -1112,6 +1113,8 @@ class GateJobs:
                     env=guard.env,
                 )
             except NotAllowed as failed:
+                if isinstance(failed, workspace.GateCapped):
+                    stopped_names.add(chosen.name)
                 return answer(
                     GuardState.FAILED,
                     exit_code=failed.exit_code,
@@ -1142,15 +1145,16 @@ class GateJobs:
                 results = await run_plan(a_plan, run_one, on_change, after_step=after_step)
         else:
             results = await run_plan(a_plan, run_one, on_change, after_step=after_step)
-        needs_cleanup = bool(changed_worktree) or any(
-            one.state in (GuardState.FAILED, GuardState.STOPPED) for one in results
-        )
-        if needs_cleanup and repo.gate_cleanup:
+        stopped_names.update(one.name for one in results if one.state is GuardState.STOPPED)
+        if changed_worktree:
+            stopped_names.update(changed_worktree[0][0])
+        if stopped_names and repo.gate_cleanup:
             said = await workspace.cleanup_worktree(shell, repo.gate_cleanup, task.worktree or "")
             if said:
                 results = [
                     one.model_copy(update={"output": f"{one.output}\n{said}".strip()})
-                    if one.state in (GuardState.FAILED, GuardState.STOPPED)
+                    if one.name in stopped_names
+                    and one.state in (GuardState.FAILED, GuardState.STOPPED)
                     else one
                     for one in results
                 ]

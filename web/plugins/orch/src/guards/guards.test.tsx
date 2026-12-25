@@ -238,3 +238,30 @@ describe("the guards page details", () => {
 		expect(fake.calls.some((one) => one.name === "orch_set_guard")).toBe(false);
 	});
 });
+
+describe("the guards form names", () => {
+	it("refuses adding a guard with a name that is already there", async () => {
+		const fake = await drawn();
+		fireEvent.click(screen.getByRole("button", { name: "Add guard" }));
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "gate" } });
+		fireEvent.change(screen.getByLabelText("Command"), { target: { value: "make check" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(screen.getByRole("alert").textContent).toContain("already there");
+		expect(fake.calls.some((one) => one.name === "orch_set_guard")).toBe(false);
+	});
+
+	it("keeps the name fixed when editing a project guard in a repo", async () => {
+		await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				(request.repo === "udl"
+					? guardsAnswer({ repo: "udl", guards: {} })
+					: guardsAnswer({ guards: { gate: guard() } })) as unknown as JsonValue,
+		});
+		const repo = screen.getByRole("region", { name: "udl" });
+		fireEvent.click(within(repo).getByRole("button", { name: "Edit" }));
+		await settle();
+		expect((screen.getByLabelText("Name") as HTMLInputElement).disabled).toBe(true);
+		expect(screen.getByText(/makes the repo's own version/)).toBeTruthy();
+	});
+});

@@ -37,8 +37,13 @@ export function parseCommand(text: string): string[] {
 			if (ch === '"') {
 				quote = null;
 			} else if (ch === "\\" && i + 1 < text.length) {
-				i++;
-				current += text[i] ?? "";
+				const next = text[i + 1] ?? "";
+				if (next === '"' || next === "\\" || next === "$" || next === "`") {
+					i++;
+					current += next;
+				} else {
+					current += ch;
+				}
 			} else {
 				current += ch;
 			}
