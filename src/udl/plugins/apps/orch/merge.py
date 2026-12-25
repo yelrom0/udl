@@ -218,7 +218,9 @@ async def after_close(
             ),
         )
     )
-    return await tasks.move(found, IN_PROGRESS, by=_BACK)
+    moved = await tasks.move(found, IN_PROGRESS, by=_BACK)
+    await tasks.block_stacked_above(moved, f"the pull of {moved.key} was closed")
+    return moved
 
 
 async def stacked(records: AppRecords, *, project: str, key: Key) -> list[Task]:

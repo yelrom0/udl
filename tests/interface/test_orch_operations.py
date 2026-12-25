@@ -40,7 +40,7 @@ from udl.plugins.ai.base import AIProviderConnection
 from udl.plugins.ai.openrouter import OpenRouterProvider
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
-from udl.plugins.apps.orch.models import Actions
+from udl.plugins.apps.orch.models import IN_PROGRESS, Actions
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -48,6 +48,9 @@ from udl.plugins.apps.orch.records import (
     AgentSession,
     ModelOutage,
     SessionRecords,
+    Task,
+    TaskRecords,
+    WaitRecords,
 )
 from udl.plugins.registry import AI, APPS, RUNNERS
 from udl.plugins.runners.base import SessionSpec
@@ -1001,3 +1004,41 @@ def test_an_allowance_key_that_is_not_provider_glob_is_refused() -> None:
 
     with pytest.raises(ValidationError):
         OrchSettings.model_validate({"allowances": {"openrouter": 5}})
+
+
+def test_the_cli_prints_open_tasks_and_what_they_wait_for(with_a_project: Harness) -> None:
+    """(63.5: `udl orch agents` and `udl orch agents show` print each open task, what it waits
+    for and since when.)"""
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
+
+    async def seed(db: DBManager) -> object:
+        records = AppRecords(db)
+        await AgentRecords(records).save_agent(Agent(name="boss", title="Boss", runner="fake"))
+        await TaskRecords(records).import_task(
+            Task(
+                project="udl",
+                feature="26",
+                key="26.1",
+                title="One",
+                state=IN_PROGRESS,
+                assignee="boss",
+                position=0,
+            )
+        )
+        task = await TaskRecords(records).task("udl", "26.1")
+        assert task is not None
+        await WaitRecords(records).opening(task.id, "tests", at=now)
+        return None
+
+    with_a_project.seed(seed)
+    listed = CLI(with_a_project)("orch", "agents")
+    assert listed.exit_code == 0, listed.output
+    assert "Open" in listed.output
+    assert "26.1" in listed.output
+    assert "tests" in listed.output
+    shown = CLI(with_a_project)("orch", "agents", "show", "boss")
+    assert shown.exit_code == 0, shown.output
+    assert "Open" in shown.output
+    assert "26.1" in shown.output
+    assert "tests" in shown.output
+    assert "2026-12-25" in shown.output

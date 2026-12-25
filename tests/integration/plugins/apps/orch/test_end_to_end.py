@@ -144,6 +144,17 @@ class Served:
         """One CLI command that answers with JSON, as what it printed."""
         return json.loads(self.cli(*args))
 
+    def call(self, name: str, body: dict[str, object] | None = None) -> object:
+        """One orch operation over HTTP, as `/plugins/orch/<name>` with the owner's API key."""
+        answer = httpx.post(
+            f"{self.url}/plugins/orch/{name}",
+            json=body or {},
+            headers={"X-API-Key": API_KEY},
+            timeout=30,
+        )
+        assert answer.status_code == 200, f"orch {name}: {answer.status_code} {answer.text}"
+        return answer.json()
+
     def script(self, turns: Sequence[dict[str, object]]) -> None:
         """What the agent's next turns do, oldest first."""
         (self.root / "turns.json").write_text(json.dumps(list(turns)))

@@ -10,6 +10,7 @@ import { type AgentUsage, switchedNote } from "../model";
 import { Page, Said } from "../page";
 import { Contents, entryOf, Section } from "../sections";
 import { AgentEditor } from "./editor";
+import { OpenTasks } from "./openTasks";
 import { Queue } from "./queue";
 import { Transcript } from "./transcript";
 import { whereOf } from "./tree";
@@ -22,6 +23,7 @@ import { usageLineOf, usageToneOf, usageWordsOf } from "./usage";
 function entriesOf(usage: boolean): readonly Entry[] {
 	return [
 		entryOf("queue", "Queue"),
+		entryOf("open", "Open tasks"),
 		entryOf("session", "Session"),
 		...(usage ? [entryOf("usage", "Usage left")] : []),
 		entryOf("brief", "Brief"),
@@ -247,6 +249,13 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 					)}
 					<div className="grid gap-4 lg:grid-cols-3">
 						<div className="flex flex-col gap-4 lg:col-span-2">
+							<Section id="open" label="Open tasks" page={page} title="Open tasks">
+								{info.open.length === 0 ? (
+									<p className="text-sm opacity-60">No open task.</p>
+								) : (
+									<OpenTasks label="Open tasks" tasks={info.open} />
+								)}
+							</Section>
 							<Section id="queue" label="Its queue" page={page} title="Queue">
 								<Queue
 									agent={agent.name}

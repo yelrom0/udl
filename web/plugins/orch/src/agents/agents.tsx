@@ -7,6 +7,7 @@ import type { AgentDetail, AgentInfo, AgentUsage } from "../model";
 import { Page, Said } from "../page";
 import { workspaceHref } from "../workspace";
 import { AgentEditor } from "./editor";
+import { OpenTasks } from "./openTasks";
 import { carryAgent, carryingAgent, dropped, reportsOf, rootsOf, whereOf } from "./tree";
 import { usageLineOf, usageToneOf } from "./usage";
 
@@ -112,6 +113,11 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
 					Edit
 				</button>
 			</div>
+			{info.open.length > 0 && (
+				<div className="pl-4">
+					<OpenTasks label={`${info.agent.name}'s open tasks`} tasks={info.open} />
+				</div>
+			)}
 			{reports.length > 0 && (
 				<ul aria-label={`${info.agent.name}'s reports`} className="flex flex-col gap-1">
 					{reports.map((name) => {

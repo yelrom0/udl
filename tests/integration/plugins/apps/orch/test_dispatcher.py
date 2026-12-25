@@ -348,6 +348,7 @@ async def dispatcher(
     records: AppRecords | None = None,
     health: Health | None = None,
     release: Releasing | None = None,
+    real_prepare: bool = False,
 ) -> tuple[Dispatcher, AppContext]:
     """A dispatcher for `service`, with a test's own `prepare()` (a path, no git), and a test's
     own records when it needs a store that fails."""
@@ -369,7 +370,7 @@ async def dispatcher(
     found = Dispatcher(
         ctx,
         harnesses=app.harnesses,
-        prepare=fake_prepare,
+        prepare=None if real_prepare else fake_prepare,
         tick=tick if tick is not None else timedelta(seconds=30),
         health=health,
         release=release,
@@ -1875,6 +1876,47 @@ async def test_a_pull_only_waiting_on_the_bot_asks_once_how_long_to_wait(
     assert asked_of[0].to == "humans"
 
 
+async def test_a_wait_on_the_bot_turns_into_a_wait_on_the_checks_when_they_start(
+    service: UDLService,
+) -> None:
+    """(63.5: a pull pushed before its checks are reported waits on the bot; once GitHub says its
+    checks are running, the wait is the checks' — the agent's open task says so, and 27.10's
+    Wait is one record of `ci`, not a `bot` wait that never ends.)"""
+    await one_task_at_a_time(service)
+    github = await service.apps.get("github")
+    assert isinstance(github, FakeGitHub)
+    github.pull = FakePull(checks=[], comments=[])
+
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    task = (await tasks_of(service))["F-1.1"]
+    waits = WaitRecords(AppRecords(service.db))
+    try:
+        for _ in range(20):
+            if await waits.open_for(task.id):
+                break
+            await clock.advance(timedelta(seconds=31))
+        assert [one.wait_kind for one in await waits.open_for(task.id)] == ["bot"]
+        github.pull = FakePull(
+            checks=[{"name": "check", "status": "in_progress", "conclusion": None}],
+            comments=[],
+        )
+        for _ in range(20):
+            await clock.advance(timedelta(seconds=31))
+            if [one.wait_kind for one in await waits.open_for(task.id)] == ["ci"]:
+                break
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+    assert [one.wait_kind for one in await waits.open_for(task.id)] == ["ci"]
+    agent = await service.call("orch_get_agent", {"name": AGENT})
+    open_tasks = getattr(agent, "open", [])
+    assert [one.waits_for for one in open_tasks if one.key == "F-1.1"] == ["ci"]
+
+
 async def test_a_turn_s_live_events_publish(service: UDLService) -> None:
     """(The card's 3: the session started, each thing the runner said, and its end, as they
     happen — the types' own data, so a person watching gets them.)"""
@@ -2023,7 +2065,9 @@ async def test_a_task_with_no_worktree_is_prepared_on_its_agent_s_host(
     )
     asked: list[tuple[str, str, str]] = []
 
-    async def counted(task: Task, *, repo: Repo, host: Host, shell: HostShell) -> space.Worktree:
+    async def counted(
+        task: Task, *, repo: Repo, host: Host, shell: HostShell, stacked_on: str | None
+    ) -> space.Worktree:
         asked.append((task.key, repo.name, host.name))
         return space.Worktree(
             host=host.name, path=f"/work/{task.key}", branch=f"feat/{task.key}", base="main"
@@ -2039,6 +2083,302 @@ async def test_a_task_with_no_worktree_is_prepared_on_its_agent_s_host(
     assert asked == [("F-1.1", "udl", "local")]
     assert made.worktree == "/work/F-1.1"
     assert made.branch == "feat/F-1.1"
+
+
+async def test_a_stacked_tasks_base_is_the_merge_base_not_its_head(
+    service: UDLService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(A reused worktree already holds the task's own commits: the base it was made off is
+    `merge-base HEAD origin/<below's branch>`, not HEAD.)"""
+    await RepoRecords(AppRecords(service.db)).save_repo(
+        Repo(project="udl", name="udl", github="yelrom0/udl", account="github:yelrom0")
+    )
+    path = tmp_path / "worktree"
+    path.mkdir()
+    git("init", "-b", "main", cwd=path)
+    git("config", "user.name", "udl", cwd=path)
+    git("config", "user.email", "udl@example.com", cwd=path)
+    (path / "one.txt").write_text("one\n")
+    git("add", "one.txt", cwd=path)
+    git("commit", "-m", "below", cwd=path)
+    below_sha = git("rev-parse", "HEAD", cwd=path)
+    (path / "two.txt").write_text("two\n")
+    git("add", "two.txt", cwd=path)
+    git("commit", "-m", "own", cwd=path)
+    head_sha = git("rev-parse", "HEAD", cwd=path)
+    assert below_sha != head_sha
+    git("update-ref", "refs/remotes/origin/feat/F-1.1", below_sha, cwd=path)
+
+    async def prepared(
+        task: Task, *, repo: Repo, host: Host, shell: HostShell, stacked_on: str | None
+    ) -> space.Worktree:
+        return space.Worktree(
+            host=host.name, path=str(path), branch="feat/F-1.2", base=stacked_on or repo.base_branch
+        )
+
+    monkeypatch.setattr(space, "prepare", prepared)
+    found, _ = await dispatcher(service)
+    below = (await tasks_of(service))["F-1.1"].model_copy(update={"branch": "feat/F-1.1"})
+
+    async def stack_below(task: Task, tasks: TaskRecords, *, by_key: object = None) -> Task:
+        return below
+
+    monkeypatch.setattr(found, "_stack_below", stack_below)
+    task = (await tasks_of(service))["F-1.2"]
+    agent = await AgentRecords(AppRecords(service.db)).agent(AGENT)
+    assert agent is not None
+    made = await found._prepared(task, agent)  # pyright: ignore[reportPrivateUsage]  (the helper itself, tested here)
+    assert made.base_sha == below_sha
+    assert made.base_sha != head_sha
+    assert made.stacked_on == "F-1.1"
+
+
+async def test_three_stacked_tasks_get_three_worktrees_each_on_the_one_below(
+    service: UDLService, tmp_path: Path
+) -> None:
+    """(63.4's Done when: with the stack switch on, a → b → c starts three worktrees, each made
+    off the branch of the task below it.)"""
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords
+
+    bare = tmp_path / "origin.git"
+    git("init", "--bare", "-b", "main", str(bare), cwd=tmp_path)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    git("init", "-b", "main", cwd=checkout)
+    (checkout / "README.md").write_text("udl\n")
+    git("add", "README.md", cwd=checkout)
+    git("commit", "-m", "first", cwd=checkout)
+    git("remote", "add", "origin", str(bare), cwd=checkout)
+    git("push", "-u", "origin", "main", cwd=checkout)
+    records = AppRecords(service.db)
+    await RepoRecords(records).save_repo(
+        Repo(
+            project="udl",
+            name="udl",
+            github="yelrom0/udl",
+            account="github:yelrom0",
+            base_branch="main",
+            gate=["true"],
+            checkouts={"local": str(checkout)},
+        )
+    )
+    projects = ProjectRecords(records)
+    project = await projects.project("udl")
+    assert project is not None
+    await projects.save_project(project.model_copy(update={"stack": True}))
+    tasks = TaskRecords(records)
+    for key, needs in (("F-1.1", []), ("F-1.2", ["F-1.1"])):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.save_task(task.model_copy(update={"needs": needs}))
+    third = Task(
+        project="udl",
+        feature="F-1",
+        key="F-1.3",
+        title="It 3",
+        assignee=AGENT,
+        needs=["F-1.2"],
+    )
+    await tasks.save_task(third)
+    await tasks.move(third, QUEUED, by=Principal(kind="system", role="assign"))
+    await LinkRecords(records).add(
+        project="udl", owner_kind=OwnerKind.TASK, owner="F-1.3", kind="pull", url=PULL
+    )
+
+    async def run_until(key: str) -> Task:
+        async def has_worktree() -> bool:
+            found = await TaskRecords(records).task("udl", key)
+            return found is not None and found.worktree is not None
+
+        clock = FakeClock()
+        found, _ = await dispatcher(service, clock=clock, real_prepare=True)
+        running = asyncio.ensure_future(found.run())
+        try:
+            for _ in range(40):
+                if await has_worktree():
+                    task = await TaskRecords(records).task("udl", key)
+                    assert task is not None
+                    return task
+                await clock.advance(timedelta(seconds=31))
+                await asyncio.sleep(0.05)
+            raise AssertionError(f"the dispatcher never prepared {key}")
+        finally:
+            running.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await running
+
+    async def commit_and_ready(key: str) -> tuple[Task, str]:
+        task = await TaskRecords(records).task("udl", key)
+        assert task is not None
+        assert task.worktree is not None
+        path = Path(task.worktree)
+        (path / f"{key}.txt").write_text(f"{key}\n")
+        git("add", f"{key}.txt", cwd=path)
+        git("commit", "-m", f"feat: {key}", cwd=path)
+        git("push", "origin", f"{task.branch}:refs/heads/{task.branch}", cwd=path)
+        sha = git("rev-parse", "HEAD", cwd=path)
+        await TaskRecords(records).move(task, READY, by=Principal(kind="system", role="ready"))
+        at = datetime.now(UTC)
+        await GateJobRecords(records).save(
+            GateJob(
+                project="udl",
+                task=key,
+                agent=AGENT,
+                host="local",
+                purpose=GatePurpose.PUSH,
+                check="gate",
+                sha=sha,
+                state=GateState.PASSED,
+                queued_at=at,
+                started_at=at,
+                ended_at=at,
+            )
+        )
+        return task, sha
+
+    first = await run_until("F-1.1")
+    assert first.worktree is not None
+    first_task, first_sha = await commit_and_ready("F-1.1")
+    assert first_task.branch is not None
+    second = await run_until("F-1.2")
+    assert second.worktree is not None
+    assert second.branch is not None
+    assert second.stacked_on == "F-1.1"
+    assert second.base_sha == first_sha
+    assert (
+        git("merge-base", "HEAD", f"origin/{first_task.branch}", cwd=Path(second.worktree))
+        == first_sha
+    )
+    second_task, second_sha = await commit_and_ready("F-1.2")
+    third = await run_until("F-1.3")
+    assert third.worktree is not None
+    assert third.stacked_on == "F-1.2"
+    assert third.base_sha == second_sha
+    assert (
+        git("merge-base", "HEAD", f"origin/{second_task.branch}", cwd=Path(third.worktree))
+        == second_sha
+    )
+    assert len({first.worktree, second.worktree, third.worktree}) == 3
+
+
+async def test_the_stack_below_needs_the_switch_one_unmerged_need_and_a_stackable_one(
+    service: UDLService,
+) -> None:
+    """(The switch, exactly one unmerged need, and a stackable one are the dispatcher's.)"""
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords
+
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    projects = ProjectRecords(records)
+    project = await projects.project("udl")
+    assert project is not None
+    await projects.save_project(project.model_copy(update={"stack": True}))
+    now = datetime(2026, 12, 25, tzinfo=UTC)
+    for key in ("F-1.1", "F-1.2"):
+        found = await tasks.task("udl", key)
+        assert found is not None
+        found = await tasks.move(found, IN_PROGRESS, by=Principal(kind="system", role="start"))
+        found = await tasks.move(found, READY, by=Principal(kind="system", role="ready"))
+        await tasks.save_task(found.model_copy(update={"branch": f"feat/{key}"}))
+        await GateJobRecords(records).save(
+            GateJob(
+                project="udl",
+                task=key,
+                agent=AGENT,
+                host="local",
+                purpose=GatePurpose.PUSH,
+                state=GateState.PASSED,
+                queued_at=now,
+            )
+        )
+    await tasks.save_task(
+        Task(
+            project="udl",
+            feature="F-1",
+            key="F-1.3",
+            title="three",
+            needs=["F-1.1", "F-1.2"],
+        )
+    )
+    await tasks.save_task(
+        Task(
+            project="udl",
+            feature="F-1",
+            key="F-1.4",
+            title="four",
+            needs=["F-1.1"],
+        )
+    )
+    found, _ = await dispatcher(service)
+    every = {one.key: one for one in await tasks.tasks("udl")}
+    assert (
+        await found._stack_below(  # pyright: ignore[reportPrivateUsage]
+            every["F-1.3"], tasks, by_key=every
+        )
+        is None
+    )
+    assert (
+        await found._stack_below(  # pyright: ignore[reportPrivateUsage]
+            every["F-1.4"], tasks, by_key=every
+        )
+        == every["F-1.1"]
+    )
+    await projects.save_project(project.model_copy(update={"stack": False}))
+    assert (
+        await found._stack_below(  # pyright: ignore[reportPrivateUsage]
+            every["F-1.4"], tasks, by_key=every
+        )
+        is None
+    )
+    await projects.save_project(project.model_copy(update={"stack": True}))
+    await GateJobRecords(records).save(
+        GateJob(
+            project="udl",
+            task="F-1.1",
+            agent=AGENT,
+            host="local",
+            purpose=GatePurpose.PUSH,
+            state=GateState.WAITING,
+            queued_at=now + timedelta(seconds=1),
+        )
+    )
+    assert (
+        await found._stack_below(  # pyright: ignore[reportPrivateUsage]
+            every["F-1.4"], tasks, by_key=every
+        )
+        is None
+    )
+
+
+async def test_with_the_stack_switch_off_a_task_on_an_unmerged_one_waits(
+    service: UDLService,
+) -> None:
+    """(With the switch off nothing changes: a task whose need is not merged stays queued.)"""
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    first = await tasks.task("udl", "F-1.1")
+    second = await tasks.task("udl", "F-1.2")
+    assert first is not None
+    assert second is not None
+    await tasks.save_task(second.model_copy(update={"needs": ["F-1.1"]}))
+    first = await tasks.move(first, IN_PROGRESS, by=Principal(kind="system", role="start"))
+    await tasks.move(first, READY, by=Principal(kind="system", role="ready"))
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(6):
+            await clock.advance(timedelta(seconds=31))
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+    after = await tasks.task("udl", "F-1.2")
+    assert after is not None
+    assert after.state == QUEUED
+    assert after.worktree is None
 
 
 async def test_a_session_limited_twice_publishes_both_limits(service: UDLService) -> None:
@@ -2134,7 +2474,7 @@ async def test_a_loop_logs_again_when_an_agents_error_changes(
     found, _ = await dispatcher(service)
     calls = 0
 
-    async def step(_: Agent) -> None:
+    async def step(agent: Agent) -> None:
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -2145,11 +2485,11 @@ async def test_a_loop_logs_again_when_an_agents_error_changes(
             raise PluginError("another trouble")
         found._stop.set()  # pyright: ignore[reportPrivateUsage]
 
-    async def rest(_: Agent) -> None:
+    async def rest(agent: Agent) -> None:
         return
 
-    found._step = step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-    found._rest = rest  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    found._step = step  # pyright: ignore[reportPrivateUsage]
+    found._rest = rest  # pyright: ignore[reportPrivateUsage]
     caplog.set_level("WARNING", logger="udl.plugins.apps.orch.dispatcher")
     await found._loop(agent)  # pyright: ignore[reportPrivateUsage]
     said = [one.getMessage() for one in caplog.records if "dispatching to" in one.getMessage()]
@@ -2239,6 +2579,150 @@ async def test_the_live_session_events_do_not_wake_the_dispatcher(service: UDLSe
 
     assert after_live == before, "a live session event wakes nobody"
     assert after_wake > after_live, "another one does"
+
+
+async def test_a_gate_event_during_a_step_wakes_the_agent_loop_at_once(
+    service: UDLService,
+) -> None:
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    live = AppEvents(service.bus, "orch", Orch.event_types())
+    original = found._step  # pyright: ignore[reportPrivateUsage]
+    steps = 0
+
+    async def counted(agent: Agent) -> None:
+        nonlocal steps
+        steps += 1
+        await original(agent)
+        if steps == 1:
+            await live.emit(
+                "orch.gate.ended",
+                {
+                    "project": "udl",
+                    "task": "F-1.1",
+                    "agent": AGENT,
+                    "host": "local",
+                    "job": "j1",
+                    "check": "check",
+                    "state": "passed",
+                },
+                dedupe_key="during-a-step",
+            )
+            await asyncio.sleep(0.05)
+
+    found._step = counted  # pyright: ignore[reportPrivateUsage]
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(100):
+            if steps >= 2:
+                break
+            await asyncio.sleep(0.01)
+        assert steps >= 2, "an event during a step did not wake the loop without a tick"
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+
+async def test_a_loop_with_nothing_to_do_does_not_wake_itself(service: UDLService) -> None:
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    original = found._step  # pyright: ignore[reportPrivateUsage]
+    steps = 0
+
+    async def counted(agent: Agent) -> None:
+        nonlocal steps
+        steps += 1
+        await original(agent)
+
+    found._step = counted  # pyright: ignore[reportPrivateUsage]
+    running = asyncio.ensure_future(found.run())
+    try:
+        await asyncio.sleep(0.05)
+        before = steps
+        await asyncio.sleep(0.1)
+        assert steps == before, "a quiet loop woke itself"
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+
+@pytest.mark.parametrize("waits_for", ["ci", "bot", "answer", "gate"])
+async def test_a_loop_waiting_on_something_does_not_wake_itself(
+    service: UDLService, waits_for: str
+) -> None:
+    """(A step that publishes `orch.task.changed` though nothing changed would spin the loop
+    with the clock standing still.)"""
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords, QuestionRecords
+
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    task = await tasks.task("udl", "F-1.1")
+    assert task is not None
+    await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="s-wait", cwd="/work/F-1.1", host="local"),
+            state=SessionState.WAITING,
+            turns=1,
+        )
+    )
+    if waits_for in ("ci", "bot"):
+        await WaitRecords(records).opening(task.id, waits_for, at=datetime.now(UTC))
+    elif waits_for == "answer":
+        await QuestionRecords(records).save_question(
+            Question(
+                project="udl",
+                key="Q-1",
+                asked_by=AGENT,
+                to="humans",
+                title="Which repo?",
+                task="F-1.1",
+                blocking=True,
+            )
+        )
+    else:
+        await GateJobRecords(records).save(
+            GateJob(
+                project="udl",
+                task="F-1.1",
+                agent=AGENT,
+                host="local",
+                purpose=GatePurpose.PUSH,
+                check="gate",
+                sha="abc",
+                state=GateState.RUNNING,
+                queued_at=datetime.now(UTC),
+                started_at=datetime.now(UTC),
+            )
+        )
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    original = found._step  # pyright: ignore[reportPrivateUsage]
+    steps = 0
+
+    async def counted(agent: Agent) -> None:
+        nonlocal steps
+        steps += 1
+        await original(agent)
+
+    found._step = counted  # pyright: ignore[reportPrivateUsage]
+    running = asyncio.ensure_future(found.run())
+    try:
+        await clock.asleep(2, limit=5)
+        await asyncio.sleep(0.05)
+        before = steps
+        await asyncio.sleep(0.2)
+        assert steps == before, f"a loop waiting for {waits_for} woke itself"
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
 
 
 def test_what_a_bot_says_that_carries_backticks_stays_inside_its_fence() -> None:

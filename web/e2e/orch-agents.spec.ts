@@ -47,8 +47,23 @@ interface Seeded {
 	readonly task: string;
 }
 
+/** The agents each page seeded: paused after its test, so a later udl restart never dispatches them. */
+const seededByPage = new WeakMap<Page, Seeded>();
+
+test.afterEach(async ({ page }) => {
+	const seeded = seededByPage.get(page);
+	if (seeded === undefined) {
+		return;
+	}
+	seededByPage.delete(page);
+	const headers = { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin };
+	for (const name of [seeded.manager, seeded.agent, seeded.spare]) {
+		await page.request.post("/plugins/orch/pause_agent", { data: { name }, headers });
+	}
+});
+
 /** A project, a feature, a manager, an implementer and one task on it. */
-async function seed(page: Page, run: string): Promise<Seeded> {
+async function seed(page: Page, run: string, taskNumber = 1): Promise<Seeded> {
 	// (A page first: a write says where it comes from, and that is the server's own address.)
 	await gotoWorkspace(page, "/ui/");
 	// (Names of this spec's own: the board's spec seeds `fake-${run}` too, and both run at once.)
@@ -56,7 +71,7 @@ async function seed(page: Page, run: string): Promise<Seeded> {
 	const manager = `boss-agents-${run}`;
 	const agent = `impl-agents-${run}`;
 	const spare = `spare-agents-${run}`;
-	const task = `${feature}.1`;
+	const task = `${feature}.${taskNumber}`;
 	// (The one project the e2e server's other specs seed too: a second one would make "the only
 	// project" ambiguous for every operation that leaves it out.)
 	await call(page, "set_project", { name: "udl", title: "udl" });
@@ -94,7 +109,9 @@ async function seed(page: Page, run: string): Promise<Seeded> {
 		size: "L",
 	});
 	await call(page, "assign", { project: "udl", key: task, agent });
-	return { manager, agent, spare, task };
+	const seeded = { manager, agent, spare, task };
+	seededByPage.set(page, seeded);
+	return seeded;
 }
 
 test("the tree draws who reports to whom, and a drag gives an agent to a manager (29.6)", async ({
@@ -364,4 +381,51 @@ test("says what each agent has left, from udl's own usage (29.6-usage)", async (
 	// rather than a line about it. Its own row, not the tree under it: another spec drags agents
 	// onto a manager, and a row's reports are drawn inside it.)
 	await expect(named(page, agent).getByText(/requests left/)).toHaveCount(0);
+});
+
+test("an agent's page draws each open task and what it waits for (63.5)", async ({
+	page,
+}, testInfo) => {
+	const { agent, task } = await seed(page, run(testInfo));
+	await call(page, "pause_agent", { name: agent });
+	await call(page, "move_task", { project: "udl", key: task, to: "in_progress" });
+
+	await page.goto(`/ui/p/orch/agents/${agent}`);
+	const open = named(page, "Open tasks");
+	await expect(open).toContainText(task);
+	await expect(open).toContainText("not running");
+});
+
+test("a job output link goes to the task's Tests section (63.5)", async ({ page }, testInfo) => {
+	const { agent, task } = await seed(page, run(testInfo), 2);
+	await call(page, "pause_agent", { name: agent });
+	await call(page, "move_task", { project: "udl", key: task, to: "in_progress" });
+	await page.route("**/plugins/orch/get_agent", async (route) => {
+		const response = await route.fetch();
+		const body = (await response.json()) as { open: Record<string, unknown>[] };
+		body.open = [
+			{
+				project: "udl",
+				key: task,
+				title: "A thing worth doing",
+				state: "waiting",
+				waits_for: "tests",
+				since: "2026-12-25T02:56:00Z",
+				job: "job-1",
+				pull: null,
+				stacked_on: null,
+			},
+		];
+		await route.fulfill({ response, json: body });
+	});
+	await page.goto(`/ui/p/orch/agents/${agent}`);
+	const link = named(page, "Open tasks").getByRole("link", { name: "job output" });
+	await expect(link).toHaveAttribute(
+		"href",
+		new RegExp(`/p/orch/tasks/${task.replace(".", "\\.")}#tests$`),
+	);
+	await link.click();
+	await expect(page).toHaveURL(new RegExp(`/p/orch/tasks/${task.replace(".", "\\.")}#tests$`));
+	await expect(page.getByRole("region", { name: "Tests here" })).toBeVisible();
+	await page.unrouteAll({ behavior: "wait" });
 });

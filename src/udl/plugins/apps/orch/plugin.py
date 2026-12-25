@@ -24,7 +24,7 @@ from decimal import Decimal
 from fnmatch import fnmatch
 from glob import escape as escape_glob
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from uuid import UUID, uuid4
 
 # Package Imports
@@ -78,11 +78,13 @@ from udl.plugins.apps.orch.agents import (
     AgentInfo,
     AgentRole,
     Agents,
+    AgentStatus,
     ClearOutageRequest,
     DeleteAgentRequest,
     GetAgentRequest,
     GetSessionRequest,
     ListAgentsRequest,
+    OpenTask,
     PauseAgentRequest,
     ResumeAgentRequest,
     SendRequest,
@@ -661,6 +663,16 @@ def _redact_agent_list(
                             statements,
                             "orch.read",
                             f"project:{escape_glob(entry.project)}",
+                        ).allowed
+                    ],
+                    "open": [
+                        task
+                        for task in one.open
+                        if task.project
+                        and evaluate(
+                            statements,
+                            "orch.read",
+                            f"project:{escape_glob(task.project)}",
                         ).allowed
                     ],
                     "reports": [name for name in one.reports if name in names],
@@ -1697,7 +1709,24 @@ class Orch(AppPlugin[OrchSettings]):
                 statements=statements,
                 session_projects=session_projects,
             )
-        return Agents(items=items)
+        waiting = await stored.GateJobRecords(self.records).jobs(state=GateState.WAITING)
+        held_hosts = {one.host for one in await stored.HostIssueRecords(self.records).open()}
+        by_host: dict[str, int] = {}
+        for one in waiting:
+            if not full and one.project not in visible:
+                continue
+            by_host[one.host] = by_host.get(one.host, 0) + 1
+        busy = [
+            f"{host} has {count} gate jobs waiting"
+            for host, count in sorted(by_host.items())
+            if count > 2 and host not in held_hosts
+        ]
+        note = (
+            f"{'; '.join(busy)}: raise gates_per_host to let a host run more than one at a time."
+            if busy
+            else ""
+        )
+        return Agents(items=items, note=note)
 
     async def get_agent(self, request: GetAgentRequest) -> AgentInfo:
         """One agent, with its queue, its current session and the agents that report to it.
@@ -2204,6 +2233,81 @@ class Orch(AppPlugin[OrchSettings]):
             )
         return found
 
+    async def _open_tasks(
+        self, agent: stored.Agent, tasks: Sequence[stored.Task]
+    ) -> list[OpenTask]:
+        """The open tasks of `agent` (63.5): what each is doing, or what it waits for and since
+        when, its job and its pull."""
+        sessions = stored.SessionRecords(self.records)
+        jobs = stored.GateJobRecords(self.records)
+        waits = stored.WaitRecords(self.records)
+        links = stored.LinkRecords(self.records)
+        questions = stored.QuestionRecords(self.records)
+        items: list[OpenTask] = []
+        for task in tasks:
+            session = await sessions.of_task(agent.name, task.key, task.project)
+            found_pull = await links.pull_of(task.project, task.key)
+            pull = found_pull.url if found_pull is not None else None
+            job = await jobs.active(task.project, task.key)
+            state: Literal["working", "waiting", "set_aside", "idle"] = "idle"
+            waits_for: Literal["tests", "ci", "bot", "manager", "answer", "limit"] | None = None
+            since = session.updated_at if session is not None else task.updated_at
+            job_id: UUID | None = None
+            if job is not None:
+                state, waits_for, since, job_id = "waiting", "tests", job.queued_at, job.id
+                pull = job.pull or pull
+            else:
+                open_waits = await waits.open_for(task.id)
+                blocking = [
+                    one
+                    for one in await questions.questions(
+                        task.project, state=QuestionState.OPEN, task=task.key
+                    )
+                    if one.blocking
+                ]
+                if open_waits:
+                    latest = max(open_waits, key=lambda one: (one.start, one.created_at))
+                    kind = latest.wait_kind
+                    if (
+                        kind == "other"
+                        and session is not None
+                        and session.state is SessionState.WAITING
+                    ):
+                        state, waits_for = "set_aside", None
+                    else:
+                        state = "waiting"
+                        waits_for = kind if kind in ("ci", "bot", "limit", "tests") else "answer"
+                    since = latest.start
+                elif blocking:
+                    state = "waiting"
+                    waits_for = "manager" if blocking[0].to != "humans" else "answer"
+                    since = blocking[0].created_at
+                elif session is not None and session.state in (
+                    SessionState.STARTING,
+                    SessionState.RUNNING,
+                ):
+                    state = "working"
+                elif session is not None and session.state is SessionState.WAITING:
+                    state, waits_for = "set_aside", None
+                elif session is not None and session.state is SessionState.LIMITED:
+                    state, waits_for = "waiting", "limit"
+                elif session is not None and session.state is SessionState.FAILED:
+                    state, waits_for = "waiting", "answer"
+            items.append(
+                OpenTask(
+                    project=task.project,
+                    key=task.key,
+                    title=task.title,
+                    state=state,
+                    waits_for=waits_for,
+                    since=since,
+                    job=job_id,
+                    pull=pull,
+                    stacked_on=task.stacked_on,
+                )
+            )
+        return items
+
     async def _agent_info(
         self,
         agent: stored.Agent,
@@ -2224,17 +2328,29 @@ class Orch(AppPlugin[OrchSettings]):
             (one for one in assigned if one.state in (QUEUED, IN_PROGRESS)),
             key=lambda one: (one.position is None, one.position or 0, one.key),
         )
+        open_tasks = await self._open_tasks(
+            agent, [one for one in queue if one.state == IN_PROGRESS]
+        )
         now = self.clock.now()
         live = _live_outages(await stored.ModelOutageRecords(self.records).outages(agent.name), now)
+        shape = as_shape(Agent, agent)
+        status = shape.status(
+            None if session is None else as_shape(AgentSessionShape, session),
+            offline=agent.offline,
+            now=now,
+        )
+        if status not in (AgentStatus.PAUSED, AgentStatus.OFFLINE, AgentStatus.LIMITED):
+            if any(one.state == "working" for one in open_tasks):
+                status = AgentStatus.WORKING
+            elif open_tasks and all(one.state in ("waiting", "set_aside") for one in open_tasks):
+                status = AgentStatus.WAITING
         return AgentInfo(
-            agent=as_shape(Agent, agent),
-            status=as_shape(Agent, agent).status(
-                None if session is None else as_shape(AgentSessionShape, session),
-                offline=agent.offline,
-                now=now,
-            ),
+            agent=shape,
+            status=status,
             session=None if session is None else as_shape(AgentSessionShape, session),
             queue=[_entry(one) for one in queue],
+            open=open_tasks,
+            limit=agent.max_open_tasks,
             reports=[
                 one.name for one in await stored.AgentRecords(self.records).reports(agent.name)
             ],
@@ -4015,10 +4131,7 @@ class Orch(AppPlugin[OrchSettings]):
         task's row needs none)."""
         if task.state in (OPEN, CANCELLED, MOVED):
             return None
-        links = await stored.LinkRecords(self.records).for_owner(
-            project.name, OwnerKind.TASK, task.key
-        )
-        link = next((one for one in links if one.link_kind == "pull"), None)
+        link = await stored.LinkRecords(self.records).pull_of(project.name, task.key)
         if link is None:
             return None
         ref = pull_ref(link.url)
@@ -4462,8 +4575,7 @@ class Orch(AppPlugin[OrchSettings]):
         task = await stored.TaskRecords(self.records).task(project, key)
         if task is None:
             raise DoesNotExist(f"There is no task called {key!r} in {project!r}")
-        links = await stored.LinkRecords(self.records).for_owner(project, OwnerKind.TASK, key)
-        found = next((link for link in links if link.link_kind == "pull"), None)
+        found = await stored.LinkRecords(self.records).pull_of(project, key)
         if found is None:
             return task, None, "it has no pull"
         ref = pull_ref(found.url)
@@ -4483,8 +4595,8 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def _pull_url(self, project: str, key: str) -> str:
         """The URL of the task `key`'s pull, or "" when it has none."""
-        links = await stored.LinkRecords(self.records).for_owner(project, OwnerKind.TASK, key)
-        return next((link.url for link in links if link.link_kind == "pull"), "")
+        found = await stored.LinkRecords(self.records).pull_of(project, key)
+        return found.url if found is not None else ""
 
     async def _assess(self, task: stored.Task, pull: Pull, project: str) -> Readiness:
         """`readiness()` for `task`, with its project's review bot and every task's state."""

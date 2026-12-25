@@ -20,9 +20,75 @@ import {
 	runnerProblemsOf,
 	type SignInReport,
 } from "../model";
+import { coalesced, on } from "../stores/once";
+import { localTime, stateWords } from "../task/tests";
 
 /** The operation a button runs, and what it takes. */
 type Act = (name: string, request: JsonObject) => Promise<void>;
+
+/** One gate job as a host's card shows it (63.5). */
+interface HostJob {
+	readonly id: string;
+	readonly task: string;
+	readonly agent: string;
+	readonly check: string;
+	readonly state: string;
+	readonly queued_at: string;
+	readonly why: string;
+}
+
+/** One found test as a host's card shows it (63.5, 63.8). */
+interface HostTest {
+	readonly id: string;
+	readonly host: string;
+	readonly task: string;
+	readonly name: string;
+	readonly command: string;
+	readonly agent: string;
+}
+
+function hostJobsOf(value: JsonValue | undefined): HostJob[] {
+	const answer = (typeof value === "object" && value !== null ? value : {}) as Record<
+		string,
+		unknown
+	>;
+	const items = Array.isArray(answer.items) ? answer.items : [];
+	return items
+		.map((raw) => {
+			const one = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+			const text = (field: unknown): string => (typeof field === "string" ? field : "");
+			return {
+				id: text(one.id),
+				task: text(one.task),
+				agent: text(one.agent),
+				check: text(one.check),
+				state: text(one.state),
+				queued_at: text(one.queued_at),
+				why: text(one.why),
+			};
+		})
+		.filter((one) => one.state === "waiting" || one.state === "running");
+}
+
+function hostTestsOf(value: unknown): HostTest[] {
+	const answer = (typeof value === "object" && value !== null ? value : {}) as Record<
+		string,
+		unknown
+	>;
+	const items = Array.isArray(answer.items) ? answer.items : [];
+	return items.map((raw) => {
+		const one = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+		const text = (field: unknown): string => (typeof field === "string" ? field : "");
+		return {
+			id: text(one.id),
+			host: text(one.host),
+			task: text(one.task),
+			name: text(one.name),
+			command: text(one.command),
+			agent: text(one.agent),
+		};
+	});
+}
 
 /** One harness's line in its host's card. */
 function Harness({
@@ -204,15 +270,80 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 	const [answered, setAnswered] = useState<JsonValue | undefined>(undefined);
 	const [busy, setBusy] = useState<string | null>(null);
 	const [signIn, setSignIn] = useState<SignInReport | null>(null);
+	const [jobs, setJobs] = useState<Record<string, HostJob[]>>({});
+	const [tests, setTests] = useState<HostTest[]>([]);
 	const closeRelay = useCallback(() => setSignIn(null), []);
 
 	const read = useCallback(async () => {
-		setAnswered(await run({}));
-	}, [run]);
+		const answer = await run({});
+		setAnswered(answer);
+		const hosts = machinesOf(answer).map((one) => one.host);
+		const listed = await Promise.all(
+			hosts.map(async (host) => {
+				try {
+					return [host, hostJobsOf(await ctx.call("orch_gates", { host, limit: 50 }))] as const;
+				} catch {
+					return [host, []] as const;
+				}
+			}),
+		);
+		setJobs(Object.fromEntries(listed));
+		try {
+			const found = await ctx.call("orch_list_tests", { limit: 50 });
+			const raw = (typeof found === "object" && found !== null ? found : {}) as Record<
+				string,
+				unknown
+			>;
+			const items = Array.isArray(raw.items) ? raw.items : [];
+			const hostsOfTests = new Map<string, HostTest[]>();
+			for (const item of items) {
+				const one = (typeof item === "object" && item !== null ? item : {}) as Record<
+					string,
+					unknown
+				>;
+				const host = typeof one.host === "string" ? one.host : "";
+				const parsed = hostTestsOf({ items: [one] })[0];
+				if (parsed !== undefined) {
+					hostsOfTests.set(host, [...(hostsOfTests.get(host) ?? []), parsed]);
+				}
+			}
+			setTests([...hostsOfTests.values()].flat());
+		} catch {
+			setTests([]);
+		}
+	}, [ctx, run]);
 
 	useEffect(() => {
-		void read();
-	}, [read]);
+		let stopped = false;
+		const reads = coalesced(async () => {
+			if (!stopped) {
+				await read();
+			}
+		});
+		const unsubscribes = on(
+			ctx,
+			[
+				"orch.gate.started",
+				"orch.gate.ended",
+				"orch.host.unhealthy",
+				"orch.host.healthy",
+				"orch.agent.changed",
+				"orch.agent.limited",
+				"orch.agent.idle",
+			],
+			() => {
+				void reads.ask();
+			},
+		);
+		void reads.ask();
+		return () => {
+			stopped = true;
+			reads.stop();
+			for (const unsubscribe of unsubscribes) {
+				unsubscribe();
+			}
+		};
+	}, [ctx, read]);
 
 	const act = useCallback(
 		async (name: string, request: JsonObject) => {
@@ -337,6 +468,68 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 								/>
 							))}
 						</ul>
+						{(jobs[machine.host] ?? []).length > 0 ? (
+							<div className="mt-2">
+								<h5 className="text-xs font-semibold">Jobs</h5>
+								<ol aria-label={`${machine.host} jobs`} className="flex flex-col gap-1">
+									{(jobs[machine.host] ?? [])
+										.slice()
+										.sort((a, b) =>
+											a.state === b.state
+												? a.queued_at.localeCompare(b.queued_at)
+												: a.state === "running"
+													? -1
+													: 1,
+										)
+										.map((job) => (
+											<li className="flex flex-wrap items-center gap-2 text-xs" key={job.id}>
+												<span className="badge badge-ghost badge-sm border-base-content/20">
+													{stateWords(job.state)}
+												</span>
+												<span className="font-mono">{job.task}</span>
+												<span>{job.agent}</span>
+												<span className="opacity-70">{job.check}</span>
+												{job.queued_at !== "" && (
+													<span className="opacity-60">{`queued ${localTime(job.queued_at)}`}</span>
+												)}
+												{job.why !== "" && <span className="text-error">{job.why}</span>}
+												<button
+													className="btn btn-xs btn-ghost"
+													disabled={busy !== null}
+													onClick={() => void act("orch_stop_gate", { job: job.id })}
+													type="button"
+												>
+													Stop
+												</button>
+											</li>
+										))}
+								</ol>
+							</div>
+						) : null}
+						{tests.filter((test) => test.host === machine.host).length > 0 ? (
+							<div className="mt-2">
+								<h5 className="text-xs font-semibold">Found tests</h5>
+								<ul aria-label={`${machine.host} found tests`} className="flex flex-col gap-1">
+									{tests
+										.filter((test) => test.host === machine.host)
+										.map((test) => (
+											<li className="flex flex-wrap items-center gap-2 text-xs" key={test.id}>
+												<span className="font-mono">{test.task}</span>
+												<span>{test.name}</span>
+												<code className="opacity-70">{test.command}</code>
+												<button
+													className="btn btn-xs btn-ghost"
+													disabled={busy !== null}
+													onClick={() => void act("orch_stop_test", { test: test.id })}
+													type="button"
+												>
+													Stop
+												</button>
+											</li>
+										))}
+								</ul>
+							</div>
+						) : null}
 						{signIn !== null && signIn.host === machine.host ? (
 							<Relay
 								key={signIn.id}
