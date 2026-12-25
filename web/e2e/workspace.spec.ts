@@ -57,7 +57,12 @@ async function cancelTask(url: string, workspace: string, project: string): Prom
 		headers: { ...owner, "X-UDL-Workspace": workspace },
 		body: JSON.stringify({ project, key: "1.1", to: "cancelled" }),
 	});
-	expect(answer.ok, await answer.text()).toBe(true);
+	if (!answer.ok) {
+		const said = await answer.text();
+		if (!said.includes("already there")) {
+			throw new Error(`could not cancel the task: ${said}`);
+		}
+	}
 }
 
 /** Open the workspace menu and choose `to`; wait for the load it causes, or for the saved choice
@@ -86,7 +91,7 @@ test("choosing a workspace in the header opens the same page there, else the sta
 }, testInfo) => {
 	const { url } = hub();
 	const handle = unique("ws");
-	const projectName = `tracker-${testInfo.project.name}`;
+	const projectName = `tracker-${testInfo.project.name}-${testInfo.repeatEachIndex}`;
 	await acceptPasswordInvite(page, handle, "correct horse battery", {
 		name: "Workspace Admin",
 		hubAdmin: true,
@@ -192,4 +197,43 @@ test("two tabs show two workspaces side by side, and a copied link opens in its 
 	await expect(third.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
 	await third.close();
 	await second.close();
+});
+
+test("the workspace menu opens inside the window (45.13)", async ({ page }) => {
+	const { url } = hub();
+	const handle = unique("ws-menu");
+	await acceptPasswordInvite(page, handle, "correct horse battery", {
+		name: "Menu Viewer",
+		hubAdmin: true,
+	});
+	await makeWorkspace(url, "udl");
+	for (const width of [1280, 800]) {
+		await page.setViewportSize({ width, height: 844 });
+		for (const workspace of ["default", "udl"]) {
+			await page.goto(`${url}/ui/w/${workspace}/`);
+			if (width < 1024) {
+				await page.getByRole("button", { name: "Menu" }).click();
+			}
+			const button = page.getByLabel(`Workspace: ${workspace}`);
+			await expect(button).toBeVisible();
+			await button.click();
+			for (const name of ["default", "udl"]) {
+				await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({
+					ratio: 1,
+				});
+			}
+			await page.keyboard.press("Escape");
+		}
+	}
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.goto(`${url}/ui/w/udl/`);
+	await page.getByRole("button", { name: "Menu" }).click();
+	const button = page.getByLabel("Workspace: udl");
+	await expect(button).toBeVisible();
+	await button.click();
+	for (const name of ["default", "udl"]) {
+		await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({
+			ratio: 1,
+		});
+	}
 });
