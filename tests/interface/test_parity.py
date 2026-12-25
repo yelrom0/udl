@@ -262,6 +262,30 @@ def test_every_operation_has_its_api_route() -> None:
     assert _api_operations(hub) == {api: op for op, (_, api) in MATRIX.items()} | API_ONLY
 
 
+def test_the_hub_app_has_no_route_twice_and_its_schema_answers() -> None:
+    from fastapi.testclient import TestClient
+
+    from udl.interfaces.api.app import create_app
+
+    defaults = Settings()
+    hub = create_app(
+        defaults.model_copy(update={"hub": defaults.hub.model_copy(update={"enabled": True})})
+    )
+    seen: set[tuple[str, str]] = set()
+    for route in hub.routes:
+        methods = getattr(route, "methods", None) or ()
+        path = getattr(route, "path", "")
+        for method in methods:
+            key = (method, path)
+            assert key not in seen, f"{method} {path} is registered twice"
+            seen.add(key)
+    client = TestClient(hub, base_url="http://localhost:8765")
+    try:
+        assert client.get("/openapi.json").status_code == 200
+    finally:
+        client.close()
+
+
 # ---------------------------------------------------------------------------------------------
 # The MCP server
 # ---------------------------------------------------------------------------------------------
