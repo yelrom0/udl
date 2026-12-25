@@ -23,8 +23,9 @@ from support.actions import with_chores
 from support.api import client_for
 from support.integrations import FakeIntegration
 from support.interfaces import Harness
+from support.operations import service_operations
 from udl.config import APISettings, WebSettings
-from udl.core.operations import operations, resolved_view, route
+from udl.core.operations import resolved_view, route
 from udl.interfaces.web.generated import UDL, GeneratedPlugin, GeneratedUI, generated
 from udl.interfaces.web.sessions import SESSION_COOKIE
 from udl.plugins.integrations.base import ConnectMethod
@@ -70,7 +71,7 @@ def a_bundle(tmp_path: Path, **changes: object) -> UIBundle:
 def test_udl_s_own_operations_are_under_a_pseudo_plugin(tmp_path: Path) -> None:
     found = by_name(ui_of(Harness(tmp_path)))[UDL]
 
-    assert {op.name for op in found.operations} == set(operations())
+    assert {op.name for op in found.operations} == set(service_operations())
 
 
 def test_udl_s_own_operations_have_no_route_of_their_own(tmp_path: Path) -> None:

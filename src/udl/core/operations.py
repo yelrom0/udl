@@ -307,6 +307,9 @@ class OperationHints(BaseModel):
 
     read_only: bool = False
     """It changes nothing."""
+    sensitive: bool = False
+    """A read that must be recorded: a transcript, an export, the audit log itself, or someone
+    else's sessions or tokens."""
     destructive: bool = False
     """It may delete or overwrite something (when it changes anything at all)."""
     idempotent: bool = False

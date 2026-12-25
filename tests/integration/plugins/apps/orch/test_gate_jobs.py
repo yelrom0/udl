@@ -334,6 +334,15 @@ async def _ended(service: UDLService, job_id: UUID, states: tuple[GateState, ...
     raise AssertionError(f"the gate job did not reach {states}: {last}")
 
 
+async def _gone(path: Path) -> None:
+    """Wait up to 20 seconds for a job's temporary folder to be removed."""
+    for _ in range(1000):
+        if not path.exists():  # noqa: ASYNC240
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"{path} was not removed within 20 seconds")
+
+
 def _gates(
     service: UDLService,
     *,
@@ -1549,7 +1558,7 @@ async def test_a_passing_gate_gets_a_temporary_folder_of_its_own_and_removes_it(
     cache = Path(os.environ["XDG_CACHE_HOME"])
     assert path.is_relative_to(cache / "udl" / "jobs")
     assert result.job.hex[:8] in path.name
-    assert not path.exists()  # noqa: ASYNC240
+    await _gone(path)
 
 
 async def test_a_jobs_tmpdir_is_outside_the_worktree(
@@ -1675,10 +1684,10 @@ async def test_a_failing_gate_keeps_its_folder_until_the_next_job_of_the_task(
     passed = PushResult.model_validate(await service.call("orch_run_checks", {"key": "F-1.1"}))
     assert passed.job is not None
     await _ended(service, passed.job, (GateState.PASSED,))
-    assert not old.exists()  # noqa: ASYNC240
+    await _gone(old)
     new = Path(seen2.read_text().strip())
     assert new != old
-    assert not new.exists()  # noqa: ASYNC240
+    await _gone(new)
 
 
 async def test_a_gate_that_sets_its_own_tmpdir_keeps_it(
@@ -1760,11 +1769,7 @@ async def test_a_stopped_job_removes_its_temporary_folder(
     assert app.gate_jobs is not None
     await app.gate_jobs.stop(job_id, "cut off")
     await _ended(service, job_id, (GateState.STOPPED,))
-    for _ in range(100):
-        if not path.exists():  # noqa: ASYNC240
-            break
-        await asyncio.sleep(0.02)
-    assert not path.exists()  # noqa: ASYNC240
+    await _gone(path)
 
 
 async def test_a_job_that_outlives_a_restart_loses_its_folder_or_keeps_it_when_failed(

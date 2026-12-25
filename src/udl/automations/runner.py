@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
 # Local Imports
+from udl.audit.context import current_correlation
 from udl.automations.bus import NewEvent
 from udl.automations.events import ActionEventData, CurrentRun, EventRecord, current_run
 from udl.automations.runs import ActionRun, RunStatus
@@ -383,6 +384,9 @@ class ActionRunner:
         )
         called = current_caller.set(Caller.AUTOMATION)
         principal = current_principal.set(who)
+        correlation = current_correlation.set(
+            f"event:{event.id}" if event is not None else f"run:{run.id}"
+        )
         try:
             try:
                 async with service.clock.timeout(action.timeout):
@@ -394,6 +398,7 @@ class ActionRunner:
                     retryable=action.retry_timeouts,
                 ) from e
         finally:
+            current_correlation.reset(correlation)
             current_caller.reset(called)
             current_principal.reset(principal)
             current_run.reset(running)

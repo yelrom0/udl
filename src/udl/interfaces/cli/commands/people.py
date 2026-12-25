@@ -14,6 +14,8 @@ from typing import Annotated
 # Package Imports
 import typer
 
+from udl.core.service import UDLService
+
 # Local Imports
 from udl.hub.operations import HubOperations, hub_operations
 from udl.interfaces.cli import render
@@ -22,6 +24,7 @@ from udl.interfaces.cli.common import (
     Runtime,
     mark,
     parse,
+    run,
     run_hub,
     show,
     usage_error,
@@ -88,6 +91,26 @@ def _call(ctx: typer.Context, name: str, fields: dict[str, object], as_json: boo
         response = await ops.call(name, request)
         show(response, as_json, render.model)
 
+    if name in ("get_audit_status", "set_audit_enabled", "get_audit_entry"):
+        runtime = Runtime.of(ctx)
+        if runtime.hub is None and not runtime.settings.hub.enabled:
+            request = parse(hub_operations()[name].request, **fields)
+
+            async def local(service: UDLService) -> None:
+                from udl.audit.models import GetAuditEntryRequest
+                from udl.people.operations import GetAuditStatusRequest, SetAuditEnabledRequest
+
+                if isinstance(request, SetAuditEnabledRequest):
+                    show(await service.set_audit_enabled(request), as_json, render.model)
+                elif isinstance(request, GetAuditEntryRequest):
+                    view = await service.get_audit_entry(request)
+                    show(view, as_json, render.model)
+                else:
+                    status = await service.audit_status(GetAuditStatusRequest())
+                    show(status, as_json, render.model)
+
+            run(ctx, local, local=True)
+            return
     run_hub(ctx, work)
 
 
@@ -518,3 +541,71 @@ def refuse_oauth_client(
 
 
 mark(refuse_oauth_client, "set_oauth_client")
+
+
+audit = typer.Typer(
+    help="The audit log's switch.",
+    no_args_is_help=False,
+    invoke_without_command=True,
+    rich_markup_mode="markdown",
+)
+
+
+@audit.callback(invoke_without_command=True)
+def audit_status(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Show whether the audit log is on."""
+    if ctx.invoked_subcommand is None:
+        _call(ctx, "get_audit_status", {}, as_json)
+
+
+mark(audit_status, "get_audit_status")
+
+
+@audit.command("on")
+def audit_on(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Turn the audit log on."""
+    _call(ctx, "set_audit_enabled", {"enabled": True}, as_json)
+
+
+mark(audit_on, "set_audit_enabled")
+
+
+@audit.command("off")
+def audit_off(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Turn the audit log off."""
+    _call(ctx, "set_audit_enabled", {"enabled": False}, as_json)
+
+
+mark(audit_off, "set_audit_enabled")
+
+
+@audit.command("show")
+def audit_show(
+    ctx: typer.Context, seq: int = typer.Argument(..., min=1), as_json: JsonOption = False
+) -> None:
+    """Show one audit entry: who, through what, for whom, what was asked and what came back."""
+    _call(ctx, "get_audit_entry", {"seq": seq}, as_json)
+
+
+mark(audit_show, "get_audit_entry")
+
+
+@audit.command("verify")
+def audit_verify(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Check the audit log's chain and checkpoints, naming the first bad entry."""
+    from udl.audit.chain import verify_database
+
+    async def work(service: UDLService) -> None:
+        report = await verify_database(
+            service.db,
+            service.audit_log,
+            keys_db=service.audit_keys_db or service.hub_db or service.db,
+        )
+        show(report, as_json, render.model)
+        if not report.ok:
+            if not as_json:
+                for finding in report.findings:
+                    typer.echo(finding)
+            raise typer.Exit(code=1)
+
+    run(ctx, work, local=True)

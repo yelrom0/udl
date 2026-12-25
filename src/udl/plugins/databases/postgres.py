@@ -122,6 +122,7 @@ class PostgresPlugin(SQLAlchemyDatabase):
                             .format(sql.Identifier(table))
                             .as_string()
                         )
+                    await conn.exec_driver_sql("DROP FUNCTION IF EXISTS udl_append_only_guard()")
             except SQLAlchemyError as e:
                 raise self._error(e) from e
             finally:
@@ -145,6 +146,11 @@ class PostgresPlugin(SQLAlchemyDatabase):
                         .format(sql.Identifier(schema), sql.Identifier(table))
                         .as_string()
                     )
+                await conn.exec_driver_sql(
+                    sql.SQL("DROP FUNCTION IF EXISTS {}.udl_append_only_guard()")
+                    .format(sql.Identifier(schema))
+                    .as_string()
+                )
             # (A separate transaction: udl's tables are gone even when the schema is kept by
             # another application's objects and DROP SCHEMA RESTRICT refuses.)
             try:
