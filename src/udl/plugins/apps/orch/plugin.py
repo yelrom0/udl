@@ -219,6 +219,7 @@ from udl.plugins.apps.orch.models import (
     ImportReport,
     Inbox,
     InboxRequest,
+    LastPush,
     Link,
     Links,
     ListActionsRequest,
@@ -264,6 +265,7 @@ from udl.plugins.apps.orch.models import (
     PromotionRequest,
     PrStatusRequest,
     PullReader,
+    PushGuard,
     PushRequest,
     PushResult,
     Question,
@@ -3722,12 +3724,40 @@ class Orch(AppPlugin[OrchSettings]):
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.TASK, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, found.id)
         await self._mark_mention_answers_seen(project, OwnerKind.TASK, found.id)
+        last_push = await self._last_push(project, found.key)
         return TaskInfo(
             task=as_shape(Task, found),
             feature=as_shape(Feature, feature) if feature is not None else None,
             links=[as_shape(Link, one) for one in links],
             notes=await self._note_infos(notes),
             questions=[],  # (28.1's record: a task has none until questions are stored)
+            last_push=last_push,
+        )
+
+    async def _last_push(self, project: str, task: str) -> LastPush | None:
+        """The task's newest push job with its guards and their output, or None."""
+        jobs = await stored.GateJobRecords(self.records).jobs(project=project, task=task, limit=200)
+        job = next((one for one in jobs if one.purpose is GatePurpose.PUSH), None)
+        if job is None:
+            return None
+        return LastPush(
+            job=job.id,
+            state=job.state,
+            guard_files=list(job.guard_files),
+            guards=[
+                PushGuard(
+                    name=one.name,
+                    title=one.title,
+                    state=str(one.state),
+                    required=one.required,
+                    exit_code=one.exit_code,
+                    seconds=one.seconds,
+                    why=one.why,
+                    used_again=one.used_again,
+                    output=one.output[-4000:],
+                )
+                for one in job.guards
+            ],
         )
 
     async def set_task(self, request: SetTaskRequest) -> Task:

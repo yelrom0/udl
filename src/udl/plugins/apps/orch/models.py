@@ -2914,6 +2914,42 @@ class GetTaskRequest(_Model):
     """The project (None: the only one, while udl has one)."""
 
 
+class PushGuard(_Model):
+    """One guard of a task's last push, as its page shows it."""
+
+    name: Name
+    """Its name."""
+    title: str = ""
+    """What it is called."""
+    state: str = ""
+    """What became of it: passed, failed, stopped, left_out or not_run."""
+    required: bool = True
+    """Whether its failure stopped the push."""
+    exit_code: int | None = None
+    """Its exit code, when it ran to one."""
+    seconds: float | None = None
+    """How long it took."""
+    why: str = ""
+    """Why it ended as it did."""
+    used_again: bool = False
+    """Whether a result from an earlier push was used again."""
+    output: str = ""
+    """The end of what it printed."""
+
+
+class LastPush(_Model):
+    """The task's newest push job and its guards (62.4)."""
+
+    job: UUID
+    """The gate job's id."""
+    state: GateState
+    """How the push ended, or where it is."""
+    guard_files: list[str] = Field(default_factory=list[str])
+    """Guard files this push changed."""
+    guards: list[PushGuard] = Field(default_factory=list[PushGuard])
+    """Its guards, in plan order."""
+
+
 class TaskInfo(_Model):
     """A task, with what hangs on it."""
 
@@ -2927,6 +2963,8 @@ class TaskInfo(_Model):
     """Its notes, oldest first."""
     questions: list[JsonObject] = Field(default_factory=list[JsonObject])
     """Its open questions (28.1's record: none yet, so this is empty)."""
+    last_push: LastPush | None = None
+    """Its newest push job and its guards (None: it has not pushed yet)."""
 
 
 class SetTaskRequest(_Model):

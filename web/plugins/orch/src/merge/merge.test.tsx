@@ -48,6 +48,7 @@ function row(number: number, extra: Partial<MergeRow> = {}): MergeRow {
 		blockers: [],
 		followed: [],
 		merger: null,
+		guard_files: [],
 		...extra,
 	};
 }

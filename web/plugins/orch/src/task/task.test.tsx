@@ -436,6 +436,7 @@ describe("a task's contents (29.14)", () => {
 			"#needs",
 			"#unblocks",
 			"#pull",
+			"#guards",
 			"#tests",
 			"#links",
 			"#questions",

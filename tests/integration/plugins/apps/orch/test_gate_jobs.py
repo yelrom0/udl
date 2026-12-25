@@ -3641,3 +3641,31 @@ async def test_cleanup_words_go_only_to_the_capped_guard(
     failed = next(one for one in saved.guards if one.name == "b")
     assert "cleaned up" in capped.output
     assert "cleaned up" not in failed.output
+
+
+async def test_a_tasks_last_push_answers_its_guards_and_output(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    records = AppRecords(service.db)
+    job = _job(service, state=GateState.FAILED)
+    guard = GuardResult(
+        name="lint",
+        title="Lint",
+        source="repo",
+        step=1,
+        required=True,
+        state=GuardState.FAILED,
+        exit_code=1,
+        seconds=2.5,
+        why="lint failed",
+        output="the last words of lint",
+    )
+    await GateJobRecords(records).save(
+        job.model_copy(update={"guards": [guard], "guard_files": ["Makefile"]})
+    )
+    answer = await service.call("orch_get_task", {"project": "udl", "key": "F-1.1"})
+    last = answer.last_push
+    assert last is not None
+    assert last.guard_files == ["Makefile"]
+    assert last.guards[0].name == "lint"
+    assert last.guards[0].output == "the last words of lint"

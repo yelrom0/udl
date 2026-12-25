@@ -10422,6 +10422,30 @@ export interface components {
              */
             spent_today?: string | null;
         };
+        /**
+         * LastPush
+         * @description The task's newest push job and its guards (62.4).
+         */
+        LastPush: {
+            /**
+             * Guard Files
+             * @description Guard files this push changed.
+             */
+            guard_files?: string[];
+            /**
+             * Guards
+             * @description Its guards, in plan order.
+             */
+            guards?: components["schemas"]["PushGuard"][];
+            /**
+             * Job
+             * Format: uuid
+             * @description The gate job's id.
+             */
+            job: string;
+            /** @description How the push ended, or where it is. */
+            state: components["schemas"]["GateState"];
+        };
         Length: components["schemas"]["Duration-Input"];
         /**
          * Link
@@ -12655,6 +12679,60 @@ export interface components {
         };
         /** @enum {string} */
         PullStateFilter: "open" | "closed" | "all";
+        /**
+         * PushGuard
+         * @description One guard of a task's last push, as its page shows it.
+         */
+        PushGuard: {
+            /**
+             * Exit Code
+             * @description Its exit code, when it ran to one.
+             */
+            exit_code?: number | null;
+            /** @description Its name. */
+            name: components["schemas"]["Name"];
+            /**
+             * Output
+             * @description The end of what it printed.
+             * @default
+             */
+            output: string;
+            /**
+             * Required
+             * @description Whether its failure stopped the push.
+             * @default true
+             */
+            required: boolean;
+            /**
+             * Seconds
+             * @description How long it took.
+             */
+            seconds?: number | null;
+            /**
+             * State
+             * @description What became of it: passed, failed, stopped, left_out or not_run.
+             * @default
+             */
+            state: string;
+            /**
+             * Title
+             * @description What it is called.
+             * @default
+             */
+            title: string;
+            /**
+             * Used Again
+             * @description Whether a result from an earlier push was used again.
+             * @default false
+             */
+            used_again: boolean;
+            /**
+             * Why
+             * @description Why it ended as it did.
+             * @default
+             */
+            why: string;
+        };
         /**
          * PushRequest
          * @description Push a task's work (27.5): its branch to origin, then its pull request.
@@ -16573,6 +16651,8 @@ export interface components {
         TaskInfo: {
             /** @description The feature it is part of. */
             feature?: components["schemas"]["Feature"] | null;
+            /** @description Its newest push job and its guards (None: it has not pushed yet). */
+            last_push?: components["schemas"]["LastPush"] | null;
             /**
              * Links
              * @description What points at it.

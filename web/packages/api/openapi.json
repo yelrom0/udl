@@ -10622,6 +10622,44 @@
         "title": "KeyUsage",
         "type": "object"
       },
+      "LastPush": {
+        "additionalProperties": false,
+        "description": "The task's newest push job and its guards (62.4).",
+        "properties": {
+          "guard_files": {
+            "description": "Guard files this push changed.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Guard Files",
+            "type": "array"
+          },
+          "guards": {
+            "description": "Its guards, in plan order.",
+            "items": {
+              "$ref": "#/components/schemas/PushGuard"
+            },
+            "title": "Guards",
+            "type": "array"
+          },
+          "job": {
+            "description": "The gate job's id.",
+            "format": "uuid",
+            "title": "Job",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/GateState",
+            "description": "How the push ended, or where it is."
+          }
+        },
+        "required": [
+          "job",
+          "state"
+        ],
+        "title": "LastPush",
+        "type": "object"
+      },
       "Length": {
         "$ref": "#/components/schemas/Duration-Input"
       },
@@ -14455,6 +14493,81 @@
           "all"
         ],
         "type": "string"
+      },
+      "PushGuard": {
+        "additionalProperties": false,
+        "description": "One guard of a task's last push, as its page shows it.",
+        "properties": {
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its exit code, when it ran to one.",
+            "title": "Exit Code"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "Its name."
+          },
+          "output": {
+            "default": "",
+            "description": "The end of what it printed.",
+            "title": "Output",
+            "type": "string"
+          },
+          "required": {
+            "default": true,
+            "description": "Whether its failure stopped the push.",
+            "title": "Required",
+            "type": "boolean"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long it took.",
+            "title": "Seconds"
+          },
+          "state": {
+            "default": "",
+            "description": "What became of it: passed, failed, stopped, left_out or not_run.",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "description": "What it is called.",
+            "title": "Title",
+            "type": "string"
+          },
+          "used_again": {
+            "default": false,
+            "description": "Whether a result from an earlier push was used again.",
+            "title": "Used Again",
+            "type": "boolean"
+          },
+          "why": {
+            "default": "",
+            "description": "Why it ended as it did.",
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PushGuard",
+        "type": "object"
       },
       "PushRequest": {
         "additionalProperties": false,
@@ -21914,6 +22027,17 @@
               }
             ],
             "description": "The feature it is part of."
+          },
+          "last_push": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LastPush"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its newest push job and its guards (None: it has not pushed yet)."
           },
           "links": {
             "description": "What points at it.",

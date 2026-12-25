@@ -7,7 +7,7 @@ import { taskCrumbs } from "../crumbs";
 import { useTask } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { specHeadings } from "../markdown";
-import { durationOf, isQuestionKey } from "../model";
+import { durationOf, isQuestionKey, type LastPush } from "../model";
 import { Page, Said } from "../page";
 import { Comments, useCommentSource } from "../parts/comments";
 import { Links } from "../parts/links";
@@ -49,6 +49,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 		entryOf("needs", "Needs"),
 		entryOf("unblocks", "Unblocks"),
 		entryOf("pull", "Pull"),
+		entryOf("guards", "Guards of the last push"),
 		entryOf("tests", "Tests here"),
 		entryOf("links", "Links"),
 		entryOf("questions", "Questions"),
@@ -180,6 +181,9 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								name="Unblocks"
 							/>
 							<PullCard id="pull" links={info.links} page={page} readiness={readiness} />
+							<Section id="guards" page={page} title="Guards of the last push">
+								<LastPushCard last={info.last_push} />
+							</Section>
 							<Section id="tests" page={page} title="Tests here">
 								<TestsHere ctx={ctx} project={project} repo={task.repo ?? ""} task={key} />
 							</Section>
@@ -213,3 +217,73 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 		</Page>
 	);
 };
+
+function stateWords(state: string): string {
+	switch (state) {
+		case "passed":
+			return "passed";
+		case "failed":
+			return "failed";
+		case "stopped":
+			return "stopped";
+		case "left_out":
+			return "left out";
+		case "not_run":
+			return "not run";
+		case "running":
+			return "running";
+		case "waiting":
+			return "waiting";
+		default:
+			return state;
+	}
+}
+
+/** The task's newest push: its guard files and each guard, with the failed one's output open. */
+function LastPushCard({ last }: { readonly last: LastPush | null }) {
+	if (last === null) {
+		return <p className="text-sm opacity-70">Nothing pushed yet.</p>;
+	}
+	return (
+		<div className="flex flex-col gap-2 text-sm">
+			{last.guard_files.length > 0 && (
+				<p className="text-xs font-medium">
+					{`Changes its own checks: ${last.guard_files.join(", ")}`}
+				</p>
+			)}
+			{last.guards.length === 0 ? (
+				<p className="opacity-70">No guards ran on the last push.</p>
+			) : (
+				<ul className="flex flex-col gap-1">
+					{last.guards.map((guard) => (
+						<li className="flex flex-col gap-1" key={guard.name}>
+							<div className="flex flex-wrap items-center gap-2">
+								<span className="font-medium">{guard.title || guard.name}</span>
+								<span className="badge badge-sm">{stateWords(guard.state)}</span>
+								{!guard.required && (
+									<span className="badge badge-ghost badge-xs">not required</span>
+								)}
+								{guard.used_again && <span className="badge badge-ghost badge-xs">used again</span>}
+								{guard.exit_code !== null && (
+									<span className="text-xs opacity-70">{`exit ${guard.exit_code}`}</span>
+								)}
+								{guard.seconds !== null && (
+									<span className="text-xs opacity-70">{`${guard.seconds.toFixed(1)} s`}</span>
+								)}
+								{guard.why !== "" && <span className="text-xs opacity-70">{guard.why}</span>}
+							</div>
+							{guard.output !== "" && (
+								<details open={guard.state === "failed"}>
+									<summary className="cursor-pointer text-xs opacity-70">Output</summary>
+									<pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-base-300 p-2 text-xs">
+										{guard.output}
+									</pre>
+								</details>
+							)}
+						</li>
+					))}
+				</ul>
+			)}
+		</div>
+	);
+}
