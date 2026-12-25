@@ -12693,7 +12693,7 @@ export interface components {
             name: components["schemas"]["Name"];
             /**
              * Output
-             * @description The end of what it printed.
+             * @description The end of what it printed, for a guard that failed or was stopped.
              * @default
              */
             output: string;
@@ -12729,9 +12729,8 @@ export interface components {
             /**
              * Why
              * @description Why it ended as it did.
-             * @default
              */
-            why: string;
+            why?: string | null;
         };
         /**
          * PushRequest

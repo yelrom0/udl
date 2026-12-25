@@ -239,6 +239,394 @@ describe("the guards page details", () => {
 	});
 });
 
+describe("the guards page controls", () => {
+	it("shows an error when the projects cannot be read", async () => {
+		await drawn({
+			orch_list_projects: () => {
+				throw new Error("no projects");
+			},
+		});
+		expect(screen.getByRole("alert").textContent).toContain("no projects");
+	});
+
+	it("chooses a project when there is more than one, and loads the chosen one", async () => {
+		const fake = await drawn(
+			{
+				orch_list_projects: { projects: [{ name: "udl" }, { name: "other" }] },
+			},
+			{},
+		);
+		const select = screen.getByLabelText("Project");
+		fireEvent.change(select, { target: { value: "other" } });
+		await settle();
+		expect(fake.calls.some((one) => one.name === "orch_get_project")).toBe(true);
+	});
+
+	it("says nothing to change when there is no project chosen yet", async () => {
+		await drawn({ orch_list_projects: { projects: [] } });
+		expect(screen.getByLabelText("Project")).toBeTruthy();
+	});
+
+	it("edits a project guard, saves the form's fields, and cancels without saving", async () => {
+		const fake = await drawn({
+			orch_list_guards: () =>
+				guardsAnswer({ guards: { gate: guard({ within: 5 }) } }) as unknown as JsonValue,
+		});
+		fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
+		fireEvent.change(screen.getByLabelText("Title"), { target: { value: "New title" } });
+		fireEvent.change(screen.getByLabelText("When it runs"), { target: { value: "request" } });
+		fireEvent.click(screen.getByLabelText("Required"));
+		fireEvent.change(screen.getByLabelText("Step"), { target: { value: "2" } });
+		fireEvent.change(screen.getByLabelText("Memory (GiB)"), { target: { value: "2" } });
+		fireEvent.change(screen.getByLabelText("Paths (one a line)"), {
+			target: { value: "src/**\ntests/**" },
+		});
+		fireEvent.change(screen.getByLabelText("Environment (KEY=VALUE, one a line)"), {
+			target: { value: "A=1\nB=two words" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(fake.calls.some((one) => one.name === "orch_set_guard")).toBe(false);
+		fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
+		fireEvent.change(screen.getByLabelText("Title"), { target: { value: "New title" } });
+		fireEvent.change(screen.getByLabelText("When it runs"), { target: { value: "request" } });
+		fireEvent.click(screen.getByLabelText("Required"));
+		fireEvent.change(screen.getByLabelText("Step"), { target: { value: "2" } });
+		fireEvent.change(screen.getByLabelText("Memory (GiB)"), { target: { value: "2" } });
+		fireEvent.change(screen.getByLabelText("Paths (one a line)"), {
+			target: { value: "src/**\ntests/**" },
+		});
+		fireEvent.change(screen.getByLabelText("Environment (KEY=VALUE, one a line)"), {
+			target: { value: "A=1\nB=two words" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(fake.calls).toContainEqual({
+			name: "orch_set_guard",
+			request: {
+				project: "udl",
+				name: "gate",
+				guard: expect.objectContaining({
+					title: "New title",
+					on: "request",
+					required: false,
+					step: 2,
+					memory: 2 * 1024 ** 3,
+					paths: ["src/**", "tests/**"],
+					env: { A: "1", B: "two words" },
+				}),
+			},
+		});
+	});
+
+	it("switches a project guard off and on, and removes one", async () => {
+		const fake = await drawn({
+			orch_list_guards: () =>
+				guardsAnswer({ guards: { gate: guard(), other: guard({ enabled: false }) } }) as never,
+		});
+		fireEvent.click(screen.getAllByRole("button", { name: "Switch gate off" })[0] as HTMLElement);
+		await settle();
+		expect(fake.calls).toContainEqual({
+			name: "orch_set_guard",
+			request: { project: "udl", name: "gate", guard: expect.objectContaining({ enabled: false }) },
+		});
+		fireEvent.click(screen.getAllByRole("button", { name: "Switch other on" })[0] as HTMLElement);
+		await settle();
+		expect(fake.calls).toContainEqual({
+			name: "orch_set_guard",
+			request: { project: "udl", name: "other", guard: expect.objectContaining({ enabled: true }) },
+		});
+		fireEvent.click(screen.getAllByRole("button", { name: "Remove gate" })[0] as HTMLElement);
+		await settle();
+		expect(fake.calls).toContainEqual({
+			name: "orch_remove_guard",
+			request: { project: "udl", name: "gate" },
+		});
+	});
+
+	it("switches a repo's own guard off and back on, and restores a default", async () => {
+		const fake = await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				(request.repo === "udl"
+					? guardsAnswer({
+							repo: "udl",
+							guards: { gate: guard({ command: ["make", "other"] }) },
+							defaults: { gate: guard() },
+						})
+					: guardsAnswer({ guards: {} })) as unknown as JsonValue,
+		});
+		const repo = screen.getByRole("region", { name: "udl" });
+		fireEvent.click(within(repo).getByRole("button", { name: "Switch gate off" }));
+		await settle();
+		expect(fake.calls).toContainEqual({
+			name: "orch_set_guard",
+			request: {
+				project: "udl",
+				repo: "udl",
+				name: "gate",
+				guard: expect.objectContaining({ enabled: false }),
+			},
+		});
+		fireEvent.click(within(repo).getByRole("button", { name: "Back to the default gate" }));
+		await settle();
+		expect(fake.calls).toContainEqual({
+			name: "orch_set_guard",
+			request: { project: "udl", repo: "udl", name: "gate", guard: expect.any(Object) },
+		});
+	});
+
+	it("switches an inherited guard back on by removing the repo's off", async () => {
+		const fake = await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				(request.repo === "udl"
+					? guardsAnswer({ repo: "udl", guards: { gate: "off" } })
+					: guardsAnswer({ guards: { gate: guard() } })) as unknown as JsonValue,
+		});
+		const repo = screen.getByRole("region", { name: "udl" });
+		fireEvent.click(within(repo).getByRole("button", { name: "Switch gate on" }));
+		await settle();
+		expect(fake.calls).toContainEqual({
+			name: "orch_remove_guard",
+			request: { project: "udl", repo: "udl", name: "gate" },
+		});
+	});
+
+	it("shows a repo's read error in its own section while others stay", async () => {
+		await drawn({
+			orch_get_project: {
+				project: { name: "udl" },
+				repos: [{ name: "a" }, { name: "b", title: "" }],
+			},
+			orch_list_guards: (request: JsonObject) => {
+				if (request.repo === "a") {
+					throw new Error("a is unreadable");
+				}
+				return guardsAnswer({ guards: {} }) as never;
+			},
+		});
+		expect(screen.getByText("a is unreadable")).toBeTruthy();
+		expect(screen.getByRole("region", { name: "b" })).toBeTruthy();
+	});
+
+	it("refuses bad paths, env, limit and step in the form", async () => {
+		const fake = await drawn();
+		fireEvent.click(screen.getByRole("button", { name: "Add guard" }));
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "fmt" } });
+		fireEvent.change(screen.getByLabelText("Command"), { target: { value: "make fmt" } });
+		for (const [label, value] of [
+			["Limit (minutes)", "0"],
+			["Step", "x"],
+			["Memory (GiB)", "-1"],
+		] as const) {
+			fireEvent.change(screen.getByLabelText(label), { target: { value } });
+			fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+			await settle();
+			expect(screen.getByRole("alert")).toBeTruthy();
+			fireEvent.change(screen.getByLabelText(label), {
+				target: { value: label === "Step" ? "1" : "" },
+			});
+		}
+		fireEvent.change(screen.getByLabelText("Environment (KEY=VALUE, one a line)"), {
+			target: { value: "NOEQUALS" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(screen.getByRole("alert").textContent).toContain("=");
+		expect(fake.calls.some((one) => one.name === "orch_set_guard")).toBe(false);
+	});
+
+	it("adds a guard to a repo, edits its own, and reports a failed Use these", async () => {
+		const fake = await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				(request.repo === "udl"
+					? guardsAnswer({
+							repo: "udl",
+							guards: { gate: guard() },
+							defaults: { test: guard({ command: ["make", "test"], title: "Tests" }) },
+						})
+					: guardsAnswer({ guards: {} })) as unknown as JsonValue,
+			orch_set_guard: (request: JsonObject) => {
+				if (request.name === "test") {
+					throw new Error("could not save test");
+				}
+				return guardsAnswer({ repo: "udl" }) as never;
+			},
+		});
+		const repo = screen.getByRole("region", { name: "udl" });
+		fireEvent.click(within(repo).getByRole("button", { name: "Add guard to udl" }));
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "lint2" } });
+		fireEvent.change(screen.getByLabelText("Command"), { target: { value: "make lint" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(fake.calls).toContainEqual({
+			name: "orch_set_guard",
+			request: {
+				project: "udl",
+				repo: "udl",
+				name: "lint2",
+				guard: expect.objectContaining({ command: ["make", "lint"] }),
+			},
+		});
+		fireEvent.click(within(repo).getByRole("button", { name: "Use these" }));
+		await settle();
+		expect(fake.toasts.some((one) => one.message.includes("could not save test"))).toBe(true);
+	});
+});
+
+describe("the guards form checks", () => {
+	it("refuses an empty name, an empty command, a limit too large and a bad memory", async () => {
+		const fake = await drawn();
+		fireEvent.click(screen.getByRole("button", { name: "Add guard" }));
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(screen.getByRole("alert").textContent).toContain("needs a name");
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "fmt" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(screen.getByRole("alert").textContent).toContain("needs a command");
+		fireEvent.change(screen.getByLabelText("Command"), { target: { value: "make fmt" } });
+		fireEvent.change(screen.getByLabelText("Limit (minutes)"), { target: { value: "2000" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(screen.getByRole("alert").textContent).toContain("1440");
+		fireEvent.change(screen.getByLabelText("Limit (minutes)"), { target: { value: "" } });
+		fireEvent.change(screen.getByLabelText("Memory (GiB)"), { target: { value: "nan" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(screen.getByRole("alert").textContent).toContain("Memory");
+		expect(fake.calls.some((one) => one.name === "orch_set_guard")).toBe(false);
+	});
+
+	it("shows the project's last result on a repo row, and hides controls when the repo says no", async () => {
+		await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				(request.repo === "udl"
+					? guardsAnswer({
+							repo: "udl",
+							guards: { gate: guard() },
+							last: {},
+							may_change: false,
+						})
+					: guardsAnswer({
+							guards: { gate: guard() },
+							last: {
+								gate: { state: "passed", when: "2026-12-26T00:00:00Z", seconds: 3, task: "F-1" },
+							},
+						})) as unknown as JsonValue,
+		});
+		const repo = screen.getByRole("region", { name: "udl" });
+		expect(within(repo).getByText(/passed/)).toBeTruthy();
+		expect(within(repo).getByText(/F-1/)).toBeTruthy();
+		expect(within(repo).queryByRole("button", { name: /Edit|Remove|Switch/ })).toBeNull();
+	});
+
+	it("shows a repo guard that is off with no project guard as off and no command", async () => {
+		const fake = await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				(request.repo === "udl"
+					? guardsAnswer({ repo: "udl", guards: { gate: "off" } })
+					: guardsAnswer({ guards: {} })) as unknown as JsonValue,
+		});
+		const repo = screen.getByRole("region", { name: "udl" });
+		expect(within(repo).getByRole("button", { name: "Switch gate on" }).textContent).toBe("off");
+		fireEvent.click(within(repo).getByRole("button", { name: "Switch gate on" }));
+		await settle();
+		expect(fake.calls).toContainEqual({
+			name: "orch_remove_guard",
+			request: { project: "udl", repo: "udl", name: "gate" },
+		});
+	});
+});
+
+describe("the guards row actions", () => {
+	it("edits a repo guard, reports a failed switch, and cancels a remove", async () => {
+		const fake = await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				(request.repo === "udl"
+					? guardsAnswer({
+							repo: "udl",
+							guards: { gate: guard() },
+							defaults: { gate: guard({ title: "", command: ["make", "test"] }) },
+						})
+					: guardsAnswer({ guards: {} })) as unknown as JsonValue,
+			orch_set_guard: () => {
+				throw new Error("switch failed");
+			},
+		});
+		fake.yes = false;
+		const repo = screen.getByRole("region", { name: "udl" });
+		fireEvent.click(within(repo).getByRole("button", { name: "Edit" }));
+		fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Gate two" } });
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		fireEvent.click(within(repo).getByRole("button", { name: "Edit" }));
+		fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Gate two" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(fake.calls).toContainEqual({
+			name: "orch_set_guard",
+			request: {
+				project: "udl",
+				repo: "udl",
+				name: "gate",
+				guard: expect.objectContaining({ title: "Gate two" }),
+			},
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		fireEvent.click(within(repo).getByRole("button", { name: "Switch gate off" }));
+		await settle();
+		expect(fake.toasts.some((one) => one.message.includes("switch failed"))).toBe(true);
+		fireEvent.click(within(repo).getByRole("button", { name: "Remove gate" }));
+		await settle();
+		expect(fake.calls.some((one) => one.name === "orch_remove_guard")).toBe(false);
+		expect(within(repo).getByText("Make check")).toBeTruthy();
+	});
+});
+
+describe("the guards add forms", () => {
+	it("cancels the project and repo add forms, refuses a repo name already there, and names a default", async () => {
+		const fake = await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				(request.repo === "udl"
+					? guardsAnswer({
+							repo: "udl",
+							guards: { gate: guard() },
+							defaults: { test: guard({ title: "", command: ["make", "test"] }) },
+						})
+					: guardsAnswer({ guards: { gate: guard() } })) as unknown as JsonValue,
+		});
+		expect(screen.getByText("test")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Add guard" }));
+		fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Changed" } });
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		const repo = screen.getByRole("region", { name: "udl" });
+		fireEvent.click(within(repo).getByRole("button", { name: "Add guard to udl" }));
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "gate" } });
+		fireEvent.change(screen.getByLabelText("Command"), { target: { value: "make gate" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(screen.getByRole("alert").textContent).toContain("already there");
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(fake.calls.some((one) => one.name === "orch_set_guard")).toBe(false);
+	});
+});
+
+describe("the guards answers", () => {
+	it("skips a guard with no command, an empty last state, and reads sparse fields", async () => {
+		await drawn({
+			orch_list_guards: () =>
+				guardsAnswer({
+					guards: {
+						empty: { command: [] },
+						sparse: { command: ["make", "x"], env: { A: 1 }, paths: ["", "src/**"] },
+					},
+					defaults: { empty: { command: [] }, other: { command: ["make", "y"] } },
+					last: { empty: { state: "" }, sparse: { state: "passed" } },
+				}) as unknown as JsonValue,
+		});
+		expect(screen.getAllByText("sparse").length).toBeGreaterThan(0);
+		expect(screen.queryByText("empty")).toBeNull();
+	});
+});
+
 describe("the guards form names", () => {
 	it("refuses adding a guard with a name that is already there", async () => {
 		const fake = await drawn();

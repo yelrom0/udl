@@ -14516,7 +14516,7 @@
           },
           "output": {
             "default": "",
-            "description": "The end of what it printed.",
+            "description": "The end of what it printed, for a guard that failed or was stopped.",
             "title": "Output",
             "type": "string"
           },
@@ -14557,10 +14557,16 @@
             "type": "boolean"
           },
           "why": {
-            "default": "",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "description": "Why it ended as it did.",
-            "title": "Why",
-            "type": "string"
+            "title": "Why"
           }
         },
         "required": [

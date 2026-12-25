@@ -513,4 +513,58 @@ describe("the guards of a task's last push", () => {
 		await read();
 		expect(screen.getByText("Nothing pushed yet.")).toBeTruthy();
 	});
+
+	it("draws a running guard without output, and hides output for one that passed", async () => {
+		const answer = {
+			...(ANSWERS.orch_get_task as Record<string, unknown>),
+			last_push: {
+				job: "j-2",
+				state: "running",
+				guard_files: [],
+				guards: [
+					{
+						name: "lint",
+						title: "",
+						state: "running",
+						required: false,
+						exit_code: null,
+						seconds: null,
+						why: "",
+						used_again: false,
+						output: "still running",
+					},
+					{
+						name: "unit",
+						title: "Unit",
+						state: "passed",
+						required: true,
+						exit_code: 0,
+						seconds: 1,
+						why: null,
+						used_again: false,
+						output: "passing output",
+					},
+				],
+			},
+		};
+		const fake = fakeCtx((name) => (name === "orch_get_task" ? answer : ANSWERS[name]) as never);
+		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
+		await read();
+		expect(screen.getByText("lint")).toBeTruthy();
+		expect(screen.getByText("running")).toBeTruthy();
+		expect(screen.getByText("not required")).toBeTruthy();
+		expect(screen.queryByText("still running")).toBeNull();
+		expect(screen.queryByText("passing output")).toBeNull();
+	});
+
+	it("says no guards ran when the last push had none", async () => {
+		const answer = {
+			...(ANSWERS.orch_get_task as Record<string, unknown>),
+			last_push: { job: "j-3", state: "passed", guard_files: [], guards: [] },
+		};
+		const fake = fakeCtx((name) => (name === "orch_get_task" ? answer : ANSWERS[name]) as never);
+		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
+		await read();
+		expect(screen.getByText("No guards ran on the last push.")).toBeTruthy();
+	});
 });
