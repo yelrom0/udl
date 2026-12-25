@@ -5379,6 +5379,8 @@ export interface components {
             /** Credential */
             credential?: string | null;
             error?: components["schemas"]["ErrorCode"] | null;
+            /** Left Out */
+            left_out?: string[];
             /** Log */
             log: string;
             /** On Behalf Of */

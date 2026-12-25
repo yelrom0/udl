@@ -2184,6 +2184,13 @@
               }
             ]
           },
+          "left_out": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Left Out",
+            "type": "array"
+          },
           "log": {
             "title": "Log",
             "type": "string"
