@@ -14,6 +14,7 @@ import http.cookiejar
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from pathlib import Path
 
 # Package Imports
 import pytest
@@ -230,8 +231,10 @@ class Ladder:
 
 
 @pytest.fixture
-async def ladder(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[Ladder]:
-    config = settings(tmp_path_factory.mktemp("ladder"))
+async def ladder(tmp_path: Path) -> AsyncGenerator[Ladder]:
+    folder = tmp_path / "ladder"
+    folder.mkdir()
+    config = settings(folder)
     async with databases(config, registry()) as db:
         yield Ladder(db)
 

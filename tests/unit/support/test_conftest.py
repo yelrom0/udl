@@ -53,6 +53,8 @@ SMOKE_HOME = "tests/smoke/test_home.py"
 """A smoke test, marked `network` by tests/conftest.py as it is collected, that checks the home."""
 LEAVES_TEMP = "tests/unit/support/probes/leaves_temp.py"
 """A test that makes temporary folders, itself and in a child process, and leaves them."""
+RETAINS_TEMP = "tests/unit/support/probes/retains_temp.py"
+"""A passed test and a failed test, each with its own temporary folder."""
 SLOW = "tests/unit/support/probes/slow.py"
 """Tests that stand still, for the watchdog that names a slow test and its asyncio tasks."""
 
@@ -232,8 +234,8 @@ def test_hypothesis_never_holds_the_machine_s_speed_against_a_test(drawn: int) -
 def test_a_test_s_temporary_folders_stay_in_the_run_s_own_folder(tmp_path: Path) -> None:
     """(30 Nov: test_hosts.py's folder strategy made a `mkdtemp` folder for every example and never
     removed one, and 146,049 of them filled most of /tmp's inodes. A test's temporary folders,
-    and its child processes' through `TMPDIR`, are under the run's own temporary folder, which
-    pytest prunes to its last few runs, and none is left in the shared one.)"""
+    and its child processes' through `TMPDIR`, are in its own folder, which goes when it ends
+    (63.9): none is left in the shared one or in the run's folder.)"""
     shared = tmp_path / "shared"
     shared.mkdir()
 
@@ -242,13 +244,31 @@ def test_a_test_s_temporary_folders_stay_in_the_run_s_own_folder(tmp_path: Path)
     assert done.returncode == 0, done.stdout + done.stderr
     left = sorted(one.name for one in shared.iterdir() if one.name.startswith("udl-probe-left-"))
     assert left == [], f"left in the shared temporary folder: {left}"
-    # (Under a run's numbered folder, `pytest-of-<user>/pytest-<N>`, which is what pytest prunes:
-    # a fixed folder beside it would never be cleared.)
-    kept = sorted(
-        one.relative_to(shared).as_posix()
-        for one in shared.glob("pytest-of-*/pytest-[0-9]*/**/udl-probe-left-*")
-    )
-    assert len(kept) == 2, f"both are in the run's numbered folder, which pytest prunes: {kept}"
+    kept = sorted(one.relative_to(shared).as_posix() for one in shared.rglob("udl-probe-left-*"))
+    assert kept == [], f"a passed test's folder stayed: {kept}"
+
+
+def test_a_passed_test_s_folder_goes_and_a_failed_one_s_stays(tmp_path: Path) -> None:
+    """(63.9: a passed test's folder is removed when it ends; a failed test's stays to be read.)"""
+    said = tmp_path / "said"
+    done = child_pytest(RETAINS_TEMP, env={**os.environ, "PROBE_SAID": str(said)})
+
+    assert done.returncode != 0, done.stdout + done.stderr
+    passed = Path(f"{said}-passed").read_text()
+    failed = Path(f"{said}-failed").read_text()
+    assert not Path(passed).exists(), f"a passed test's folder stayed: {passed}"
+    assert Path(failed).exists(), f"a failed test's folder is gone: {failed}"
+    assert (Path(failed) / "work.txt").read_text() == "the work"
+
+
+def test_a_test_s_home_and_tmpdir_are_in_its_own_folder(tmp_path: Path) -> None:
+    """(63.9: a test's home and TMPDIR are in a folder of their own from tmp_path_factory, not
+    inside tmp_path, so a test that makes tmp_path/'home' itself does not collide.)"""
+    temp = Path(os.environ["TMPDIR"])
+    assert not temp.is_relative_to(tmp_path)
+    assert temp.parent == Path.home().parent
+    assert temp.exists()
+    assert Path.home().exists()
 
 
 def test_a_slow_test_names_itself_and_its_asyncio_tasks_on_stderr() -> None:
