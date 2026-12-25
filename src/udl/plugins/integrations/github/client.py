@@ -370,6 +370,22 @@ class GitHubClient:
             log.warning("%s: %d check runs, %d read", path, total, len(runs))
         return runs
 
+    async def check_annotations(self, repo: str, run_id: int) -> list[str]:
+        """The messages of a check run's annotations."""
+        path = f"/repos/{repo_name(repo)}/check-runs/{run_id}/annotations"
+        answer, _ = await self._ask("GET", f"{self.base_url}{path}")
+        if not isinstance(answer, list):
+            return []
+        found: list[str] = []
+        for item in answer:
+            if not isinstance(item, dict):
+                continue
+            for key in ("title", "message"):
+                value = item.get(key)
+                if isinstance(value, str) and value:
+                    found.append(value)
+        return found
+
     async def checks_if_changed(
         self, repo: str, sha: str, *, etag: str | None = None, paged: bool = False
     ) -> tuple[list[GhCheckRun] | None, str | None, bool]:

@@ -305,23 +305,21 @@ class CheckInfo(_Model):
     """When it started (None: GitHub did not say). The earliest of a head's checks is when its
     push was: what a review bot's comment without a sha is compared against (27.6)."""
     output: str = ""
-    """What the check printed (its output's title and summary), to explain a failure."""
+    """What the check printed (its output's title and summary) and its annotations."""
 
     @classmethod
-    def of(cls, run: GhCheckRun) -> CheckInfo:
+    def of(cls, run: GhCheckRun, *, annotations: list[str] | None = None) -> CheckInfo:
+        parts = [
+            run.output.title if run.output else None,
+            run.output.summary if run.output else None,
+            *(annotations or []),
+        ]
         return cls(
             name=run.name,
             status=run.status,
             conclusion=run.conclusion,
             started_at=run.started_at,
-            output=" ".join(
-                part
-                for part in (
-                    run.output.title if run.output else None,
-                    run.output.summary if run.output else None,
-                )
-                if part
-            ),
+            output=" ".join(part for part in parts if part),
         )
 
 
@@ -944,7 +942,18 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             mergeable=pull.mergeable,
             mergeable_state=pull.mergeable_state,
             head_committed_at=_committed_at(committed),
-            checks=[CheckInfo.of(run) for run in checks],
+            checks=[
+                CheckInfo.of(
+                    run,
+                    annotations=(
+                        await client.check_annotations(repo, run.id)
+                        if run.status == "completed"
+                        and (run.conclusion or "") not in ("success", "neutral", "skipped")
+                        else []
+                    ),
+                )
+                for run in checks
+            ],
             comments=[CommentInfo.of(note) for note in comments],
             review_comments=[ReviewCommentInfo.on_a_line(note) for note in review],
         )

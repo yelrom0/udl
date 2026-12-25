@@ -162,6 +162,8 @@ class GhCheckOutput(GhModel):
 class GhCheckRun(GhModel):
     """One check run of a commit."""
 
+    id: int = 0
+    """Its number (for reading its annotations)."""
     name: str
     """Its name (e.g. the job that ran)."""
     status: str

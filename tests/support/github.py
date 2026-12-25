@@ -139,6 +139,7 @@ def review_comment_body(
 def check_run_body(name: str, conclusion: str | None) -> GhCheckRun:
     """A check run of a commit (a conclusion of None: it has not finished)."""
     return GhCheckRun(
+        id=sum(ord(char) for char in name) + 1000,
         name=name,
         status="completed" if conclusion else "in_progress",
         conclusion=conclusion,
@@ -252,6 +253,10 @@ class FakeGitHub:
     """Issued installation tokens: (installation id, repository or None, permissions)."""
     token_requests: list[JsonObject] = field(default_factory=list[JsonObject])
     """The bodies of the installation-token requests made."""
+    check_annotations: dict[int, list[JsonObject]] = field(
+        default_factory=dict[int, list[JsonObject]]
+    )
+    """Annotations of check runs, by run id."""
 
     def __post_init__(self) -> None:
         self.repos.setdefault("acme/widgets", repo_body("acme/widgets"))
@@ -445,6 +450,11 @@ class FakeGitHub:
                 Route(
                     "/repos/{owner}/{repo}/commits/{sha}/check-runs",
                     self._check_runs,
+                    methods=["GET"],
+                ),
+                Route(
+                    "/repos/{owner}/{repo}/check-runs/{run_id:int}/annotations",
+                    self._annotations,
                     methods=["GET"],
                 ),
                 Route(
@@ -752,6 +762,10 @@ class FakeGitHub:
             },
             headers,
         )
+
+    async def _annotations(self, request: Request) -> Response:
+        run_id = int(request.path_params["run_id"])
+        return self._answer(request, 200, list(self.check_annotations.get(run_id, [])))
 
     async def _comments(self, request: Request) -> Response:
         repo = self._name(request)
