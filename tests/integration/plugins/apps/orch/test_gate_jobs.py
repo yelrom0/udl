@@ -1140,6 +1140,10 @@ async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
         on_invocation: Callable[[str], Awaitable[None]] | None = None,
         tmp_dir: str | None = None,
         env: Mapping[str, str] | None = None,
+        run_in: str = "host",
+        image: str | None = None,
+        sha: str | None = None,
+        network: str = "open",
     ) -> GateRun:
         result = await original(
             task,
@@ -2930,6 +2934,10 @@ async def test_two_guards_in_one_step_run_side_by_side_with_two_units(
         on_invocation: Callable[[str], Awaitable[None]] | None = None,
         tmp_dir: str | None = None,
         env: Mapping[str, str] | None = None,
+        run_in: str = "host",
+        image: str | None = None,
+        sha: str | None = None,
+        network: str = "open",
     ) -> GateRun:
         assert unit is not None
         units.append(unit)
@@ -3019,6 +3027,10 @@ async def test_a_secret_in_a_guards_output_is_masked_in_the_jobs_guards(
         on_invocation: Callable[[str], Awaitable[None]] | None = None,
         tmp_dir: str | None = None,
         env: Mapping[str, str] | None = None,
+        run_in: str = "host",
+        image: str | None = None,
+        sha: str | None = None,
+        network: str = "open",
     ) -> GateRun:
         return GateRun(
             exit_code=0,
@@ -3092,6 +3104,10 @@ async def test_a_guard_that_passed_is_used_again_after_a_failure_same_commit(
         on_invocation: Callable[[str], Awaitable[None]] | None = None,
         tmp_dir: str | None = None,
         env: Mapping[str, str] | None = None,
+        run_in: str = "host",
+        image: str | None = None,
+        sha: str | None = None,
+        network: str = "open",
     ) -> GateRun:
         assert argv is not None
         calls.append(str(argv[0]))
@@ -3182,6 +3198,10 @@ def _install_fake_gate(
         on_invocation: Callable[[str], Awaitable[None]] | None = None,
         tmp_dir: str | None = None,
         env: Mapping[str, str] | None = None,
+        run_in: str = "host",
+        image: str | None = None,
+        sha: str | None = None,
+        network: str = "open",
     ) -> GateRun:
         return await body(
             task=task,
