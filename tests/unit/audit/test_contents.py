@@ -1174,6 +1174,66 @@ async def test_turning_the_log_off_empties_pending_entries_and_contents(
         await service.close()
 
 
+async def test_turning_the_log_off_logs_pending_entries_when_the_flush_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+    from uuid import UUID
+
+    from support.engine import settings as make_settings
+    from udl.audit.models import AuditSwitch
+    from udl.audit.switch import switch_audit
+    from udl.audit.writer import AuditState
+
+    clock = FakeClock()
+    cfg = make_settings(tmp_path)
+    db = DBManager(cfg.db, registry(), clock=clock)
+    async with db:
+        await db.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=True))
+        state = AuditState(switch_db=db)
+        pending = AuditEntry(
+            log="hub",
+            actor="agent:bot",
+            via=AuditVia.MCP,
+            action="connect_account",
+            request={},
+            outcome=AuditOutcome.OK,
+            by=DecidedBy.AI,
+        )
+        state.pending.append(pending)
+        seen: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+        async def fail(*args: object, **kwargs: object) -> None:
+            seen.append((args, kwargs))
+            raise DatabaseError("disk full")
+
+        monkeypatch.setattr("udl.audit.writer.append_shielded", fail)
+
+        async def hub_key() -> str:
+            return "the-hub-key"
+
+        with caplog.at_level(logging.ERROR):
+            await switch_audit(
+                db,
+                "hub",
+                state=state,
+                who=None,
+                clock=clock,
+                audit=cfg.audit,
+                enabled=False,
+                hub_key=hub_key,
+            )
+        assert state.pending == []
+        assert seen
+        assert seen[0][1].get("hub_key") == "the-hub-key"
+        assert any(
+            "connect_account" in record.message
+            and "agent:bot" in record.message
+            and pending.at.isoformat() in record.message
+            for record in caplog.records
+        )
+
+
 async def test_the_secret_store_is_read_once_for_a_short_time_and_forgotten_on_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

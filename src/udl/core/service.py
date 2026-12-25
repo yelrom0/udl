@@ -572,6 +572,7 @@ class UDLService:
             enabled=request.enabled,
             key_store=self.audit_key_store or self._lazy_secrets,
             keys_db=self.db,
+            hub_key=self._audit_hub_key,
         )
         if request.enabled:
             await self._start_checkpoint_loop()

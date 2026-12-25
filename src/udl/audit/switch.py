@@ -1,5 +1,8 @@
 """The audit log's switch: one place for both a hub and a single udl."""
 
+import logging
+from collections.abc import Awaitable, Callable
+
 from udl.audit.writer import AuditState, audit_enabled, audit_switch_change, set_audit_switch
 from udl.clock import Clock
 from udl.config import AuditSettings, Settings
@@ -54,6 +57,7 @@ async def switch_audit(
     enabled: bool,
     key_store: SecretStore | None = None,
     keys_db: DBManager | None = None,
+    hub_key: Callable[[], Awaitable[str]] | None = None,
 ) -> bool:
     """Turn the audit log on or off. Returns whether the switch entry was recorded."""
     if audit.enabled is not None:
@@ -82,8 +86,6 @@ async def switch_audit(
         await set_audit_switch(db, True)
         state.last_enabled = True
         if key_store is not None:
-            import logging
-
             from udl.audit.keys import ensure_keys
 
             try:
@@ -99,16 +101,29 @@ async def switch_audit(
         from udl.audit.contents import store_content
         from udl.audit.writer import append_shielded
 
+        error: Exception | None = None
         try:
             while state.pending_contents:
                 content_log, content = state.pending_contents[0]
                 await store_content(db, content_log, content)
                 state.pending_contents.pop(0)
             while state.pending:
-                await append_shielded(db, log_name, state.pending[0])
+                key = await hub_key() if hub_key is not None else ""
+                await append_shielded(db, log_name, state.pending[0], hub_key=key)
                 state.pending.pop(0)
-        except Exception:  # noqa: BLE001, S110 - (turning off does not depend on old entries)
-            pass
+        except Exception as flush_error:  # noqa: BLE001 - turning off goes on
+            error = flush_error
+        if error is not None:
+            logger = logging.getLogger(__name__)
+            for entry in state.pending:
+                logger.error(
+                    "Could not write the audit entry %s by %s at %s while turning the audit "
+                    "log off: %s",
+                    entry.action,
+                    entry.actor,
+                    entry.at.isoformat(),
+                    error,
+                )
     recorded = False
     try:
         await audit_switch_change(
