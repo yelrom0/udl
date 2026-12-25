@@ -114,6 +114,7 @@ class ScriptedRunner(AgentRunner[ScriptedOptions]):
 
     name: ClassVar[str] = "scripted"
     options_model: ClassVar[type[RunnerOptions]] = ScriptedOptions
+    supports_only_udl_tools: ClassVar[bool] = True
 
     async def health(self) -> RunnerHealth:
         return RunnerHealth(installed=True, signed_in=True, version="scripted-1.0")

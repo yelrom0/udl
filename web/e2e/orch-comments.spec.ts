@@ -250,7 +250,7 @@ test("the chat drafts a comment that is then sent (66.3)", async ({ page }, test
 	await page.locator(".udl-plugin-slot button", { hasText: "Add comment" }).focus();
 	await page.keyboard.press("Enter");
 	const list = page.locator('.udl-plugin-slot [aria-label="Comments"]');
-	await expect(list.getByText(answer, { exact: false })).toBeVisible();
+	await expect(list.locator("li").filter({ hasText: answer }).first()).toBeVisible();
 	await page.setViewportSize({ width: 360, height: 800 });
 	await expect(box).toBeVisible();
 	const phoneFits = await page.evaluate(
