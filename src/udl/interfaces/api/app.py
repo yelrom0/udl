@@ -769,9 +769,6 @@ class CalledThroughTheAPI:
         principal = current_principal.set(None)
         origin = current_origin.set(origin_data)
 
-        principal = current_principal.set(None)
-        origin = current_origin.set(origin_data)
-
         async def send_with_request_id(message: Message) -> None:
             if message["type"] == "http.response.start":
                 outgoing = MutableHeaders(scope=message)
