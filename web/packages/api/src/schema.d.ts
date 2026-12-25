@@ -9732,6 +9732,8 @@ export interface components {
         MentionableList: {
             /** Models */
             models?: components["schemas"]["Mentionable"][];
+            /** Not Offered */
+            not_offered?: string[];
         };
         /**
          * MergeList

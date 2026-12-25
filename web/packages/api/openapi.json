@@ -10036,6 +10036,13 @@
             },
             "title": "Models",
             "type": "array"
+          },
+          "not_offered": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Not Offered",
+            "type": "array"
           }
         },
         "title": "MentionableList",

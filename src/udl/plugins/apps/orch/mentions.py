@@ -366,10 +366,11 @@ class Mentions:
     async def run(self, stop: asyncio.Event) -> None:
         """Recover runs left answering by a restart, listen for notes, and answer until stopped."""
         await self._recover()
-        await self._recover_unanswered()
         answering = asyncio.create_task(self._answering())
         try:
             async with self._events.subscribe(NOTE_ADDED.name) as subscription:
+                await self._recover_unanswered()
+                self._wake.set()
                 self._listening.set()
                 waiting = asyncio.ensure_future(asyncio.shield(stop.wait()))
                 reading = asyncio.ensure_future(subscription.__anext__())
@@ -481,7 +482,8 @@ class Mentions:
             OwnerKind.QUESTION: stored.Question,
             OwnerKind.ACTION: stored.HumanAction,
         }
-        notes = await self._records.list(stored.Note, RecordQuery())
+        since = self._clock.now() - timedelta(hours=1)
+        notes = await self._records.list(stored.Note, RecordQuery(since=since))
         for note in notes:
             if not note.mentions:
                 continue
@@ -620,7 +622,7 @@ class Mentions:
                 service=self._service,
                 harnesses=self._harnesses,
                 token=token,
-                mcp_url=self._mcp_url(run.model.host or "local"),
+                mcp_url=self._mcp_url(run.model.host or "local") if is_harness else "",
                 host=run.model.host or "local",
             )
             answerer = self._answerer
@@ -889,7 +891,11 @@ class Mentions:
         another host, and `/w/<workspace>/mcp` when this is not the default workspace."""
         api = self._service.settings.api
         base: str
-        if host != "local" and self._settings.hub_url:
+        if host != "local":
+            if not self._settings.hub_url:
+                raise UDLError(
+                    f"host {host!r} cannot reach udl's MCP server: set [apps.orch] hub_url"
+                )
             base = self._settings.hub_url.rstrip("/")
             if base.endswith("/mcp"):
                 base = base[:-4]

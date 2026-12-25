@@ -476,3 +476,31 @@ async def test_only_the_person_who_asked_may_retry_a_mention(service: UDLService
             await service.call("orch_retry_mention", {"run": str(run.id)})
     finally:
         current_principal.reset(bob)
+
+
+async def test_a_remote_runner_is_not_offered_without_hub_url_and_says_why(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.runners.base import RunnerHealth, RunnerModel
+    from udl.plugins.runners.manage import RunnerStatus, RunnerStatusList
+
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    monkeypatch.setattr(app, "settings", app.settings.model_copy(update={"hub_url": ""}))
+
+    async def offered(self: Orch, request: Any) -> RunnerStatusList:
+        return RunnerStatusList(
+            items=[
+                RunnerStatus(
+                    host="other",
+                    runner="claude-code",
+                    health=RunnerHealth(installed=True, signed_in=True),
+                    models=[RunnerModel(id="claude-sonnet", name="sonnet")],
+                )
+            ]
+        )
+
+    monkeypatch.setattr(Orch, "list_runners", offered)
+    listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
+    assert listed.models == []
+    assert any("hub_url" in reason and "other" in reason for reason in listed.not_offered)
