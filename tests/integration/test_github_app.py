@@ -14,7 +14,7 @@ from support.clock import FakeClock
 from support.github import BASE, FakeGitHub
 from support.interfaces import Harness
 from udl.core.service import UDLService
-from udl.errors import NotAllowed, ReauthRequired
+from udl.errors import ConfigError, NotAllowed, ReauthRequired
 from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.plugins.integrations.base import AccountStatus, ConnectMethod
 from udl.plugins.integrations.github import app as github_app
@@ -153,3 +153,92 @@ async def test_tokens_are_reused_until_five_minutes_before_they_expire(
     await clock.advance(timedelta(minutes=56))
     await service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7})
     assert len(fake.token_requests) == first * 2
+
+
+async def test_only_a_browser_caller_may_start_or_disconnect_an_app(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    token = current_principal.set(Principal(kind=PrincipalKind.AGENT, name="agent"))
+    try:
+        with pytest.raises(NotAllowed):
+            await service.call(
+                "connect_account",
+                {
+                    "integration": "github",
+                    "name": "work",
+                    "method": "app",
+                    "options": {"api_url": BASE},
+                },
+            )
+    finally:
+        current_principal.reset(token)
+    account_id = await connect_app(service, fake)
+    assert account_id
+    token = current_principal.set(
+        Principal(kind=PrincipalKind.USER, name="alice", scopes=("read",))
+    )
+    try:
+        with pytest.raises(NotAllowed):
+            await service.call("disconnect_account", {"account": "github:work"})
+    finally:
+        current_principal.reset(token)
+
+
+async def test_the_manifest_code_is_validated_and_never_shown(
+    service: UDLService, fake: FakeGitHub, caplog: pytest.LogCaptureFixture
+) -> None:
+    connection = await service.connect_account(
+        ConnectAccountRequest(
+            integration="github",
+            name="work",
+            method=ConnectMethod.APP,
+            options={"api_url": BASE},
+        )
+    )
+    assert connection.authorization_url is not None
+    state = parse_qs(urlsplit(connection.authorization_url).query)["state"][0]
+    with pytest.raises((NotAllowed, ConfigError)) as raised:
+        await service.accounts.complete({"code": "bad/code", "state": state})
+    assert "bad/code" not in raised.value.message
+    assert "bad/code" not in (raised.value.hint or "")
+    assert "bad/code" not in caplog.text
+
+
+async def test_app_names_and_owners_are_validated(service: UDLService) -> None:
+    from udl.errors import ConfigError
+
+    with pytest.raises(ConfigError):
+        await service.connect_account(
+            ConnectAccountRequest(
+                integration="github",
+                name="work",
+                method=ConnectMethod.APP,
+                options={"api_url": BASE, "app_name": "x" * 35},
+            )
+        )
+    with pytest.raises(ConfigError):
+        await service.connect_account(
+            ConnectAccountRequest(
+                integration="github",
+                name="work",
+                method=ConnectMethod.APP,
+                options={"api_url": BASE, "app_owner": "bad--owner"},
+            )
+        )
+
+
+async def test_forgetting_an_app_drops_its_cached_tokens(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    await connect_app(service, fake)
+    integration = await service.integrations.get("github")
+    assert isinstance(integration, GitHubIntegration)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+    await service.call("github_installations", {"account": "github:work"})
+    assert integration._app_tokens
+    await service.call("disconnect_account", {"account": "github:work"})
+    assert not integration._app_tokens

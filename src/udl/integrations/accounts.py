@@ -506,9 +506,7 @@ class AccountManager:
                 return Disconnected(deleted=False)
             if current.method is ConnectMethod.APP:
                 integration = await self._service.integrations.get(current.integration)
-                forget = getattr(integration, "forget_app", None)
-                if callable(forget):
-                    forget()
+                integration.forget_app(credentials)
             await self._forget(current.id)
             await self._service.watchers.forget(current)
             await self.remove(current)
@@ -872,9 +870,7 @@ class AccountManager:
         )
         if method is ConnectMethod.APP:
             integration = await self._service.integrations.get(account.integration)
-            forget = getattr(integration, "forget_app", None)
-            if callable(forget):
-                forget()
+            integration.forget_app(credentials)
         if credentials is not None:
             saved = await self.keep_credentials(connected, credentials, new=new)
         else:

@@ -661,16 +661,20 @@ class GitHubClient:
 
     @staticmethod
     def _next(response: httpx.Response, url: str) -> tuple[str, dict[str, str]] | None:
-        """The URL (and its own query) of the next page in an answer's Link header, or None when
-        it is the last. A link that is not on the API's own host is ignored, with a warning."""
-        link = _link_next(response.headers.get("Link"))
-        if link is None:
-            return None
-        if _host(link) != _host(url):
-            log.warning("%s: ignored a next link on another host (%s)", url, link)
-            return None
-        parts = httpx.URL(link)
-        return str(parts.copy_with(query=None)), dict(parts.params)
+        return next_link(response, url)
+
+
+def next_link(response: httpx.Response, url: str) -> tuple[str, dict[str, str]] | None:
+    """The URL (and its own query) of the next page in an answer's Link header, or None when it
+    is the last. A link on another host is never followed (with a warning)."""
+    link = _link_next(response.headers.get("Link"))
+    if link is None:
+        return None
+    if _host(link) != _host(url):
+        log.warning("%s: ignored a next link on another host (%s)", url, link)
+        return None
+    parts = httpx.URL(link)
+    return str(parts.copy_with(query=None)), dict(parts.params)
 
 
 def rate_limit_of(response: httpx.Response) -> GhRateLimit | None:

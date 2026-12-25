@@ -21,11 +21,42 @@ from udl.clock import Clock
 from udl.db.models import JsonObject
 from udl.errors import ConfigError, NotAllowed, PluginError, ReauthRequired
 from udl.http import HttpClientFactory
-from udl.plugins.integrations.github.client import ACCEPT, API_VERSION, TOOL, repo_name, user_agent
+from udl.plugins.integrations.github.client import (
+    ACCEPT,
+    API_VERSION,
+    TOOL,
+    next_link,
+    repo_name,
+    user_agent,
+)
 
 _JSON: TypeAdapter[JsonValue] = TypeAdapter[JsonValue](JsonValue)
 _OBJECT: TypeAdapter[JsonObject] = TypeAdapter[JsonObject](JsonObject)
 _LIST: TypeAdapter[list[JsonObject]] = TypeAdapter[list[JsonObject]](list[JsonObject])
+
+
+class _MaskManifestCodes(logging.Filter):
+    """Hide an app-manifest conversion code from every log line that names its address."""
+
+    _CODE = re.compile(r"/app-manifests/[^/\s\"']+/conversions")
+
+    def _mask(self, value: object) -> object:
+        if isinstance(value, str):
+            return self._CODE.sub("/app-manifests/<code>/conversions", value)
+        return value
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = self._mask(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(self._mask(arg) for arg in record.args)
+        elif isinstance(record.args, dict):
+            record.args = {key: self._mask(arg) for key, arg in record.args.items()}
+        return True
+
+
+_FILTER = _MaskManifestCodes()
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).addFilter(_FILTER)
 
 
 class GitHubAppCredentials(BaseModel):
@@ -143,14 +174,8 @@ class AppTokens:
             response = await client.request(method, url, headers=self._headers(token), json=body)
         if response.status_code >= 400:
             self._error(response, url)
-        link = response.headers.get("Link", "")
-        next_url: str | None = None
-        for part in link.split(","):
-            if 'rel="next"' in part:
-                found = re.search(r"<([^>]+)>", part)
-                if found is not None:
-                    next_url = found.group(1)
-                break
+        nxt = next_link(response, url)
+        next_url: str | None = f"{nxt[0]}?{httpx.QueryParams(nxt[1])}" if nxt is not None else None
         if not response.content:
             return None, next_url
         try:
@@ -185,14 +210,8 @@ class AppTokens:
                 if response.status_code >= 400:
                     self._error(response, url)
                 value = _JSON.validate_json(response.text) if response.content else None
-                next_url: str | None = None
-                for part in response.headers.get("Link", "").split(","):
-                    if 'rel="next"' in part:
-                        found = re.search(r"<([^>]+)>", part)
-                        if found is not None:
-                            next_url = found.group(1)
-                        break
-                url = next_url
+                nxt = next_link(response, url)
+                url = f"{nxt[0]}?{httpx.QueryParams(nxt[1])}" if nxt is not None else None
             page = _LIST.validate_python(value or [])
             out.extend(page)
         return out
@@ -212,13 +231,12 @@ class AppTokens:
                 if response.status_code >= 400:
                     self._error(response, url)
                 value = _JSON.validate_json(response.text) if response.content else None
-                nxt = None
-                for part in response.headers.get("Link", "").split(","):
-                    if 'rel="next"' in part:
-                        found = re.search(r"<([^>]+)>", part)
-                        if found is not None:
-                            nxt = found.group(1)
-                        break
+                nxt_pair = next_link(response, url)
+                nxt = (
+                    f"{nxt_pair[0]}?{httpx.QueryParams(nxt_pair[1])}"
+                    if nxt_pair is not None
+                    else None
+                )
             page = _OBJECT.validate_python(value or {})
             out.extend(_LIST.validate_python(page.get("repositories") or []))
             url = nxt
@@ -371,14 +389,8 @@ async def convert_manifest(
         "X-GitHub-Api-Version": API_VERSION,
         "User-Agent": user_agent(),
     }
-    httpx_log = logging.getLogger("httpx")
-    level = httpx_log.level
-    httpx_log.setLevel(logging.WARNING)
-    try:
-        async with http(tool=TOOL) as client:
-            response = await client.post(url, headers=headers)
-    finally:
-        httpx_log.setLevel(level)
+    async with http(tool=TOOL) as client:
+        response = await client.post(url, headers=headers)
     if response.status_code >= 400:
         if response.status_code in (404, 410, 422):
             raise NotAllowed(

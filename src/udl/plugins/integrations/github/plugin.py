@@ -504,12 +504,14 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         super().__init__(settings, http=http, clock=clock)
         self._app_tokens: dict[tuple[int, str], AppTokens] = {}
 
-    def forget_app(self) -> None:
-        """Drop the app's cached keys and tokens (when its account is forgotten or connected
-        again)."""
-        for tokens in self._app_tokens.values():
-            tokens.clear()
-        self._app_tokens.clear()
+    def forget_app(self, credentials: Credentials = None) -> None:
+        """Drop the cached keys and tokens of this app (when its account is forgotten or
+        connected again), or of every app when none is named."""
+        wanted = credentials.app_id if isinstance(credentials, GitHubAppCredentials) else None
+        for key, tokens in list(self._app_tokens.items()):
+            if wanted is None or key[0] == wanted:
+                tokens.clear()
+                del self._app_tokens[key]
 
     def _app_tokens_for(self, credentials: GitHubAppCredentials, api_url: str) -> AppTokens:
         key = (credentials.app_id, api_url)
@@ -640,7 +642,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "installations",
         title="GitHub App installations and repositories",
-        hints=OperationHints(),
+        hints=OperationHints(read_only=True, open_world=True),
     )
     async def installations(
         self, account: AccountHandle[GitHubOptions], request: _NoRequest

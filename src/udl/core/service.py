@@ -206,7 +206,7 @@ from udl.integrations.models import (
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
 from udl.people.policy import Statement
-from udl.people.principals import Principal, PrincipalKind, current_principal
+from udl.people.principals import Principal, browser_caller, current_principal
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,
@@ -271,13 +271,6 @@ _PREVIEWS: Final[int] = 5  # media of a tested chain whose type and size are ask
 _OBJECTS: Final = TypeAdapter(dict[str, object])
 _ITEMS: Final = TypeAdapter(list[object])
 _MEMBERS: Final = TypeAdapter(set[object])
-
-
-def _browser_only_caller(who: Principal | None) -> bool:
-    """Whether `who` is a signed-in browser session or the server's own key."""
-    if who is None or who.kind is PrincipalKind.OWNER:
-        return True
-    return who.kind is PrincipalKind.USER and who.scopes is None
 
 
 class UDLService:
@@ -1682,7 +1675,7 @@ class UDLService:
         if (
             method is ConnectMethod.APP
             or (existing is not None and existing.method is ConnectMethod.APP)
-        ) and not _browser_only_caller(who):
+        ) and not browser_caller(who):
             raise NotAllowed(
                 "Creating or reconnecting a GitHub App is done in a browser",
                 hint="Open Settings, Accounts, GitHub in a browser and sign in.",
@@ -1736,7 +1729,7 @@ class UDLService:
             account = await self.accounts.get(request.account)
         except DoesNotExist:
             return await self.accounts.disconnect(request.account)
-        if account.method is ConnectMethod.APP and not _browser_only_caller(who):
+        if account.method is ConnectMethod.APP and not browser_caller(who):
             raise NotAllowed(
                 "Disconnecting a GitHub App is done in a browser",
                 hint="Open Settings, Accounts, GitHub in a browser and sign in.",
