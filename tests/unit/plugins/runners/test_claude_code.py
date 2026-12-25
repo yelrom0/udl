@@ -1071,6 +1071,23 @@ async def test_only_udl_tools_switches_off_settings_and_refuses_other_tools(
     assert not any(isinstance(event, TextDelta) for event in events)
 
 
+async def test_only_udl_tools_stops_a_turn_whose_init_lists_no_tools_at_all(
+    spec: SessionSpec,
+) -> None:
+    shell = FakeShell(_stream(INIT, _said("hi"), _result()))
+    runner = _runner(shell)
+    session = await runner.start(spec.model_copy(update={"only_udl_tools": True}))
+
+    events = await _turn(runner, session, "hello")
+
+    assert any(
+        isinstance(event, RunnerFailed) and "did not list" in event.message for event in events
+    )
+    assert isinstance(events[-1], TurnEnded)
+    assert events[-1].reason is TurnReason.ERROR
+    assert not any(isinstance(event, TextDelta) for event in events)
+
+
 async def test_only_udl_tools_accepts_an_init_that_lists_only_udl_mcp_tools(
     spec: SessionSpec,
 ) -> None:
