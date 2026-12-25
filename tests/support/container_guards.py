@@ -71,7 +71,7 @@ async def _watch_service_volumes(foreign_name: str, owner: str) -> None:
 async def foreign() -> AsyncIterator[str]:
     """Somebody else's container, which must never be touched; and all of ours gone after."""
     name = f"udl-foreign-{uuid4().hex[:8]}"
-    docker("run", "-d", "--rm", "--name", name, "--label", "udl-tests", IMAGE, "sleep", "infinity")
+    docker("run", "-d", "--rm", "--name", name, "--label", "udl-tests", IMAGE, "sleep", "3600")
     owner = udl_id()
     _SERVICE_VOLUMES[name] = set()
     watcher = asyncio.create_task(_watch_service_volumes(name, owner))
