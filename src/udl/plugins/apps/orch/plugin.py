@@ -4853,7 +4853,9 @@ class Orch(AppPlugin[OrchSettings]):
                 repo_of=self._repo_of,
                 events=AppEvents(service.bus, self.name, self.event_types()),
             )
-        checked = await space.check_push(task, repo=repo, shell=shell, records=self.records)
+        checked = await space.check_push(
+            task, repo=repo, shell=shell, records=self.records, service=service
+        )
         passed = await gates.passed_gate(
             project=task.project,
             task=task.key,

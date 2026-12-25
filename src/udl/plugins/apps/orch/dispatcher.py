@@ -1341,6 +1341,7 @@ class Dispatcher:
             host=host,
             shell=shell,
             stacked_on=below.branch if below is not None else None,
+            service=self._service,
         )
         updates: dict[str, object] = {"branch": found.branch, "worktree": found.path}
         if below is not None:
