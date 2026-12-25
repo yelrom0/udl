@@ -40,6 +40,7 @@ from udl.clock import Clock, pause
 from udl.db.models import JsonObject
 from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
 from udl.http import HttpClientFactory
+from udl.people.principals import browser_caller, current_principal
 from udl.plugins.integrations.base import (
     Account,
     AccountHandle,
@@ -66,6 +67,7 @@ from udl.plugins.integrations.github.app import (
     GitHubInstallations,
     convert_manifest,
 )
+from udl.plugins.integrations.github import signing
 from udl.plugins.integrations.github.client import (
     DEFAULT_API_URL,
     GitHubClient,
@@ -513,6 +515,10 @@ class MergePullRequest(_Model):
 # ---------------------------------------------------------------------------------------------
 
 
+class _MakeSigningKey(BaseModel):
+    replace: bool = False
+
+
 class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     """GitHub: the pull requests of the repositories an account names."""
 
@@ -708,6 +714,64 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             raise ConfigError("Only a GitHub App account has installations")
         tokens = self._app_tokens_for(credentials, account.options.api_url)
         return await tokens.installations()
+
+    @integration_operation(
+        "signing_key",
+        title="GitHub account's signing key",
+        hints=OperationHints(read_only=True),
+    )
+    async def signing_key(
+        self, account: AccountHandle[GitHubOptions], request: _NoRequest
+    ) -> signing.SigningKey:
+        """The public half of the account's signing key, if it has one."""
+        kept = await account.secret_get("signing-key")
+        if kept is None:
+            return signing.SigningKey(steps=signing.STEPS)
+        return signing.SigningKey.model_validate_json(kept)
+
+    @integration_operation("make_signing_key", title="Make or replace a signing key")
+    async def make_signing_key(
+        self, account: AccountHandle[GitHubOptions], request: _MakeSigningKey
+    ) -> signing.SigningKey:
+        """Make a signing key for the account, or replace the one it has."""
+        if not browser_caller(current_principal.get()):
+            from udl.errors import NotAllowed
+
+            raise NotAllowed("Only a signed-in person may make a signing key")
+        kept = await account.secret_get("signing-key")
+        if kept is not None and not request.replace:
+            from udl.errors import NotAllowed
+
+            raise NotAllowed(
+                "This account already has a signing key",
+                hint="Ask to replace it to make a new one.",
+            )
+        from datetime import UTC, datetime
+
+        from udl.plugins.secrets.base import SecretRef
+
+        made = datetime.now(UTC)
+        private, public = signing.generate_key()
+        stored = signing.SigningKey(
+            public_key=public, made_at=made, steps=signing.STEPS
+        ).model_dump(mode="json")
+        stored["private_key"] = private.decode("ascii")
+        import json
+
+        await account.secret_set("signing-key", json.dumps(stored))
+        return signing.SigningKey(public_key=public, made_at=made, steps=signing.STEPS)
+
+    @integration_operation("remove_signing_key", title="Remove a signing key")
+    async def remove_signing_key(
+        self, account: AccountHandle[GitHubOptions], request: _NoRequest
+    ) -> signing.SigningKey:
+        """Remove the account's signing key from udl."""
+        if not browser_caller(current_principal.get()):
+            from udl.errors import NotAllowed
+
+            raise NotAllowed("Only a signed-in person may remove a signing key")
+        await account.secret_delete("signing-key")
+        return signing.SigningKey(steps=signing.STEPS)
 
     async def check(self, account: AccountHandle[GitHubOptions]) -> AccountHealth:
         """Whether the token still works in each of the account's repositories."""

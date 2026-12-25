@@ -252,6 +252,18 @@ class AccountHandle[A: AccountOptions](ABC):
         ReauthRequired when they are refused or missing: the account then needs connecting
         again. An integration that finds them refused raises ReauthRequired too."""
 
+    async def secret_get(self, name: str) -> str | None:
+        """A secret kept beside the account's credentials, by name (None: not there)."""
+        raise PluginError(f"{self.ref} cannot keep secrets of its own")
+
+    async def secret_set(self, name: str, value: str) -> None:
+        """Keep a secret beside the account's credentials, by name."""
+        raise PluginError(f"{self.ref} cannot keep secrets of its own")
+
+    async def secret_delete(self, name: str) -> None:
+        """Forget a secret kept beside the account's credentials, by name."""
+        raise PluginError(f"{self.ref} cannot keep secrets of its own")
+
     async def tokens(self) -> Tokens:
         """An OAuth account's tokens, fresh (see credentials()). Raises PluginError for an account
         connected otherwise."""

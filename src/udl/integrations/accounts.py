@@ -240,6 +240,21 @@ class _Handle[A: AccountOptions](AccountHandle[A]):
     async def credentials(self) -> Credentials:
         return await self._manager.credentials(self.account, self._integration)
 
+    async def secret_get(self, name: str) -> str | None:
+        ref = SecretRef.of("accounts", self.account.id, name)
+        value = await self._manager._service.secrets.get(ref)  # noqa: SLF001
+        return None if value is None else value.get_secret_value()
+
+    async def secret_set(self, name: str, value: str) -> None:
+        from pydantic import SecretStr
+
+        ref = SecretRef.of("accounts", self.account.id, name)
+        await self._manager._service.secrets.set(ref, SecretStr(value))  # noqa: SLF001
+
+    async def secret_delete(self, name: str) -> None:
+        ref = SecretRef.of("accounts", self.account.id, name)
+        await self._manager._service.secrets.delete(ref)  # noqa: SLF001
+
 
 class AccountManager:
     """The accounts of a service's databases, with their credentials in its secret store."""

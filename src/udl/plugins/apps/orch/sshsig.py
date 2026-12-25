@@ -23,18 +23,7 @@ def _string(data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + data
 
 
-def generate_key() -> tuple[bytes, str]:
-    """A new Ed25519 key: its OpenSSH private key bytes and its public key line."""
-    key = Ed25519PrivateKey.generate()
-    private = key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.OpenSSH,
-        serialization.NoEncryption(),
-    )
-    public = key.public_key().public_bytes(
-        serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH
-    )
-    return private, public.decode("ascii")
+from udl.plugins.integrations.github.signing import generate_key  # noqa: E402
 
 
 def _public_blob(public: bytes) -> bytes:
