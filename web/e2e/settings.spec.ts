@@ -125,9 +125,7 @@ test("the audit log settings choose, say what stops, save, and fit a phone", asy
 	await reads.check();
 	await expect(section.getByText("Nothing will stop being recorded.")).toBeVisible();
 	await section.getByLabel(/Changes by a person/).uncheck();
-	await expect(
-		section.getByText(/Will no longer be recorded: Changes by a person/),
-	).toBeVisible();
+	await expect(section.getByText(/Will no longer be recorded: Changes by a person/)).toBeVisible();
 	await section.getByRole("button", { name: "Save" }).click();
 	await expect(section.getByLabel(/Changes by a person/)).not.toBeChecked();
 	await page.reload();
