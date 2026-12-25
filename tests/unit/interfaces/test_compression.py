@@ -9,15 +9,18 @@ encoding and a 304 answers for each one.
 """
 
 # System Imports
+import asyncio
 import gzip
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 
 # Package Imports
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 
 # Local Imports
 from udl.interfaces.compression import Compression
@@ -147,3 +150,108 @@ def test_a_gzip_body_decompresses_to_the_plain_body() -> None:
 
     raw = compression.compress_body(BIG.encode(), "gzip")
     assert gzip.decompress(raw) == BIG.encode()
+
+
+def test_a_pathsend_answer_is_compressed_without_losing_its_start(tmp_path: Path) -> None:
+    body = b"console.log('big');\n" * 300
+    path = tmp_path / "big.js"
+    path.write_bytes(body)
+    sent: list[Message] = []
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [
+                    (b"content-type", b"text/javascript"),
+                    (b"etag", b'"abc"'),
+                ],
+            }
+        )
+        await send({"type": "http.response.pathsend", "path": str(path)})
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    scope: Scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/ui/big.js",
+        "headers": [(b"accept-encoding", b"gzip")],
+        "extensions": {"http.response.pathsend": {}},
+    }
+    asyncio.run(Compression(app)(scope, receive, send))
+    start = next(one for one in sent if one["type"] == "http.response.start")
+    assert start["status"] == 200
+    headers = dict(start.get("headers", []))
+    assert headers[b"content-encoding"] == b"gzip"
+    assert headers[b"etag"] == b'"abc-gzip"'
+    assert int(headers[b"content-length"]) < len(body)
+    answer = next(one for one in sent if one["type"] == "http.response.body")
+    raw = answer.get("body")
+    assert isinstance(raw, bytes)
+    assert gzip.decompress(raw) == body
+
+
+def test_a_client_without_an_encoding_gets_the_plain_file_with_vary() -> None:
+    with TestClient(app_for()) as client:
+        answer = client.get("/big", headers={"Accept-Encoding": ""})
+    assert "content-encoding" not in answer.headers
+    assert "Accept-Encoding" in answer.headers["vary"]
+
+
+def test_an_operations_answer_with_an_etag_is_not_kept_in_the_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from udl.interfaces import compression
+
+    calls = 0
+    original = compression.compress_body
+
+    def counting(body: bytes, encoding: str) -> bytes:
+        nonlocal calls
+        calls += 1
+        return original(body, encoding)
+
+    monkeypatch.setattr(compression, "compress_body", counting)
+    app = FastAPI()
+    app.add_middleware(Compression)
+
+    @app.get("/api/big")
+    def api_big() -> JSONResponse:
+        return JSONResponse({"text": BIG}, headers={"ETag": '"op"'})
+
+    with TestClient(app) as client:
+        client.get("/api/big", headers={"Accept-Encoding": "gzip"})
+        client.get("/api/big", headers={"Accept-Encoding": "gzip"})
+    assert calls == 2
+
+
+def test_a_big_body_is_compressed_in_a_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    from udl.interfaces import compression
+
+    main_thread = threading.get_ident()
+    seen: list[int] = []
+    original = compression.compress_body
+
+    def recording(body: bytes, encoding: str) -> bytes:
+        seen.append(threading.get_ident())
+        return original(body, encoding)
+
+    monkeypatch.setattr(compression, "compress_body", recording)
+    app = FastAPI()
+    app.add_middleware(Compression)
+
+    @app.get("/huge")
+    def huge() -> JSONResponse:
+        return JSONResponse({"text": "x" * 150_000})
+
+    with TestClient(app) as client:
+        answer = client.get("/huge", headers={"Accept-Encoding": "gzip"})
+    assert answer.status_code == 200
+    assert seen
+    assert seen[0] != main_thread

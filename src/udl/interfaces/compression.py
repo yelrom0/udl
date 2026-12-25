@@ -1,7 +1,7 @@
 """
---------------
+------------------
 - compression.py -
---------------
+------------------
 
 HTTP response compression (45.15): JSON, HTML, JavaScript and CSS answers over 1 KB are sent
 compressed when the client accepts `gzip` or `zstd` (Python 3.14's own `compression.zstd`). A
@@ -12,9 +12,11 @@ built assets are kept, keyed by their path, ETag and encoding, so they are compr
 """
 
 # System Imports
+import asyncio
 import gzip
 import re
 from compression import zstd
+from pathlib import Path
 from typing import Final
 
 # Package Imports
@@ -32,6 +34,7 @@ COMPRESSIBLE: Final = frozenset(
     }
 )
 THRESHOLD: Final = 1024
+_THREAD_THRESHOLD: Final = 100_000
 _CACHE_MAX: Final = 256
 _CACHE: dict[tuple[str, str, str], bytes] = {}
 _ENCODED_ETAG: Final = re.compile(r'"([^"]*)-(gzip|zstd)"')
@@ -163,6 +166,38 @@ def _sender(send: Send, scope: Scope, encoding: str | None) -> Send:
     headers: list[tuple[bytes, bytes]] = []
     chunks: list[bytes] = []
 
+    async def send_start() -> None:
+        nonlocal started
+        started = True
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+
+    async def finish(body: bytes, *, file: bool) -> None:
+        nonlocal buffering
+        buffering = False
+        _vary(headers)
+        path = str(scope.get("path", ""))
+        cacheable = file or path.startswith("/ui/")
+        if encoding is not None and len(body) >= THRESHOLD:
+            etag = _get_header(headers, b"etag")
+            key = (path, etag or "", encoding)
+            compressed = _CACHE.get(key) if etag and cacheable else None
+            if compressed is None:
+                if len(body) > _THREAD_THRESHOLD:
+                    compressed = await asyncio.to_thread(compress_body, body, encoding)
+                else:
+                    compressed = compress_body(body, encoding)
+                if etag and cacheable:
+                    _cache_put(key, compressed)
+            _set_header(headers, b"content-encoding", encoding.encode("latin-1"))
+            _set_header(headers, b"content-length", str(len(compressed)).encode("latin-1"))
+            if etag is not None:
+                _set_header(headers, b"etag", _encode_etag(etag, encoding).encode("latin-1"))
+            await send_start()
+            await send({"type": "http.response.body", "body": compressed, "more_body": False})
+            return
+        await send_start()
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
     async def wrapped(message: Message) -> None:
         nonlocal started, buffering, status, headers
         kind = message["type"]
@@ -192,9 +227,11 @@ def _sender(send: Send, scope: Scope, encoding: str | None) -> Send:
                 and status != 206
                 and 200 <= status < 300
             )
-            if compressible:
+            if compressible and encoding is not None:
                 buffering = True
                 return
+            if compressible:
+                _vary(headers)
             started = True
             await send({**message, "headers": headers})
             return
@@ -203,37 +240,28 @@ def _sender(send: Send, scope: Scope, encoding: str | None) -> Send:
                 chunks.append(message.get("body", b""))
                 if message.get("more_body", False):
                     return
-                body = b"".join(chunks)
-                _vary(headers)
-                if encoding is not None and len(body) >= THRESHOLD:
-                    etag = _get_header(headers, b"etag")
-                    path = scope.get("path", "")
-                    key = (path, etag or "", encoding)
-                    compressed = _CACHE.get(key) if etag else None
-                    if compressed is None:
-                        compressed = compress_body(body, encoding)
-                        if etag:
-                            _cache_put(key, compressed)
-                    _set_header(headers, b"content-encoding", encoding.encode("latin-1"))
-                    _set_header(headers, b"content-length", str(len(compressed)).encode("latin-1"))
-                    if etag is not None:
-                        _set_header(
-                            headers, b"etag", _encode_etag(etag, encoding).encode("latin-1")
-                        )
-                    await send(
-                        {"type": "http.response.start", "status": status, "headers": headers}
-                    )
-                    await send(
-                        {"type": "http.response.body", "body": compressed, "more_body": False}
-                    )
-                else:
-                    await send(
-                        {"type": "http.response.start", "status": status, "headers": headers}
-                    )
-                    await send({"type": "http.response.body", "body": body, "more_body": False})
+                await finish(b"".join(chunks), file=False)
                 return
             await send(message)
             return
+        if kind == "http.response.pathsend":
+            if buffering:
+                file_path = str(message.get("path", ""))
+                body = await asyncio.to_thread(Path(file_path).read_bytes)
+                await finish(body, file=True)
+                return
+            if not started:
+                await send_start()
+            await send(message)
+            return
+        if buffering:
+            if not started:
+                await send_start()
+            buffering = False
+            await send(message)
+            return
+        if not started:
+            await send_start()
         await send(message)
 
     return wrapped
