@@ -14,7 +14,6 @@ from uuid import UUID
 # Package Imports
 from pydantic import BaseModel, JsonValue, ValidationError
 
-from udl.audit_choices import DETAILS, RECORD_KINDS, AuditChoices
 from udl.audit.contents import content_digest, store_content
 
 # Local Imports
@@ -38,6 +37,7 @@ from udl.audit.redact import (
     redact_string,
 )
 from udl.audit.who import decided_by
+from udl.audit_choices import DETAILS, RECORD_KINDS, AuditChoices
 from udl.clock import Clock
 from udl.config import AuditSettings
 from udl.core.contracts import PermissionService
@@ -106,7 +106,7 @@ async def audit_choices(state: AuditState, audit: AuditSettings) -> AuditChoices
             found = await db.list_records(
                 AuditSwitch, RecordQuery(where={"key": "global"}, limit=1)
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - a failed read falls back to the standard choices
             found = []
         if found:
             stored = found[0].choices
@@ -872,15 +872,19 @@ async def audit_call(
     ):
         request = request.model_copy(update={"digest": ""})
     entry_action = "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+    recorded: JsonValue
     if op.name == "set_audit_choices":
         from udl.people.operations import AuditChoicesChanged
 
         if isinstance(result, AuditChoicesChanged):
             chosen = result.choices
-            recorded = {
-                "on": [name for name in (*RECORD_KINDS, *DETAILS) if getattr(chosen, name)],
-                "off": [name for name in (*RECORD_KINDS, *DETAILS) if not getattr(chosen, name)],
-            }
+            on: list[JsonValue] = [
+                name for name in (*RECORD_KINDS, *DETAILS) if getattr(chosen, name)
+            ]
+            off: list[JsonValue] = [
+                name for name in (*RECORD_KINDS, *DETAILS) if not getattr(chosen, name)
+            ]
+            recorded = {"on": on, "off": off}
         else:
             recorded = {}
     elif choices.request:
@@ -940,9 +944,7 @@ async def audit_call(
         else:
             answered_value = {"error": type(error).__name__}
         answered_raw = answered_value
-    origin = (
-        _origin(who, secret_values) if choices.address or choices.program else AuditOrigin()
-    )
+    origin = _origin(who, secret_values) if choices.address or choices.program else AuditOrigin()
     if not choices.address:
         origin = origin.model_copy(update={"address": None})
     if not choices.program:

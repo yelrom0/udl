@@ -240,7 +240,7 @@ class AuditEntryView(BaseModel):
     asked_content: JsonValue | None = None
     answered_content: JsonValue | None = None
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def left_out_text(self) -> str:
         """What was left out by choice, in words."""

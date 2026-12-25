@@ -764,7 +764,6 @@ async def test_a_cancelled_call_that_changed_something_still_writes_its_entry(
     cancel: str,
 ) -> None:
     import asyncio
-
     from collections.abc import Mapping
 
     import anyio

@@ -1,6 +1,7 @@
 """Choosing what the audit log records: what is off is never gathered, kept or written."""
 
 # System Imports
+import asyncio
 import logging
 from pathlib import Path
 
@@ -12,7 +13,9 @@ from support.interfaces import Harness
 from udl.audit.context import RequestOrigin, current_origin
 from udl.audit.log import AuditLog
 from udl.config import DBConnectionConfig
-from udl.errors import DatabaseError
+from udl.core.service import UDLService
+from udl.errors import DatabaseError, UDLError
+from udl.people.operations import AuditChoicesChanged
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.databases.sqlite import SQLitePlugin
 
@@ -26,7 +29,9 @@ async def test_nothing_of_what_is_off_is_found_in_the_files_the_log_or_the_pendi
         tmp_path,
         databases=(SQLitePlugin,),
         connections=[
-            DBConnectionConfig(name="local", plugin="sqlite", url=f"sqlite:///{db_path}", primary=True)
+            DBConnectionConfig(
+                name="local", plugin="sqlite", url=f"sqlite:///{db_path}", primary=True
+            )
         ],
         audit={
             "enabled": True,
@@ -51,7 +56,7 @@ async def test_nothing_of_what_is_off_is_found_in_the_files_the_log_or_the_pendi
         )
         try:
             with caplog.at_level(logging.DEBUG):
-                with pytest.raises(Exception):
+                with pytest.raises(UDLError):
                     await service.call("emit_event", {"type": marker, "data": {"marker": marker}})
                 original = AuditLog.append
 
@@ -60,34 +65,40 @@ async def test_nothing_of_what_is_off_is_found_in_the_files_the_log_or_the_pendi
 
                 monkeypatch.setattr(AuditLog, "append", fail)
                 try:
-                    with pytest.raises(Exception):
-                        await service.call("emit_event", {"type": marker, "data": {"marker": marker}})
+                    with pytest.raises(UDLError):
+                        await service.call(
+                            "emit_event", {"type": marker, "data": {"marker": marker}}
+                        )
                 finally:
                     monkeypatch.setattr(AuditLog, "append", original)
         finally:
             current_origin.reset(origin)
             current_principal.reset(token)
         assert marker not in caplog.text
-        assert marker not in repr(service._audit_state.pending)
-        assert marker not in repr(service._audit_state.pending_contents)
+        assert marker not in repr(service.audit_state.pending)
+        assert marker not in repr(service.audit_state.pending_contents)
     finally:
         await service.close()
-    for file in tmp_path.rglob("*"):
-        if file.is_file():
-            assert marker.encode() not in file.read_bytes(), file
+
+    def scan() -> None:
+        for file in tmp_path.rglob("*"):
+            if file.is_file():
+                assert marker.encode() not in file.read_bytes(), file
+
+    await asyncio.to_thread(scan)
 
 
-def _register_audit_operations(service: object) -> None:
+def _register_audit_operations(service: UDLService) -> None:
     from udl.audit.operations import audit_operations
 
     for op in audit_operations(
-        type(service).audit_status,  # type: ignore[attr-defined]
-        type(service).set_audit_enabled,  # type: ignore[attr-defined]
-        type(service).get_audit_entry,  # type: ignore[attr-defined]
-        type(service).set_audit_choices,  # type: ignore[attr-defined]
+        type(service).audit_status,
+        type(service).set_audit_enabled,
+        type(service).get_audit_entry,
+        type(service).set_audit_choices,
     ):
-        if op.name not in service.operations:  # type: ignore[attr-defined]
-            service.operations.add(op)  # type: ignore[attr-defined]
+        if op.name not in service.operations:
+            service.operations.add(op)
 
 
 async def test_the_config_file_sets_choices_and_they_cannot_be_changed_from_here(
@@ -131,13 +142,19 @@ async def test_changing_the_choices_is_its_own_entry_and_the_chain_stays_whole(
     await service.start()
     try:
         changed = await service.call("set_audit_choices", {"set": "least"})
+        assert isinstance(changed, AuditChoicesChanged)
         assert changed.recorded is True
         entries = await AuditLog(service.db, service.audit_log).entries()
         assert entries[-1].action == "audit.choices_changed"
-        assert "changes" in entries[-1].request["on"]
-        assert "address" in entries[-1].request["off"]
+        on = entries[-1].request["on"]
+        off = entries[-1].request["off"]
+        assert isinstance(on, list)
+        assert isinstance(off, list)
+        assert "changes" in on
+        assert "address" in off
         before = len(entries)
         again = await service.call("set_audit_choices", {"set": "least"})
+        assert isinstance(again, AuditChoicesChanged)
         assert again.recorded is False
         assert len(await AuditLog(service.db, service.audit_log).entries()) == before
         status = await service.audit_status(GetAuditStatusRequest())

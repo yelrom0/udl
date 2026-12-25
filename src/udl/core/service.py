@@ -218,8 +218,8 @@ from udl.integrations.models import (
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
 from udl.people.operations import (
-    AuditEnabledChanged,
     AuditChoicesChanged,
+    AuditEnabledChanged,
     AuditStatus,
     GetAuditStatusRequest,
     SetAuditChoicesRequest,

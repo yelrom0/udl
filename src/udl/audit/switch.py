@@ -131,13 +131,9 @@ async def switch_audit_choices(
 ) -> tuple[AuditChoices, bool]:
     """Change what the audit log records. Returns the choices in force and whether the change
     was written as its own entry."""
-    from udl.audit.writer import AuditSwitch
-
     configured = configured_choice_names(audit.record, audit.details, audit.reads)
     requested = [
-        name
-        for name in (*RECORD_KINDS, *DETAILS)
-        if getattr(request, name, None) is not None
+        name for name in (*RECORD_KINDS, *DETAILS) if getattr(request, name, None) is not None
     ]
     blocked = [name for name in requested if name in configured]
     if blocked:
@@ -145,9 +141,7 @@ async def switch_audit_choices(
             "The audit log's choices are set in the config file: " + ", ".join(blocked),
             hint="Change [audit.record] or [audit.details] in the config file.",
         )
-    found = await db.list_records(
-        AuditSwitch, RecordQuery(where={"key": "global"}, limit=1)
-    )
+    found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
     stored = found[0].choices if found else AuditChoices.standard()
     preset = getattr(request, "set", None)
     if preset == "least":
@@ -161,9 +155,7 @@ async def switch_audit_choices(
     updates = {name: getattr(request, name) for name in requested}
     new = new.model_copy(update=updates)
     changed = [
-        name
-        for name in (*RECORD_KINDS, *DETAILS)
-        if getattr(new, name) != getattr(stored, name)
+        name for name in (*RECORD_KINDS, *DETAILS) if getattr(new, name) != getattr(stored, name)
     ]
     if not changed:
         return effective_choices(stored, audit.record, audit.details, audit.reads), False
@@ -172,8 +164,6 @@ async def switch_audit_choices(
     if key_store is not None and currently:
         from udl.audit.keys import ensure_keys
 
-        try:
+        with contextlib.suppress(Exception):  # (a secret store failure must not stop the choice)
             await ensure_keys(db, key_store, clock)
-        except Exception:  # noqa: BLE001 - a secret store failure must not stop the choice
-            pass
     return effective_choices(new, audit.record, audit.details, audit.reads), currently
