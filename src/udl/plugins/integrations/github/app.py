@@ -6,7 +6,7 @@ import base64
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from datetime import datetime, timedelta
 
 # Package Imports
@@ -41,8 +41,9 @@ class _MaskManifestCodes(logging.Filter):
     _CODE = re.compile(r"/app-manifests/[^/\s\"']+/conversions")
 
     def _mask(self, value: object) -> object:
-        if isinstance(value, str):
-            return self._CODE.sub("/app-manifests/<code>/conversions", value)
+        text = str(value)
+        if self._CODE.search(text):
+            return self._CODE.sub("/app-manifests/<code>/conversions", text)
         return value
 
     def filter(self, record: logging.LogRecord) -> bool:
@@ -55,8 +56,24 @@ class _MaskManifestCodes(logging.Filter):
 
 
 _FILTER = _MaskManifestCodes()
-for _name in ("httpx", "httpcore"):
-    logging.getLogger(_name).addFilter(_FILTER)
+
+
+def _install_log_filter() -> None:
+    for name in list(logging.Logger.manager.loggerDict):
+        if name == "httpx" or name.startswith(("httpx.", "httpcore", "httpcore.")):
+            logging.getLogger(name).addFilter(_FILTER)
+    for name in (
+        "httpx",
+        "httpcore",
+        "httpcore.connection",
+        "httpcore.http11",
+        "httpcore.http2",
+        "httpcore.proxy",
+    ):
+        logging.getLogger(name).addFilter(_FILTER)
+
+
+_install_log_filter()
 
 
 class GitHubAppCredentials(BaseModel):
@@ -169,13 +186,17 @@ class AppTokens:
         token: str,
         body: Mapping[str, object] | None = None,
     ) -> tuple[JsonValue, str | None]:
-        url = f"{self.api_url}{path}"
+        url = path if path.startswith(("http://", "https://")) else f"{self.api_url}{path}"
         async with self._http(tool=TOOL) as client:
             response = await client.request(method, url, headers=self._headers(token), json=body)
         if response.status_code >= 400:
             self._error(response, url)
         nxt = next_link(response, url)
-        next_url: str | None = f"{nxt[0]}?{httpx.QueryParams(nxt[1])}" if nxt is not None else None
+        next_url: str | None = (
+            f"{nxt[0]}?{httpx.QueryParams(nxt[1])}"
+            if nxt is not None and nxt[1]
+            else (nxt[0] if nxt is not None else None)
+        )
         if not response.content:
             return None, next_url
         try:
@@ -194,26 +215,22 @@ class AppTokens:
         value, _ = await self._request_page(method, path, token=token, body=body)
         return value
 
+    async def _pages(self, path: str, *, token: str) -> AsyncIterator[JsonValue]:
+        """Every page of a GET, following GitHub's Link header; `next_link` refuses another host."""
+        url: str | None = path
+        while url is not None:
+            if url.startswith(self.api_url):
+                value, nxt = await self._request_page("GET", url[len(self.api_url) :], token=token)
+            else:
+                value, nxt = await self._request_page("GET", url, token=token)
+            yield value
+            url = nxt
+
     async def _paged(self, path: str, *, token: str) -> list[JsonObject]:
         """All pages of a GET list, following GitHub's Link header."""
         out: list[JsonObject] = []
-        url: str | None = f"{self.api_url}{path}"
-        first = True
-        while url is not None:
-            if first:
-                value, url = await self._request_page("GET", path, token=token)
-                first = False
-            else:
-                # (The next URL is GitHub's own absolute link; ask it directly.)
-                async with self._http(tool=TOOL) as client:
-                    response = await client.request("GET", url, headers=self._headers(token))
-                if response.status_code >= 400:
-                    self._error(response, url)
-                value = _JSON.validate_json(response.text) if response.content else None
-                nxt = next_link(response, url)
-                url = f"{nxt[0]}?{httpx.QueryParams(nxt[1])}" if nxt is not None else None
-            page = _LIST.validate_python(value or [])
-            out.extend(page)
+        async for value in self._pages(path, token=token):
+            out.extend(_LIST.validate_python(value or []))
         return out
 
     async def _all_installations(self, jwt: str) -> list[JsonObject]:
@@ -221,25 +238,11 @@ class AppTokens:
 
     async def _all_repositories(self, token: str) -> list[JsonObject]:
         out: list[JsonObject] = []
-        url: str | None = f"{self.api_url}/installation/repositories?per_page=100"
-        while url is not None:
-            if url.startswith(self.api_url):
-                value, nxt = await self._request_page("GET", url[len(self.api_url) :], token=token)
-            else:
-                async with self._http(tool=TOOL) as client:
-                    response = await client.request("GET", url, headers=self._headers(token))
-                if response.status_code >= 400:
-                    self._error(response, url)
-                value = _JSON.validate_json(response.text) if response.content else None
-                nxt_pair = next_link(response, url)
-                nxt = (
-                    f"{nxt_pair[0]}?{httpx.QueryParams(nxt_pair[1])}"
-                    if nxt_pair is not None
-                    else None
-                )
+        async for value in self._pages("/installation/repositories?per_page=100", token=token):
             page = _OBJECT.validate_python(value or {})
-            out.extend(_LIST.validate_python(page.get("repositories") or []))
-            url = nxt
+            found = page.get("repositories")
+            if isinstance(found, list):
+                out.extend(_LIST.validate_python(found))
         return out
 
     def _error(self, response: httpx.Response, url: str) -> None:
@@ -283,6 +286,88 @@ class AppTokens:
                 )
             )
         return GitHubInstallations(installations=result)
+
+    async def _installation_for(self, repo: str) -> int:
+        if repo in self._installations:
+            return self._installations[repo]
+        jwt = _jwt(self.credentials, self._clock.now())
+        owner, _, name = repo_name(repo).partition("/")
+        answer = _OBJECT.validate_python(
+            await self._request("GET", f"/repos/{owner}/{name}/installation", token=jwt)
+        )
+        installation_id = int(str(answer["id"]))
+        self._installations[repo] = installation_id
+        return installation_id
+
+    async def token(
+        self,
+        installation_id: int | None,
+        repo: str | None,
+        permissions: Mapping[str, str] | None = None,
+    ) -> SecretStr:
+        """An installation access token for `repo` (None: all repositories) with `permissions`."""
+        wanted = tuple(sorted((permissions or {"metadata": "read"}).items()))
+        if installation_id is None:
+            if repo is None:
+                raise ConfigError("An installation token needs an installation or a repository")
+            installation_id = await self._installation_for(repo)
+        key = (installation_id, repo or "", wanted)
+        now = self._clock.now()
+        cached = self._cache.get(key)
+        if cached is not None and cached[1] - now > timedelta(minutes=5):
+            return cached[0]
+        async with self._lock:
+            cached = self._cache.get(key)
+            if cached is not None and cached[1] - self._clock.now() > timedelta(minutes=5):
+                return cached[0]
+            jwt = _jwt(self.credentials, self._clock.now())
+            body: dict[str, object] = {"permissions": dict(wanted)}
+            if repo is not None:
+                body["repositories"] = [repo_name(repo).split("/")[1]]
+            try:
+                answer = _OBJECT.validate_python(
+                    await self._request(
+                        "POST",
+                        f"/app/installations/{installation_id}/access_tokens",
+                        token=jwt,
+                        body=body,
+                    )
+                )
+            except ReauthRequired, NotAllowed:
+                if repo is None:
+                    raise
+                self._installations.pop(repo, None)
+                self.invalidate(installation_id, repo)
+                fresh = await self._installation_for(repo)
+                if fresh == installation_id:
+                    raise
+                installation_id = fresh
+                answer = _OBJECT.validate_python(
+                    await self._request(
+                        "POST",
+                        f"/app/installations/{installation_id}/access_tokens",
+                        token=jwt,
+                        body=body,
+                    )
+                )
+            self.issued += 1
+            token = SecretStr(str(answer["token"]))
+            expires = datetime.fromisoformat(str(answer["expires_at"]).replace("Z", "+00:00"))
+            self._cache[key] = (token, expires)
+            return token
+
+    def invalidate(self, installation_id: int, repo: str | None) -> None:
+        """Forget the cached tokens for one installation and repository (after a 401)."""
+        for key in list(self._cache):
+            if key[0] == installation_id and key[1] == (repo or ""):
+                del self._cache[key]
+
+    def invalidate_repo(self, repo: str) -> None:
+        """Forget every cached token for `repo` (after a 401)."""
+        for key in list(self._cache):
+            if key[1] == repo:
+                del self._cache[key]
+        self._installations.pop(repo, None)
 
     async def _installation_for(self, repo: str) -> int:
         if repo in self._installations:
