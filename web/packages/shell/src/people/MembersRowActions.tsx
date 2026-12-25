@@ -19,8 +19,9 @@ export function MembersRowActions({ operation, row }: RowActionsProps) {
 	if (handle === null) {
 		return null;
 	}
+	const prefix = /^(\/ui(?:\/w\/[^/]+)?)(?:\/|$)/.exec(window.location.pathname)?.[1] ?? "/ui";
 	return (
-		<a href={`/ui/security-key/${encodeURIComponent(handle)}`} className="link">
+		<a href={`${prefix}/security-key/${encodeURIComponent(handle)}`} className="link">
 			{operation.name === "get_user"
 				? `Set up a security key for ${handle}`
 				: "Set up a security key"}
