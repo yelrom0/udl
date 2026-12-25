@@ -299,18 +299,6 @@ class AppTokens:
         self._installations[repo] = installation_id
         return installation_id
 
-    async def _installation_for(self, repo: str) -> int:
-        if repo in self._installations:
-            return self._installations[repo]
-        jwt = _jwt(self.credentials, self._clock.now())
-        owner, _, name = repo_name(repo).partition("/")
-        answer = _OBJECT.validate_python(
-            await self._request("GET", f"/repos/{owner}/{name}/installation", token=jwt)
-        )
-        installation_id = int(str(answer["id"]))
-        self._installations[repo] = installation_id
-        return installation_id
-
     async def token(
         self,
         installation_id: int | None,
