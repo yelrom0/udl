@@ -914,11 +914,10 @@ def _small_entry(
         via=_audit_via(who, current_caller.get()),
         credential=None,
         action=op.name,
-        request={"left_out": reason},
+        request={"left_out": f"{reason}; the request and the credential are not recorded"},
         outcome=outcome,
         error=code,
         by=by,
-        left_out=["credential"],
         keep_until=None if audit.retention is None else at + audit.retention,
     )
     state.pending.append(minimal)
