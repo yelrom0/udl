@@ -67,11 +67,13 @@ export function boardStore(ctx: UIContext, wanted = ""): Loaded<BoardState> {
 			// (The board is a project's: a crumb that names one opens that one.)
 			const features = await ctx.call(
 				"orch_list_features",
-				wanted === "" ? {} : { project: wanted },
+				wanted === "" ? { brief: true } : { project: wanted, brief: true },
 			);
 			const project = asText(asObject(features).project);
 			const [tasks, agents, suggestions, merge, progress] = await Promise.all(
-				READS.map((name) => ctx.call(name, { project })),
+				READS.map((name) =>
+					ctx.call(name, name === "orch_list_tasks" ? { project, brief: true } : { project }),
+				),
 			);
 			if (!stopped) {
 				store.setState({

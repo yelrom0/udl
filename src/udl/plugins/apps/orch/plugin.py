@@ -2667,10 +2667,11 @@ class Orch(AppPlugin[OrchSettings]):
         project = await self._project(request.project)
         found = await stored.FeatureRecords(self.records).features(project)
         tasks = await stored.TaskRecords(self.records).tasks(project)
+        shapes = [as_shape(Feature, one) for one in found]
+        if request.brief:
+            shapes = [one.model_copy(update={"spec": ""}) for one in shapes]
         return Features(
-            project=project,
-            features=[as_shape(Feature, one) for one in found],
-            totals=Totals.of(tasks),
+            project=project, features=shapes, totals=Totals.of(tasks), brief=request.brief
         )
 
     async def get_feature(self, request: GetFeatureRequest) -> FeatureInfo:
@@ -2735,7 +2736,10 @@ class Orch(AppPlugin[OrchSettings]):
                 for task in found
                 if needle in task.title.casefold() or needle in task.spec.casefold()
             ]
-        return Tasks(project=project, tasks=[as_shape(Task, one) for one in found])
+        shapes = [as_shape(Task, one) for one in found]
+        if request.brief:
+            shapes = [one.model_copy(update={"spec": ""}) for one in shapes]
+        return Tasks(project=project, tasks=shapes, brief=request.brief)
 
     async def search(self, request: SearchRequest) -> FoundTasks:
         """The project's tasks a query finds, newest change first (29.15): a word of its key or

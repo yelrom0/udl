@@ -25,10 +25,12 @@ from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import (
     IN_PROGRESS,
     MERGED,
+    Features,
     MergeList,
     NoteKind,
     OwnerKind,
     PullState,
+    Tasks,
 )
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -213,5 +215,35 @@ async def test_old_notes_are_not_read_by_the_merge_list(tmp_path: Path) -> None:
         done = {row.task: row for row in rows.done}
         assert done[old_task.key].merged_by == ""
         assert done[recent_task.key].merged_by == "doer"
+    finally:
+        await running.__aexit__(None, None, None)
+
+
+async def test_brief_lists_leave_specs_out_and_still_filter_by_text(tmp_path: Path) -> None:
+    """45.15 step 3: `brief` empties specs, says so, and text search still reads them."""
+    running = await _seeded(tmp_path, 2)
+    try:
+        tasks = await running.call("orch_list_tasks", {"project": "udl", "brief": True})
+        assert isinstance(tasks, Tasks)
+        assert tasks.brief is True
+        assert tasks.tasks
+        assert all(task.spec == "" for task in tasks.tasks)
+        full = await running.call("orch_list_tasks", {"project": "udl"})
+        assert isinstance(full, Tasks)
+        assert full.brief is False
+        assert any(task.spec == "the spec" for task in full.tasks)
+        found = await running.call(
+            "orch_list_tasks", {"project": "udl", "text": "the spec", "brief": True}
+        )
+        assert isinstance(found, Tasks)
+        assert len(found.tasks) == 2
+        features = await running.call("orch_list_features", {"project": "udl", "brief": True})
+        assert isinstance(features, Features)
+        assert features.brief is True
+        assert all(feature.spec == "" for feature in features.features)
+        full_features = await running.call("orch_list_features", {"project": "udl"})
+        assert isinstance(full_features, Features)
+        assert full_features.brief is False
+        assert all(feature.spec != "" for feature in full_features.features)
     finally:
         await running.__aexit__(None, None, None)
