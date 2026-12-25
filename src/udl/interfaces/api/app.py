@@ -30,8 +30,11 @@ from typing import Annotated, Final, TypeIs
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
-# Package Imports
 from fastapi import FastAPI, Request, Response, Security
+
+# Package Imports
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
@@ -209,6 +212,19 @@ class _McpRoute(Route):
         return match, child_scope
 
 
+def validation_error_response(error: RequestValidationError) -> JSONResponse:
+    """A 422 answer with the fields and messages only, never the request's input."""
+    details: list[dict[str, object]] = []
+    for one in error.errors():
+        item: dict[str, object] = {}
+        for key, value in one.items():
+            if key == "input":
+                continue
+            item[str(key)] = value
+        details.append(item)
+    return JSONResponse(jsonable_encoder({"detail": details}), 422)
+
+
 def create_app(
     settings: Settings,
     *,
@@ -355,6 +371,10 @@ def create_app(
     if settings.web.enabled:
         add_web_routes(app, settings)  # (the web UI at /ui, which needs no API key)
         add_session_routes(app, settings)  # (signing in, which cannot need the key)
+
+    @app.exception_handler(RequestValidationError)
+    async def request_error(request: Request, error: RequestValidationError) -> JSONResponse:
+        return validation_error_response(error)
 
     @app.exception_handler(UDLError)
     async def udl_error(request: Request, error: UDLError) -> JSONResponse:

@@ -13,6 +13,7 @@ it is given are the project's own text.
 """
 
 # System Imports
+import re
 import string
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
@@ -38,6 +39,7 @@ from pydantic import (
 )
 
 # Local Imports
+from udl.audit.redact import mask_secrets
 from udl.automations.events import EventType
 from udl.core.operations import ui_field
 from udl.db.models import JsonObject
@@ -609,27 +611,34 @@ Gate = Annotated[list[GateArg], AfterValidator(_an_argv)]
 """A gate's argv: a program, then its arguments — at least one, none of them empty."""
 
 
-SECRET_ENV_WORDS: Final = {
+_SECRET_WORDS: Final = (
     "TOKEN",
     "SECRET",
     "PASSWORD",
     "PASSWD",
-    "PASS",
-    "KEY",
+    "PASSPHRASE",
+    "APIKEY",
     "CREDENTIAL",
-    "CREDENTIALS",
-    "AUTH",
-}
+)
+_SECRET_WORD_PARTS: Final = {"AUTH", "KEY", "PAT", "PWD", "PASS"}
+_LOGIN_IN_URL: Final = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
 
 
 def _looks_like_secret(name: str) -> bool:
     """Whether an environment name looks like a secret."""
+    upper = name.upper()
+    if any(word in upper for word in _SECRET_WORDS):
+        return True
     words = "".join(char if char.isalnum() else " " for char in name).upper().split()
-    return any(word in SECRET_ENV_WORDS for word in words)
+    return any(word in _SECRET_WORD_PARTS for word in words)
 
 
 class Guard(_Model):
     """One guard: a command that checks a push or runs on request (62.4)."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", use_attribute_docstrings=True, hide_input_in_errors=True
+    )
 
     command: Gate
     """Its argv, as udl runs it."""
@@ -639,33 +648,40 @@ class Guard(_Model):
     """When it runs: before each push, or only when asked for."""
     required: bool = True
     """Whether a failure stops the push."""
+    enabled: bool = True
+    """Whether it is switched on."""
     paths: list[str] = Field(default_factory=list)
     """Globs of files it runs for; empty: always."""
     step: PositiveInt = 1
     """Its step: starts when the step before has passed; guards of one step run side by side."""
-    within: PositiveInt | None = None
-    """Its time limit in minutes (None: the host's gate limit)."""
-    memory: NonNegativeInt | None = None
+    within: Annotated[PositiveInt, Field(le=1440)] | None = None
+    """Its time limit in minutes, 1 to 1440 (None: the host's gate limit)."""
+    memory: PositiveInt | None = None
     """Its memory limit in bytes (None: the host's gate limit)."""
     env: dict[str, str] = Field(default_factory=dict)
-    """Plain environment values for it; a name that looks like a secret is refused."""
+    """Plain environment values for it; a name or value that looks like a secret is refused."""
     run_in: Literal["host"] = "host"
     """Where it runs: the host (62.5 adds containers)."""
 
     @field_validator("env")
     @classmethod
     def _no_secret_env(cls, value: dict[str, str]) -> dict[str, str]:
-        for name in value:
+        for name, item in value.items():
             if _looks_like_secret(name):
                 raise ValueError(
                     f"environment name {name!r} looks like a secret: guards take plain values, "
                     "not secrets (put a secret in the account's credentials)"
                 )
+            if mask_secrets(item) != item or _LOGIN_IN_URL.search(item) is not None:
+                raise ValueError(
+                    f"the value of environment name {name!r} looks like a secret: guards take "
+                    "plain values, not secrets (put a secret in the account's credentials)"
+                )
         return value
 
 
 GuardValue = Guard | Literal["off"]
-"""A guard in a project map; `off` switches it off there."""
+"""A repo guard: a Guard, or `off` to switch a project's guard off there."""
 
 _GATE: TypeAdapter[Gate] = TypeAdapter(Gate)
 _CHECKS: TypeAdapter[dict[str, Gate]] = TypeAdapter(dict[str, Gate])
@@ -679,6 +695,11 @@ def is_object_dict(value: object) -> TypeGuard[dict[str, object]]:
 def guards_from_old(data: dict[str, object]) -> dict[str, object]:
     """Read an old repo's `gate` and `checks` as `guards` (62.4)."""
     if "guards" in data:
+        if "gate" in data or "checks" in data:
+            copy = dict(data)
+            copy.pop("gate", None)
+            copy.pop("checks", None)
+            return copy
         return data
     if "gate" not in data and "checks" not in data:
         return data
@@ -698,7 +719,7 @@ def guards_from_old(data: dict[str, object]) -> dict[str, object]:
     return copy
 
 
-def default_repo_guards() -> dict[str, Guard]:
+def default_repo_guards() -> dict[str, GuardValue]:
     return {
         "gate": Guard(command=list(DEFAULT_GATE), title="gate", on="push", required=True, step=1)
     }
@@ -815,9 +836,8 @@ class Project(_Model):
     """The agent that merges them: a reviewer or a manager of this project (28.7)."""
     stack: bool = False
     """Whether a task may start on top of one that is not merged yet (63.4)."""
-    guards: dict[Name, GuardValue] = Field(default_factory=dict)
-    """Guards for all its repos; a repo's guard of the same name replaces it, and `off` switches it
-    off there."""
+    guards: dict[Name, Guard] = Field(default_factory=dict)
+    """Guards for all its repos; a repo's guard of the same name replaces it."""
 
 
 class ProjectChanged(BaseModel):
@@ -863,7 +883,7 @@ class Repo(_Model):
     """The branch PRs go into."""
     sign_commits: bool | None = None
     """Whether udl signs the commits it pushes (None: as soon as its account has a signing key)."""
-    guards: dict[Name, Guard] = Field(default_factory=default_repo_guards)
+    guards: dict[Name, GuardValue] = Field(default_factory=default_repo_guards)
     """Its guards (62.4): name → Guard, or off; the old `gate` and `checks` are read as guards."""
     tests: dict[Name, TestCommand] = Field(default_factory=dict)
     """Named test commands an agent may run (63.7): name → command."""
@@ -888,18 +908,24 @@ class Repo(_Model):
             return guards_from_old(value)
         return value
 
+    @computed_field
     @property
     def gate(self) -> list[str]:
-        """The old name for the push guard's argv."""
+        """The old name for the push guard's argv ([] when it was removed)."""
         guard = self.guards.get("gate")
-        if guard is not None:
+        if isinstance(guard, Guard):
             return guard.command
-        return list(DEFAULT_GATE)
+        return []
 
+    @computed_field
     @property
     def checks(self) -> dict[str, list[str]]:
         """The old name for the request guards' argvs."""
-        return {name: guard.command for name, guard in self.guards.items() if guard.on == "request"}
+        return {
+            name: guard.command
+            for name, guard in self.guards.items()
+            if isinstance(guard, Guard) and guard.on == "request"
+        }
 
 
 class Principal(_Model):

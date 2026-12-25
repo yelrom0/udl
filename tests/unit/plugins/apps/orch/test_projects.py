@@ -258,7 +258,11 @@ async def test_a_saved_repo_is_read_back(records: ProjectRecords, repos: RepoRec
 
     stored = await repos.repo("udl", "udl")
     assert stored is not None
-    assert stored.model_dump(exclude={"id", "created_at", "updated_at"}) == found.model_dump()
+    assert stored.model_dump(exclude={"id", "created_at", "updated_at"}) == (
+        RepoRecord.model_validate(found.model_dump()).model_dump(
+            exclude={"id", "created_at", "updated_at"}
+        )
+    )
     assert [item.name for item in await repos.repos("udl")] == ["udl"]
     assert await repos.repos_for("yelrom0/udl") == [stored]
     assert await repos.repo("udl", "other") is None

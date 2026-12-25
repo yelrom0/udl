@@ -2,15 +2,25 @@
 
 # Package Imports
 import pytest
+from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from udl.interfaces.api.app import validation_error_response
+
 # Local Imports
+from udl.plugins.apps.orch.models import Guard
 from udl.plugins.apps.orch.models import Guard as GuardData
 from udl.plugins.apps.orch.models import Project as ProjectData
 from udl.plugins.apps.orch.models import Repo as RepoData
-from udl.plugins.apps.orch.records import Guard as GuardRecord
 from udl.plugins.apps.orch.records import Project as ProjectRecord
 from udl.plugins.apps.orch.records import Repo as RepoRecord
+
+
+def a_guard(value: object) -> GuardData:
+    assert isinstance(value, GuardData)
+    return value
 
 
 def test_a_guard_has_sensible_defaults() -> None:
@@ -64,15 +74,16 @@ def test_a_repo_reads_an_old_gate_and_checks_as_guards() -> None:
     for kind in (RepoData, RepoRecord):
         found = kind.model_validate(old)
         assert set(found.guards) == {"gate", "unit", "e2e"}
-        assert found.guards["gate"].command == ["make", "check"]
-        assert found.guards["gate"].on == "push"
-        assert found.guards["gate"].required is True
-        assert found.guards["unit"].on == "request"
-        assert found.guards["e2e"].command == ["make", "e2e"]
+        assert a_guard(found.guards["gate"]).command == ["make", "check"]
+        assert a_guard(found.guards["gate"]).on == "push"
+        assert a_guard(found.guards["gate"]).required is True
+        assert a_guard(found.guards["unit"]).on == "request"
+        assert a_guard(found.guards["e2e"]).command == ["make", "e2e"]
         dumped = found.model_dump()
-        assert "gate" not in dumped
-        assert "checks" not in dumped
         assert "guards" in dumped
+        if kind is RepoRecord:
+            assert "gate" not in dumped
+            assert "checks" not in dumped
         assert kind.model_validate(dumped).guards == found.guards
 
 
@@ -88,7 +99,7 @@ def test_a_repo_reads_an_old_record_with_only_a_gate() -> None:
     )
 
     assert list(found.guards) == ["gate"]
-    assert found.guards["gate"].command == ["pytest"]
+    assert a_guard(found.guards["gate"]).command == ["pytest"]
 
 
 def test_a_repo_reads_an_old_record_with_only_checks() -> None:
@@ -103,8 +114,8 @@ def test_a_repo_reads_an_old_record_with_only_checks() -> None:
     )
 
     assert set(found.guards) == {"gate", "unit"}
-    assert found.guards["gate"].command == ["make", "check"]
-    assert found.guards["unit"].on == "request"
+    assert a_guard(found.guards["gate"]).command == ["make", "check"]
+    assert a_guard(found.guards["unit"]).on == "request"
 
 
 def test_a_repo_reads_an_old_record_with_neither_as_its_default_gate() -> None:
@@ -117,8 +128,8 @@ def test_a_repo_reads_an_old_record_with_neither_as_its_default_gate() -> None:
         }
     )
 
-    assert found.guards["gate"].command == ["make", "check"]
-    assert found.guards["gate"].on == "push"
+    assert a_guard(found.guards["gate"]).command == ["make", "check"]
+    assert a_guard(found.guards["gate"]).on == "push"
 
 
 def test_a_repo_keeps_its_old_names_reading_and_writing() -> None:
@@ -150,24 +161,126 @@ def test_a_repo_refuses_an_old_check_named_gate() -> None:
         )
 
 
-def test_a_guard_record_and_model_share_the_same_shape() -> None:
-    assert GuardRecord is GuardData
-
-
 def test_a_project_holds_guards_for_all_its_repos() -> None:
     project = ProjectData(
         name="udl",
         title="udl",
-        guards={
-            "format": GuardData(command=["ruff", "format", "--check", "."]),
-            "old": "off",
-        },
+        guards={"format": GuardData(command=["ruff", "format", "--check", "."])},
     )
-    format_guard = project.guards["format"]
-    assert isinstance(format_guard, GuardData)
-    assert format_guard.command == ["ruff", "format", "--check", "."]
-    assert project.guards["old"] == "off"
+    assert project.guards["format"].command == ["ruff", "format", "--check", "."]
     stored = ProjectRecord.model_validate(project.model_dump())
-    stored_guard = stored.guards["format"]
-    assert isinstance(stored_guard, GuardData)
-    assert stored_guard.command == ["ruff", "format", "--check", "."]
+    assert a_guard(stored.guards["format"]).command == ["ruff", "format", "--check", "."]
+
+
+"""Guards (62.4), beside test_guards.py: switching off, removing, and what `env` takes."""
+
+# Package Imports
+
+# Local Imports
+REPO = {"project": "udl", "name": "udl", "github": "acme/widgets", "account": "github:work"}
+
+
+@pytest.mark.parametrize("kind", [RepoData, RepoRecord], ids=["shape", "record"])
+def test_a_repo_switches_a_projects_guard_off(kind: type[RepoData] | type[RepoRecord]) -> None:
+    repo = kind.model_validate({**REPO, "guards": {"format": "off"}})
+
+    assert repo.guards == {"format": "off"}
+    assert kind.model_validate(repo.model_dump(mode="json")).guards == {"format": "off"}
+
+
+def test_a_project_has_no_guard_to_switch_off() -> None:
+    with pytest.raises(ValidationError):
+        ProjectData.model_validate({"name": "udl", "title": "udl", "guards": {"format": "off"}})
+
+
+def test_a_guard_that_is_off_keeps_its_settings() -> None:
+    guard = Guard(command=["make", "e2e"], step=5, enabled=False)
+
+    assert (guard.enabled, guard.command, guard.step) == (False, ["make", "e2e"], 5)
+    assert Guard(command=["make"]).enabled is True
+
+
+@pytest.mark.parametrize("kind", [RepoData, RepoRecord], ids=["shape", "record"])
+def test_a_removed_gate_does_not_come_back(kind: type[RepoData] | type[RepoRecord]) -> None:
+    repo = kind.model_validate({**REPO, "guards": {}})
+
+    assert repo.guards == {}
+    assert repo.gate == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "APIKEY",
+        "GITHUB_PAT",
+        "GH_TOKENS",
+        "githubToken",
+        "PGPASSWORD",
+        "DB_PWD",
+        "SSH_PASSPHRASE",
+        "aws-secret-access-key",
+    ],
+)
+def test_more_names_that_look_like_a_secret(name: str) -> None:
+    with pytest.raises(ValidationError, match="looks like a secret"):
+        Guard(command=["make"], env={name: "hunter2-value"})
+
+
+@pytest.mark.parametrize(
+    "name", ["CI", "NODE_ENV", "KEYBOARD", "COMPASS", "XDG_SESSION_TYPE", "PATH"]
+)
+def test_names_that_only_look_a_little_like_one(name: str) -> None:
+    assert Guard(command=["make"], env={name: "1"}).env == {name: "1"}
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["postgres://udl:hunter2-value@db/udl", "ghp_" + "a" * 36],
+    ids=["a login in an address", "a token's shape"],
+)
+def test_a_value_that_holds_a_secret_is_refused(value: str) -> None:
+    with pytest.raises(ValidationError, match="secret"):
+        Guard(command=["make"], env={"TARGET": value})
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{"API_TOKEN": "hunter2-value"}, {"TARGET": "postgres://udl:hunter2-value@db/udl"}],
+    ids=["by its name", "by its value"],
+)
+def test_a_refusal_never_repeats_the_value(env: dict[str, str]) -> None:
+    with pytest.raises(ValidationError) as caught:
+        Guard(command=["make"], env=env)
+
+    assert "hunter2-value" not in str(caught.value)
+
+
+@pytest.mark.parametrize("within", [0, -1, 1441])
+def test_a_time_limit_is_between_a_minute_and_a_day(within: int) -> None:
+    with pytest.raises(ValidationError):
+        Guard(command=["make"], within=within)
+
+
+def test_a_memory_limit_is_more_than_nothing() -> None:
+    with pytest.raises(ValidationError):
+        Guard(command=["make"], memory=0)
+
+
+def test_the_apis_422_answer_never_repeats_a_secret_env_value() -> None:
+    app = FastAPI()
+
+    async def refuse(_request: Request, error: Exception) -> Response:
+        assert isinstance(error, RequestValidationError)
+        return validation_error_response(error)
+
+    app.add_exception_handler(RequestValidationError, refuse)
+
+    @app.post("/guards")
+    def set_guard(guard: GuardData) -> dict[str, object]:
+        return {"ok": guard.enabled}
+
+    client = TestClient(app)
+    for env in ({"TARGET": "postgres://udl:hunter2-value@db/udl"}, {"API_TOKEN": "hunter2-value"}):
+        answer = client.post("/guards", json={"command": ["make"], "env": env})
+        assert answer.status_code == 422
+        assert "hunter2-value" not in answer.text

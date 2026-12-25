@@ -92,9 +92,14 @@ class RepoLike(Protocol):
     account: str
     sign_commits: bool | None
     base_branch: str
-    gate: list[str]
-    checks: dict[str, list[str]]
     checkouts: dict[str, str]
+
+    @property
+    def gate(self) -> list[str]: ...
+
+    @property
+    def checks(self) -> dict[str, list[str]]: ...
+
     branch_pattern: str
 
 

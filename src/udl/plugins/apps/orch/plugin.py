@@ -205,6 +205,7 @@ from udl.plugins.apps.orch.models import (
     GetProjectRequest,
     GetQuestionRequest,
     GetTaskRequest,
+    Guard,
     HostHealth,
     HostHealthList,
     HostHealthRequest,
@@ -298,6 +299,7 @@ from udl.plugins.apps.orch.models import (
     UnassignTaskRequest,
     agent_line,
     as_shape,
+    default_repo_guards,
 )
 from udl.plugins.apps.orch.readiness import TASK_READY, Pull, TaskReady
 from udl.plugins.apps.orch.readiness import readiness as assess
@@ -1344,6 +1346,32 @@ def _orch_resource(name: str) -> ResourceRule:
             f"The orch operation {name} has no resource rule",
             hint="Add it to ORCH_RESOURCES so the permission check knows what it touches.",
         ) from None
+
+
+def _replace_request_guards(
+    guards: dict[str, Guard | Literal["off"]], checks: dict[str, list[str]]
+) -> None:
+    """Replace request guards with `checks`, keeping settings of those of the same name."""
+    for name in checks:
+        existing = guards.get(name)
+        if isinstance(existing, Guard) and existing.on == "push":
+            raise NotAllowed(
+                f"{name!r} is a push guard, not a check",
+                hint="Choose another name for the check; a push guard runs before every push.",
+            )
+    kept = {
+        name: guard
+        for name, guard in guards.items()
+        if isinstance(guard, Guard) and guard.on == "request"
+    }
+    for name in kept:
+        del guards[name]
+    for name, command in checks.items():
+        existing = kept.get(name)
+        if existing is not None:
+            guards[name] = existing.model_copy(update={"command": command})
+        else:
+            guards[name] = Guard(command=command, title=name, on="request")
 
 
 class Orch(AppPlugin[OrchSettings]):
@@ -3294,6 +3322,8 @@ class Orch(AppPlugin[OrchSettings]):
         given = request.model_dump(exclude={"project", "name"}, exclude_none=True)
         if request.tests is not None:
             given["tests"] = dict(request.tests)
+        requested_gate = given.pop("gate", None)
+        requested_checks = given.pop("checks", None)
         if found is None:
             missing = [name for name in ("github", "account") if name not in given]
             if missing:
@@ -3302,8 +3332,28 @@ class Orch(AppPlugin[OrchSettings]):
                     hint="A repo is its GitHub repository (owner/repo) and the github account "
                     "udl reaches it through (github:<name>).",
                 )
+            guards: dict[str, Guard | Literal["off"]] = dict(default_repo_guards())
+            if requested_gate is not None:
+                gate_guard = guards.get("gate")
+                if isinstance(gate_guard, Guard):
+                    guards["gate"] = gate_guard.model_copy(update={"command": requested_gate})
+                else:
+                    guards["gate"] = Guard(command=requested_gate, title="gate", on="push")
+            if requested_checks is not None:
+                _replace_request_guards(guards, requested_checks)
+            given["guards"] = guards
             found = stored.Repo(project=project, name=request.name, **given)
         else:
+            guards = dict(found.guards)
+            if requested_gate is not None:
+                gate_guard = guards.get("gate")
+                if isinstance(gate_guard, Guard):
+                    guards["gate"] = gate_guard.model_copy(update={"command": requested_gate})
+                else:
+                    guards["gate"] = Guard(command=requested_gate, title="gate", on="push")
+            if requested_checks is not None:
+                _replace_request_guards(guards, requested_checks)
+            given["guards"] = guards
             found = found.model_copy(update=given)
         return as_shape(Repo, await repos.save_repo(found))
 

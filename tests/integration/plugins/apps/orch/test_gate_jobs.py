@@ -63,6 +63,7 @@ from udl.plugins.apps.orch.models import (
     GateRun,
     Gates,
     GateState,
+    Guard,
     PushResult,
     Role,
     State,
@@ -200,7 +201,7 @@ async def service(tmp_path: Path, home: Path) -> AsyncIterator[UDLService]:
                 github="yelrom0/udl",
                 account="github:yelrom0",
                 base_branch="main",
-                gate=["true"],
+                guards={"gate": Guard(command=["true"])},
                 checkouts={"local": str(home / "checkout")},
             )
         )

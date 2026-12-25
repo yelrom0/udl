@@ -85,7 +85,6 @@ from udl.plugins.apps.orch.events import (
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
-    DEFAULT_GATE,
     DONE,
     IN_PROGRESS,
     MERGED,
@@ -188,9 +187,8 @@ class Project(Record):
     """Which project roles may make each decision (32.7): default maintainers."""
     stack: bool = False
     """Whether a task may start on top of one that is not merged yet (63.4)."""
-    guards: dict[Name, GuardValue] = Field(default_factory=dict)
-    """Guards for all its repos; a repo's guard of the same name replaces it, and `off` switches it
-    off there."""
+    guards: dict[Name, Guard] = Field(default_factory=dict)
+    """Guards for all its repos; a repo's guard of the same name replaces it."""
 
     @model_validator(mode="after")
     def _fill_decisions(self) -> Self:
@@ -253,7 +251,7 @@ class Repo(Record):
     """The branch PRs go into."""
     sign_commits: bool | None = None
     """Whether udl signs the commits it pushes (None: as soon as its account has a signing key)."""
-    guards: dict[Name, Guard] = Field(default_factory=default_repo_guards)
+    guards: dict[Name, GuardValue] = Field(default_factory=default_repo_guards)
     """Its guards (62.4): name → Guard, or off; old `gate` and `checks` are read as guards."""
     tests: dict[Name, TestCommand] = Field(default_factory=dict)
     """Named test commands an agent may run (63.7): name → command."""
@@ -273,16 +271,20 @@ class Repo(Record):
 
     @property
     def gate(self) -> list[str]:
-        """The old name for the push guard's argv."""
+        """The old name for the push guard's argv ([] when it was removed)."""
         guard = self.guards.get("gate")
-        if guard is not None:
+        if isinstance(guard, Guard):
             return guard.command
-        return list(DEFAULT_GATE)
+        return []
 
     @property
     def checks(self) -> dict[str, list[str]]:
         """The old name for the request guards' argvs."""
-        return {name: guard.command for name, guard in self.guards.items() if guard.on == "request"}
+        return {
+            name: guard.command
+            for name, guard in self.guards.items()
+            if isinstance(guard, Guard) and guard.on == "request"
+        }
 
     @classmethod
     def example(cls) -> Self:
