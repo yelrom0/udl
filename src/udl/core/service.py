@@ -362,15 +362,6 @@ class UDLService:
         )
         # (Known as soon as the service is made, so the interfaces can offer them before it starts.)
         self.operations = OperationRegistry.discover(registry)
-        if not settings.hub.enabled:
-            from udl.audit.operations import audit_operations
-
-            for op in audit_operations(
-                UDLService.audit_status,
-                UDLService.set_audit_enabled,
-                UDLService.get_audit_entry,
-            ):
-                self.operations.add(op)
         self.permissions = self.operations.permissions
         self.event_types = EventTypes.discover(registry)
         self.http: HttpClientFactory = http or api_client

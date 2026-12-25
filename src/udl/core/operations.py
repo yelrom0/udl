@@ -682,19 +682,28 @@ def operation[**P, R: BaseModel](
 def operations() -> dict[str, Operation]:
     """udl's own operations, by name (each plugin's are in a service's OperationRegistry)."""
     importlib.import_module("udl.core.service")  # (its methods register the operations)
+    from udl.audit.operations import audit_operations
+    from udl.core.service import UDLService
 
-    return {
-        found.name: Operation.of(
-            found.method,
-            name=found.name,
-            title=found.title,
-            hints=found.hints,
-            cli=found.cli,
-            api=found.api,
-            ui=found.ui,
+    found = {
+        registered.name: Operation.of(
+            registered.method,
+            name=registered.name,
+            title=registered.title,
+            hints=registered.hints,
+            cli=registered.cli,
+            api=registered.api,
+            ui=registered.ui,
         )
-        for found in _registered
+        for registered in _registered
     }
+    for op in audit_operations(
+        UDLService.audit_status,
+        UDLService.set_audit_enabled,
+        UDLService.get_audit_entry,
+    ):
+        found[op.name] = op
+    return found
 
 
 # ---------------------------------------------------------------------------------------------
