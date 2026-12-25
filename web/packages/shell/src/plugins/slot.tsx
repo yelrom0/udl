@@ -117,6 +117,7 @@ function Draw<P extends Point>({
 				const place = await prepare(element, info, {
 					theme: shownTheme(),
 					tokens: tokensOf(),
+					point,
 				});
 				if (!live) {
 					// (Gone before its bundle arrived: the wrapper is not the page's to keep.)

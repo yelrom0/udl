@@ -17,4 +17,5 @@ const mount = (target, props) => {
 export default {
 	routes: { hello: mount },
 	widgets: { greeting: mount },
+	panels: { hello: mount },
 };

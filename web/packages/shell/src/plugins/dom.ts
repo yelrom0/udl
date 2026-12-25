@@ -22,6 +22,8 @@ export interface PrepareOptions {
 	 * `@property ... inherits: false`, so a plugin's shadow root would not see them otherwise. */
 	readonly tokens?: Readonly<Record<string, string>>;
 	readonly fetch?: typeof globalThis.fetch;
+	/** The point the contribution is drawn into, when it is a plugin's contribution. */
+	readonly point?: string;
 }
 
 /** The one document-level sheet a plugin's `@property` rules were hoisted to, by plugin: the
@@ -124,7 +126,7 @@ export async function prepare(
 async function draw(
 	host: HTMLElement,
 	info: UIPluginInfo | undefined,
-	{ theme, tokens = {}, fetch = globalThis.fetch }: PrepareOptions,
+	{ theme, tokens = {}, fetch = globalThis.fetch, point }: PrepareOptions,
 ): Promise<MountPoint> {
 	const styles = await Promise.all((info?.styles ?? []).map(async (url) => textOf(url, fetch)));
 	// (The shell's own contributions draw in its own DOM: they share its React and its CSS.)
@@ -146,6 +148,11 @@ async function draw(
 	wrapper.dataset.theme = theme;
 	for (const [name, value] of Object.entries(tokens)) {
 		wrapper.style.setProperty(name, value);
+	}
+	if (point === "header") {
+		// (A header contribution sits on the header's own strip: no page background of its own.)
+		wrapper.style.setProperty("--root-bg", "transparent");
+		wrapper.style.backgroundColor = "transparent";
 	}
 	return { wrapper, target: div(wrapper, "udl-plugin-content") };
 }
