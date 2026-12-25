@@ -22,7 +22,7 @@ import { pagePath } from "./workspace";
 
 /** The query fields that belong to the page rather than to one project: they stay when the
  * project changes. `feature`, `day`, `session` and anything else belong to a project and go. */
-const PAGE_PARAMS = ["q", "text", "state", "since"] as const;
+const PAGE_PARAMS = ["q", "text", "state", "range", "series"] as const;
 
 /** The page's path with its own filters kept and `project` set to `name` (or left out when the
  * workspace has no choice of projects). */
