@@ -1,5 +1,5 @@
 import { type Browser, expect, type Page, test } from "@playwright/test";
-import { acceptPasswordInvite, hub, SIGNED_OUT, unique } from "./helpers";
+import { acceptPasswordInvite, gotoWorkspace, hub, SIGNED_OUT, unique } from "./helpers";
 
 /**
  * 45.8: the menu's stars keep the hidden entries in the `nav` preference per account. Hide
@@ -43,7 +43,7 @@ async function signInAgain(
 	password: string,
 	code: string,
 ) {
-	await page.goto(`${url}/ui/login`);
+	await gotoWorkspace(page, `${url}/ui/login`);
 	await page.getByLabel("Handle or email").fill(handle);
 	await page.getByLabel("Password").fill(password);
 	await page.getByLabel("Code or recovery code").fill(code);

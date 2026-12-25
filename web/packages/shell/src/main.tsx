@@ -11,6 +11,7 @@ import { loadPluginsOnce } from "./plugins/list";
 import { onNavigate, routerNavigation } from "./plugins/navigation";
 import { BASE, router } from "./router";
 import { applyTheme, followSystem, theme } from "./stores/theme";
+import { routeToWorkspace } from "./workspace";
 import "./index.css";
 
 const root = document.getElementById("root");
@@ -29,8 +30,13 @@ void loadGeneratedOnce();
 // (A plugin's `ctx.navigate("/sites")` is a path of the page's: the router moves, with its
 // basepath, instead of the browser loading `/sites` from udl.)
 onNavigate(routerNavigation(router.history, BASE));
-createRoot(root).render(
-	<StrictMode>
-		<RouterProvider router={router} />
-	</StrictMode>,
-);
+void routeToWorkspace().then((start) => {
+	if (!start) {
+		return;
+	}
+	createRoot(root).render(
+		<StrictMode>
+			<RouterProvider router={router} />
+		</StrictMode>,
+	);
+});

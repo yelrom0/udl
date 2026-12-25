@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 /**
  * 29.3's proof, in a real browser: the inbox is the home route, a blocking question is pinned on
@@ -103,7 +104,7 @@ test("the inbox says when every model is out and draws a model ask without a tas
 			}),
 		});
 	});
-	await page.goto("/ui/p/orch/inbox");
+	await gotoWorkspace(page, "/ui/p/orch/inbox");
 
 	const strip = page.getByRole("region", { name: "Agents" });
 	await expect(strip).toContainText(`All models out until ${new Date(until).toLocaleString()}`);
@@ -111,7 +112,7 @@ test("the inbox says when every model is out and draws a model ask without a tas
 	await expect(actions).toContainText("Choose another model for deepseek-a");
 	await expect(actions.getByRole("link", { name: /Choose another model/ })).toHaveAttribute(
 		"href",
-		"/ui/p/orch/agents/deepseek-a",
+		"/ui/w/default/p/orch/agents/deepseek-a",
 	);
 });
 
@@ -119,10 +120,10 @@ test("the inbox answers a blocking question in one click, and it leaves (29.3)",
 	page,
 }) => {
 	// (The page is signed in by `auth.setup.ts`; it is loaded first so its own origin is known.)
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await seeded(page);
 	const key = await blockingKey(page);
-	await page.goto("/ui/p/orch/inbox");
+	await gotoWorkspace(page, "/ui/p/orch/inbox");
 
 	// (The plugin draws in its own shadow root; Playwright's locators see into it.)
 	const pinned = page.getByRole("region", { name: "Blocking" });
@@ -133,7 +134,7 @@ test("the inbox answers a blocking question in one click, and it leaves (29.3)",
 	// (Its task is a link to the task's own page.)
 	await expect(pinned.getByRole("link", { name: "29.3" })).toHaveAttribute(
 		"href",
-		"/ui/p/orch/tasks/29.3",
+		"/ui/w/default/p/orch/tasks/29.3",
 	);
 
 	await page.getByRole("button", { name: "Keep it" }).click();

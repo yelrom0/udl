@@ -80,6 +80,15 @@ hub admin is invited on the hub's machine with `udl users invite you@example.com
 Inviting people, workspace roles, sign-in resets and lockouts, personal tokens and connected
 programs are in [docs/people.md](people.md).
 
+The web UI shows one workspace at a time. Its name beside the **udl** logo opens a menu of the
+workspaces the server says you may open; changing it loads the page in that workspace and puts
+the workspace in the address (`/ui/w/<workspace>/…`). Every request the page makes names the
+workspace in `X-UDL-Workspace`, and its live streams carry `?workspace=<workspace>`; no other
+route takes that query, and a header and a different `?workspace=` together are refused. A plain
+`/ui/…` address opens the workspace you used last, else `default`, else the first you are a
+member of. What the browser keeps per item (drafts, open chats, folded sections, panels) is kept
+per workspace, with what was there before counting as `default`'s.
+
 ## The image
 
 The image is built, checked and published after every merge into `main`, on every `v*` version

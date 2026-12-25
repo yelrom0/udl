@@ -12,6 +12,7 @@ import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
 import { navigate as goTo } from "../plugins/navigation";
 import { SignInError, session, signIn } from "../stores/session";
+import { basePath } from "../workspace";
 
 /** A `next` path the login page may return to: only inside `/ui/` on this same origin. */
 export function safeNext(next: string | undefined): string | null {
@@ -108,13 +109,14 @@ function ApiKeyForm({ onDone }: { onDone: () => void | Promise<void> }) {
 	);
 }
 
-function nextPath(next: string | undefined): string | null {
+export function nextPath(next: string | undefined): string | null {
 	const target = safeNext(next);
 	if (target === null) {
 		return null;
 	}
-	const path = target === "/ui" ? "/" : target.slice("/ui".length);
-	return path.startsWith("/") ? path : `/${path}`;
+	const base = basePath();
+	const prefix = target.startsWith(base) ? base : "/ui";
+	return target === prefix ? "/" : target.slice(prefix.length);
 }
 
 async function goOnAfter(

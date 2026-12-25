@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 /**
  * 24.8's proof: a UI plugin guides the page udl generates for another plugin. The shadcn example
@@ -15,7 +16,7 @@ test("a UI plugin draws one result, and the rest of the page stays generated", a
 }, info) => {
 	// (The two projects share one server and its database: each connects an account of its own.)
 	const name = `guided-${info.project.name}`;
-	await page.goto("/ui/p/fake/");
+	await gotoWorkspace(page, "/ui/p/fake/");
 	await expect(page.getByRole("heading", { level: 2, name: "Fake" })).toBeVisible();
 
 	// -- an account, connected with tokens ------------------------------------------------
@@ -66,7 +67,7 @@ test("a UI plugin draws one result, and the rest of the page stays generated", a
 
 test("a list's fields keep what is typed on their first frame", async ({ page }, info) => {
 	const name = `frame-${info.project.name}`;
-	await page.goto("/ui/p/fake/");
+	await gotoWorkspace(page, "/ui/p/fake/");
 	await expect(page.getByRole("heading", { level: 2, name: "Fake" })).toBeVisible();
 	await page.getByRole("tab", { name: "accounts" }).click();
 	await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);

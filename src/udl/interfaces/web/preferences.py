@@ -26,11 +26,12 @@ from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import DatabaseError, DuplicateKey, NotAllowed
+from udl.hub.records import Workspace, WorkspaceStatus
 from udl.interfaces.security import no_tokens
 from udl.interfaces.web.records import UIPreference
 from udl.interfaces.web.sessions import authenticate, tokens_for_request
 from udl.people.principals import PrincipalKind, current_principal
-from udl.people.records import PREFERENCE_KEY_PATTERN, PersonPreference
+from udl.people.records import PREFERENCE_KEY_PATTERN, Membership, PersonPreference
 
 MAX_KEYS: Final = 100
 """How many preferences one person (or the owner) may keep."""
@@ -173,6 +174,32 @@ def add_preference_routes(app: FastAPI, settings: Settings) -> None:
         await signed_in(request)
         return JSONResponse(await _preferences_for(request).all())
 
+    async def list_workspaces(request: Request) -> Response:
+        """The workspaces this signed-in caller may open, sorted."""
+        await signed_in(request)
+        workspace_services = getattr(request.app.state, "workspace_services", None)
+        if workspace_services is None:
+            return JSONResponse({"workspaces": ["default"]})
+        hub = workspace_services.hub
+        records = await hub.list_records(Workspace, RecordQuery(where={}))
+        active = sorted(
+            record.name
+            for record in records
+            if record.status is WorkspaceStatus.ACTIVE
+        )
+        principal = current_principal.get()
+        if (
+            principal is not None
+            and principal.kind is PrincipalKind.USER
+            and not principal.hub_admin
+        ):
+            memberships = await hub.list_records(
+                Membership, RecordQuery(where={"user": principal.name})
+            )
+            allowed = {membership.workspace for membership in memberships}
+            active = [name for name in active if name in allowed]
+        return JSONResponse({"workspaces": active})
+
     async def set_preference(request: Request) -> Response:
         await signed_in(request)
         key = request.path_params["key"]
@@ -196,6 +223,7 @@ def add_preference_routes(app: FastAPI, settings: Settings) -> None:
         return Response(status_code=204)
 
     for route in (
+        Route("/session/workspaces", no_tokens(list_workspaces), methods=["GET"]),
         Route("/session/preferences", no_tokens(list_preferences), methods=["GET"]),
         Route("/session/preferences/{key}", no_tokens(set_preference), methods=["PUT"]),
         Route("/session/preferences/{key}", no_tokens(forget_preference), methods=["DELETE"]),
