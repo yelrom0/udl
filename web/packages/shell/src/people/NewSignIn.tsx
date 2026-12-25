@@ -7,6 +7,7 @@
 
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
 import { said } from "./api";
 import { QrCode } from "./QrCode";
@@ -87,6 +88,7 @@ export function NewSignIn<T>({
 	const finish = () => {
 		held.accepted = true;
 		usePeople.getState().resetViewer();
+		preferences.getState().clear();
 		session.setState({ state: "signed-in" });
 		void navigate({ to: "/account" }).then(() => {
 			held.token = null;

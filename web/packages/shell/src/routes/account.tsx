@@ -6,6 +6,7 @@
 
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { StartPageSelect } from "../components/StartPageSelect";
 import {
 	type AccessNoticeInfo,
 	type Account,
@@ -28,6 +29,7 @@ import {
 	startTotpSetup,
 	verifyPasskeyRegistration,
 } from "../people/api";
+import { visiblePages } from "../people/nav";
 import { scopesInWords } from "../people/oauth";
 import { QrCode } from "../people/QrCode";
 import { RecoveryCodes } from "../people/RecoveryCodes";
@@ -36,6 +38,8 @@ import { tokenExpiresAt, tokenMaxDate, tokenMinDate } from "../people/tokenDates
 import { totpAddress } from "../people/totp";
 import { createPasskey, passkeysSupported } from "../people/webauthn";
 import { ask } from "../stores/confirms";
+import { useNav } from "../stores/plugins";
+import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
 
 export const Route = createFileRoute("/account")({
@@ -81,6 +85,11 @@ function AccountPage() {
 	const available = usePeople((people) => people.available);
 	const oauthAvailable = usePeople((people) => people.oauthAvailable);
 	const viewer = usePeople((people) => people.viewer);
+	const reads = usePeople((people) => people.reads);
+	const manages = usePeople((people) => people.manages);
+	const hubAdmin = usePeople((people) => people.hubAdmin);
+	const navPages = useNav();
+	const shownPages = visiblePages(navPages, reads, hubAdmin, viewer === "person", manages);
 	const [account, setAccount] = useState<Account | null>(null);
 	const [grants, setGrants] = useState<OAuthGrantInfo[]>([]);
 	const [grantsProblem, setGrantsProblem] = useState<string | null>(null);
@@ -101,6 +110,7 @@ function AccountPage() {
 					usePeople.getState().viewer === "person"
 				) {
 					usePeople.getState().resetViewer();
+					preferences.getState().clear();
 					session.setState({ state: "signed-out" });
 					return;
 				}
@@ -186,6 +196,9 @@ function AccountPage() {
 			)}
 			{notice === null ? null : <output className="alert alert-success text-sm">{notice}</output>}
 			<NoticesSection />
+			<Card title="Start page">
+				<StartPageSelect pages={shownPages} />
+			</Card>
 			<Card title="You">
 				<p className="text-lg font-semibold break-words">
 					{account.user.display_name || account.user.handle}{" "}
@@ -365,6 +378,7 @@ function PasskeysSection({
 				const signedOut = await removePasskey(credentialId);
 				if (signedOut) {
 					usePeople.getState().resetViewer();
+					preferences.getState().clear();
 					session.setState({ state: "signed-out" });
 					void navigate({ to: "/login", search: { notice: "passkey-removed" } });
 					return;
@@ -871,6 +885,7 @@ function SessionsSection({
 				await revokeSession(id);
 				if (current) {
 					usePeople.getState().resetViewer();
+					preferences.getState().clear();
 					session.setState({ state: "signed-out" });
 					void navigate({ to: "/login" });
 					return;

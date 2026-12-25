@@ -106,7 +106,9 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 		)
 		.toBe(`Feature ${feature}`);
 	await expect(named(page, "Spec").getByRole("heading", { name: "What it is" })).toBeVisible();
-	await expect(named(page, "Spec").getByRole("button", { name: "Edit" })).toBeVisible();
+	await expect(
+		named(page, "Spec").getByRole("button", { name: "Edit", exact: true }),
+	).toBeVisible();
 
 	// (Its tasks, each key a link to that task's page.)
 	const tasks = named(page, "Tasks");
