@@ -183,3 +183,77 @@ describe("the pages that work in a project (45.12)", () => {
 		});
 	});
 });
+
+describe("the bell, the question page and their links (45.12)", () => {
+	it("bell asks with the chosen project", async () => {
+		chooseProject("two");
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				return PROJECTS;
+			}
+			if (name === "orch_inbox") {
+				return emptyInbox(String(request.project));
+			}
+			return {};
+		});
+		const { Bell } = await import("./bell");
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_inbox")).toBe(true);
+		});
+		expect(fake.calls.find((one) => one.name === "orch_inbox")?.request.project).toBe("two");
+	});
+
+	it("a question page whose project changed opens the Q&A list for the new project", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return PROJECTS;
+			}
+			if (name === "orch_get_question") {
+				throw new Error("no such question");
+			}
+			return {};
+		});
+		const { QuestionPageView } = await import("./qa/page");
+		render(<QuestionPageView ctx={fake.ctx} questionKey="Q-1" search={{ project: "two" }} />);
+		await waitFor(() => {
+			expect(fake.navigations).toContain("/p/orch/questions?project=two");
+		});
+	});
+
+	it("the Q&A list's links carry the project", async () => {
+		chooseProject("two");
+		const question = {
+			key: "Q-1",
+			project: "two",
+			title: "Keep it?",
+			text: "",
+			asked_by: "a",
+			to: "humans",
+			state: "open",
+			task: null,
+			options: ["Keep it"],
+			blocking: false,
+			answer: null,
+			answered_by: null,
+			outcome: null,
+			escalated: false,
+		};
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				return PROJECTS;
+			}
+			if (name === "orch_list_questions") {
+				return { project: String(request.project), questions: [question] };
+			}
+			return {};
+		});
+		render(<QaPage ctx={fake.ctx} path="questions" params={{}} search={{}} />);
+		await waitFor(() => {
+			expect(screen.getByRole("link", { name: /Q-1/ })).toBeTruthy();
+		});
+		expect(screen.getByRole("link", { name: /Q-1/ }).getAttribute("href")).toContain(
+			"?project=two",
+		);
+	});
+});

@@ -8,10 +8,9 @@
 import type { HeaderProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
-import { useInbox } from "./hooks";
+import { useInbox, usePageProject } from "./hooks";
 import { KeyLink } from "./keyLink";
 import type { Inbox } from "./model";
-import { useSelectedProject } from "./stores/project";
 import { workspaceHref } from "./workspace";
 
 /** What waits on a person, as the bell counts and lists it. */
@@ -39,8 +38,8 @@ function count(things: Waiting): number {
 }
 
 export const Bell: Component<HeaderProps> = ({ ctx }) => {
-	const selected = useSelectedProject();
-	const { inbox } = useInbox(ctx, undefined, selected);
+	const page = usePageProject(ctx, "bell", {}, false);
+	const { inbox } = useInbox(ctx, undefined, page.project, page.loaded && page.error === null);
 	const [open, setOpen] = useState(false);
 	const things = inbox === null ? null : waiting(inbox);
 	const total = things === null ? 0 : count(things);

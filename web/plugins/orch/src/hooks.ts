@@ -258,6 +258,7 @@ export function usePageProject(
 	ctx: UIContext,
 	path: string,
 	search: Readonly<Record<string, string>>,
+	write = true,
 ): PageProject {
 	const needed = needsProject(path);
 	const requested = needed ? (search.project ?? "").trim() : "";
@@ -312,7 +313,7 @@ export function usePageProject(
 		}
 	}
 	useEffect(() => {
-		if (!needed || !loaded || listError !== null) {
+		if (!write || !needed || !loaded || listError !== null) {
 			return;
 		}
 		if (requested !== "" && projects.some((one) => one.name === requested)) {
@@ -325,7 +326,7 @@ export function usePageProject(
 			return;
 		}
 		putProjectInAddress(project);
-	}, [needed, loaded, listError, requested, project, projects, selected]);
+	}, [write, needed, loaded, listError, requested, project, projects, selected]);
 	if (!needed) {
 		return NO_PAGE_PROJECT;
 	}
@@ -347,13 +348,9 @@ export function useChatRunners(ctx: UIContext): Refreshable<RunnersState> {
 	return useLoaded(ctx, runnersOnLocal, NO_RUNNERS);
 }
 
-/** Every agent (29.6), of the page's project when it has one. */
-export function useAgents(ctx: UIContext, project = "", ready = true): Refreshable<AgentsState> {
-	const make = useCallback(
-		(inner: UIContext) => (ready ? agentsStore(inner, project) : idleLoaded(NO_AGENTS)),
-		[project, ready],
-	);
-	return useLoaded(ctx, make, NO_AGENTS);
+/** Every agent (29.6). */
+export function useAgents(ctx: UIContext): Refreshable<AgentsState> {
+	return useLoaded(ctx, agentsStore, NO_AGENTS);
 }
 
 /** One agent, its queue and its project's rates (29.6). */

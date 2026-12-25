@@ -7,6 +7,8 @@ export interface KeyLinkProps {
 	/** What it is called, when the page knows: drawn after the key, as the rest of the same link
 	 * (29.13), so a reader can follow a title as well as a key. */
 	readonly title?: string | undefined;
+	/** The project to open the page in, when the page has one. */
+	readonly project?: string | undefined;
 }
 
 /** The page a key of each kind is drawn at. */
@@ -22,14 +24,16 @@ const PAGES: Readonly<Record<KeyLinkProps["kind"], string>> = {
  * With a title it is one link, the key then what it is called (29.13); without one (a page that
  * does not know it, or a row with no room) it is the key alone.
  */
-export function KeyLink({ kind, label, title }: KeyLinkProps) {
+export function KeyLink({ kind, label, title, project }: KeyLinkProps) {
 	// (Its title as text, when the page knows one; a key alone is the key alone, as it was.)
 	const titled = title !== undefined && title !== "" ? title : null;
+	const path = workspaceHref(`/ui/p/orch/${PAGES[kind]}/${encodeURIComponent(label)}`);
+	const href =
+		project !== undefined && project !== ""
+			? `${path}?project=${encodeURIComponent(project)}`
+			: path;
 	return (
-		<a
-			className="link link-hover"
-			href={workspaceHref(`/ui/p/orch/${PAGES[kind]}/${encodeURIComponent(label)}`)}
-		>
+		<a className="link link-hover" href={href}>
 			<span className="font-mono">{label}</span>
 			{titled !== null ? ` ${titled}` : null}
 		</a>

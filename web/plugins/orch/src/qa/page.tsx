@@ -43,10 +43,14 @@ export function QuestionPageView({
 			}
 		} catch (failure) {
 			if (liveProject.current === asked) {
+				if (asked !== "" && search.project === asked) {
+					ctx.navigate?.(`/p/orch/questions?project=${encodeURIComponent(asked)}`);
+					return;
+				}
 				setError(messageOf(failure));
 			}
 		}
-	}, [ctx, questionKey, page.project, ready]);
+	}, [ctx, questionKey, page.project, ready, search.project]);
 
 	useEffect(() => {
 		setFound(null);

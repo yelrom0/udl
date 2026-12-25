@@ -48,7 +48,7 @@ const WATCHED: readonly string[] = [
 
 /** The agents' page (29.6): the tree, read when the store is made and again when any of the
  * above moves. */
-export function agentsStore(ctx: UIContext, project = ""): Loaded<AgentsState> {
+export function agentsStore(ctx: UIContext): Loaded<AgentsState> {
 	const store = createStore<AgentsState>(() => ({
 		items: [],
 		usage: [],
@@ -59,7 +59,7 @@ export function agentsStore(ctx: UIContext, project = ""): Loaded<AgentsState> {
 	const reads = coalesced(
 		async () => {
 			const [items, usage] = await Promise.all([
-				ctx.call("orch_list_agents", project === "" ? {} : { project }),
+				ctx.call("orch_list_agents", {}),
 				// (Beside the tree: `orch_usage` reads each agent's transcript, and a provider that
 				// cannot be asked leaves the line unsaid rather than the page empty.)
 				orNone(ctx.call("orch_usage", {})),
