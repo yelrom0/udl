@@ -35,7 +35,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 # Package Imports
-from pydantic import BaseModel, SecretStr
+from pydantic import SecretStr
 
 # Local Imports
 from udl.clock import Clock
@@ -44,11 +44,11 @@ from udl.errors import UDLError
 from udl.interfaces.security import CHAT_PREFIX
 from udl.people.grants import statements_for
 from udl.people.policy import evaluate
-from udl.people.principals import OWNER, PrincipalKind, current_principal
 from udl.people.principals import Principal as PeoplePrincipal
+from udl.people.principals import PrincipalKind
 from udl.plugins.ai.base import ChatMessage, ChatRequest, ChatRole, ToolSpec
 from udl.plugins.apps.base import AppEvent, AppEvents, AppRecords
-from udl.plugins.apps.orch import name_rewrite, names
+from udl.plugins.apps.orch import reading
 from udl.plugins.apps.orch import records as stored
 from udl.plugins.apps.orch.agents import an_event
 from udl.plugins.apps.orch.events import MENTION_CHANGED, NOTE_ADDED, MentionChanged
@@ -514,40 +514,7 @@ class Mentions:
         return current.id
 
     async def _asker_principal(self, asked_by: str) -> PeoplePrincipal | None:
-        if not asked_by:
-            return None
-        if names.is_person(asked_by):
-            handle = names.handle(asked_by) or "owner"
-            if handle == "owner":
-                return OWNER
-            workspace = getattr(self._service, "workspace", None)
-            hub = getattr(self._service, "hub_db", None)
-            if hub is None:
-                return PeoplePrincipal(kind=PrincipalKind.USER, name=handle, workspace=workspace)
-            user, role = await name_rewrite.member_of(hub, workspace or "default", handle)
-            if user is None:
-                return None
-            return PeoplePrincipal(
-                kind=PrincipalKind.USER,
-                name=user.handle,
-                user_id=user.id,
-                hub_admin=user.hub_admin,
-                role=role,
-                workspace=workspace,
-            )
-        agent = await stored.AgentRecords(self._records).agent(asked_by)
-        if agent is None:
-            return None
-        owner = await self._asker_principal(f"user:{agent.owner or 'owner'}")
-        if owner is None:
-            return None
-        return PeoplePrincipal(
-            kind=PrincipalKind.AGENT,
-            name=agent.name,
-            role=str(agent.role),
-            on_behalf_of=owner,
-            workspace=getattr(self._service, "workspace", None),
-        )
+        return await reading.principal_for(self._service, self._records, asked_by)
 
     async def _answering(self) -> None:
         """Start waiting runs while their asker has room, and wait for one to finish or a new
@@ -738,58 +705,17 @@ class Mentions:
     async def _tools(
         self, run: stored.MentionRun
     ) -> tuple[list[ToolSpec], Callable[[str, JsonObject], Awaitable[tuple[str, bool]]]]:
-        specs: list[ToolSpec] = []
-        allowed: set[str] = set()
-        for op in self._service.operations:
-            hints = op.hints
-            if not hints.read_only or hints.admin or hints.open_world or hints.local:
-                continue
-            if not op.name.startswith("orch_"):
-                continue
-            allowed.add(op.name)
-            schema: JsonObject = {"type": "object", "properties": {}}
-            try:
-                raw = op.request.model_json_schema()
-                schema = json.loads(json.dumps(raw))
-            except Exception:  # noqa: BLE001 - (a schema udl cannot make is not offered)
-                log.warning("The schema of %s could not be made for a mention", op.name)
-            schema.setdefault("type", "object")
-            schema.setdefault("properties", {})
-            specs.append(
-                ToolSpec(
-                    name=op.name,
-                    description=op.summary or op.title,
-                    parameters=schema,
-                )
-            )
-
-        async def call_tool(name: str, arguments: JsonObject) -> tuple[str, bool]:
-            if name not in allowed:
-                return f"{name} is not a reading operation this mention may call", True
+        async def who() -> PeoplePrincipal | None:
             if not await self._may_read(run):
-                return "The person who asked can no longer read this project", True
-            who = PeoplePrincipal(
+                return None
+            return PeoplePrincipal(
                 kind=PrincipalKind.CHAT,
                 name=run.asked_by,
                 workspace=run.workspace,
                 read_only_project=run.project,
             )
-            token = current_principal.set(who)
-            try:
-                result = await self._service.call(name, arguments)
-            except Exception as error:  # noqa: BLE001 - (a tool error goes back to the model)
-                return str(error) or type(error).__name__, True
-            finally:
-                current_principal.reset(token)
-            if isinstance(result, BaseModel):
-                text = result.model_dump_json(by_alias=True)
-            else:
-                text = json.dumps(result, default=str)
-            if len(text) > MAX_TOOL_TEXT:
-                text = text[:MAX_TOOL_TEXT] + "…"
-            return text, False
 
-        return specs, call_tool
+        return reading.reading_tools(self._service, who)
 
     async def _prompt(self, run: stored.MentionRun, note: stored.Note) -> str:
         from udl.plugins.apps.orch.dispatcher import fenced
@@ -815,76 +741,10 @@ class Mentions:
         return f"{header}\n\n{fenced('item', detail)}"
 
     async def _item_detail(self, run: stored.MentionRun, *, budget: int | None = None) -> str:
-        kind = run.owner_kind
-        try:
-            head = ""
-            spec = ""
-            status = ""
-            notes: list[stored.Note] = []
-            if kind is OwnerKind.TASK:
-                found = await stored.TaskRecords(self._records).task(run.project, run.owner_key)
-                if found is None:
-                    return ""
-                feature = await stored.FeatureRecords(self._records).feature(
-                    run.project, found.feature
-                )
-                head = f"Task {found.key}: {found.title}"
-                status = (
-                    f"State: {found.state}\n"
-                    f"Feature: {feature.title if feature is not None else found.feature}"
-                )
-                spec = found.spec
-                notes = await self._notes.for_owner(kind, found.id)
-            elif kind is OwnerKind.FEATURE:
-                found = await stored.FeatureRecords(self._records).feature(
-                    run.project, run.owner_key
-                )
-                if found is None:
-                    return ""
-                head = f"Feature {found.key}: {found.title}"
-                status = f"Status: {found.status}"
-                spec = found.spec
-                notes = await self._notes.for_owner(kind, found.id)
-            elif kind is OwnerKind.QUESTION:
-                found = await stored.QuestionRecords(self._records).question(
-                    run.project, run.owner_key
-                )
-                if found is None:
-                    return ""
-                head = f"Question {found.key}: {found.title}"
-                spec = found.text
-                notes = await self._notes.for_owner(kind, found.id)
-            elif kind is OwnerKind.ACTION:
-                from udl.plugins.apps.orch import actions as acted
-
-                found = await acted.ActionRecords(self._records).action(run.project, run.owner_key)
-                if found is None:
-                    return ""
-                head = f"Action {found.key}: {found.title}"
-                spec = found.text
-                notes = await self._notes.for_owner(kind, found.id)
-            if not head:
-                return ""
-            parts = [head]
-            if status:
-                parts.append(status)
-            notes_text = ""
-            if notes:
-                notes_text = "Recent notes:\n" + "\n".join(
-                    f"- {one.author} ({one.note_kind}): {one.text[:2000]}" for one in notes[-20:]
-                )
-            if budget is not None:
-                without = "\n\n".join([*parts, "Spec:\n", *([notes_text] if notes_text else [])])
-                available = max(0, budget - len(without))
-                if len(spec) > available:
-                    spec = spec[:available] + "…" if available > 0 else ""
-            if spec:
-                parts.append(f"Spec:\n{spec}")
-            if notes_text:
-                parts.append(notes_text)
-            return "\n\n".join(parts)
-        except Exception:  # noqa: BLE001 - (context is best-effort; the tools still read it)
-            return ""
+        item = f"{run.owner_kind.value}:{run.project}:{run.owner_key}"
+        return await reading.item_detail(
+            self._service, self._records, run.asked_by, item, budget=budget
+        )
 
     def _mcp_url(self, host: str = "local") -> str:
         """udl's MCP URL as `host` reaches it: the loopback on this machine, `hub_url` on

@@ -240,6 +240,8 @@ export function Comments({
 	const [chatOpen, setChatOpen] = useState(false);
 	const [quote, setQuote] = useState("");
 	const [selected, setSelected] = useState("");
+	const [selectedPos, setSelectedPos] = useState({ x: 16, y: 16 });
+	const [itemSpec, setItemSpec] = useState("");
 	const [replaceUndo, setReplaceUndo] = useState<{
 		readonly text: string;
 		readonly picked: readonly Mentionable[];
@@ -283,17 +285,68 @@ export function Comments({
 	}, [item, loadedItem]);
 
 	useEffect(() => {
+		if (ctx === undefined || item === undefined) {
+			setItemSpec("");
+			return;
+		}
+		const [kind, project, key] = item.split(":");
+		const operation =
+			kind === "task"
+				? "orch_get_task"
+				: kind === "feature"
+					? "orch_get_feature"
+					: kind === "question"
+						? "orch_get_question"
+						: "";
+		if (operation === "" || project === undefined || key === undefined) return;
+		let stopped = false;
+		void (async () => {
+			try {
+				const read = asObject(await ctx.call(operation, { project, key }));
+				const spec =
+					kind === "task"
+						? asText(asObject(read.task).spec)
+						: kind === "feature"
+							? asText(asObject(read.feature).spec)
+							: asText(asObject(read.question).text);
+				if (!stopped) setItemSpec(spec);
+			} catch {
+				// (The thread's text still counts when the item cannot be read here.)
+			}
+		})();
+		return () => {
+			stopped = true;
+		};
+	}, [ctx, item]);
+
+	useEffect(() => {
 		if (ctx === undefined) return;
 		const onUp = (): void => {
-			const chosenText =
-				typeof window === "undefined" ? "" : (window.getSelection()?.toString().trim() ?? "");
+			if (typeof window === "undefined") return;
+			const selection = window.getSelection();
+			const chosenText = selection?.toString().trim() ?? "";
+			const inThread = notes.some((one) => one.text.includes(chosenText));
+			if (chosenText === "" || (!inThread && !itemSpec.includes(chosenText))) {
+				setSelected("");
+				return;
+			}
+			let position = { x: 16, y: 16 };
+			try {
+				const rect = selection?.getRangeAt(0).getBoundingClientRect();
+				if (rect !== undefined) position = { x: Math.max(4, rect.left), y: rect.bottom + 4 };
+			} catch {
+				// (A selection without a range keeps a readable place for the button.)
+			}
 			setSelected(chosenText);
+			setSelectedPos(position);
 		};
 		document.addEventListener("mouseup", onUp);
+		document.addEventListener("keyup", onUp);
 		return () => {
 			document.removeEventListener("mouseup", onUp);
+			document.removeEventListener("keyup", onUp);
 		};
-	}, [ctx]);
+	}, [ctx, notes, itemSpec]);
 
 	useEffect(() => {
 		if (loadedItem !== item || typeof localStorage === "undefined") return;
@@ -813,12 +866,13 @@ export function Comments({
 					</div>
 					{selected !== "" && ctx !== undefined && (
 						<button
-							className="btn btn-xs btn-primary fixed bottom-4 right-4 z-50"
+							className="btn btn-xs btn-primary fixed z-50"
 							onClick={() => {
 								setQuote(selected);
 								setSelected("");
 								setChatOpen(true);
 							}}
+							style={{ left: selectedPos.x, top: selectedPos.y }}
 							type="button"
 						>
 							Ask about this

@@ -21,6 +21,7 @@ function chatAnswer() {
 				keys: [],
 			};
 		}
+		if (name === "orch_get_task") return { task: { spec: "selected text" } };
 		if (name === "orch_chat_list") return { items: [] };
 		if (name === "orch_chat_start") return { id: "c-1", state: "idle", events: [] };
 		if (name === "orch_chat_send") return { id: "c-1", state: "idle", events: [] };
@@ -147,7 +148,15 @@ describe("<Comments>", () => {
 		render(
 			<Comments
 				ctx={fake.ctx}
-				notes={[]}
+				notes={[
+					{
+						id: "n1",
+						at: "2026-11-24T01:00:00Z",
+						author: "claude",
+						note_kind: "review",
+						text: "selected text",
+					},
+				]}
 				onAdd={async () => {}}
 				item="task:64"
 				project="udl"

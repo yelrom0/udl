@@ -333,7 +333,7 @@ describe("<CommentChat>", () => {
 				if (getCalls === 1) {
 					return chat({ id: "c-9", title: "", runner: "codex", last_text: "Hello there" });
 				}
-				if (getCalls === 2) throw new Error("gone");
+				if (getCalls === 2) throw new Error("There is no chat c-9");
 				return chat({
 					id: "c-10",
 					state: "ended",
@@ -546,5 +546,121 @@ describe("<CommentChat>", () => {
 		expect(screen.getByText("(empty)")).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
 		expect(screen.queryByText("Change to your draft")).toBeNull();
+	});
+
+	it("shows what a harness asks with Allow and Deny and answers it", async () => {
+		localStorage.setItem("udl-comments-chat:task:udl:1", "c-1");
+		const { fake } = props((name, request) => {
+			if (name === "orch_chat_list") {
+				return {
+					items: [
+						chat({
+							state: "running",
+							permission: {
+								id: "p-1",
+								tool: "Bash",
+								input: { command: "ls" },
+								state: "pending",
+								message: "",
+								allowed_for_chat: false,
+								asked_at: "",
+							},
+						}),
+					],
+				};
+			}
+			if (name === "orch_chat_permission") return chat({ permission: null });
+			if (name === "orch_chat_get") {
+				return chat({
+					state: "running",
+					permission: {
+						id: "p-1",
+						tool: "Bash",
+						input: { command: "ls" },
+						state: "pending",
+						message: "",
+						allowed_for_chat: false,
+						asked_at: "",
+					},
+				});
+			}
+			return chat({ state: "running" });
+		});
+		const asked = await screen.findByRole("region", { name: "Waiting on you" });
+		expect(asked.textContent).toContain("Bash");
+		fireEvent.click(within(asked).getByRole("button", { name: "Allow once" }));
+		await waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_chat_permission")).toBe(true);
+		});
+		expect(fake.calls.find((one) => one.name === "orch_chat_permission")?.request).toMatchObject({
+			chat: "c-1",
+			request: "p-1",
+			decision: "allow_once",
+		});
+	});
+
+	it("puts a failed question back and keeps the chat when udl is away for a moment", async () => {
+		let gets = 0;
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [] };
+			if (name === "orch_chat_start") return chat();
+			if (name === "orch_chat_send") throw new Error("udl is away");
+			if (name === "orch_chat_get") {
+				gets += 1;
+				if (gets > 1) throw new Error("connection refused");
+				return chat();
+			}
+			return chat();
+		});
+		const question = await screen.findByRole("textbox", { name: "Question" });
+		fireEvent.change(question, { target: { value: "Keep me" } });
+		fireEvent.click(screen.getByRole("button", { name: "Send" }));
+		await waitFor(() => {
+			expect(screen.getByRole("alert")).toHaveProperty("textContent", "udl is away");
+		});
+		expect(question).toHaveProperty("value", "Keep me");
+	});
+
+	it("forgets a chat only when udl says there is no such chat", async () => {
+		localStorage.setItem("udl-comments-chat:task:udl:1", "c-1");
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [chat()] };
+			if (name === "orch_chat_get") throw new Error("connection refused");
+			return chat();
+		});
+		await waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_chat_get")).toBe(true);
+		});
+		expect(localStorage.getItem("udl-comments-chat:task:udl:1")).toBe("c-1");
+	});
+
+	it("reads a running chat once every five seconds, not every 300 ms", async () => {
+		vi.useFakeTimers();
+		let reads = 0;
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [] };
+			if (name === "orch_chat_start") return chat({ state: "running", events: [] });
+			if (name === "orch_chat_send") return chat({ state: "running", events: [] });
+			if (name === "orch_chat_get") {
+				reads += 1;
+				return chat({ state: "running", events: [] });
+			}
+			return chat();
+		});
+		await vi.waitFor(() => {
+			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+		});
+		fireEvent.change(screen.getByRole("textbox", { name: "Question" }), {
+			target: { value: "Hi" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Send" }));
+		await vi.waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_chat_send")).toBe(true);
+		});
+		const before = reads;
+		await vi.advanceTimersByTimeAsync(600);
+		expect(reads).toBe(before);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(reads).toBeGreaterThan(before);
 	});
 });

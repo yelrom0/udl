@@ -228,12 +228,20 @@ async def test_a_harness_chat_with_no_folder_gets_an_empty_one_of_its_own(
     finally:
         current_principal.reset(token)
     assert isinstance(found, ChatInfo)
-    folder = Path(found.directory)
+    # (An ordinary chat works in the folder udl runs in; only a chat about a comment gets a
+    # folder of its own under udl's temporary folder (66.3).)
+    assert Path(found.directory) == Path.cwd()
+    about: object = await service.call(
+        "orch_chat_start",
+        {"runner": "fake", "model": "fake-1", "about": {"item": "task:udl:26.1"}},
+    )
+    assert isinstance(about, ChatInfo)
+    folder = Path(about.directory)
     is_dir, entries, _exists = _folder_state(folder)
     assert is_dir
     assert root in folder.parents
     assert entries == []
-    stopped: object = await service.call("orch_chat_stop", {"chat": found.id})
+    stopped: object = await service.call("orch_chat_stop", {"chat": about.id})
     assert isinstance(stopped, ChatInfo)
     assert not _folder_state(folder)[2]
 
@@ -329,3 +337,112 @@ async def test_a_provider_model_chats_through_the_same_chats_interface(
     tool_names = {tool.name for tool in requests[0].tools}
     assert "orch_get_task" in tool_names
     assert "orch_add_note" not in tool_names
+
+
+async def test_a_provider_model_gets_the_chats_earlier_turns(service: UDLService) -> None:
+    await service.db.upsert_record(
+        AIProviderConnection(name="fake", plugin="fake", options={"url": DEFAULT_URL}, enabled=True)
+    )
+    token = as_owner()
+    try:
+        made: object = await service.call(
+            "orch_chat_start",
+            {"provider": "fake", "model": "fake-1", "about": {"item": "task:udl:26.1"}},
+        )
+    finally:
+        current_principal.reset(token)
+    assert isinstance(made, ChatInfo)
+    await service.call("orch_chat_send", {"chat": made.id, "text": "First question."})
+    await settled(service, made)
+    await service.call("orch_chat_send", {"chat": made.id, "text": "Second question."})
+    await settled(service, made, turns=2)
+    assert len(RecordingAI.seen) == 2
+    second = RecordingAI.seen[1].messages
+    assert any(
+        message.role is ChatRole.USER and "First question." in message.content for message in second
+    )
+    assert any(
+        message.role is ChatRole.ASSISTANT and "Model says hi" in message.content
+        for message in second
+    )
+
+
+async def test_a_long_spec_keeps_the_question_and_draft_whole_and_fences_the_data(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "26.1")
+    assert task is not None
+    await TaskRecords(records).save_task(task.model_copy(update={"spec": "x" * 40_000}))
+    chat = await started(service, about={"item": "task:udl:26.1", "quote": "line"})
+    question = "What does this mean? " + "q" * 100
+    draft = "my whole draft " + "d" * 200
+    await service.call("orch_chat_send", {"chat": chat.id, "text": question, "draft": draft})
+    await settled(service, chat)
+    assert len(PROMPTS) == 1
+    prompt = PROMPTS[0]
+    assert question in prompt
+    assert draft in prompt
+    assert "<data>" in prompt
+    assert "</data>" in prompt
+    assert "```" in prompt or "<item>" in prompt or "item" in prompt
+    assert len(prompt) <= 31_000
+
+
+async def test_a_person_without_the_project_is_refused_before_the_chat_starts(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.errors import NotAllowed
+    from udl.plugins.apps.orch import reading
+
+    async def cannot(_service: object, _who: object, _project: str) -> bool:
+        return False
+
+    monkeypatch.setattr(reading, "readable", cannot)
+    token = as_owner()
+    try:
+        with pytest.raises(NotAllowed):
+            await service.call(
+                "orch_chat_start",
+                {"runner": "fake", "about": {"item": "task:udl:26.1"}},
+            )
+    finally:
+        current_principal.reset(token)
+    assert PROMPTS == []
+
+
+async def test_reaching_the_tool_round_limit_is_visible_in_the_transcript() -> None:
+    from udl.plugins.ai.base import ChatChunk, ToolCall
+    from udl.plugins.apps.orch.chat import MAX_TOOL_ROUNDS, ProviderChat
+    from udl.plugins.runners.base import TurnEnded
+
+    class LoopingAI:
+        async def stream(self, _provider: str, _request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            yield ChatChunk(tool_calls=[ToolCall(id="1", name="orch_get_task", arguments={})])
+
+    class FakeService:
+        ai = LoopingAI()
+
+    rounds = 0
+
+    async def call_tool(_name: str, _arguments: object) -> tuple[str, bool]:
+        nonlocal rounds
+        rounds += 1
+        return "ok", False
+
+    driver = ProviderChat(
+        service=FakeService(),  # type: ignore[arg-type]
+        provider="fake",
+        model="fake-1",
+        tools=[],
+        call_tool=call_tool,
+        cancelled=lambda: False,
+    )
+    events = [
+        event
+        async for event in driver.send(SessionRef(runner="ai", id="x", cwd="/", host="local"), "hi")
+    ]
+    assert rounds == MAX_TOOL_ROUNDS
+    texts = [event.text for event in events if isinstance(event, TextDelta)]
+    assert any("could not answer" in text for text in texts)
+    assert isinstance(events[-1], TurnEnded)

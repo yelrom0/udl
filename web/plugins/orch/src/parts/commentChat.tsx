@@ -8,6 +8,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { blocksOf } from "../chat/blocks";
+import { Permission } from "../chat/permission";
 import { messageOf } from "../json";
 import { Markdown } from "../markdown";
 import { type Chat, chatOf, chatsOf } from "../model";
@@ -120,42 +121,25 @@ export function CommentChat({
 			}
 			try {
 				const read = chatOf(await ctx.call("orch_chat_get", { chat: id }));
-				if (alive.current) setChat(read);
-			} catch {
-				// (A chat that is gone is forgotten: the next question starts a new one.)
 				if (alive.current) {
-					setChat(null);
-					chatId.current = "";
-					keepChat(item, "");
+					setChat(read);
+					setError(null);
+				}
+			} catch (failure) {
+				const why = messageOf(failure);
+				// (A chat udl says is gone is forgotten; udl away for a moment keeps the chat.)
+				if (/no (such )?chat|not found|does not exist|deleted/i.test(why)) {
+					if (alive.current) {
+						setChat(null);
+						chatId.current = "";
+						keepChat(item, "");
+					}
+				} else if (alive.current) {
+					setError(why);
 				}
 			}
 		},
 		[ctx, item],
-	);
-
-	const poll = useCallback(
-		(id: string, left: number): void => {
-			stopTimer();
-			if (!alive.current || left <= 0) return;
-			timer.current = window.setTimeout(() => {
-				void (async () => {
-					if (!alive.current) return;
-					await loadChat(id);
-					// (Keep reading while the turn runs; a streamed answer updates the chat on show.)
-					const shown = await ctx
-						.call("orch_chat_get", { chat: id })
-						.then((value) => chatOf(value))
-						.catch(() => null);
-					if (shown !== null && alive.current) {
-						setChat(shown);
-						if (shown.state === "running" || shown.state === "starting") {
-							poll(id, left - 1);
-						}
-					}
-				})();
-			}, 300);
-		},
-		[ctx, loadChat, stopTimer],
 	);
 
 	useEffect(() => {
@@ -165,6 +149,23 @@ export function CommentChat({
 			stopTimer();
 		};
 	}, [stopTimer]);
+
+	// (The events say when a turn changed; while it runs, one slow read covers a missed event.)
+	const running = chat !== null && (chat.state === "running" || chat.state === "starting");
+	useEffect(() => {
+		if (!running || chatId.current === "") {
+			stopTimer();
+			return;
+		}
+		const id = chatId.current;
+		stopTimer();
+		timer.current = window.setTimeout(() => {
+			void loadChat(id);
+		}, 5000);
+		return () => {
+			stopTimer();
+		};
+	}, [running, loadChat, stopTimer]);
 
 	useEffect(() => {
 		let stopped = false;
@@ -277,11 +278,11 @@ export function CommentChat({
 			await loadChat(current.id);
 			const after = chatOf(await ctx.call("orch_chat_get", { chat: current.id }));
 			if (alive.current) setChat(after);
-			if (after.state === "running" || after.state === "starting") {
-				poll(current.id, 100);
-			}
 		} catch (failure) {
-			if (alive.current) setError(messageOf(failure));
+			if (alive.current) {
+				setQuestion((old) => (old.trim() === "" ? said : old));
+				setError(messageOf(failure));
+			}
 		} finally {
 			if (alive.current) setAsking(false);
 		}
@@ -304,7 +305,6 @@ export function CommentChat({
 	};
 
 	const blocks = chat === null ? [] : blocksOf(chat.events);
-	const running = chat !== null && (chat.state === "running" || chat.state === "starting");
 
 	return (
 		<section
@@ -474,6 +474,20 @@ export function CommentChat({
 						</button>
 					</div>
 				</section>
+			)}
+			{chat !== null && chat.permission !== null && (
+				<Permission
+					chat={chat}
+					onAnswer={async (request, decision, message) => {
+						await ctx.call("orch_chat_permission", {
+							chat: chat.id,
+							request,
+							decision,
+							...(message === undefined || message === "" ? {} : { message }),
+						});
+						await loadChat(chat.id);
+					}}
+				/>
 			)}
 			<div className="flex items-end gap-1">
 				<textarea
