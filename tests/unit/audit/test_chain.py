@@ -441,9 +441,10 @@ async def test_foreign_key_names_the_accepted_key_when_our_own_key_was_valid_too
 
     from support.clock import FakeClock
     from support.engine import registry, settings
-    from udl.audit.chain import AuditPublicKey, verify_database, write_checkpoint
+    from udl.audit.chain import verify_database, write_checkpoint
     from udl.audit.keys import (
         AuditAcceptedKey,
+        AuditSigningKeys,
         ensure_keys,
         load_signing_key,
         public_key_text,
@@ -451,6 +452,7 @@ async def test_foreign_key_names_the_accepted_key_when_our_own_key_was_valid_too
     from udl.audit.log import AuditLog
     from udl.config import DBConnectionConfig, SecretsSettings
     from udl.db.manager import DBManager
+    from udl.db.records import RecordQuery
     from udl.plugins.secrets.memory import MemorySecretStore
 
     connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
@@ -478,7 +480,16 @@ async def test_foreign_key_names_the_accepted_key_when_our_own_key_was_valid_too
                 by="owner",
             )
         )
+        own_text = public_key_text((await load_signing_key(store)).public_key())
+        assert own_text != other_text
+        own_key = next(
+            key
+            for record in await db.list_records(AuditSigningKeys, RecordQuery())
+            for key in record.keys
+            if key.key == own_text
+        )
+        assert own_key.since <= clock.now()
+        assert own_key.until is None
         report = await verify_database(log_db, "hub", keys_db=db)
         assert report.ok
         assert report.foreign_key == other_text
-        assert AuditPublicKey(key=other_text, since=clock.now())
