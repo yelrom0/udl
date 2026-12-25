@@ -1,9 +1,9 @@
 import type { JsonValue } from "@udl/ui-sdk";
-import { createStore } from "zustand/vanilla";
 import { afterEach, describe, expect, it } from "vitest";
+import { createStore } from "zustand/vanilla";
 import { fakeCtx, settle } from "../testing/fake";
-import { clearKept, isKeptOld, keptCount, keptKeys, openKept, setKeptWorkspace } from "./kept";
 import type { Loaded } from "./inbox";
+import { clearKept, isKeptOld, keptCount, keptKeys, openKept, setKeptWorkspace } from "./kept";
 
 /** A little store whose read answers a number from udl, and can be held back. */
 function counter(fake: ReturnType<typeof fakeCtx>, initial = 0): Loaded<{ n: number }> {
@@ -16,7 +16,13 @@ function counter(fake: ReturnType<typeof fakeCtx>, initial = 0): Loaded<{ n: num
 		}
 	};
 	void read();
-	return { store, refresh: read, stop: () => { stopped = true; } };
+	return {
+		store,
+		refresh: read,
+		stop: () => {
+			stopped = true;
+		},
+	};
 }
 
 afterEach(() => {
@@ -35,7 +41,9 @@ describe("stores kept while the tab is open", () => {
 
 		answer = 2;
 		const before = fake.calls.length;
-		const second = openKept(fake.ctx, "board", { n: 0 }, () => counter(fake), ["orch.task.changed"]);
+		const second = openKept(fake.ctx, "board", { n: 0 }, () => counter(fake), [
+			"orch.task.changed",
+		]);
 		// (At once, before the new read answers.)
 		expect(second.store.getState().n).toBe(1);
 		await settle();
@@ -56,7 +64,9 @@ describe("stores kept while the tab is open", () => {
 		expect(fake.calls).toHaveLength(before);
 		expect(isKeptOld("board")).toBe(true);
 
-		const second = openKept(fake.ctx, "board", { n: 0 }, () => counter(fake), ["orch.task.changed"]);
+		const second = openKept(fake.ctx, "board", { n: 0 }, () => counter(fake), [
+			"orch.task.changed",
+		]);
 		expect(second.store.getState().n).toBe(1);
 		await settle();
 		expect(isKeptOld("board")).toBe(false);
