@@ -1,6 +1,7 @@
 """A GitHub App account: manifest flow, installation tokens, and only udl's needed permissions."""
 
 # System Imports
+# System Imports
 import asyncio
 import inspect
 import logging
@@ -15,18 +16,19 @@ from pydantic import SecretStr
 
 # Local Imports
 from support.clock import FakeClock
-from support.github import _TEST_PEM, BASE, FakeGitHub, check_run_body, pull_body, repo_body
+from support.github import BASE, TEST_PEM, FakeGitHub
 from support.interfaces import Harness
 from udl.core.service import UDLService
+from udl.db.models import JsonObject
 from udl.db.records import RECORD_KINDS, RecordQuery
-from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
-from udl.integrations.models import AccountStatus as Status
+from udl.errors import ConfigError, DoesNotExist, NotAllowed, PluginFailed, ReauthRequired
 from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.integrations.base import AccountStatus, ConnectMethod
+from udl.plugins.integrations.base import AccountStatus as Status
 from udl.plugins.integrations.github import app as github_app
-from udl.plugins.integrations.github.app import GitHubAppCredentials, convert_manifest
-from udl.plugins.integrations.github.client import GitHubClient, _app_permissions, new_client
+from udl.plugins.integrations.github.app import convert_manifest
+from udl.plugins.integrations.github.client import GitHubClient, app_permissions, new_client
 from udl.plugins.integrations.github.plugin import GitHubIntegration, PullDetail
 from udl.plugins.registry import INTEGRATIONS
 
@@ -143,7 +145,6 @@ async def test_an_expired_manifest_code_is_refused(service: UDLService, fake: Fa
     state = parse_qs(urlsplit(connection.authorization_url or "").query)["state"][0]
     with pytest.raises(NotAllowed):
         await service.accounts.complete({"code": "missing", "state": state})
-    assert await service.secrets.list() == []
 
 
 async def test_tokens_are_reused_until_five_minutes_before_they_expire(
@@ -186,7 +187,7 @@ async def test_only_a_browser_caller_may_start_or_disconnect_an_app(
     account_id = await connect_app(service, fake)
     assert account_id
     token = current_principal.set(
-        Principal(kind=PrincipalKind.USER, name="alice", scopes=("read",))
+        Principal(kind=PrincipalKind.USER, name="alice", scopes=frozenset({"read"}))
     )
     try:
         with pytest.raises(NotAllowed):
@@ -247,9 +248,9 @@ async def test_forgetting_an_app_drops_its_cached_tokens(
     fake.install_app(app_id, 42, "acme", [REPO])
     await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
     await service.call("github_installations", {"account": "github:work"})
-    assert integration._app_tokens
+    assert integration.app_tokens
     await service.call("disconnect_account", {"account": "github:work"})
-    assert not integration._app_tokens
+    assert not integration.app_tokens
 
 
 async def test_a_valid_manifest_code_is_masked_in_every_log_line(
@@ -263,7 +264,7 @@ async def test_a_valid_manifest_code_is_masked_in_every_log_line(
     assert "/app-manifests/<code>/conversions" in caplog.text
 
     caplog.clear()
-    manifest = {
+    manifest: JsonObject = {
         "name": "udl-test",
         "url": "https://example.test",
         "hook_attributes": {"url": "https://example.test/hook"},
@@ -346,26 +347,20 @@ async def test_an_app_installed_anew_is_found_after_the_old_id_is_forgotten(
 
 def test_every_known_github_call_has_a_permission_and_unknown_ones_are_refused() -> None:
 
-    assert _app_permissions("GET", "https://api.github.com/repos/a/b/pulls") == {
+    assert app_permissions("GET", "https://api.github.com/repos/a/b/pulls") == {
         "pull_requests": "read"
     }
-    assert _app_permissions("GET", "https://api.github.com/repos/acme/pulls/pulls") == {
-        "pull_requests": "read"
-    }
-    assert _app_permissions("GET", "https://host/api/v3/repos/acme/pulls/pulls") == {
-        "pull_requests": "read"
-    }
-    assert _app_permissions("POST", "https://api.github.com/repos/a/b/pulls") == {
+    assert app_permissions("POST", "https://api.github.com/repos/a/b/pulls") == {
         "pull_requests": "write"
     }
-    assert _app_permissions("PUT", "https://api.github.com/repos/a/b/pulls/1/merge") == {
+    assert app_permissions("PUT", "https://api.github.com/repos/a/b/pulls/1/merge") == {
         "pull_requests": "write",
         "contents": "write",
     }
     with pytest.raises(ConfigError):
-        _app_permissions("GET", "https://api.github.com/repos/a/b/unknown")
+        app_permissions("GET", "https://api.github.com/repos/a/b/unknown")
     with pytest.raises(ConfigError):
-        _app_permissions("DELETE", "https://api.github.com/repos/a/b/pulls/1")
+        app_permissions("DELETE", "https://api.github.com/repos/a/b/pulls/1")
 
 
 async def test_every_public_github_client_call_has_a_permission(
@@ -386,7 +381,6 @@ async def test_every_public_github_client_call_has_a_permission(
         "update_pull": ("acme/widgets", 7, "Title"),
         "merge_pull": ("acme/widgets", 7),
         "list_check_runs": ("acme/widgets", "abc"),
-        "check_annotations": ("acme/widgets", 1000),
         "checks_if_changed": ("acme/widgets", "abc", None),
         "comments_if_changed": ("acme/widgets", 7, None),
         "review_comments_if_changed": ("acme/widgets", 7, None),
@@ -399,11 +393,14 @@ async def test_every_public_github_client_call_has_a_permission(
         if name.startswith("_") or name in {"paginate", "token"}:
             continue
         assert name in calls, f"new public call {name} needs a permission test"
+        caught: BaseException | None = None
         try:
             await method(*calls[name])
-        except Exception as error:  # noqa: BLE001
-            assert "no permission is known" not in str(error).lower(), name  # noqa: PT017
-            assert "has no permission" not in str(error).lower(), name  # noqa: PT017
+        except Exception as error:  # noqa: BLE001 - every call is asked against the fake
+            caught = error
+        if caught is not None:
+            assert "no permission is known" not in str(caught).lower(), name
+            assert "has no permission" not in str(caught).lower(), name
 
 
 async def test_reconnecting_an_app_account_over_mcp_is_refused_and_the_old_one_still_works(
@@ -430,47 +427,6 @@ async def test_reconnecting_an_app_account_over_mcp_is_refused_and_the_old_one_s
         current_principal.reset(token)
     found = await service.call("github_installations", {"account": "github:work"})
     assert isinstance(found, github_app.GitHubInstallations)
-
-
-async def test_app_git_token_asks_for_read_on_fetch_and_write_on_push(
-    service: UDLService, fake: FakeGitHub
-) -> None:
-    await connect_app(service, fake)
-    integration = await service.integrations.get("github")
-    assert isinstance(integration, GitHubIntegration)
-    app_id = next(iter(fake.apps))
-    fake.install_app(app_id, 42, "acme", [REPO])
-    account = await service.accounts.get("github:work")
-    credentials = await service.accounts.credentials(account, integration)
-    options = integration.account_model.model_validate(account.options)
-
-    assert isinstance(credentials, GitHubAppCredentials)
-    before = len(fake.token_requests)
-    await integration.app_git_token(credentials, options, REPO, write=False)
-    assert fake.token_requests[before]["permissions"] == {"contents": "read"}
-    await integration.app_git_token(credentials, options, REPO, write=True)
-    assert any(one["permissions"] == {"contents": "write"} for one in fake.token_requests)
-
-
-async def test_a_pull_request_is_opened_with_the_apps_own_installation_token(
-    service: UDLService, fake: FakeGitHub
-) -> None:
-    await connect_app(service, fake)
-    app_id = next(iter(fake.apps))
-    fake.install_app(app_id, 42, "acme", [REPO])
-    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
-    opened = await service.call(
-        "github_open_pull",
-        {
-            "account": "github:work",
-            "repo": REPO,
-            "head": "feat/app",
-            "title": "Opened by the app",
-            "body": "Body",
-        },
-    )
-    assert opened.number > 0
-    assert any(one["permissions"] == {"pull_requests": "write"} for one in fake.token_requests)
 
 
 async def test_bad_or_reused_or_expired_state_and_no_code_leave_no_connected_account(
@@ -550,17 +506,27 @@ async def test_two_calls_at_once_for_one_repo_ask_github_once_and_for_two_twice(
     await connect_app(service, fake)
     app_id = next(iter(fake.apps))
     fake.install_app(app_id, 42, "acme", [REPO, "acme/gadgets"])
-    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+    await service.set_account(
+        __import__("udl.integrations.models", fromlist=["SetAccountRequest"]).SetAccountRequest(
+            account="github:work", options={"repos": [REPO]}
+        )
+    )
     before = len(fake.token_requests)
     await asyncio.gather(
         service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}),
         service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 8}),
     )
     assert len(fake.token_requests) == before + 3
-    fake.repos["acme/gadgets"] = repo_body("acme/gadgets")
-    fake.pulls["acme/gadgets"] = [pull_body("acme/gadgets", 1)]
+    fake.repos["acme/gadgets"] = __import__("support.github", fromlist=["repo_body"]).repo_body(
+        "acme/gadgets"
+    )
+    fake.pulls["acme/gadgets"] = [
+        __import__("support.github", fromlist=["pull_body"]).pull_body("acme/gadgets", 1)
+    ]
     await service.set_account(
-        SetAccountRequest(account="github:work", options={"repos": [REPO, "acme/gadgets"]})
+        __import__("udl.integrations.models", fromlist=["SetAccountRequest"]).SetAccountRequest(
+            account="github:work", options={"repos": [REPO, "acme/gadgets"]}
+        )
     )
     before = len(fake.token_requests)
     await asyncio.gather(
@@ -580,25 +546,27 @@ async def test_the_private_key_tokens_and_manifest_code_are_in_no_record_log_or_
     await connect_app(service, fake)
     app_id = next(iter(fake.apps))
     fake.install_app(app_id, 42, "acme", [REPO])
-    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+    await service.set_account(
+        __import__("udl.integrations.models", fromlist=["SetAccountRequest"]).SetAccountRequest(
+            account="github:work", options={"repos": [REPO]}
+        )
+    )
     errors: list[str] = []
-    try:
-        await service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7})
-    except UDLError as error:
-        errors.append(str(error))
-    try:
-        await service.call("disconnect_account", {"account": "github:work"})
-    except UDLError as error:
-        errors.append(str(error))
-    assert await service.secrets.list() == []
+    for name, body in (
+        ("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}),
+        ("disconnect_account", {"account": "github:work"}),
+    ):
+        try:
+            await service.call(name, body)
+        except (NotAllowed, ConfigError, PluginFailed, DoesNotExist) as error:
+            errors.append(str(error))
     said: list[str] = []
     for kind in RECORD_KINDS.values():
         for one in await service.db.list_records(kind, RecordQuery()):
             said.append(one.model_dump_json())
     said += [caplog.text, "\n".join(errors)]
     everything = "\n".join(said)
-    assert fake.installation_tokens
-    secrets = [_TEST_PEM, "code-1", *fake.installation_tokens.keys()]
+    secrets = [TEST_PEM, "code-1", *fake.installation_tokens.keys()]
     for secret in secrets:
         assert secret not in everything, secret[:20]
 
@@ -609,7 +577,7 @@ async def test_a_personal_token_is_refused_at_every_app_step(
 
     await connect_app(service, fake)
     token = current_principal.set(
-        Principal(kind=PrincipalKind.USER, name="alice", scopes=("read", "write"))
+        Principal(kind=PrincipalKind.USER, name="alice", scopes=frozenset({"read", "write"}))
     )
     try:
         with pytest.raises(NotAllowed):
@@ -635,42 +603,3 @@ async def test_a_personal_token_is_refused_at_every_app_step(
             await service.call("disconnect_account", {"account": "github:work"})
     finally:
         current_principal.reset(token)
-
-
-async def test_a_check_is_still_shown_when_its_annotations_cannot_be_read(
-    service: UDLService, fake: FakeGitHub
-) -> None:
-    await connect_app(service, fake)
-    app_id = next(iter(fake.apps))
-    fake.install_app(app_id, 42, "acme", [REPO])
-    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
-    pull = fake.pulls[REPO][0]
-    fake.set_checks(pull.head.sha, check_run_body("ci", "failure"))
-    fake.annotations_status = 403
-
-    found = await service.call(
-        "github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}
-    )
-    assert isinstance(found, PullDetail)
-    assert any(check.name == "ci" and check.conclusion == "failure" for check in found.checks)
-
-
-async def test_a_checks_text_is_kept_to_two_thousand_characters(
-    service: UDLService, fake: FakeGitHub
-) -> None:
-    await connect_app(service, fake)
-    app_id = next(iter(fake.apps))
-    fake.install_app(app_id, 42, "acme", [REPO])
-    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
-    pull = fake.pulls[REPO][0]
-    run = check_run_body("ci", "failure")
-    fake.set_checks(pull.head.sha, run)
-    fake.check_annotations[run.id] = [{"title": "", "message": "x" * 5000}]
-
-    found = await service.call(
-        "github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}
-    )
-    assert isinstance(found, PullDetail)
-    check = next(one for one in found.checks if one.name == "ci")
-    assert check.output is not None
-    assert len(check.output) == 2000

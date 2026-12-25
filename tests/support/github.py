@@ -57,7 +57,7 @@ LOGIN: Final = "udl-bot"
 _JSON: Final = TypeAdapter[JsonObject](JsonObject)
 
 _TEST_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-_TEST_PEM = _TEST_KEY.private_bytes(
+TEST_PEM = _TEST_KEY.private_bytes(
     serialization.Encoding.PEM,
     serialization.PrivateFormat.PKCS8,
     serialization.NoEncryption(),
@@ -526,7 +526,7 @@ class FakeGitHub:
             "id": app_id,
             "slug": slug,
             "client_id": f"Iv1.{app_id}",
-            "pem": _TEST_PEM,
+            "pem": TEST_PEM,
             "name": name,
             "permissions": permissions if isinstance(permissions, dict) else {},
         }
@@ -536,7 +536,7 @@ class FakeGitHub:
                 "id": app_id,
                 "slug": slug,
                 "client_id": app["client_id"],
-                "pem": _TEST_PEM,
+                "pem": TEST_PEM,
                 "webhook_secret": "fake-webhook-secret",
                 "client_secret": "fake-client-secret",
                 "name": name,

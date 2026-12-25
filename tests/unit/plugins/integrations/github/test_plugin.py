@@ -61,9 +61,9 @@ def github(fake: FakeGitHub, clock: FakeClock) -> GitHubIntegration:
     return GitHubIntegration(GitHubSettings(), http=fake.http(), clock=clock)
 
 
-def options(**given: object) -> GitHubOptions:
+def options() -> GitHubOptions:
     """An account's options: the fake's repository, and its API."""
-    return GitHubOptions(repos=[REPO], api_url=BASE, **given)
+    return GitHubOptions(repos=[REPO], api_url=BASE)
 
 
 def handle(
