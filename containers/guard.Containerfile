@@ -18,10 +18,13 @@ RUN ln -s /opt/pnpm/pnpm /usr/local/bin/pnpm
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
-    UV_PYTHON_DOWNLOADS=never \
+    UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     XDG_CACHE_HOME=/cache \
     UV_CACHE_DIR=/cache/uv \
     PIP_CACHE_DIR=/cache/pip \
     npm_config_store_dir=/cache/pnpm
+
+RUN uv python install 3.14.9
+ENV UV_PYTHON_DOWNLOADS=never
 
 WORKDIR /work
