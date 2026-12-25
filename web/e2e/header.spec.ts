@@ -97,7 +97,7 @@ async function board(page: Page, width: number, height: number): Promise<void> {
 	await page.setViewportSize({ width, height });
 	await page.goto("/ui/p/orch/board?project=udl");
 	await expect(page.getByRole("link", { name: "Changes, 2 unseen" })).toBeVisible();
-	await expect(page.getByRole("button", { name: "1 thing waits on you" })).toBeVisible();
+	await expect(page.getByRole("button", { name: /^\d+ things? waits? on you$/ })).toBeVisible();
 }
 
 async function activeName(page: Page): Promise<string> {
@@ -120,90 +120,132 @@ test.beforeEach(async ({ page }, testInfo) => {
 test("the header is one line over the whole page at every width, with nothing cut off or overlapping", async ({
 	page,
 }) => {
-	for (const width of WIDTHS) {
-		await board(page, width, 844);
-		const measured = await page.evaluate(() => {
-			const header = document.querySelector("header.udl-header");
-			if (header === null) {
-				return null;
-			}
-			const rect = header.getBoundingClientRect();
-			const items = [...header.querySelectorAll("a, button, select")]
-				.filter((element) => {
-					const box = element.getBoundingClientRect();
-					return box.width > 0 && box.height > 0;
-				})
-				.map((element) => {
-					const box = element.getBoundingClientRect();
-					const one = element as HTMLElement;
-					return {
-						label: element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "",
-						box: { x: box.x, y: box.y, width: box.width, height: box.height },
-						fits: one.scrollWidth <= one.clientWidth + 1,
-					};
-				});
-			const cutOff = [...header.querySelectorAll("*")].filter((node) => {
-				const one = node as HTMLElement;
-				const style = getComputedStyle(one);
-				if (
-					style.display === "none" ||
-					style.visibility === "hidden" ||
-					style.position === "absolute"
-				) {
-					return false;
+	const mine = opened.get(page);
+	const extra = (await call(page, "ask", {
+		task: mine?.task,
+		title: "Which header, again?",
+		text: "",
+		options: [],
+		blocking: false,
+	})) as { key: string };
+	try {
+		for (const width of WIDTHS) {
+			await board(page, width, 844);
+			const measured = await page.evaluate(() => {
+				const header = document.querySelector("header.udl-header");
+				if (header === null) {
+					return null;
 				}
-				return (
-					one.scrollWidth > one.clientWidth + 1 &&
-					one.clientWidth > 0 &&
-					style.overflowX !== "visible"
+				const roots: Array<ParentNode> = [header];
+				for (let index = 0; index < roots.length; index += 1) {
+					const root = roots[index];
+					for (const element of root.querySelectorAll("*")) {
+						if (element.shadowRoot !== null) {
+							roots.push(element.shadowRoot);
+						}
+					}
+				}
+				const items = roots
+					.flatMap((root) => [...root.querySelectorAll("a, button, select")])
+					.filter((element) => {
+						const box = element.getBoundingClientRect();
+						return box.width > 0 && box.height > 0;
+					})
+					.map((element) => {
+						const box = element.getBoundingClientRect();
+						const one = element as HTMLElement;
+						return {
+							label: element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "",
+							box: { x: box.x, y: box.y, width: box.width, height: box.height },
+							fits: one.scrollWidth <= one.clientWidth + 1,
+						};
+					});
+				const cutOff = roots
+					.flatMap((root) => [...root.querySelectorAll("*")])
+					.filter((node) => {
+						const one = node as HTMLElement;
+						const style = getComputedStyle(one);
+						if (
+							style.display === "none" ||
+							style.visibility === "hidden" ||
+							style.position === "absolute"
+						) {
+							return false;
+						}
+						return (
+							one.scrollWidth > one.clientWidth + 1 &&
+							one.clientWidth > 0 &&
+							style.overflowX !== "visible"
+						);
+					}).length;
+				const rect = header.getBoundingClientRect();
+				return {
+					box: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+					items,
+					cutOff,
+				};
+			});
+			expect(measured).not.toBeNull();
+			if (measured === null) {
+				continue;
+			}
+			expect(measured.box.x).toBeCloseTo(0, 0);
+			expect(measured.box.width).toBeCloseTo(width, 0);
+			expect(measured.box.height).toBeLessThanOrEqual(48.5);
+			expect(measured.cutOff).toBe(0);
+			expect(measured.items.length).toBeGreaterThan(0);
+			const labels = measured.items.map((item) => item.label);
+			if (width < 1024) {
+				expect(labels).toContain("Menu");
+			}
+			expect(labels).toContain("udl");
+			expect(labels.some((label) => label.startsWith("Changes"))).toBe(true);
+			const bellLabel = labels.find((label) => /things? waits? on you$/.test(label));
+			expect(bellLabel).toBeDefined();
+			const waits = Number(bellLabel?.split(" ")[0] ?? "0");
+			expect(waits).toBeGreaterThanOrEqual(2);
+			expect(labels).toContain("Hello panel");
+			expect(labels).toContain("Chat");
+			for (const item of measured.items) {
+				expect(item.fits, `cut off: ${item.label}`).toBe(true);
+				const middle = item.box.y + item.box.height / 2;
+				expect(Math.abs(middle - (measured.box.y + measured.box.height / 2))).toBeLessThanOrEqual(
+					2,
 				);
-			}).length;
-			return {
-				box: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-				items,
-				cutOff,
-			};
-		});
-		expect(measured).not.toBeNull();
-		if (measured === null) {
-			continue;
-		}
-		expect(measured.box.x).toBeCloseTo(0, 0);
-		expect(measured.box.width).toBeCloseTo(width, 0);
-		expect(measured.box.height).toBeLessThanOrEqual(48.5);
-		expect(measured.cutOff).toBe(0);
-		expect(measured.items.length).toBeGreaterThan(0);
-		for (const item of measured.items) {
-			expect(item.fits, `cut off: ${item.label}`).toBe(true);
-			const middle = item.box.y + item.box.height / 2;
-			expect(Math.abs(middle - (measured.box.y + measured.box.height / 2))).toBeLessThanOrEqual(2);
-			expect(item.box.x).toBeGreaterThanOrEqual(measured.box.x - 0.5);
-			expect(item.box.x + item.box.width).toBeLessThanOrEqual(
-				measured.box.x + measured.box.width + 0.5,
-			);
-			expect(item.box.y).toBeGreaterThanOrEqual(measured.box.y - 0.5);
-			expect(item.box.y + item.box.height).toBeLessThanOrEqual(
-				measured.box.y + measured.box.height + 0.5,
-			);
-		}
-		for (let one = 0; one < measured.items.length; one += 1) {
-			for (let two = one + 1; two < measured.items.length; two += 1) {
-				const a = measured.items[one]?.box;
-				const b = measured.items[two]?.box;
-				if (a === undefined || b === undefined) {
-					continue;
-				}
-				const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
-				const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
-				expect(
-					overlapX <= 0.5 || overlapY <= 0.5,
-					`overlap between ${measured.items[one]?.label} and ${measured.items[two]?.label}`,
-				).toBe(true);
+				expect(item.box.x).toBeGreaterThanOrEqual(measured.box.x - 0.5);
+				expect(item.box.x + item.box.width).toBeLessThanOrEqual(
+					measured.box.x + measured.box.width + 0.5,
+				);
+				expect(item.box.y).toBeGreaterThanOrEqual(measured.box.y - 0.5);
+				expect(item.box.y + item.box.height).toBeLessThanOrEqual(
+					measured.box.y + measured.box.height + 0.5,
+				);
 			}
+			for (let one = 0; one < measured.items.length; one += 1) {
+				for (let two = one + 1; two < measured.items.length; two += 1) {
+					const a = measured.items[one]?.box;
+					const b = measured.items[two]?.box;
+					if (a === undefined || b === undefined) {
+						continue;
+					}
+					const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+					const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+					expect(
+						overlapX <= 0.5 || overlapY <= 0.5,
+						`overlap between ${measured.items[one]?.label} and ${measured.items[two]?.label}`,
+					).toBe(true);
+				}
+			}
+			expect(
+				await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+			).toBe(true);
 		}
-		expect(
-			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-		).toBe(true);
+	} finally {
+		await call(page, "close_question", {
+			project: "udl",
+			key: extra.key,
+			outcome: "withdrawn",
+		});
 	}
 });
 
