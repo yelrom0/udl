@@ -1,7 +1,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createStore } from "zustand/vanilla";
-import { asArray, asObject, asText, messageOf } from "./json";
+import { asArray, asObject, asText } from "./json";
 import { mergeListOf, progressOf, type Session } from "./model";
 import { type AgentState, type AgentsState, agentStore, agentsStore } from "./stores/agents";
 import { type BoardState, boardStore } from "./stores/board";

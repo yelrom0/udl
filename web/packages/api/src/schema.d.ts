@@ -5437,11 +5437,6 @@ export interface components {
              */
             automations: boolean;
             /**
-             * Changed
-             * @default true
-             */
-            changed: boolean;
-            /**
              * Changes
              * @default true
              */
@@ -5517,8 +5512,6 @@ export interface components {
             address?: boolean | null;
             /** Ai Contents */
             ai_contents?: boolean | null;
-            /** Changed */
-            changed?: boolean | null;
             /** Credential */
             credential?: boolean | null;
             /** Links */
@@ -13573,8 +13566,6 @@ export interface components {
             ai_reads?: boolean | null;
             /** Automations */
             automations?: boolean | null;
-            /** Changed */
-            changed?: boolean | null;
             /** Changes */
             changes?: boolean | null;
             /** Credential */

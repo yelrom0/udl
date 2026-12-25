@@ -97,6 +97,7 @@ async def switch_audit(
                 clock=clock,
                 audit=audit,
                 choices=current_choices,
+                secret_store=key_store,
             )
         except Exception as error:
             raise DatabaseError(
@@ -154,6 +155,7 @@ async def switch_audit(
             clock=clock,
             audit=audit,
             choices=current_choices,
+            secret_store=key_store,
         )
         recorded = True
     except Exception:  # noqa: BLE001 - (a broken log can still be turned off)

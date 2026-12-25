@@ -39,8 +39,8 @@ asked and was answered, whole), `address`, `program` (the user agent), `credenti
 token or session, and a device's name) and `links` (the run, chat, agent session or request
 id it belongs to). All are on
 by default. With `ai_contents` off, `asked` and `answered` are empty and a stream has no
-digest. The entry's `changed` field is kept in the model, but udl does not fill it yet, so
-it has no switch here.
+digest. The entry's `changed` field is kept in the model, but udl does not fill it yet and it
+has no choice here; `[audit.details] changed` is refused like any unknown name.
 
 Three sets fill in the choices: **Least** (changes, automations, AI changes, refused,
 sign-ins; no details), **Standard** (the defaults above) and **Everything** (every kind and
@@ -48,7 +48,8 @@ detail). Change them with `udl audit record --set least`, `udl audit record --of
 --on reads` (or `POST /hub/audit/choices`); `udl audit record` shows them. The change is
 recorded as `audit.choices_changed`, whatever is chosen. `[audit.record]` and
 `[audit.details]` in the config file beat the stored choice and cannot be changed from the
-page; `[audit] reads = true` still means `reads` on. The settings are stored in the hub's
+page; `[audit] reads = true` means `reads` on only where `[audit.record]` says nothing about
+`reads`. The settings are stored in the hub's
 database, so a choice counts from the next call in every process and workspace; what was
 written before stays as it is.
 
