@@ -33,7 +33,7 @@ export function SigningKey({ account, api }: SigningKeyProps) {
 			setKey({
 				public_key: answered.public_key ?? null,
 				made_at: answered.made_at ?? null,
-				steps: answered.steps ?? [],
+				steps: answered.steps,
 			});
 			setSaid(null);
 		} catch (error) {

@@ -13,7 +13,7 @@
 
 import type { UdlApi } from "@udl/api";
 import { fieldsOf, type JsonObject } from "@udl/ui-sdk";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { Registry } from "../plugins/registry";
 import { contributed, shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
@@ -55,39 +55,26 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 	const [said, setSaid] = useState<{ message: string; hint: string | null } | null>(null);
 	const [checked, setChecked] = useState<Record<string, Health>>({});
 	const [choosing, setChoosing] = useState<string | null>(null);
-	const live = useRef(true);
-
-	useEffect(() => {
-		live.current = true;
-		return () => {
-			live.current = false;
-		};
-	}, []);
-
 	const read = useCallback(async () => {
 		try {
 			const answered = await api.call("list_accounts");
-			if (live.current) {
-				setAccounts(
-					answered.accounts
-						.filter((one) => one.integration === plugin.name)
-						.map((one) => ({
-							id: one.id,
-							account: one.account,
-							integration: one.integration,
-							enabled: one.enabled,
-							access: one.access ?? [],
-							connected_at: one.connected_at ?? null,
-							method: one.method ?? "oauth",
-							options: jsonObject(one.options ?? {}),
-							identity: one.identity ?? null,
-						})),
-				);
-			}
+			setAccounts(
+				answered.accounts
+					.filter((one) => one.integration === plugin.name)
+					.map((one) => ({
+						id: one.id,
+						account: one.account,
+						integration: one.integration,
+						enabled: one.enabled,
+						access: one.access,
+						connected_at: one.connected_at,
+						method: one.method,
+						options: jsonObject(one.options),
+						identity: one.identity,
+					})),
+			);
 		} catch (error) {
-			if (live.current) {
-				setSaid(saidBy(error));
-			}
+			setSaid(saidBy(error));
 		}
 	}, [api, plugin.name]);
 
@@ -102,13 +89,9 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 				account: account.account,
 			});
 			const health: Health = { ok: answered.ok, problems: answered.problems ?? [] };
-			if (live.current) {
-				setChecked((known) => ({ ...known, [account.id]: health }));
-			}
+			setChecked((known) => ({ ...known, [account.id]: health }));
 		} catch (error) {
-			if (live.current) {
-				setSaid(saidBy(error));
-			}
+			setSaid(saidBy(error));
 		}
 	};
 
@@ -121,17 +104,13 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 		}
 		try {
 			await api.call("disconnect_account", undefined, { account: account.account });
-			if (live.current) {
-				setChecked((known) => {
-					const { [account.id]: gone, ...rest } = known;
-					return gone === undefined ? known : rest;
-				});
-				await read();
-			}
+			setChecked((known) => {
+				const { [account.id]: gone, ...rest } = known;
+				return gone === undefined ? known : rest;
+			});
+			await read();
 		} catch (error) {
-			if (live.current) {
-				setSaid(saidBy(error));
-			}
+			setSaid(saidBy(error));
 		}
 	};
 
@@ -278,7 +257,7 @@ function optionsSchemaForMethod(schema: JsonObject, method: string): JsonObject 
 
 /** The options a form starts with: the ticked checkboxes its schema defaults to on. */
 function defaultOptions(schema: JsonObject): JsonObject {
-	const fields = jsonObject(schema.properties ?? {});
+	const fields = jsonObject(schema.properties);
 	const chosen: JsonObject = {};
 	for (const [name, field] of Object.entries(fields)) {
 		const one = jsonObject(field);
@@ -656,8 +635,8 @@ function TokensEditor({
 						className="btn btn-ghost btn-xs"
 						aria-label={`Forget ${name}`}
 						onClick={() => {
-							const { [name]: gone, ...rest } = tokens;
-							onChange(gone === undefined ? tokens : rest);
+							const { [name]: _gone, ...rest } = tokens;
+							onChange(rest);
 						}}
 					>
 						✕

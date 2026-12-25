@@ -661,3 +661,230 @@ describe("an integration's accounts", () => {
 		});
 	});
 });
+
+describe("accounts: what a person sees at the edges", () => {
+	it("chooses no repos when the app has no repos option and skips suspended installations", async () => {
+		const fake = draw(
+			plugin({
+				name: "github",
+				accounts: { connect: ["app", "tokens"], access_levels: [], options_schema: {} },
+			}),
+		);
+		fake.handle("list_accounts", () => ({
+			accounts: [account("github", "work", { method: "app", options: { app_slug: "udl-abcd" } })],
+		}));
+		fake.handle("github_installations", () => ({
+			installations: [
+				{ id: 1, account: "acme", repos: ["acme/old"], suspended: true },
+				{ id: 2, account: "acme", repos: [], suspended: false },
+			],
+		}));
+
+		await screen.findByText("github:work");
+		fireEvent.click(screen.getByRole("button", { name: "Choose the repos" }));
+		expect(
+			await screen.findByText(
+				"No installation yet. Install the app on GitHub first, then come back.",
+			),
+		).toBeDefined();
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(screen.queryByText("Choose the repos for github:work")).toBeNull();
+	});
+
+	it("lists no installations when udl sends none, and skips an installation without repos", async () => {
+		const fake = draw(
+			plugin({
+				name: "github",
+				accounts: { connect: ["app", "tokens"], access_levels: [], options_schema: {} },
+			}),
+		);
+		fake.handle("list_accounts", () => ({
+			accounts: [account("github", "work", { method: "app", options: {} })],
+		}));
+		fake.handle("github_installations", () => ({
+			installations: [{ id: 1, account: "acme", suspended: false }],
+		}));
+
+		await screen.findByText("github:work");
+		fireEvent.click(screen.getByRole("button", { name: "Choose the repos" }));
+		expect(
+			await screen.findByText(
+				"No installation yet. Install the app on GitHub first, then come back.",
+			),
+		).toBeDefined();
+	});
+
+	it("says why saving repos failed with a hint", async () => {
+		const fake = draw(
+			plugin({
+				name: "github",
+				accounts: { connect: ["app", "tokens"], access_levels: [], options_schema: {} },
+			}),
+		);
+		fake.handle("list_accounts", () => ({
+			accounts: [account("github", "work", { method: "app", options: {} })],
+		}));
+		fake.handle("github_installations", () => ({
+			installations: [{ id: 42, account: "acme", repos: ["acme/widgets"], suspended: false }],
+		}));
+		fake.handle("set_account", () => {
+			throw Object.assign(new Error("no"), {
+				info: { message: "it could not be saved", hint: "try again" },
+			});
+		});
+
+		await screen.findByText("github:work");
+		fireEvent.click(screen.getByRole("button", { name: "Choose the repos" }));
+		await screen.findByRole("checkbox", { name: "acme/widgets" });
+		fireEvent.click(screen.getByRole("button", { name: "Save the repos" }));
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain("it could not be saved");
+		expect(alert.textContent).toContain("try again");
+	});
+
+	it("forgets a checked account on disconnect and does not show an old ok for a new account of the same name", async () => {
+		const fake = draw();
+		let accounts = [account("gmail", "work")];
+		fake.handle("list_accounts", () => ({ accounts }));
+		fake.handle("check_account", () => ({ ok: true, problems: [] }));
+		fake.handle("disconnect_account", () => {
+			accounts = [account("gmail", "work", { connected_at: null })];
+			return { deleted: true, revoked: null, subscriptions: [] };
+		});
+
+		await screen.findByText("gmail:work");
+		fireEvent.click(screen.getByRole("button", { name: "Check" }));
+		expect(await screen.findByText("ok")).toBeDefined();
+		fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+		expect(await screen.findByText("Not connected")).toBeDefined();
+		expect(screen.queryByText("ok")).toBeNull();
+		expect(fake.calls.filter((call) => call.id === "list_accounts")).toHaveLength(2);
+	});
+	it("says what udl said when disconnecting is refused", async () => {
+		const fake = draw();
+		fake.handle("list_accounts", () => ({ accounts: [account("gmail", "work")] }));
+		fake.handle("disconnect_account", () => {
+			throw new Error("the account is in use");
+		});
+
+		await screen.findByText("gmail:work");
+		fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			expect.stringContaining("the account is in use"),
+		);
+	});
+
+	it("says an error with no hint plainly", async () => {
+		const fake = draw();
+		fake.handle("list_accounts", () => {
+			throw Object.assign(new Error("no"), { info: { message: "nothing to list" } });
+		});
+
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toBe("nothing to list");
+	});
+
+	it("says a failed check with no problems is a problem", async () => {
+		const fake = draw();
+		fake.handle("list_accounts", () => ({ accounts: [account("gmail", "work")] }));
+		fake.handle("check_account", () => ({ ok: false }));
+
+		await screen.findByText("gmail:work");
+		fireEvent.click(screen.getByRole("button", { name: "Check" }));
+		expect(await screen.findByText("a problem")).toBeDefined();
+	});
+
+	it("reads no installations when udl sends none", async () => {
+		const fake = draw(
+			plugin({
+				name: "github",
+				accounts: { connect: ["app", "tokens"], access_levels: [], options_schema: {} },
+			}),
+		);
+		fake.handle("list_accounts", () => ({
+			accounts: [account("github", "work", { method: "app", options: {} })],
+		}));
+		fake.handle("github_installations", () => ({}));
+
+		await screen.findByText("github:work");
+		fireEvent.click(screen.getByRole("button", { name: "Choose the repos" }));
+		expect(
+			await screen.findByText(
+				"No installation yet. Install the app on GitHub first, then come back.",
+			),
+		).toBeDefined();
+	});
+});
+
+describe("accounts: more edges", () => {
+	it("shows an em dash for no access and an empty token field", async () => {
+		const fake = draw(
+			plugin({
+				accounts: {
+					connect: ["tokens"],
+					access_levels: ["read"],
+					options_schema: {},
+					tokens_schema: {
+						type: "object",
+						properties: { token: { type: "string", "x-udl-ui": { label: "Token" } } },
+					},
+				},
+			}),
+		);
+		fake.handle("list_accounts", () => ({ accounts: [account("gmail", "work", { access: [] })] }));
+		expect(await screen.findByText("—")).toBeDefined();
+		expect((screen.getByLabelText("Token") as HTMLInputElement).value).toBe("");
+	});
+
+	it("lets a repo be unticked", async () => {
+		const fake = draw(
+			plugin({
+				name: "github",
+				accounts: { connect: ["app", "tokens"], access_levels: [], options_schema: {} },
+			}),
+		);
+		fake.handle("list_accounts", () => ({
+			accounts: [
+				account("github", "work", {
+					method: "app",
+					options: { app_slug: "udl-abcd", repos: ["acme/widgets"] },
+				}),
+			],
+		}));
+		fake.handle("github_installations", () => ({
+			installations: [{ id: 42, account: "acme", repos: ["acme/widgets"], suspended: false }],
+		}));
+		await screen.findByText("github:work");
+		fireEvent.click(screen.getByRole("button", { name: "Choose the repos" }));
+		const box = await screen.findByRole("checkbox", { name: "acme/widgets" });
+		fireEvent.click(box);
+		expect((box as HTMLInputElement).checked).toBe(false);
+	});
+
+	it("closes the repo chooser if its account disappears", async () => {
+		const fake = draw(
+			plugin({
+				name: "github",
+				accounts: { connect: ["app", "tokens"], access_levels: [], options_schema: {} },
+			}),
+		);
+		let accounts = [account("github", "work", { method: "app", options: {} })];
+		fake.handle("list_accounts", () => ({ accounts }));
+		fake.handle("github_installations", () => ({ installations: [] }));
+		fake.handle("connect_account", () => {
+			accounts = [];
+			return { account: account("github", "second"), authorization_url: null };
+		});
+		await screen.findByText("github:work");
+		fireEvent.click(screen.getByRole("button", { name: "Choose the repos" }));
+		await screen.findByText("Choose the repos for github:work");
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "second" } });
+		fireEvent.click(screen.getByRole("button", { name: "Create an app for udl" }));
+		await waitFor(() => expect(screen.queryByText("Choose the repos for github:work")).toBeNull());
+	});
+});
