@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from udl.errors import PluginFailed
+from udl.hosts.shell import Host, LocalShell
 from udl.plugins.apps.orch import sshsig
 
 
@@ -238,3 +240,57 @@ def test_a_signature_with_version_two_is_not_valid() -> None:
 
     assert sshsig.verify_commit(as_commit(armor), private)
     assert not sshsig.verify_commit(as_commit(changed), private)
+
+
+async def test_a_shell_that_sends_other_bytes_than_the_sha_says_is_refused(
+    tmp_path: Path,
+) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "f").write_text("0\n")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD").decode().strip()
+    _git(repo, "switch", "-c", "feat")
+    (repo / "f").write_text("1\n")
+    _git(repo, "commit", "-am", "one")
+    head = _git(repo, "rev-parse", "HEAD").decode().strip()
+    private, _public = sshsig.generate_key()
+    shell = LocalShell(Host.local(str(tmp_path)))
+    original = shell.stream
+
+    async def tampered(argv, **kwargs):
+        if "cat-file" in argv:
+            pieces = [piece async for piece in original(argv, **kwargs)]
+            yield b"".join(pieces).replace(b"one", b"two", 1)
+        else:
+            async for piece in original(argv, **kwargs):
+                yield piece
+
+    object.__setattr__(shell, "stream", tampered)
+    with pytest.raises(PluginFailed):
+        await sshsig.sign_range(shell, str(repo), "refs/heads/feat", base, head, private)
+    assert _git(repo, "rev-parse", "refs/heads/feat").decode().strip() == head
+
+
+async def test_update_ref_failing_for_another_reason_shows_gits_own_words(
+    tmp_path: Path,
+) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "f").write_text("0\n")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD").decode().strip()
+    _git(repo, "switch", "-c", "feat")
+    (repo / "f").write_text("1\n")
+    _git(repo, "commit", "-am", "one")
+    head = _git(repo, "rev-parse", "HEAD").decode().strip()
+    private, _public = sshsig.generate_key()
+    lock = repo / ".git" / "refs" / "heads" / "feat.lock"
+    lock.write_text("locked\n")
+    shell = LocalShell(Host.local(str(tmp_path)))
+    with pytest.raises(PluginFailed) as caught:
+        await sshsig.sign_range(shell, str(repo), "refs/heads/feat", base, head, private)
+    text = f"{caught.value.message}\n{caught.value.hint or ''}".lower()
+    assert "lock" in text or "unable" in text
+    assert "moved" not in text
+    assert _git(repo, "rev-parse", "refs/heads/feat").decode().strip() == head
