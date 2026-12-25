@@ -48,7 +48,7 @@ interface Seeded {
 }
 
 /** A project, a feature, a manager, an implementer and one task on it. */
-async function seed(page: Page, run: string): Promise<Seeded> {
+async function seed(page: Page, run: string, taskNumber = 1): Promise<Seeded> {
 	// (A page first: a write says where it comes from, and that is the server's own address.)
 	await gotoWorkspace(page, "/ui/");
 	// (Names of this spec's own: the board's spec seeds `fake-${run}` too, and both run at once.)
@@ -56,7 +56,7 @@ async function seed(page: Page, run: string): Promise<Seeded> {
 	const manager = `boss-agents-${run}`;
 	const agent = `impl-agents-${run}`;
 	const spare = `spare-agents-${run}`;
-	const task = `${feature}.1`;
+	const task = `${feature}.${taskNumber}`;
 	// (The one project the e2e server's other specs seed too: a second one would make "the only
 	// project" ambiguous for every operation that leaves it out.)
 	await call(page, "set_project", { name: "udl", title: "udl" });
@@ -370,6 +370,7 @@ test("an agent's page draws each open task and what it waits for (63.5)", async 
 	page,
 }, testInfo) => {
 	const { agent, task } = await seed(page, run(testInfo));
+	await call(page, "pause_agent", { name: agent });
 	await call(page, "move_task", { project: "udl", key: task, to: "in_progress" });
 
 	await page.goto(`/ui/p/orch/agents/${agent}`);
@@ -379,7 +380,8 @@ test("an agent's page draws each open task and what it waits for (63.5)", async 
 });
 
 test("a job output link goes to the task's Tests section (63.5)", async ({ page }, testInfo) => {
-	const { agent, task } = await seed(page, run(testInfo));
+	const { agent, task } = await seed(page, run(testInfo), 2);
+	await call(page, "pause_agent", { name: agent });
 	await call(page, "move_task", { project: "udl", key: task, to: "in_progress" });
 	await page.route("**/plugins/orch/list_agents", async (route) => {
 		const response = await route.fetch();
