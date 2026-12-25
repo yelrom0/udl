@@ -704,7 +704,6 @@ class KeyRequired:
             refuse,
             lambda: current_principal.reset(called),
             service_for=self.service_for,
-
         )
         await stream.run()
 
