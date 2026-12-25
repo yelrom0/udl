@@ -76,11 +76,11 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 							account: one.account,
 							integration: one.integration,
 							enabled: one.enabled,
-							access: one.access ?? [],
-							connected_at: one.connected_at ?? null,
-							method: one.method ?? "oauth",
-							options: jsonObject(one.options ?? {}),
-							identity: one.identity ?? null,
+							access: one.access,
+							connected_at: one.connected_at,
+							method: one.method,
+							options: jsonObject(one.options),
+							identity: one.identity,
 						})),
 				);
 			}
@@ -656,8 +656,8 @@ function TokensEditor({
 						className="btn btn-ghost btn-xs"
 						aria-label={`Forget ${name}`}
 						onClick={() => {
-							const { [name]: gone, ...rest } = tokens;
-							onChange(gone === undefined ? tokens : rest);
+							const { [name]: _gone, ...rest } = tokens;
+							onChange(rest);
 						}}
 					>
 						✕
