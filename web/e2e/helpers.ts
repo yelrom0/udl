@@ -268,14 +268,14 @@ export const INITIALIZE = {
 export async function registerClient(
 	playwright: Playwright,
 	url: string,
-	options: { endpoint?: string; name?: string } = {},
+	options: { endpoint?: string; name?: string; redirectUri?: string } = {},
 ): Promise<string> {
 	const context = await playwright.request.newContext({ baseURL: url, maxRedirects: 0 });
 	try {
 		const answer = await context.post(options.endpoint ?? "/oauth/register", {
 			data: {
 				client_name: options.name ?? "Test app",
-				redirect_uris: [`${url}/ui/account`],
+				redirect_uris: [options.redirectUri ?? `${url}/ui/account`],
 				token_endpoint_auth_method: "none",
 			},
 		});
@@ -293,7 +293,7 @@ export async function startAuthorization(
 	url: string,
 	clientId: string,
 	state: string,
-	options: { endpoint?: string } = {},
+	options: { endpoint?: string; redirectUri?: string } = {},
 ): Promise<{ requestId: string; verifier: string }> {
 	const context = await playwright.request.newContext({ baseURL: url, maxRedirects: 0 });
 	try {
@@ -303,7 +303,7 @@ export async function startAuthorization(
 			params: {
 				response_type: "code",
 				client_id: clientId,
-				redirect_uri: `${url}/ui/account`,
+				redirect_uri: options.redirectUri ?? `${url}/ui/account`,
 				state,
 				code_challenge: challenge,
 				code_challenge_method: "S256",

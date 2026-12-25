@@ -1696,16 +1696,144 @@ async def test_authorization_code_lives_sixty_seconds(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, clock, app):
         hub = _hub(app)
         user = await _add_user(hub, "alice")
+        redirect_uri = "https://example.com/callback"
+        client_id = await register(client, redirect_uri=redirect_uri)
+        verifier, challenge = pkce()
+        code, _ = await issue_code(
+            client,
+            app,
+            user,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            redirect_uri=redirect_uri,
+        )
+        await clock.advance(timedelta(seconds=61))
+        expired = await exchange(
+            client,
+            code=code,
+            client_id=client_id,
+            verifier=verifier,
+            redirect_uri=redirect_uri,
+        )
+        assert expired.status_code == 400
+        assert expired.json()["error"] == "invalid_grant"
+        assert expired.json()["error_description"] == (
+            "This sign-in took too long. Start it again in the program."
+        )
+        assert await hub.list_records(OAuthGrant, RecordQuery()) == []
+
+
+@pytest.mark.parametrize(
+    ("redirect_uri", "lifetime"),
+    [
+        ("http://localhost:12345/callback", timedelta(minutes=10)),
+        ("http://127.0.0.1:12345/callback", timedelta(minutes=10)),
+        ("http://[::1]:12345/callback", timedelta(minutes=10)),
+        ("https://localhost.example.com/callback", timedelta(seconds=60)),
+    ],
+)
+async def test_a_code_lives_ten_minutes_on_this_computer_and_a_minute_elsewhere(
+    tmp_path: Path, redirect_uri: str, lifetime: timedelta
+) -> None:
+    """A program on this computer gets ten minutes to be pasted into its terminal elsewhere;
+    every other program gets sixty seconds (32.33)."""
+    async with hub_client(tmp_path) as (client, clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "alice")
+        client_id = await register(client, redirect_uri=redirect_uri)
+        verifier, challenge = pkce()
+        code, _ = await issue_code(
+            client,
+            app,
+            user,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            redirect_uri=redirect_uri,
+        )
+        await clock.advance(lifetime - timedelta(seconds=1))
+        just_before = await exchange(
+            client,
+            code=code,
+            client_id=client_id,
+            verifier=verifier,
+            redirect_uri=redirect_uri,
+        )
+        assert just_before.status_code == 200, just_before.text
+
+        second, _ = await issue_code(
+            client,
+            app,
+            user,
+            client_id=client_id,
+            verifier=verifier,
+            challenge=challenge,
+            redirect_uri=redirect_uri,
+        )
+        await clock.advance(lifetime + timedelta(seconds=1))
+        just_after = await exchange(
+            client,
+            code=second,
+            client_id=client_id,
+            verifier=verifier,
+            redirect_uri=redirect_uri,
+        )
+        assert just_after.status_code == 400
+        assert just_after.json()["error"] == "invalid_grant"
+        assert just_after.json()["error_description"] == (
+            "This sign-in took too long. Start it again in the program."
+        )
+
+
+async def test_a_loopback_code_is_still_used_once_and_needs_its_proof(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "alice")
         client_id = await register(client)
         verifier, challenge = pkce()
         code, _ = await issue_code(
             client, app, user, client_id=client_id, verifier=verifier, challenge=challenge
         )
-        await clock.advance(timedelta(seconds=61))
-        expired = await exchange(client, code=code, client_id=client_id, verifier=verifier)
-        assert expired.status_code == 400
-        assert expired.json()["error"] == "invalid_grant"
+        wrong = await exchange(client, code=code, client_id=client_id, verifier="not-the-verifier")
+        assert wrong.status_code == 400
+        assert wrong.json()["error_description"] == "The PKCE verifier does not match"
         assert await hub.list_records(OAuthGrant, RecordQuery()) == []
+
+        first = await exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert first.status_code == 200, first.text
+        assert len(await hub.list_records(OAuthGrant, RecordQuery())) == 1
+        again = await exchange(client, code=code, client_id=client_id, verifier=verifier)
+        assert again.status_code == 400
+        assert again.json()["error_description"] == "This authorization code was already used"
+        assert await hub.list_records(OAuthGrant, RecordQuery()) == []
+
+
+async def test_the_answer_says_how_long_the_address_works(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _clock, app):
+        hub = _hub(app)
+        user = await _add_user(hub, "alice")
+        client_id = await register(client)
+        verifier, challenge = pkce()
+        start = await authorize(client, client_id=client_id, verifier=verifier, challenge=challenge)
+        request_id = start.headers["location"].split("#", 1)[1]
+        answered = await approve(client, app, user, request_id=request_id)
+        assert answered.status_code == 200, answered.text
+        assert answered.json()["expires_in"] == 600
+
+        remote_uri = "https://example.com/callback"
+        remote_id = await register(client, redirect_uri=remote_uri, name="Remote app")
+        start = await authorize(
+            client,
+            client_id=remote_id,
+            verifier=verifier,
+            challenge=challenge,
+            redirect_uri=remote_uri,
+        )
+        request_id = start.headers["location"].split("#", 1)[1]
+        answered = await approve(client, app, user, request_id=request_id)
+        assert answered.status_code == 200, answered.text
+        assert answered.json()["expires_in"] == 60
 
 
 async def test_registration_validates_the_name_and_redirect_addresses(tmp_path: Path) -> None:
