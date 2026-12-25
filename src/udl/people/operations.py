@@ -677,7 +677,6 @@ class SetAuditChoicesRequest(_Frozen):
     program: bool | None = None
     credential: bool | None = None
     links: bool | None = None
-    changed: bool | None = None
 
 
 class AuditChoicesChanged(_Frozen):

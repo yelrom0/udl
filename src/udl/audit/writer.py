@@ -56,6 +56,11 @@ log = logging.getLogger(__name__)
 SECRET_VALUES_TTL_SECONDS: float = 30.0
 """How long the secret store's values are kept in memory for redaction."""
 
+STORE_UNREADABLE_TEXT: str = (
+    "the secret store could not be read, so what the caller sent is not recorded"
+)
+"""What both writers put in `request.left_out` when the secret store cannot be read."""
+
 AUDIT_WRITE_SECONDS = 30.0
 CHECKPOINT_CHECK_SECONDS = 60.0
 
@@ -80,16 +85,12 @@ class AuditState:
 async def audit_switch(state: AuditState, audit: AuditSettings) -> tuple[bool, AuditChoices]:
     """Read the stored switch and choices in one read, applying the config file.
 
-    When the read fails, the last known switch and choices are used; if none are known the
-    error is raised, as `audit_enabled` always did."""
+    When the read fails, the last known choices are used; when none are known, the file's
+    `enabled` value still decides, with `least()` choices; a silent file raises as before."""
     from udl.audit_choices import effective_choices
 
     stored = AuditChoices.standard()
     value = False
-    if audit.enabled is False:
-        state.last_enabled = False
-        state.last_choices = stored
-        return False, effective_choices(stored, audit.record, audit.details, audit.reads)
     db = state.switch_db
     if db is not None:
         try:
@@ -97,11 +98,19 @@ async def audit_switch(state: AuditState, audit: AuditSettings) -> tuple[bool, A
                 AuditSwitch, RecordQuery(where={"key": "global"}, limit=1)
             )
         except Exception:
-            if state.last_enabled is None or state.last_choices is None:
-                raise
+            if audit.enabled is None:
+                if state.last_enabled is None or state.last_choices is None:
+                    raise
+                return (
+                    state.last_enabled,
+                    effective_choices(state.last_choices, audit.record, audit.details, audit.reads),
+                )
+            fallback = (
+                state.last_choices if state.last_choices is not None else AuditChoices.least()
+            )
             return (
-                audit.enabled if audit.enabled is not None else state.last_enabled,
-                effective_choices(state.last_choices, audit.record, audit.details, audit.reads),
+                audit.enabled,
+                effective_choices(fallback, audit.record, audit.details, audit.reads),
             )
         if found:
             value = found[0].enabled
@@ -195,10 +204,6 @@ async def checkpoint(
     else:
         if state is not None:
             state.checkpoint_warning = None
-
-
-def _clean_optional(text: str | None) -> str | None:
-    return clean_text(text) if text is not None else None
 
 
 def _principal_label(who: Principal | None) -> str:
@@ -495,43 +500,55 @@ async def audit_target(
     return AuditTarget(kind="operation", key=op.name)
 
 
+def _clean(value: str | None) -> str | None:
+    return clean_text(value) if value is not None else None
+
+
+def _text_reader(secrets: Sequence[str], readable: bool) -> Callable[[str | None], str | None]:
+    """The one rule for every text detail: masked when the store was read, else left out."""
+
+    def text(value: str | None) -> str | None:
+        if not readable or value is None:
+            return None
+        return mask_secrets(clean_text(value), secrets)
+
+    return text
+
+
 def _origin(
     who: Principal | None,
-    secrets: Sequence[str] = (),
+    text: Callable[[str | None], str | None] = _clean,
     *,
     choices: AuditChoices | None = None,
 ) -> AuditOrigin:
     data = current_origin.get()
     interface = _audit_via(who, current_caller.get())
     device = (
-        _text(who.credential) or _text(who.name)
+        text(_text(who.credential) or _text(who.name))
         if who is not None
         and who.kind is PrincipalKind.DEVICE
         and (choices is None or choices.credential)
         else None
     )
 
-    def cleaned(text: str | None) -> str | None:
-        return mask_secrets(clean_text(text), secrets) if text is not None else None
-
     return AuditOrigin(
         address=(
-            cleaned(data.address)
+            text(data.address)
             if data is not None and (choices is None or choices.address)
             else None
         ),
         user_agent=(
-            cleaned(data.user_agent)
+            text(data.user_agent)
             if data is not None and (choices is None or choices.program)
             else None
         ),
         request_id=(
-            cleaned(data.request_id)
+            text(data.request_id)
             if data is not None and (choices is None or choices.links)
             else None
         ),
         interface=interface,
-        device=cleaned(device),
+        device=device,
     )
 
 
@@ -636,26 +653,16 @@ async def audit_mcp_connected(
         return
     secret_values: list[str] = []
     readable = True
-    needs_secrets = (
-        choices.request
-        or choices.ai_contents
-        or choices.address
-        or choices.program
-        or choices.credential
-    )
-    if secret_store is not None and needs_secrets:
+    if secret_store is not None and choices.needs_secrets():
         secret_values, readable = await _secret_values(secret_store)
+    text = _text_reader(secret_values, readable)
     left_out = choices.left_out_details()
     recorded: JsonValue = {}
     if choices.request:
         recorded = (
             redact_object(client, max_field=audit.max_field, secrets=secret_values)
             if readable
-            else {
-                "left_out": (
-                    "the secret store could not be read, so the client's words are not recorded"
-                )
-            }
+            else {"left_out": STORE_UNREADABLE_TEXT}
         )
     asked_raw: JsonValue | None = None
     answered_raw: JsonValue | None = None
@@ -671,8 +678,12 @@ async def audit_mcp_connected(
         actor=_principal_label(who),
         on_behalf_of=_on_behalf_of(who),
         via=via,
-        credential=(who.credential if who is not None and choices.credential else None),
-        origin=_origin(who, secret_values, choices=choices),
+        credential=(
+            text(who.credential)
+            if who is not None and who.credential and choices.credential
+            else None
+        ),
+        origin=_origin(who, text, choices=choices),
         action="mcp.connected",
         request=recorded,
         outcome=AuditOutcome.OK,
@@ -1067,19 +1078,15 @@ async def audit_call(
             return
     secret_values: list[str] = []
     secrets_readable = True
-    if secret_store is not None and (
-        choices.request or choices.ai_contents or choices.address or choices.program
-    ):
+    if secret_store is not None and choices.needs_secrets():
         secret_values, secrets_readable = await _secret_values(secret_store)
+    text = _text_reader(secret_values, secrets_readable)
     validation = error if isinstance(error, ValidationError) else None
 
     def record_request(limit: int | None) -> tuple[dict[str, JsonValue], list[JsonValue]]:
         """The request as the entry keeps it, or whole for the contents (`limit` None)."""
         if not secrets_readable:
-            return (
-                {"left_out": "the secret store could not be read, so the request is not recorded"},
-                [],
-            )
+            return ({"left_out": STORE_UNREADABLE_TEXT}, [])
         if validation is not None:
             names: list[str] = (
                 list(request.keys())
@@ -1179,9 +1186,9 @@ async def audit_call(
                 log.warning("Could not read the audit target for %s: %s", op.name, target_error)
                 target = None
         correlation: str | None = None
-        if choices.links:
+        if choices.links and secrets_readable:
             try:
-                correlation = _clean_optional(await _correlation(db, who))
+                correlation = text(await _correlation(db, who))
             except Exception as correlation_error:  # noqa: BLE001 - the entry is written without it
                 log.warning(
                     "Could not read the audit correlation for %s: %s", op.name, correlation_error
@@ -1193,14 +1200,18 @@ async def audit_call(
             actor=_principal_label(who),
             on_behalf_of=_on_behalf_of(who),
             via=via,
-            credential=who.credential if who is not None and choices.credential else None,
+            credential=(
+                text(who.credential)
+                if who is not None and who.credential and choices.credential
+                else None
+            ),
             action=entry_action,
             request=recorded,
             target=target,
             outcome=outcome,
             error=code,
             by=by,
-            origin=_origin(who, secret_values, choices=choices),
+            origin=_origin(who, text, choices=choices),
             left_out=left_out,
             correlation=correlation,
             keep_until=None if retention is None else at + retention,
