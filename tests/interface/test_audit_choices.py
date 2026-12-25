@@ -190,6 +190,12 @@ async def test_a_kind_turned_off_gets_no_entry(tmp_path: Path) -> None:
         await service.close()
 
 
+def _no_marker_in_files(root: Path, marker: str) -> None:
+    for file in root.rglob("*"):
+        if file.is_file():
+            assert marker.encode() not in file.read_bytes(), file
+
+
 async def test_config_enabled_false_reads_no_switch_from_the_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -257,9 +263,7 @@ async def test_each_detail_is_found_when_on_and_never_when_off(
         }[detail]
         assert seen is on
         if not on:
-            for file in tmp_path.rglob("*"):
-                if file.is_file():
-                    assert marker.encode() not in file.read_bytes(), file
+            await asyncio.to_thread(_no_marker_in_files, tmp_path, marker)
     finally:
         await service.close()
 
@@ -371,9 +375,7 @@ async def test_a_second_process_sees_the_choice_and_never_the_marker(tmp_path: P
             current_principal.reset(token)
         entries = await AuditLog(second.db, second.audit_log).entries()
         assert entries[-1].origin.address is None
-        for file in tmp_path.rglob("*"):
-            if file.is_file():
-                assert marker.encode() not in file.read_bytes(), file
+        await asyncio.to_thread(_no_marker_in_files, tmp_path, marker)
     finally:
         await second.close()
 
