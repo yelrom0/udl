@@ -388,6 +388,26 @@ async def test_a_hub_operation_whose_audit_cannot_be_written_refuses_changes_unt
         assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
 
 
+async def test_a_hub_call_whose_audit_raises_an_unexpected_error_keeps_its_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit import writer
+
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        await services.hub.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=True))
+        ops = HubOperations(services)
+
+        async def boom(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("audit exploded")
+
+        monkeypatch.setattr(writer, "audit_call", boom)
+        created = await ops.call("create_workspace", CreateWorkspaceRequest(name="kept"))
+        assert isinstance(created, Workspace)
+        assert services.audit_state.blocked == "audit exploded"
+
+
 @pytest.mark.parametrize("times", [1, 2])
 async def test_a_plain_task_cancellation_still_writes_the_hub_audit_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, times: int

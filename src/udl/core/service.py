@@ -606,7 +606,7 @@ class UDLService:
             error=None,
             workspace=self.workspace or "default",
             key_store=self.audit_key_store or self._lazy_secrets,
-            hub_key=await self._audit_hub_key(),
+            hub_key_reader=self._audit_hub_key,
             secret_store=self._lazy_secrets,
         )
         return True
@@ -750,6 +750,7 @@ class UDLService:
             self.audit_log,
             read_only=op.hints.read_only,
             enabled=enabled,
+            hub_key=self._audit_hub_key,
         )
         who = principal()
         outcome_error: BaseException | None = None
@@ -804,11 +805,17 @@ class UDLService:
                         service=self,
                         workspace=self.workspace or "default",
                         key_store=self.audit_key_store or self._lazy_secrets,
-                        hub_key=await self._audit_hub_key(),
+                        hub_key_reader=self._audit_hub_key,
                         secret_store=self._lazy_secrets,
                     )
 
-                await finished(write_entry(), seconds=AUDIT_WRITE_SECONDS * 4)
+                try:
+                    await finished(write_entry(), seconds=AUDIT_WRITE_SECONDS * 4)
+                except DatabaseError:
+                    raise
+                except Exception as write_error:  # noqa: BLE001 - a failed entry never loses the result
+                    log.error("Could not write the audit entry for %s: %s", name, write_error)
+                    self._audit_state.blocked = str(write_error)
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""

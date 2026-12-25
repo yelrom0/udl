@@ -55,6 +55,7 @@ from udl.errors import (
     AlreadyExists,
     ConfigError,
     ConfirmationRequired,
+    DatabaseError,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
@@ -349,7 +350,13 @@ class HubOperations:
 
     async def call(self, name: str, request: BaseModel) -> BaseModel:
         """Run the hub operation called `name`, with `request`, checking its hub rule."""
-        from udl.audit.writer import audit_call, audit_enabled, check_audit
+        from udl.audit.writer import (
+            AUDIT_WRITE_SECONDS,
+            audit_call,
+            audit_enabled,
+            check_audit,
+            finished,
+        )
         from udl.people.permissions import required_permission
         from udl.people.principals import current_principal
 
@@ -471,22 +478,32 @@ class HubOperations:
             raise
         finally:
             if enabled:
-                await audit_call(
-                    state=self.services.audit_state,
-                    db=self.services.hub,
-                    log_name="hub",
-                    audit=self.settings.audit,
-                    enabled=True,
-                    clock=self.services.clock,
-                    op=op,
-                    who=who,
-                    request=request,
-                    result=result,
-                    error=outcome_error,
-                    workspace=None,
-                    key_store=self.services.base_store(),
-                    secret_store=self.services.base_store(),
-                )
+
+                async def write_entry() -> None:
+                    await audit_call(
+                        state=self.services.audit_state,
+                        db=self.services.hub,
+                        log_name="hub",
+                        audit=self.settings.audit,
+                        enabled=True,
+                        clock=self.services.clock,
+                        op=op,
+                        who=who,
+                        request=request,
+                        result=result,
+                        error=outcome_error,
+                        workspace=None,
+                        key_store=self.services.base_store(),
+                        secret_store=self.services.base_store(),
+                    )
+
+                try:
+                    await finished(write_entry(), seconds=AUDIT_WRITE_SECONDS * 4)
+                except DatabaseError:
+                    raise
+                except Exception as write_error:  # noqa: BLE001 - a failed entry never loses the result
+                    log.error("Could not write the audit entry for %s: %s", name, write_error)
+                    self.services.audit_state.blocked = str(write_error)
 
     async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status

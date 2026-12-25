@@ -5,7 +5,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -678,6 +678,7 @@ async def check_audit(
     read_only: bool,
     enabled: bool,
     label: str = "This workspace's",
+    hub_key: Callable[[], Awaitable[str]] | None = None,
 ) -> None:
     """Refuse a change while the log cannot be written; retry the pending entry first."""
     if not enabled:
@@ -694,7 +695,8 @@ async def check_audit(
                 await store_content(db, content_log, content)
                 state.pending_contents.pop(0)
             while state.pending:
-                await _append_shielded(db, log_name, state.pending[0])
+                key = await hub_key() if hub_key is not None else ""
+                await _append_shielded(db, log_name, state.pending[0], hub_key=key)
                 state.pending.pop(0)
             state.blocked = None
         except Exception as audit_error:
@@ -743,6 +745,7 @@ async def audit_call(
     workspace: str | None = None,
     key_store: SecretStore | None = None,
     hub_key: str = "",
+    hub_key_reader: Callable[[], Awaitable[str]] | None = None,
     secret_store: SecretStore | None = None,
 ) -> None:
     """Write one entry for a call after it happened; keep its result if the write still fails."""
@@ -861,6 +864,16 @@ async def audit_call(
         else:
             answered_value = {"error": type(error).__name__}
         answered_raw = answered_value
+    try:
+        target = await audit_target(op, request, service=service, workspace=workspace)
+    except Exception as target_error:  # noqa: BLE001 - the entry is written without a target
+        log.warning("Could not read the audit target for %s: %s", op.name, target_error)
+        target = None
+    try:
+        correlation = _clean_optional(await _correlation(db, who))
+    except Exception as correlation_error:  # noqa: BLE001 - the entry is written without it
+        log.warning("Could not read the audit correlation for %s: %s", op.name, correlation_error)
+        correlation = None
     entry = AuditEntry(
         log=log_name,
         at=at,
@@ -870,12 +883,12 @@ async def audit_call(
         credential=who.credential if who is not None else None,
         action=op.name,
         request=recorded,
-        target=await audit_target(op, request, service=service, workspace=workspace),
+        target=target,
         outcome=outcome,
         error=code,
         by=by,
         origin=_origin(who, secret_values),
-        correlation=_clean_optional(await _correlation(db, who)),
+        correlation=correlation,
         keep_until=None if retention is None else at + retention,
     )
     for attempt in range(2):
@@ -888,7 +901,8 @@ async def audit_call(
                 await store_content(db, log_name, asked_raw)
             if answered_raw is not None:
                 await store_content(db, log_name, answered_raw)
-            await _append_shielded(db, log_name, entry, hub_key=hub_key)
+            key = await hub_key_reader() if hub_key_reader is not None else hub_key
+            await _append_shielded(db, log_name, entry, hub_key=key)
             if key_store is not None and await _checkpoint_due(db, log_name, clock):
                 await _checkpoint(db, log_name, key_store, clock, state=state)
             if not state.pending:
