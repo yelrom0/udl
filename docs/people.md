@@ -56,7 +56,7 @@ On a hub, the workspace's name beside the **udl** logo opens a menu of the works
 open. Choosing one takes you to the same page in that workspace when the new workspace has it
 (a page of one task, question or agent, a panel, or a plugin the workspace does not have opens
 the start page), at `/ui/w/<workspace>/…`; a copied address opens the same page in the same
-workspace. Plain `/ui/…` opens the workspace you chose last in this browser, else `default`,
+workspace. Plain `/ui/…` opens the workspace you chose last (kept with your account), else `default`,
 else the first you are a member of; only the menu remembers that choice, not a link somebody
 sends you.
 On a phone the menu is at the top of the navigation drawer. Somebody who may open only one
