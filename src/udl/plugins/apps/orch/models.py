@@ -2559,6 +2559,10 @@ class Guards(_Model):
     """The repo, when they are its guards; None for the project's own."""
     guards: dict[Name, GuardValue] = Field(default_factory=dict)
     """The guards by name."""
+    defaults: dict[Name, Guard] = Field(default_factory=dict)
+    """The default guards that fit the repo's checkout (when `list_guards` was asked for them)."""
+    defaults_problem: str | None = None
+    """Why the defaults could not be read, in one line; None when they could."""
 
 
 class ListGuardsRequest(_Model):
@@ -2568,6 +2572,8 @@ class ListGuardsRequest(_Model):
     """Its project's name (None: the only one, while udl has one)."""
     repo: Name | None = None
     """The repo whose guards to list (None: the project's own guards)."""
+    defaults: bool = False
+    """Also answer the default guards that fit the repo's checkout (`Guards.defaults`)."""
 
 
 class SetGuardRequest(_Model):

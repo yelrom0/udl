@@ -2,6 +2,7 @@
 
 # System Imports
 import asyncio
+from pathlib import Path
 from typing import Any
 
 # Package Imports
@@ -204,3 +205,87 @@ async def test_run_checks_refuses_a_gate_that_was_removed(service: UDLService) -
     with pytest.raises(NotAllowed, match="gate") as caught:
         await service.call("orch_run_checks", {"key": "1.1", "check": "gate"})
     assert caught.value.hint
+
+
+async def test_defaults_for_a_repo_come_from_its_checkout(
+    service: UDLService, tmp_path: Path
+) -> None:
+    checkout = tmp_path / "repo"
+    checkout.mkdir()
+    (checkout / "Makefile").write_text("check:\n\ttrue\n")
+    await service.call(
+        "orch_set_repo",
+        {"project": "udl", "name": "udl", "checkouts": {"local": str(checkout)}},
+    )
+    found = await service.call(
+        "orch_list_guards", {"project": "udl", "repo": "udl", "defaults": True}
+    )
+    assert isinstance(found, Guards)
+    assert set(found.defaults) == {"check"}
+    check = found.defaults["check"]
+    assert isinstance(check, Guard)
+    assert check.command == ["make", "check"]
+    assert found.defaults_problem is None
+
+
+async def test_defaults_without_a_checkout_say_why(service: UDLService) -> None:
+    found = await service.call(
+        "orch_list_guards", {"project": "udl", "repo": "udl", "defaults": True}
+    )
+    assert isinstance(found, Guards)
+    assert found.defaults == {}
+    assert found.defaults_problem is not None
+    assert "\n" not in found.defaults_problem
+
+
+async def test_a_new_repo_starts_with_the_defaults_that_fit(
+    service: UDLService, tmp_path: Path
+) -> None:
+    checkout = tmp_path / "new"
+    checkout.mkdir()
+    (checkout / "Makefile").write_text("check:\n\ttrue\n")
+    made = await service.call(
+        "orch_set_repo",
+        {
+            "project": "udl",
+            "name": "fresh",
+            "github": "acme/fresh",
+            "account": "github:work",
+            "checkouts": {"local": str(checkout)},
+        },
+    )
+    assert set(made.guards) == {"check"}
+    check = made.guards["check"]
+    assert isinstance(check, Guard)
+    assert check.command == ["make", "check"]
+
+
+async def test_a_new_repo_without_a_checkout_keeps_make_check(service: UDLService) -> None:
+    made = await service.call(
+        "orch_set_repo",
+        {
+            "project": "udl",
+            "name": "plain",
+            "github": "acme/plain",
+            "account": "github:work",
+        },
+    )
+    assert set(made.guards) == {"gate"}
+    gate = made.guards["gate"]
+    assert isinstance(gate, Guard)
+    assert gate.command == ["make", "check"]
+
+
+async def test_an_existing_repo_never_changes_by_itself(
+    service: UDLService, tmp_path: Path
+) -> None:
+    checkout = tmp_path / "old"
+    checkout.mkdir()
+    (checkout / "Makefile").write_text("check:\n\ttrue\n")
+    await service.call(
+        "orch_set_repo",
+        {"project": "udl", "name": "udl", "checkouts": {"local": str(checkout)}},
+    )
+    assert set(
+        (await service.call("orch_list_guards", {"project": "udl", "repo": "udl"})).guards
+    ) == {"gate"}

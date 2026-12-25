@@ -139,6 +139,7 @@ from udl.plugins.apps.orch.events import (
     NoteAdded,
 )
 from udl.plugins.apps.orch.fallback import is_free
+from udl.plugins.apps.orch.guard_defaults import guards_for
 from udl.plugins.apps.orch.importer import (
     PLAN_KEY,
     ParsedPlan,
@@ -3392,9 +3393,18 @@ class Orch(AppPlugin[OrchSettings]):
                         hint="A repo is its GitHub repository (owner/repo) and the github "
                         "account udl reaches it through (github:<name>).",
                     )
-            guards: dict[str, Guard | Literal["off"]] = (
-                dict(default_repo_guards()) if found is None else dict(found.guards)
-            )
+            if found is None:
+                if requested_gate is None and requested_checks is None:
+                    fitting: dict[str, Guard] = {}
+                    if request.checkouts:
+                        fitting, _ = await self._default_guards_for(request.checkouts)
+                    guards: dict[str, Guard | Literal["off"]] = (
+                        _guard_values(fitting) if fitting else dict(default_repo_guards())
+                    )
+                else:
+                    guards = dict(default_repo_guards())
+            else:
+                guards = dict(found.guards)
             if requested_gate is not None:
                 gate_guard = guards.get("gate")
                 if isinstance(gate_guard, Guard):
@@ -3416,6 +3426,25 @@ class Orch(AppPlugin[OrchSettings]):
         project = await self._project(request.project)
         repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
         return Deleted(deleted=await repos.delete_repo(project, request.name))
+
+    async def _default_guards_for(
+        self, checkouts: Mapping[str, str]
+    ) -> tuple[dict[str, Guard], str | None]:
+        """The default guards that fit the repo's checkout, or why they could not be read."""
+        if not checkouts:
+            return {}, "No checkout is recorded for this repo."
+        host_name, path = sorted(checkouts.items(), key=lambda item: (item[0] != LOCAL, item[0]))[0]
+        service = self.service
+        if service is None:
+            return {}, "The orch app is not running on a service."
+        try:
+            hosts = service.hosts
+            host = await hosts.get(host_name)
+            shell = hosts.shell_of(host)
+            return await guards_for(shell, path), None
+        except Exception as error:  # noqa: BLE001 - (a read that fails is a one-line problem)
+            line = str(error).strip().splitlines()
+            return {}, line[0] if line else type(error).__name__
 
     async def _guard_place(
         self, project: str | None, repo: str | None
@@ -3439,7 +3468,17 @@ class Orch(AppPlugin[OrchSettings]):
         project, repo = await self._guard_place(request.project, request.repo)
         if repo is None:
             return Guards(project=project.name, guards=_guard_values(project.guards))
-        return Guards(project=project.name, repo=repo.name, guards=dict(repo.guards))
+        defaults: dict[str, Guard] = {}
+        problem: str | None = None
+        if request.defaults:
+            defaults, problem = await self._default_guards_for(repo.checkouts)
+        return Guards(
+            project=project.name,
+            repo=repo.name,
+            guards=dict(repo.guards),
+            defaults=defaults,
+            defaults_problem=problem,
+        )
 
     async def set_guard(self, request: SetGuardRequest) -> Guards:
         """Set one guard of a project or a repo, leaving all the other guards as they are."""
