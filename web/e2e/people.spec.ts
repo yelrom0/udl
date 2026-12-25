@@ -22,6 +22,28 @@ import {
 
 test.use({ storageState: SIGNED_OUT });
 
+/** The members table's row for `handle`, turning its pages until the row is on the one shown. */
+async function memberRow(page: Page, handle: string) {
+	const row = page.locator("tr").filter({ hasText: handle });
+	const pager = page.getByRole("navigation", { name: "Pages" });
+	for (let turn = 0; turn < 100; turn += 1) {
+		if ((await row.count()) > 0) {
+			return row;
+		}
+		if ((await pager.count()) === 0) {
+			break;
+		}
+		const next = pager.getByRole("button", { name: "Next" });
+		if (await next.isDisabled()) {
+			break;
+		}
+		const before = await pager.textContent();
+		await next.click();
+		await expect.poll(async () => (await pager.textContent()) !== before).toBe(true);
+	}
+	return row;
+}
+
 async function readRecoveryCodes(page: Page): Promise<string[]> {
 	const list = page.getByRole("list", { name: "Recovery codes" });
 	await expect(list).toBeVisible();
@@ -232,9 +254,7 @@ test("a hub admin sets up a security key for somebody else and the key signs the
 	});
 	await page.getByRole("link", { name: "Members", exact: true }).click();
 	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
-	await page
-		.locator("tr")
-		.filter({ hasText: target })
+	await (await memberRow(page, target))
 		.getByRole("link", { name: "Set up a security key" })
 		.click();
 	await expect(
@@ -276,9 +296,7 @@ test("an admin whose sign-in is old confirms it's them for a key and a reset lin
 	await page.getByRole("link", { name: "Members", exact: true }).click();
 	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
 	await unconfirmSessions();
-	await page
-		.locator("tr")
-		.filter({ hasText: target })
+	await (await memberRow(page, target))
 		.getByRole("link", { name: "Set up a security key" })
 		.click();
 	await addVirtualAuthenticator(page, "usb");
