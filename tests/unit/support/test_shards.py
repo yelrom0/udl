@@ -42,7 +42,7 @@ def test_a_new_file_is_dealt_too() -> None:
 
 @pytest.mark.parametrize("value", ["5/4", "0/4", "x", "1/0", "1", "1/2/3"])
 def test_a_bad_part_is_refused(value: str) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="shard"):
         shards.parse_shard(value)
 
 

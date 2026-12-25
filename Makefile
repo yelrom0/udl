@@ -8,9 +8,16 @@ export UV_LOCKED := 1
 # runners have four cores. `make check PYTEST_WORKERS=0` runs one process.
 PYTEST_WORKERS ?= 4
 
-.PHONY: check check-py check-openapi check-web fmt test smoke web e2e openapi image-check
+.PHONY: check check-lint check-py check-openapi check-web test-part check-coverage fmt test smoke web e2e openapi image-check
 
 check: check-py check-openapi check-web
+
+# The lint and web gates, without the Python tests (CI's `lint` job).
+check-lint: check-openapi check-web
+	uv lock --check
+	uv run ruff format --check .
+	uv run ruff check .
+	uv run pyright
 
 check-py:
 	uv lock --check
@@ -40,6 +47,17 @@ fmt:
 
 test:
 	uv run pytest
+
+# One part of the Python tests, N/M (CI's `tests` matrix; 63.12).
+test-part:
+	@test -n "$(PART)" || (echo "PART=N/M is required" >&2; exit 2)
+	uv run pytest --cov -n $(PYTEST_WORKERS) --shard $(PART) --cov-report= --cov-fail-under=0
+
+# Combine the parts' coverage files and hold the 90 % gate (CI's `check` job).
+COVERAGE_PATHS ?=
+check-coverage:
+	uv run coverage combine $(COVERAGE_PATHS)
+	uv run coverage report
 
 # The web UI: the shell (and later the built-in UI plugins), into src/udl/…/web/dist.
 web:

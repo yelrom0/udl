@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
@@ -98,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--from is required")
     weights = weights_from_durations(args.durations.read_text())
     write_weights(weights, args.out)
-    print(f"wrote {len(weights)} files to {args.out}")
+    sys.stdout.write(f"wrote {len(weights)} files to {args.out}\n")
     return 0
 
 
