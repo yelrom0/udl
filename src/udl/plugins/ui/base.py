@@ -95,6 +95,8 @@ class NavItem(_Frozen):
     """The route it goes to (one of the manifest's `routes`)."""
     icon: str | None = None
     """The icon's name (the shell maps it to lucide's)."""
+    section: Literal["main", "settings"] | None = None
+    """Where the page sits: the main menu (the default) or the Settings list (45.7)."""
 
 
 class Widget(_Frozen):
