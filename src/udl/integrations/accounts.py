@@ -52,7 +52,12 @@ from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
 from udl.automations.bus import NewEvent
 from udl.automations.events import AccountEventData, EventRecord
 from udl.automations.subscriptions import Subscription
-from udl.core.operations import Caller, current_caller, valid_name
+from udl.core.operations import (
+    Caller,
+    current_caller,
+    over_mcp_or_automation,
+    valid_name,
+)
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import (
@@ -438,23 +443,11 @@ class AccountManager:
             if current.method is ConnectMethod.TOKENS:
                 tokens = _read_kept(token_model(integration), kept.get_secret_value())
                 if tokens is None:
-                    await self._refused(
-                        current,
-                        ReauthRequired(
-                            f"udl can't read what it kept for {current.ref}",
-                            hint=_again(current),
-                        ),
-                    )
+                    await self._unreadable(current)
                 return await _resolved(tokens, store)
             tokens = _read_kept(Tokens, kept.get_secret_value())
             if tokens is None:
-                await self._refused(
-                    current,
-                    ReauthRequired(
-                        f"udl can't read what it kept for {current.ref}",
-                        hint=_again(current),
-                    ),
-                )
+                await self._unreadable(current)
             if not tokens.expiring(self._service.clock.now()):
                 return tokens
             provider = integration.oauth_request(frozenset(current.access)).provider
@@ -880,6 +873,13 @@ class AccountManager:
             ):
                 await self._mark(current, error)
 
+    async def _unreadable(self, current: Account) -> NoReturn:
+        """Mark `current` as needing a new sign-in because what udl kept cannot be read."""
+        await self._refused(
+            current,
+            ReauthRequired(f"udl can't read what it kept for {current.ref}", hint=_again(current)),
+        )
+
     async def _refused(self, account: Account, error: ReauthRequired) -> NoReturn:
         marked = await self._mark(account, error)
         if marked is None:
@@ -978,29 +978,48 @@ def _default_of(plugin: type[Integration[Any, Any]], name: str) -> object:
     return TypeAdapter(annotation).dump_python(default, mode="json")
 
 
+def _in_option_form(annotation: Any, value: object) -> object:
+    """`value` in its option's own form (validated with its type, dumped as JSON), or `value` as
+    it is when it cannot be read that way (a stored value that is not valid still compares)."""
+    if value is _MISSING or annotation is None:
+        return value
+    adapter = TypeAdapter(annotation)
+    try:
+        return adapter.dump_python(adapter.validate_python(value), mode="json")
+    except ValidationError, ValueError, TypeError:
+        return value
+
+
 def _changed_file_only(
     plugin: type[Integration[Any, Any]], before: JsonObject, after: JsonObject
 ) -> list[str]:
     """The FileOnly account options of `plugin` whose values differ between `before` and
-    `after` (raw stored values, so an invalid stored value still compares)."""
+    `after`, compared in each option's own form (an invalid stored value compares as it is)."""
     fields = _file_only_fields(plugin)
     if not fields:
         return []
-    return [
-        name
-        for name in fields
-        if before.get(name, _default_of(plugin, name)) != after.get(name, _default_of(plugin, name))
-    ]
+    changed: list[str] = []
+    for name in fields:
+        default = _default_of(plugin, name)
+        annotation = plugin.account_model.model_fields[name].annotation
+        old = _in_option_form(annotation, before.get(name, default))
+        new = _in_option_form(annotation, after.get(name, default))
+        if old != new:
+            changed.append(name)
+    return changed
 
 
 def _caller_via(who: Principal | None) -> Caller | None:
+    """Which interface `who` came through, or the caller of the running operation when `who`
+    carries none."""
     if who is not None and who.via is not None:
         return who.via
     return current_caller.get()
 
 
 def _over_mcp_or_automation(who: Principal | None) -> bool:
-    return _caller_via(who) in (Caller.MCP, Caller.AUTOMATION)
+    """Whether `who` is calling over MCP or by an automation."""
+    return over_mcp_or_automation(_caller_via(who))
 
 
 def _may_change_file_only(who: Principal | None) -> bool:
@@ -1018,6 +1037,7 @@ def _may_connect_file_only(who: Principal | None) -> bool:
 def _refuse_file_only(
     plugin: type[Integration[Any, Any]], names: list[str], *, connecting: bool = False
 ) -> NoReturn:
+    """Refuse changing `names` of `plugin`'s FileOnly account options, saying who may set them."""
     rule = (
         "is set by the server's own key or a signed-in person in the browser"
         if connecting

@@ -3,9 +3,9 @@
 - test_account_file_only.py -
 ------------------------------
 
-Account options marked FileOnly follow the same rule as plugin settings: only the server's own
-key changes one that is set already, and only the server's own key or a signed-in person in the
-browser gives one when connecting an account.
+An account option marked `FileOnly` may be given by the server's own key or by a person signed
+in through the browser when the account is connected, and changed later only by the server's own
+key; never over MCP or by an automation.
 """
 
 # System Imports

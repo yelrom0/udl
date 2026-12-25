@@ -398,10 +398,10 @@ A schedule's times are worked out in its time zone, across daylight-saving chang
 An **integration** is a plugin that connects udl to a service or a source; an **account** is one
 connected login of it, named by you (`gmail:work`, `gmail:personal`), with any number per integration.
 Its credentials live in the secret store. Its operations become commands, routes and MCP tools that take
-an `account`, and its watcher turns what happens there into events. Account options marked FileOnly
-follow the same rule as plugin settings: only the server's own key changes one that is set, and only
-the server's own key or a signed-in person in the browser sets one when connecting; changing one on an
-account that has credentials asks for it to be connected again.
+an `account`, and its watcher turns what happens there into events. An account option marked
+`FileOnly` may be given by the server's own key or by a person signed in through the browser when the
+account is connected, and changed later only by the server's own key; never over MCP or by an
+automation. Changing one on an account that has credentials asks for it to be connected again.
 
 ```sh
 udl accounts add <integration> <name>     # OAuth opens the browser; tokens are asked for, hidden
