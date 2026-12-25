@@ -57,7 +57,7 @@ _HOST_BUNDLE: Final = (
     f'out=$({_SAFE_GIT} -C "$1" bundle create "$f" "$2" "^$3" 2>&1); rc=$?; '
     'if [ $rc -eq 0 ]; then size=$(wc -c < "$f"); echo "size $size"; '
     'if [ "$size" -gt "$4" ]; then echo "end 9"; rm -f "$f"; exit 0; fi; '
-    'base64 "$f"; echo "end 0"; '
+    'base64 < "$f"; echo "end 0"; '
     'elif echo "$out" | grep -q "Refusing to create empty bundle"; then '
     'echo "size 0"; echo "end 0"; '
     'else echo "$out" >&2; echo "end $rc"; fi; '
@@ -225,49 +225,110 @@ async def _ensure_bare(local: HostShell, path: Path, within: timedelta) -> None:
 
 
 async def _receive(pieces: AsyncIterator[bytes], into: Path, *, max_mib: int) -> int:
-    """Write the base64 lines of a host's bundle into `into`, checking the framed size and end."""
+    """Write the base64 stream of a host's bundle into `into`, checking the framed size and end.
+
+    Stops at once when the announced size or what has arrived passes the limit or the size."""
     import re
 
+    limit = max_mib * 1024 * 1024
     size: int | None = None
     ended: list[int | None] = [None]
     total = 0
     said: list[str] = []
     buffer = b""
+    b64 = bytearray()
+    pending = bytearray()
     with into.open("wb") as out:
 
-        async def take(line: bytes) -> None:
-            nonlocal size, total
-            if ended[0] is not None:
-                return
-            match = re.match(rb"^size (\d+)$", line)
-            if match is not None:
-                size = int(match.group(1))
-                return
-            match = re.match(rb"^end (\d+)$", line)
-            if match is not None:
-                ended[0] = int(match.group(1))
-                return
-            if size is None:
-                said.append(line.decode("utf-8", "replace"))
-                return
-            if not line:
-                return
-            try:
-                raw = base64.b64decode(line, validate=True)
-            except (binascii.Error, ValueError) as error:
-                raise NotAllowed(
-                    "The bundle sent by the host is not valid base64", hint=str(error)
-                ) from error
-            await asyncio.to_thread(out.write, raw)
-            total += len(raw)
+        async def write_pending() -> None:
+            if pending:
+                await asyncio.to_thread(out.write, bytes(pending))
+                pending.clear()
 
-        async for piece in pieces:
-            buffer += piece
-            while b"\n" in buffer:
-                line, buffer = buffer.split(b"\n", 1)
-                await take(line)
-        if buffer:
-            await take(buffer)
+        async def feed(raw: bytes, *, final: bool) -> None:
+            nonlocal total
+            cleaned = bytes(c for c in raw if c not in b" \t\r\n")
+            b64.extend(cleaned)
+            take = len(b64) if final else (len(b64) // 4) * 4
+            if final and len(b64) % 4 != 0:
+                raise NotAllowed("The bundle sent by the host is not valid base64")
+            if take:
+                try:
+                    decoded = base64.b64decode(bytes(b64[:take]), validate=True)
+                except (binascii.Error, ValueError) as error:
+                    raise NotAllowed(
+                        "The bundle sent by the host is not valid base64", hint=str(error)
+                    ) from error
+                del b64[:take]
+                total += len(decoded)
+                if total > limit or (size is not None and size > limit):
+                    raise NotAllowed(
+                        f"The push is larger than {max_mib} MiB",
+                        hint="Push fewer commits at once, or raise [apps.orch] push_max_mib.",
+                    )
+                if size is not None and total > size:
+                    raise NotAllowed(
+                        "The bundle sent by the host is larger than it announced",
+                        hint=f"announced {size}, got at least {total} bytes",
+                    )
+                pending.extend(decoded)
+                if len(pending) >= 1024 * 1024:
+                    await write_pending()
+
+        async def data(final: bool) -> None:
+            nonlocal buffer
+            found = re.search(rb"(?:^|\n)end (\d+)(?:\n|$)", buffer)
+            if found is not None:
+                piece = buffer[: found.start()]
+                ended[0] = int(found.group(1))
+                buffer = b""
+                await feed(piece, final=True)
+                return
+            if final:
+                piece = buffer
+                buffer = b""
+                await feed(piece, final=True)
+                return
+            keep = 64
+            if len(buffer) > keep:
+                piece = buffer[:-keep]
+                buffer = buffer[-keep:]
+                await feed(piece, final=False)
+
+        async for chunk in pieces:
+            if ended[0] is not None:
+                break
+            buffer += chunk
+            if size is None:
+                while b"\n" in buffer and size is None and ended[0] is None:
+                    line, buffer = buffer.split(b"\n", 1)
+                    match = re.match(rb"^size (\d+)$", line)
+                    if match is not None:
+                        size = int(match.group(1))
+                        if size > limit:
+                            raise NotAllowed(
+                                f"The push is larger than {max_mib} MiB",
+                                hint="Push fewer commits at once, or raise [apps.orch] "
+                                "push_max_mib.",
+                            )
+                        await data(False)
+                        break
+                    match = re.match(rb"^end (\d+)$", line)
+                    if match is not None:
+                        ended[0] = int(match.group(1))
+                        break
+                    said.append(line.decode("utf-8", "replace"))
+                if size is None:
+                    continue
+            else:
+                await data(False)
+        if size is not None:
+            await data(True)
+            if len(b64) % 4 != 0:
+                raise NotAllowed("The bundle sent by the host is not valid base64")
+            if b64:
+                await feed(b"", final=True)
+            await write_pending()
     if ended[0] == 9:
         raise NotAllowed(
             f"The push is larger than {max_mib} MiB",
@@ -439,69 +500,83 @@ async def push_from_host(
                 bundle,
                 max_mib=max_mib,
             )
+            wanted = f"refs/heads/{branch}"
+            incoming = f"refs/udl/incoming/{branch}"
             if total == 0:
                 await asyncio.to_thread(bundle.unlink, missing_ok=True)
-                return
-            try:
-                await _local(
+                try:
+                    await _local(
+                        local,
+                        ["-C", str(path), "cat-file", "-e", f"{sha}^{{commit}}"],
+                        token="",
+                        within=within,
+                    )
+                except PluginFailed as failed:
+                    raise NotAllowed(
+                        "The branch is not where the check saw it",
+                        hint="Nothing new to push, and that commit is not in udl's copy.",
+                    ) from failed
+            else:
+                try:
+                    await _local(
+                        local,
+                        [
+                            "-C",
+                            str(path),
+                            "-c",
+                            "transfer.fsckObjects=true",
+                            "bundle",
+                            "verify",
+                            str(bundle),
+                        ],
+                        token="",
+                        within=within,
+                    )
+                except PluginFailed as failed:
+                    raise NotAllowed(
+                        "The bundle of commits is not valid",
+                        hint=failed.hint or failed.message,
+                    ) from failed
+                heads = await _local(
                     local,
-                    [
-                        "-C",
-                        str(path),
-                        "-c",
-                        "transfer.fsckObjects=true",
-                        "bundle",
-                        "verify",
-                        str(bundle),
-                    ],
+                    ["-C", str(path), "bundle", "list-heads", str(bundle)],
                     token="",
                     within=within,
                 )
-            except PluginFailed as failed:
-                raise NotAllowed(
-                    "The bundle of commits is not valid",
-                    hint=failed.hint or failed.message,
-                ) from failed
-            heads = await _local(
-                local,
-                ["-C", str(path), "bundle", "list-heads", str(bundle)],
-                token="",
-                within=within,
-            )
-            lines = [line for line in heads.splitlines() if line.strip()]
-            wanted = f"refs/heads/{branch}"
-            if len(lines) != 1:
-                raise NotAllowed("The bundle names more than the one branch it may")
-            head_sha, _, ref = lines[0].partition(" ")
-            if ref != wanted or head_sha != sha:
-                raise NotAllowed("The bundle names another commit or ref than the push asked for")
-            incoming = f"refs/udl/incoming/{branch}"
-            try:
-                await _local(
-                    local,
-                    [
-                        "-C",
-                        str(path),
-                        "-c",
-                        "transfer.fsckObjects=true",
-                        "fetch",
-                        "--no-tags",
-                        str(bundle),
-                        f"{wanted}:{incoming}",
-                    ],
-                    token="",
-                    within=within,
+                lines = [line for line in heads.splitlines() if line.strip()]
+                if len(lines) != 1:
+                    raise NotAllowed("The bundle names more than the one branch it may")
+                head_sha, _, ref = lines[0].partition(" ")
+                if ref != wanted or head_sha != sha:
+                    raise NotAllowed(
+                        "The bundle names another commit or ref than the push asked for"
+                    )
+                try:
+                    await _local(
+                        local,
+                        [
+                            "-C",
+                            str(path),
+                            "-c",
+                            "transfer.fsckObjects=true",
+                            "fetch",
+                            "--no-tags",
+                            str(bundle),
+                            f"{wanted}:{incoming}",
+                        ],
+                        token="",
+                        within=within,
+                    )
+                except PluginFailed as failed:
+                    raise NotAllowed(
+                        "The bundle contains an object that is not valid",
+                        hint=failed.hint or failed.message,
+                    ) from failed
+                got = await _local(
+                    local, ["-C", str(path), "rev-parse", incoming], token="", within=within
                 )
-            except PluginFailed as failed:
-                raise NotAllowed(
-                    "The bundle contains an object that is not valid",
-                    hint=failed.hint or failed.message,
-                ) from failed
-            got = await _local(
-                local, ["-C", str(path), "rev-parse", incoming], token="", within=within
-            )
-            if got != sha:
-                raise NotAllowed("The bundle's commits are not the commit the push asked for")
+                if got != sha:
+                    raise NotAllowed("The bundle's commits are not the commit the push asked for")
             lease_value = origin_sha or ""
             lease = f"--force-with-lease=refs/heads/{branch}:{lease_value}"
             try:
