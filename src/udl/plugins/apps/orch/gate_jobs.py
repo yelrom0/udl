@@ -1142,21 +1142,24 @@ class GateJobs:
                 results = await run_plan(a_plan, run_one, on_change, after_step=after_step)
         else:
             results = await run_plan(a_plan, run_one, on_change, after_step=after_step)
+        needs_cleanup = bool(changed_worktree) or any(
+            one.state in (GuardState.FAILED, GuardState.STOPPED) for one in results
+        )
+        if needs_cleanup and repo.gate_cleanup:
+            said = await workspace.cleanup_worktree(shell, repo.gate_cleanup, task.worktree or "")
+            if said:
+                results = [
+                    one.model_copy(update={"output": f"{one.output}\n{said}".strip()})
+                    if one.state in (GuardState.FAILED, GuardState.STOPPED)
+                    else one
+                    for one in results
+                ]
+                await on_change(results)
         if changed_worktree:
             names, problem = changed_worktree[0]
             if len(names) == 1:
                 raise GuardChangedWorktree(names[0], problem)
             raise GuardChangedWorktree(names[0], problem, one_of=names)
-        if any(one.state is GuardState.STOPPED for one in results) and repo.gate_cleanup:
-            said = await workspace.cleanup_worktree(shell, repo.gate_cleanup, task.worktree or "")
-            if said:
-                results = [
-                    one.model_copy(update={"output": f"{one.output}\n{said}".strip()})
-                    if one.state is GuardState.STOPPED
-                    else one
-                    for one in results
-                ]
-                await on_change(results)
         if not a_plan.steps:
             said = "no guards to run"
             if a_plan.left_out:

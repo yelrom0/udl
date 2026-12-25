@@ -603,6 +603,10 @@ async def stop_gate_unit(
     return await _stopped_gate(shell, job, cleanup=cleanup, path=path)
 
 
+class GateCapped(NotAllowed):
+    """A gate hit its time or memory cap: it ran and was stopped by its limit."""
+
+
 async def run_gate(
     task: Task,
     *,
@@ -703,7 +707,7 @@ async def run_gate(
         ended_at=service.clock.now(),
     )
     if capped is not None:
-        raise NotAllowed(
+        raise GateCapped(
             f"the gate passed its memory cap of {capped.words}",
             hint=_stopped_hint("memory", ran.output),
             exit_code=ran.exit_code,

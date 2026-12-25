@@ -140,6 +140,7 @@ from udl.plugins.apps.orch.events import (
 )
 from udl.plugins.apps.orch.fallback import is_free
 from udl.plugins.apps.orch.guard_defaults import guards_for
+from udl.plugins.apps.orch.guard_runs import GuardState
 from udl.plugins.apps.orch.importer import (
     PLAN_KEY,
     ParsedPlan,
@@ -3466,16 +3467,28 @@ class Orch(AppPlugin[OrchSettings]):
             raise DoesNotExist(f"There is no repo {repo!r} in {project_name!r}")
         return project_record, repo_record
 
-    async def _guard_last(self, project: str) -> dict[str, GuardLast]:
-        """Each guard's newest result in `project`, in one query over its gate jobs."""
+    async def _guard_last(self, project: str, repo: str | None = None) -> dict[str, GuardLast]:
+        """Each guard's newest ended result in `project` (for one repo, or any of its repos)."""
+        tasks = await stored.TaskRecords(self.records).tasks(project)
+        repos_of = {task.key: task.repo for task in tasks}
         found: dict[str, GuardLast] = {}
-        for job in await stored.GateJobRecords(self.records).jobs(project=project):
+        newest: dict[str, datetime] = {}
+        jobs = await stored.GateJobRecords(self.records).jobs(project=project, limit=200)
+        for job in jobs:
+            if repo is not None and repos_of.get(job.task) != repo:
+                continue
             for line in job.guards:
-                if line.name in found:
+                if line.state not in (GuardState.PASSED, GuardState.FAILED, GuardState.STOPPED):
                     continue
+                when = job.ended_at or line.started_at or job.started_at
+                if when is None:
+                    continue
+                if line.name in newest and when <= newest[line.name]:
+                    continue
+                newest[line.name] = when
                 found[line.name] = GuardLast(
                     state=line.state.value,
-                    when=job.ended_at or line.started_at or job.started_at,
+                    when=when,
                     seconds=line.seconds,
                     task=job.task,
                 )
@@ -3484,7 +3497,7 @@ class Orch(AppPlugin[OrchSettings]):
     async def list_guards(self, request: ListGuardsRequest) -> Guards:
         """List a project's own guards, or a repo's guards (name -> Guard, or off)."""
         project, repo = await self._guard_place(request.project, request.repo)
-        last = await self._guard_last(project.name)
+        last = await self._guard_last(project.name, repo.name if repo is not None else None)
         may_change = self._caller_is_admin_or_owner()
         if repo is None:
             names = set(project.guards)
@@ -6422,9 +6435,12 @@ class Orch(AppPlugin[OrchSettings]):
         project_record = await stored.ProjectRecords(self.records).project(task.project)
         if project_record is None:
             project_record = stored.Project(name=task.project, title=task.project)
-        planned = guard_plan.plan(guard_plan.guards_of(project_record, repo), [])
         wait_for = guard_plan.wait_time(
-            [(one.guard.step, one.guard.within) for step in planned.steps for one in step.guards],
+            [
+                (one.guard.step, one.guard.within)
+                for one in guard_plan.guards_of(project_record, repo)
+                if one.guard.on == "push" and one.guard.enabled
+            ],
             self.settings.gate_minutes,
             space.GATE_MARGIN,
         )
