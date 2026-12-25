@@ -7,32 +7,13 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
+import { goOnAfter, nextPath, safeNext } from "../people/goOn";
 import { landing } from "../people/landing";
 import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
-import { navigate as goTo } from "../plugins/navigation";
 import { SignInError, session, signIn } from "../stores/session";
-import { basePath } from "../workspace";
 
-/** A `next` path the login page may return to: only inside `/ui/` on this same origin. */
-export function safeNext(next: string | undefined): string | null {
-	if (next === undefined || next === "") {
-		return null;
-	}
-	try {
-		const base = window.location.origin;
-		const url = new URL(next, base);
-		if (url.origin !== base) {
-			return null;
-		}
-		if (url.pathname !== "/ui" && !url.pathname.startsWith("/ui/")) {
-			return null;
-		}
-		return `${url.pathname}${url.search}`;
-	} catch {
-		return null;
-	}
-}
+export { goOnAfter, nextPath, safeNext };
 
 export const Route = createFileRoute("/login")({
 	validateSearch: (search: Record<string, unknown>): { next?: string; notice?: string } => ({
@@ -109,30 +90,6 @@ function ApiKeyForm({ onDone }: { onDone: () => void | Promise<void> }) {
 	);
 }
 
-export function nextPath(next: string | undefined): string | null {
-	const target = safeNext(next);
-	if (target === null) {
-		return null;
-	}
-	const base = basePath();
-	const prefix = target.startsWith(base) ? base : "/ui";
-	return target === prefix ? "/" : target.slice(prefix.length);
-}
-
-async function goOnAfter(
-	navigate: ReturnType<typeof useNavigate>,
-	next: string | undefined,
-): Promise<void> {
-	const target = nextPath(next);
-	await usePeople.getState().identify();
-	const destination = await landing(target);
-	if (target !== null) {
-		goTo(destination);
-		return;
-	}
-	void navigate({ to: destination });
-}
-
 function StandaloneLogin({ next }: { next: string | undefined }) {
 	const navigate = useNavigate();
 	const [showKey, setShowKey] = useState(false);
@@ -168,17 +125,6 @@ function HubLogin({ next, notice }: { next: string | undefined; notice: string |
 	const [refused, setRefused] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 
-	const goOn = async () => {
-		const target = nextPath(next);
-		await usePeople.getState().identify();
-		const destination = await landing(target);
-		if (target !== null) {
-			goTo(destination);
-			return;
-		}
-		void navigate({ to: destination });
-	};
-
 	const signInWithPassword = () => {
 		setBusy(true);
 		setRefused(null);
@@ -186,7 +132,7 @@ function HubLogin({ next, notice }: { next: string | undefined; notice: string |
 			.then(async () => {
 				usePeople.getState().resetViewer();
 				session.setState({ state: "signed-in" });
-				await goOn();
+				await goOnAfter(navigate, next);
 			})
 			.catch((error: unknown) => {
 				setRefused(said(error));
@@ -219,7 +165,7 @@ function HubLogin({ next, notice }: { next: string | undefined; notice: string |
 			await passkeySignInVerify(result.credential);
 			usePeople.getState().resetViewer();
 			session.setState({ state: "signed-in" });
-			await goOn();
+			await goOnAfter(navigate, next);
 		})()
 			.catch((error: unknown) => {
 				setRefused(said(error));
