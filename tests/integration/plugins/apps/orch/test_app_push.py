@@ -1,42 +1,35 @@
 """62.2: udl pushes and fetches through its GitHub App's own bare repo and bundles."""
 
-from __future__ import annotations  # noqa: I001
+from __future__ import annotations
 
-import base64  # noqa: F401
 import os
 import subprocess
 import threading
+from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import SimpleNamespace
-
-from support.git_server import GitServer as _GitServer
-from support.git_server import make_git_server
 
 import pytest
 
+from support.engine import registry, settings
+from support.git_server import GitServer as _GitServer
+from support.git_server import git as _git
+from support.git_server import make_git_server
+from udl.core.service import UDLService
 from udl.errors import NotAllowed
 from udl.hosts.shell import Host, LocalShell
 from udl.plugins.apps.orch import appgit
+from udl.plugins.apps.orch.records import Repo
+from udl.plugins.integrations.base import Account, ConnectMethod
+from udl.plugins.integrations.github.plugin import GitHubIntegration
+from udl.plugins.registry import INTEGRATIONS
 
 TOKEN = "ghs_secret_app_token"  # noqa: S105
 
 
-def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(  # noqa: S603
-        ["git", *args],  # noqa: S607
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"},
-    )
-    return done.stdout.strip()
-
-
 @pytest.fixture
-def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _GitServer:
+def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_GitServer]:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     root = tmp_path / "remote"
     (root / "acme").mkdir(parents=True)
@@ -57,13 +50,13 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _GitServer:
     found.close()
 
 
-def _service(shell: LocalShell) -> SimpleNamespace:
-    class Hosts:
-        async def shell(self, name: str) -> LocalShell:
-            assert name == "local"
-            return shell
-
-    return SimpleNamespace(hosts=Hosts(), workspace="default")
+@pytest.fixture
+async def service(tmp_path: Path) -> AsyncIterator[UDLService]:
+    found = registry()
+    found.register(INTEGRATIONS, GitHubIntegration)
+    async with UDLService(settings(tmp_path), registry=found) as made:
+        await made.db.upsert_record(Host.local(str(tmp_path)))
+        yield made
 
 
 async def _token(_service: object, _repo: object, *, write: bool = True) -> str:
@@ -77,29 +70,27 @@ def _use_server(monkeypatch: pytest.MonkeyPatch, server: _GitServer) -> None:
     monkeypatch.setattr(appgit, "app_url", app_url)
 
 
-def _repo() -> SimpleNamespace:
-    return SimpleNamespace(project="udl", github="acme/widgets", account="github:work")
+def _repo() -> Repo:
+    return Repo(project="udl", name="udl", github="acme/widgets", account="github:work")
 
 
 @pytest.mark.anyio
 async def test_fetch_hands_the_branch_to_a_host_that_has_nothing(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
     shell = LocalShell(Host.local(str(tmp_path)))
     checkout = tmp_path / "checkout"
     _git(tmp_path, "init", "checkout")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     sha = _git(checkout, "rev-parse", "refs/remotes/origin/main")
     assert sha == _git(server.root / "acme" / "widgets.git", "rev-parse", "main")
 
 
 @pytest.mark.anyio
 async def test_push_from_a_worktree_reaches_the_branch_and_refuses_a_moved_lease(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
@@ -114,11 +105,9 @@ async def test_push_from_a_worktree_reaches_the_branch_and_refuses_a_moved_lease
     _git(checkout, "commit", "-m", "new")
     sha = _git(checkout, "rev-parse", "HEAD")
     base = _git(checkout, "rev-parse", "origin/main")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     await appgit.push_from_host(
-        _service(shell),
+        service,
         _repo(),
         shell,
         worktree=str(checkout),
@@ -140,7 +129,7 @@ async def test_push_from_a_worktree_reaches_the_branch_and_refuses_a_moved_lease
     _git(other, "push", "origin", "feat/1")
     with pytest.raises(NotAllowed):
         await appgit.push_from_host(
-            _service(shell),
+            service,
             _repo(),
             shell,
             worktree=str(checkout),
@@ -154,7 +143,7 @@ async def test_push_from_a_worktree_reaches_the_branch_and_refuses_a_moved_lease
 
 @pytest.mark.anyio
 async def test_a_commit_pushed_on_top_while_another_job_fetches_is_not_lost(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
@@ -169,11 +158,9 @@ async def test_a_commit_pushed_on_top_while_another_job_fetches_is_not_lost(
     _git(checkout, "commit", "-m", "a")
     sha_a = _git(checkout, "rev-parse", "HEAD")
     base = _git(checkout, "rev-parse", "origin/main")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     await appgit.push_from_host(
-        _service(shell),
+        service,
         _repo(),
         shell,
         worktree=str(checkout),
@@ -193,12 +180,10 @@ async def test_a_commit_pushed_on_top_while_another_job_fetches_is_not_lost(
     _git(other, "commit", "-m", "b")
     _git(other, "push", "origin", "feat/9")
     sha_b = _git(other, "rev-parse", "HEAD")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     with pytest.raises(NotAllowed):
         await appgit.push_from_host(
-            _service(shell),
+            service,
             _repo(),
             shell,
             worktree=str(checkout),
@@ -213,7 +198,7 @@ async def test_a_commit_pushed_on_top_while_another_job_fetches_is_not_lost(
 
 @pytest.mark.anyio
 async def test_hostile_worktree_config_does_not_run_or_see_the_token(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
@@ -260,11 +245,9 @@ async def test_hostile_worktree_config_does_not_run_or_see_the_token(
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "credential.helper")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", f"!{trap}")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     await appgit.push_from_host(
-        _service(shell),
+        service,
         _repo(),
         shell,
         worktree=str(checkout),
@@ -305,7 +288,7 @@ def _commit(checkout: Path, name: str, branch: str | None = None) -> str:
 
 @pytest.mark.anyio
 async def test_a_stacked_branch_is_pushed_on_top_of_the_other_jobs_branch(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
@@ -313,11 +296,9 @@ async def test_a_stacked_branch_is_pushed_on_top_of_the_other_jobs_branch(
     checkout = await _branch_in_checkout(tmp_path, server, "stack")
     first = _commit(checkout, "one.txt", "feat/base")
     base_main = _git(checkout, "rev-parse", "origin/main")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     await appgit.push_from_host(
-        _service(shell),
+        service,
         _repo(),
         shell,
         worktree=str(checkout),
@@ -329,11 +310,9 @@ async def test_a_stacked_branch_is_pushed_on_top_of_the_other_jobs_branch(
     )
     _git(checkout, "checkout", "-b", "feat/stacked")
     second = _commit(checkout, "two.txt")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     await appgit.push_from_host(
-        _service(shell),
+        service,
         _repo(),
         shell,
         worktree=str(checkout),
@@ -349,7 +328,7 @@ async def test_a_stacked_branch_is_pushed_on_top_of_the_other_jobs_branch(
 
 @pytest.mark.anyio
 async def test_a_push_larger_than_the_limit_is_refused_on_the_host_before_it_is_sent(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
@@ -357,12 +336,10 @@ async def test_a_push_larger_than_the_limit_is_refused_on_the_host_before_it_is_
     checkout = await _branch_in_checkout(tmp_path, server, "big")
     sha = _commit(checkout, "big.txt", "feat/big")
     base = _git(checkout, "rev-parse", "origin/main")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     with pytest.raises(NotAllowed):
         await appgit.push_from_host(
-            _service(shell),
+            service,
             _repo(),
             shell,
             worktree=str(checkout),
@@ -385,7 +362,7 @@ async def test_a_push_larger_than_the_limit_is_refused_on_the_host_before_it_is_
 
 @pytest.mark.anyio
 async def test_a_broken_bundle_is_refused(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
@@ -393,13 +370,11 @@ async def test_a_broken_bundle_is_refused(
     checkout = await _branch_in_checkout(tmp_path, server, "broken")
     sha = _commit(checkout, "x.txt", "feat/broken")
     base = _git(checkout, "rev-parse", "origin/main")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     monkeypatch.setattr(appgit, "_HOST_BUNDLE", "echo bm90IGEgYnVuZGxl")
     with pytest.raises(NotAllowed):
         await appgit.push_from_host(
-            _service(shell),
+            service,
             _repo(),
             shell,
             worktree=str(checkout),
@@ -413,7 +388,7 @@ async def test_a_broken_bundle_is_refused(
 
 @pytest.mark.anyio
 async def test_a_bundle_naming_more_than_one_ref_is_refused(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
@@ -421,9 +396,7 @@ async def test_a_bundle_naming_more_than_one_ref_is_refused(
     checkout = await _branch_in_checkout(tmp_path, server, "tworefs")
     sha = _commit(checkout, "x.txt", "feat/two")
     base = _git(checkout, "rev-parse", "origin/main")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     script = (
         'f=$(mktemp); git -C "$1" bundle create "$f" refs/heads/feat/two refs/heads/main '
         '>/dev/null 2>&1 && base64 -w0 "$f"; rc=$?; rm -f "$f"; exit $rc'
@@ -431,7 +404,7 @@ async def test_a_bundle_naming_more_than_one_ref_is_refused(
     monkeypatch.setattr(appgit, "_HOST_BUNDLE", script)
     with pytest.raises(NotAllowed):
         await appgit.push_from_host(
-            _service(shell),
+            service,
             _repo(),
             shell,
             worktree=str(checkout),
@@ -445,7 +418,7 @@ async def test_a_bundle_naming_more_than_one_ref_is_refused(
 
 @pytest.mark.anyio
 async def test_a_branch_set_back_to_an_older_commit_still_arrives_on_the_host(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
@@ -454,21 +427,17 @@ async def test_a_branch_set_back_to_an_older_commit_still_arrives_on_the_host(
     older = _commit(checkout, "one.txt", "feat/reset")
     newer = _commit(checkout, "two.txt")
     _git(checkout, "push", "origin", "feat/reset")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     assert _git(checkout, "rev-parse", "refs/remotes/origin/feat/reset") == newer
     bare = server.root / "acme" / "widgets.git"
     _git(bare, "update-ref", "refs/heads/feat/reset", older)
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     assert _git(checkout, "rev-parse", "refs/remotes/origin/feat/reset") == older
 
 
 @pytest.mark.anyio
 async def test_two_pushes_and_a_fetch_of_one_repo_at_once_all_finish(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import asyncio
 
@@ -480,15 +449,11 @@ async def test_two_pushes_and_a_fetch_of_one_repo_at_once_all_finish(
     base = _git(first, "rev-parse", "origin/main")
     sha1 = _commit(first, "c1.txt", "feat/c1")
     sha2 = _commit(second, "c2.txt", "feat/c2")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(first), within=timedelta(minutes=1)
-    )
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(second), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(first), within=timedelta(minutes=1))
+    await appgit.fetch_to_host(service, _repo(), shell, str(second), within=timedelta(minutes=1))
     await asyncio.gather(
         appgit.push_from_host(
-            _service(shell),
+            service,
             _repo(),
             shell,
             worktree=str(first),
@@ -499,7 +464,7 @@ async def test_two_pushes_and_a_fetch_of_one_repo_at_once_all_finish(
             within=timedelta(minutes=1),
         ),
         appgit.push_from_host(
-            _service(shell),
+            service,
             _repo(),
             shell,
             worktree=str(second),
@@ -509,9 +474,7 @@ async def test_two_pushes_and_a_fetch_of_one_repo_at_once_all_finish(
             origin_sha=None,
             within=timedelta(minutes=1),
         ),
-        appgit.fetch_to_host(
-            _service(shell), _repo(), shell, str(first), within=timedelta(minutes=1)
-        ),
+        appgit.fetch_to_host(service, _repo(), shell, str(first), within=timedelta(minutes=1)),
     )
     bare = server.root / "acme" / "widgets.git"
     assert _git(bare, "rev-parse", "refs/heads/feat/c1") == sha1
@@ -520,7 +483,7 @@ async def test_two_pushes_and_a_fetch_of_one_repo_at_once_all_finish(
 
 @pytest.mark.anyio
 async def test_an_account_lookup_error_is_raised_and_nothing_is_pushed(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def broken(_service: object, _repo: object, *, write: bool = True) -> str:
         raise RuntimeError("account store is broken")
@@ -540,7 +503,7 @@ async def test_an_account_lookup_error_is_raised_and_nothing_is_pushed(
     base = _git(checkout, "rev-parse", "origin/main")
     with pytest.raises(RuntimeError):
         await appgit.push_from_host(
-            _service(shell),
+            service,
             _repo(),
             shell,
             worktree=str(checkout),
@@ -562,7 +525,7 @@ async def test_an_account_lookup_error_is_raised_and_nothing_is_pushed(
 
 @pytest.mark.anyio
 async def test_a_disconnected_app_account_refuses_the_push(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from udl.errors import ReauthRequired
 
@@ -584,7 +547,7 @@ async def test_a_disconnected_app_account_refuses_the_push(
     base = _git(checkout, "rev-parse", "origin/main")
     with pytest.raises(ReauthRequired):
         await appgit.push_from_host(
-            _service(shell),
+            service,
             _repo(),
             shell,
             worktree=str(checkout),
@@ -598,12 +561,12 @@ async def test_a_disconnected_app_account_refuses_the_push(
 
 @pytest.mark.anyio
 async def test_a_redirecting_server_gets_no_password(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[str] = []
 
     class Sink(BaseHTTPRequestHandler):
-        def log_message(self, *args: object) -> None:
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
 
         def do_GET(self) -> None:
@@ -619,7 +582,7 @@ async def test_a_redirecting_server_gets_no_password(
     sink_url = f"http://127.0.0.1:{sink.server_address[1]}"
 
     class Redirect(BaseHTTPRequestHandler):
-        def log_message(self, *args: object) -> None:
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
 
         def do_GET(self) -> None:
@@ -642,7 +605,7 @@ async def test_a_redirecting_server_gets_no_password(
         shell = LocalShell(Host.local(str(tmp_path)))
         with pytest.raises(Exception):  # noqa: B017, PT011
             await appgit.fetch_to_host(
-                _service(shell), _repo(), shell, str(tmp_path / "r"), within=timedelta(minutes=1)
+                service, _repo(), shell, str(tmp_path / "r"), within=timedelta(minutes=1)
             )
         assert all("Authorization" not in item for item in seen)
     finally:
@@ -653,37 +616,23 @@ async def test_a_redirecting_server_gets_no_password(
 
 
 @pytest.mark.anyio
-async def test_app_url_comes_from_the_three_forms_of_api_url(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from udl.plugins.integrations.github.plugin import GitHubIntegration, GitHubOptions
-
-    class Accounts:
-        def __init__(self, api: str) -> None:
-            self.api = api
-
-        async def get(self, name: str) -> SimpleNamespace:
-            return SimpleNamespace(integration="github", options={"api_url": self.api})
-
-    class Integrations:
-        async def get(self, name: str) -> GitHubIntegration:
-            found = object.__new__(GitHubIntegration)
-            found.account_model = GitHubOptions
-            return found
-
+async def test_app_url_comes_from_the_three_forms_of_api_url(service: UDLService) -> None:
+    account = await service.db.upsert_record(
+        Account(integration="github", name="work", method=ConnectMethod.APP)
+    )
     cases = {
         "https://api.github.com": "https://github.com/acme/widgets.git",
         "https://ghe.test/api/v3": "https://ghe.test/acme/widgets.git",
         "https://ghe.test/api/v3/": "https://ghe.test/acme/widgets.git",
     }
     for api, expected in cases.items():
-        service = SimpleNamespace(accounts=Accounts(api), integrations=Integrations())
+        await service.db.upsert_record(account.model_copy(update={"options": {"api_url": api}}))
         assert await appgit.app_url(service, _repo()) == expected
 
 
 @pytest.mark.anyio
 async def test_two_thousand_branches_fetch_without_a_large_environment(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
@@ -700,15 +649,13 @@ async def test_two_thousand_branches_fetch_without_a_large_environment(
     shell = LocalShell(Host.local(str(tmp_path)))
     checkout = tmp_path / "many"
     _git(tmp_path, "init", "many")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     assert _git(checkout, "rev-parse", "refs/remotes/origin/b1999") == main
 
 
 @pytest.mark.anyio
 async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_retry_works(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import asyncio
     import tempfile
@@ -726,14 +673,12 @@ async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_re
     _git(checkout, "commit", "-m", "c")
     sha = _git(checkout, "rev-parse", "HEAD")
     base = _git(checkout, "rev-parse", "origin/main")
-    await appgit.fetch_to_host(
-        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
     server.hold_receive = True
     before = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))  # noqa: ASYNC240
     task = asyncio.create_task(
         appgit.push_from_host(
-            _service(shell),
+            service,
             _repo(),
             shell,
             worktree=str(checkout),
@@ -752,8 +697,8 @@ async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_re
     server.proceed.set()
     server.hold_receive = False
     await asyncio.sleep(0.2)
-    path = appgit.bare_path(SimpleNamespace(workspace="default"), _repo())
-    assert not appgit._lock(path).locked()
+    path = appgit.bare_path(service, _repo())
+    assert not appgit.lock_for(path).locked()
     after = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))  # noqa: ASYNC240
     assert after == before
     bare = server.root / "acme" / "widgets.git"
@@ -770,7 +715,7 @@ async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_re
     assert ps.stdout.strip() == ""
     server.discard_receive = False
     await appgit.push_from_host(
-        _service(shell),
+        service,
         _repo(),
         shell,
         worktree=str(checkout),
@@ -786,19 +731,19 @@ async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_re
 def test_github_refusals_are_said_in_plain_words() -> None:
     from udl.errors import PluginFailed
 
-    assert "no access to this repository" in appgit._refusal(
+    assert "no access to this repository" in appgit.refusal(
         PluginFailed(
             "git push failed",
             hint="remote: Permission to acme/widgets.git denied to app[bot].\nfatal: unable to access: The requested URL returned error: 403",  # noqa: E501
         )
     )
-    assert "workflow files" in appgit._refusal(
+    assert "workflow files" in appgit.refusal(
         PluginFailed(
             "git push failed",
             hint="remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: error: refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission.",  # noqa: E501
         )
     )
-    assert "protected" in appgit._refusal(
+    assert "protected" in appgit.refusal(
         PluginFailed(
             "git push failed",
             hint="remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: error: Changes must be made through a pull request.",  # noqa: E501
@@ -808,7 +753,7 @@ def test_github_refusals_are_said_in_plain_words() -> None:
 
 @pytest.mark.anyio
 async def test_a_remote_ssh_host_without_a_key_or_agent_fetches_and_pushes_twice(
-    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from support.remote_shell import LocalAsRemoteShell
 
@@ -816,7 +761,6 @@ async def test_a_remote_ssh_host_without_a_key_or_agent_fetches_and_pushes_twice
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
-    local = LocalShell(Host.local(str(tmp_path)))
     remote = LocalAsRemoteShell()
     checkout = tmp_path / "remote-checkout"
     _git(tmp_path, "init", "remote-checkout")
@@ -829,11 +773,9 @@ async def test_a_remote_ssh_host_without_a_key_or_agent_fetches_and_pushes_twice
     _git(checkout, "add", "r1.txt")
     _git(checkout, "commit", "-m", "r1")
     sha1 = _git(checkout, "rev-parse", "HEAD")
-    await appgit.fetch_to_host(
-        _service(local), _repo(), remote, str(checkout), within=timedelta(minutes=1)
-    )
+    await appgit.fetch_to_host(service, _repo(), remote, str(checkout), within=timedelta(minutes=1))
     await appgit.push_from_host(
-        _service(local),
+        service,
         _repo(),
         remote,
         worktree=str(checkout),
@@ -848,7 +790,7 @@ async def test_a_remote_ssh_host_without_a_key_or_agent_fetches_and_pushes_twice
     _git(checkout, "commit", "-m", "r2")
     sha2 = _git(checkout, "rev-parse", "HEAD")
     await appgit.push_from_host(
-        _service(local),
+        service,
         _repo(),
         remote,
         worktree=str(checkout),
