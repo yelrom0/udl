@@ -21,6 +21,7 @@ from pydantic import SecretStr
 
 # Local Imports
 from support.clock import FakeClock
+from support.generated import hints
 from support.github import BASE, LOGIN, TOKEN, FakeGitHub, check_run_body
 from support.integrations import MemoryState, RecordingSink, StubHandle
 from udl.errors import ConfigError, NotAllowed, ReauthRequired
@@ -61,9 +62,9 @@ def github(fake: FakeGitHub, clock: FakeClock) -> GitHubIntegration:
     return GitHubIntegration(GitHubSettings(), http=fake.http(), clock=clock)
 
 
-def options(**given: object) -> GitHubOptions:
+def options() -> GitHubOptions:
     """An account's options: the fake's repository, and its API."""
-    return GitHubOptions(repos=[REPO], api_url=BASE, **given)
+    return GitHubOptions(repos=[REPO], api_url=BASE)
 
 
 def handle(
@@ -148,6 +149,14 @@ async def test_checking_says_what_is_broken(github: GitHubIntegration, fake: Fak
 # ---------------------------------------------------------------------------------------------
 # The operations
 # ---------------------------------------------------------------------------------------------
+
+
+def test_the_options_say_which_fields_are_for_an_app_and_which_udl_fills() -> None:
+    for field in ("app_owner", "app_name", "app_workflows"):
+        assert hints(GitHubOptions, field)["methods"] == ["app"]
+    assert hints(GitHubOptions, "repos")["methods"] == ["tokens"]
+    for field in ("app_id", "app_slug", "client_id"):
+        assert hints(GitHubOptions, field)["filled"] is True
 
 
 def test_merging_is_no_tool_for_an_agent() -> None:

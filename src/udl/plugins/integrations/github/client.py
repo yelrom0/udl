@@ -601,7 +601,7 @@ class GitHubClient:
             if found is None:
                 raise ConfigError(f"The GitHub App cannot call {url}: no repository in it")
             app_repo = found.group(1)
-            permissions = _app_permissions(method, url)
+            permissions = app_permissions(method, url)
             token = await self._app_tokens.token(None, app_repo, permissions)
             sent["Authorization"] = f"Bearer {token.get_secret_value()}"
         elif self._token is not None:
@@ -745,7 +745,7 @@ class AppTokenSource(Protocol):
     def invalidate_repo(self, repo: str) -> None: ...
 
 
-def _app_permissions(method: str, url: str) -> dict[str, str]:
+def app_permissions(method: str, url: str) -> dict[str, str]:
     """The permissions an app's call needs: only those the endpoint and method require.
     An address without a permission here is refused at once rather than asked for with
     metadata only and failing later with a riddle."""

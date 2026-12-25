@@ -140,6 +140,7 @@ class GitHubOptions(AccountOptions):
             widget="lines",
             placeholder="acme/widgets",
             help="The repositories it works in, owner/name, one per line.",
+            methods=("tokens",),
         ),
     )
     """The repositories it works in (owner/name, e.g. acme/widgets): its operations and its
@@ -152,6 +153,7 @@ class GitHubOptions(AccountOptions):
             label="For whom",
             placeholder="organisation name, blank for your own account",
             help="The organisation to create the app in; leave blank for your own GitHub account.",
+            methods=("app",),
         ),
     )
     """For creating a GitHub App: the organisation it is created in (None: the person's own)."""
@@ -164,6 +166,7 @@ class GitHubOptions(AccountOptions):
                 "A name unique on all of GitHub, 34 characters at most; "
                 "blank picks udl-<4 letters>."
             ),
+            methods=("app",),
         ),
     )
     """For creating a GitHub App: its name (default udl-<4 letters>)."""
@@ -172,14 +175,15 @@ class GitHubOptions(AccountOptions):
         json_schema_extra=ui_field(
             label="May change workflow files",
             help="Without this, a push touching .github/workflows/ is refused by GitHub.",
+            methods=("app",),
         ),
     )
     """For creating a GitHub App: whether it may change workflow files."""
-    app_id: int | None = None
+    app_id: int | None = Field(default=None, json_schema_extra=ui_field(filled=True))
     """The created GitHub App's numeric id."""
-    app_slug: str | None = None
+    app_slug: str | None = Field(default=None, json_schema_extra=ui_field(filled=True))
     """The created GitHub App's slug."""
-    client_id: str | None = None
+    client_id: str | None = Field(default=None, json_schema_extra=ui_field(filled=True))
     """The created GitHub App's OAuth client id."""
 
 
@@ -535,16 +539,16 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
 
     def __init__(self, settings: GitHubSettings, *, http: HttpClientFactory, clock: Clock) -> None:
         super().__init__(settings, http=http, clock=clock)
-        self._app_tokens: dict[tuple[int, str], AppTokens] = {}
+        self.app_tokens: dict[tuple[int, str], AppTokens] = {}
 
     def forget_app(self, credentials: Credentials = None) -> None:
         """Drop the cached keys and tokens of this app (when its account is forgotten or
         connected again), or of every app when none is named."""
         wanted = credentials.app_id if isinstance(credentials, GitHubAppCredentials) else None
-        for key, tokens in list(self._app_tokens.items()):
+        for key, tokens in list(self.app_tokens.items()):
             if wanted is None or key[0] == wanted:
                 tokens.clear()
-                del self._app_tokens[key]
+                del self.app_tokens[key]
 
     async def app_git_token(
         self,
@@ -555,19 +559,19 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         write: bool = True,
     ) -> SecretStr:
         """An installation token for udl's own git access to `repo` (contents read or write)."""
-        tokens = self._app_tokens_for(credentials, options.api_url)
+        tokens = self.app_tokens_for(credentials, options.api_url)
         return await tokens.token(None, repo, {"contents": "write" if write else "read"})
 
     def refresh_app_repo(self, credentials: GitHubAppCredentials, api_url: str, repo: str) -> None:
         """Ask GitHub again about a repository's installation and permissions."""
-        self._app_tokens_for(credentials, api_url).refresh_repo(repo)
+        self.app_tokens_for(credentials, api_url).refresh_repo(repo)
 
-    def _app_tokens_for(self, credentials: GitHubAppCredentials, api_url: str) -> AppTokens:
+    def app_tokens_for(self, credentials: GitHubAppCredentials, api_url: str) -> AppTokens:
         key = (credentials.app_id, api_url)
-        found = self._app_tokens.get(key)
+        found = self.app_tokens.get(key)
         if found is None:
             found = AppTokens(credentials, http=self.http, clock=self.clock, api_url=api_url)
-            self._app_tokens[key] = found
+            self.app_tokens[key] = found
         return found
 
     @classmethod
@@ -715,7 +719,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         credentials = await account.credentials()
         if not isinstance(credentials, GitHubAppCredentials):
             raise ConfigError("Only a GitHub App account has installations")
-        tokens = self._app_tokens_for(credentials, account.options.api_url)
+        tokens = self.app_tokens_for(credentials, account.options.api_url)
         return await tokens.installations()
 
     @integration_operation(
@@ -1145,7 +1149,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
 
     def _client_with(self, credentials: Credentials, options: GitHubOptions) -> GitHubClient:
         if isinstance(credentials, GitHubAppCredentials):
-            tokens = self._app_tokens_for(credentials, options.api_url)
+            tokens = self.app_tokens_for(credentials, options.api_url)
             return new_client(
                 None,
                 api_url=options.api_url,

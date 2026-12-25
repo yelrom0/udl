@@ -261,6 +261,7 @@ class _Handle[A: AccountOptions](AccountHandle[A]):
     async def secret_delete(self, name: str) -> None:
         await self._manager.forget_secret(self.account, name)
 
+
 class AccountManager:
     """The accounts of a service's databases, with their credentials in its secret store."""
 
@@ -382,7 +383,9 @@ class AccountManager:
         from pydantic import SecretStr
 
         self._check_secret_name(name)
-        await self._service.secrets.set(SecretRef.of("accounts", account.id, name), SecretStr(value))
+        await self._service.secrets.set(
+            SecretRef.of("accounts", account.id, name), SecretStr(value)
+        )
 
     async def forget_secret(self, account: Account, name: str) -> None:
         """Forget a secret kept beside an account's credentials, by name."""
@@ -505,6 +508,7 @@ class AccountManager:
         """Set some of an account's options (null takes one away), or whether udl uses it."""
         account = await self.get(request.account)
         plugin = self._service.integrations.plugin(account.integration)
+        _check_filled_options(plugin, request.options)
         refused = [name for name in request.options if name in plugin.fixed_options]
         if account.method is ConnectMethod.APP and refused:
             raise NotAllowed(
@@ -631,6 +635,7 @@ class AccountManager:
         if method not in plugin.connect:
             ways = ", ".join(str(way) for way in plugin.connect)
             raise ConfigError(f"{plugin.name} accounts connect with {ways}, not {method}")
+        _check_options_for_method(plugin, method, request.options or {})
         access = list(dict.fromkeys(request.access)) or list(plugin.access_levels[:1])
         unknown = [level for level in access if level not in plugin.access_levels]
         if unknown:
@@ -1190,6 +1195,55 @@ def _refuse_file_only(
         hint="Set it with the server's own key (on its machine): it widens what udl reaches, so "
         "no API client or AI may change it.",
     )
+
+
+_JSON_OBJECT: Final = TypeAdapter(JsonObject)
+
+
+def _option_hints(plugin: type[Integration[Any, Any]], name: str) -> JsonObject:
+    """What `plugin`'s account option `name` says about how the form shows it."""
+    field = plugin.account_model.model_fields.get(name)
+    extra = None if field is None else field.json_schema_extra
+    if not isinstance(extra, dict):
+        return {}
+    hints = _JSON_OBJECT.validate_python(extra).get("x-udl-ui")
+    if not isinstance(hints, dict):
+        return {}
+    return _JSON_OBJECT.validate_python(hints)
+
+
+def _check_filled_options(plugin: type[Integration[Any, Any]], given: Mapping[str, object]) -> None:
+    """Refuse account options udl fills itself, which nobody gives. Raises ConfigError."""
+    filled = sorted(name for name in given if _option_hints(plugin, name).get("filled") is True)
+    if filled:
+        raise ConfigError(
+            f"These {plugin.name} options are set by udl itself: {', '.join(filled)}",
+            hint="Leave them out.",
+        )
+
+
+def _check_options_for_method(
+    plugin: type[Integration[Any, Any]], method: ConnectMethod, given: Mapping[str, object]
+) -> None:
+    """Refuse account options that cannot be given for `method`: options udl fills itself, and
+    options that are shown only for another way of connecting. Raises ConfigError."""
+    _check_filled_options(plugin, given)
+    not_for: list[str] = []
+    for name in given:
+        ways = _option_hints(plugin, name).get("methods")
+        if isinstance(ways, list) and not any(
+            isinstance(way, str) and way == str(method) for way in ways
+        ):
+            not_for.append(name)
+    if not_for:
+        hint = "Connect the other way, or leave them out."
+        if str(method) == "app" and "repos" in not_for:
+            hint = "Repositories are chosen once the app is installed (Choose the repos)."
+        raise ConfigError(
+            f"These {plugin.name} options are not for connecting with {method}: "
+            f"{', '.join(sorted(not_for))}",
+            hint=hint,
+        )
 
 
 def _options(plugin: type[Integration[Any, Any]], name: str, given: JsonObject) -> JsonObject:

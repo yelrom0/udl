@@ -51,6 +51,7 @@ from support.fixture_site import FixtureSite
 from support.git import git
 from support.github import FakeGitHub
 from support.ports import free_port
+from udl.db.models import JsonObject
 
 # The repo root (web/e2e runs from it, with PYTHONPATH=tests).
 ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -532,7 +533,11 @@ def handler_for(control: Control) -> type[BaseHTTPRequestHandler]:
                 elif path == "/github/install":
                     if control.fake_github is None:
                         raise ValueError("this control has no fake GitHub")
-                    asked_install = body if isinstance(body, dict) else {}
+                    asked_install: JsonObject = (
+                        TypeAdapter(JsonObject).validate_python(body)
+                        if isinstance(body, dict)
+                        else {}
+                    )
                     if not control.fake_github.apps:
                         raise ValueError("no app was created from a manifest yet")
                     app_id = max(control.fake_github.apps)
@@ -551,9 +556,12 @@ def handler_for(control: Control) -> type[BaseHTTPRequestHandler]:
                 elif path == "/github/manifest":
                     if control.fake_github is None:
                         raise ValueError("this control has no fake GitHub")
-                    asked_manifest = body.get("manifest") if isinstance(body, dict) else None
-                    if not isinstance(asked_manifest, dict):
+                    if not isinstance(body, dict):
                         raise ValueError("the body must hold a manifest object")
+                    raw_manifest = TypeAdapter(JsonObject).validate_python(body).get("manifest")
+                    if not isinstance(raw_manifest, dict):
+                        raise ValueError("the body must hold a manifest object")
+                    asked_manifest = TypeAdapter(JsonObject).validate_python(raw_manifest)
                     code = f"code-{time.time_ns()}"
                     control.fake_github.manifest(code, asked_manifest)
                     self.answer(200, {"code": code})

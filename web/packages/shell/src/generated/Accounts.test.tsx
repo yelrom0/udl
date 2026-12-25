@@ -38,6 +38,27 @@ function plugin(overrides: Partial<GeneratedPlugin> = {}): GeneratedPlugin {
 	};
 }
 
+/** The GitHub account options, as the schema says how each field is shown and for which way. */
+function githubOptionsSchema() {
+	return {
+		type: "object",
+		properties: {
+			repos: { type: "array", "x-udl-ui": { label: "Repositories", methods: ["tokens"] } },
+			app_owner: { type: "string", "x-udl-ui": { label: "For whom", methods: ["app"] } },
+			app_name: { type: "string", "x-udl-ui": { label: "App name", methods: ["app"] } },
+			app_workflows: {
+				type: "boolean",
+				default: true,
+				"x-udl-ui": { label: "May change workflow files", methods: ["app"] },
+			},
+			app_id: { type: "integer", "x-udl-ui": { filled: true } },
+			app_slug: { type: "string", "x-udl-ui": { filled: true } },
+			client_id: { type: "string", "x-udl-ui": { filled: true } },
+			oauth_only: { type: "string", "x-udl-ui": { label: "OAuth only", methods: ["oauth"] } },
+		},
+	};
+}
+
 /** An account as udl lists one (its `id` is udl's own, its `account` the ref the API takes). */
 function account(integration: string, name: string, overrides: Partial<Account> = {}): Account {
 	return {
@@ -420,6 +441,72 @@ describe("an integration's accounts", () => {
 				name: "work",
 				reconnect: false,
 				access: ["read"],
+				method: "tokens",
+			}),
+		);
+	});
+
+	it("shows only the options the chosen way of connecting takes, and none udl fills", async () => {
+		const fake = draw(
+			plugin({
+				name: "github",
+				accounts: {
+					connect: ["app", "tokens"],
+					access_levels: [],
+					options_schema: githubOptionsSchema(),
+				},
+			}),
+		);
+		fake.handle("list_accounts", () => ({ accounts: [] }));
+
+		await screen.findByText("No accounts yet.");
+		expect(screen.getByLabelText("For whom")).toBeDefined();
+		expect(screen.getByLabelText("App name")).toBeDefined();
+		expect(screen.getByLabelText("May change workflow files")).toBeDefined();
+		expect(screen.queryByLabelText("Repositories")).toBeNull();
+		expect(screen.queryByLabelText("app_id")).toBeNull();
+		expect(screen.queryByLabelText("app_slug")).toBeNull();
+		expect(screen.queryByLabelText("client_id")).toBeNull();
+		expect(screen.queryByLabelText("OAuth only")).toBeNull();
+
+		fireEvent.change(screen.getByLabelText("How"), { target: { value: "tokens" } });
+
+		expect(screen.getByLabelText("Repositories")).toBeDefined();
+		expect(screen.queryByLabelText("For whom")).toBeNull();
+		expect(screen.queryByLabelText("App name")).toBeNull();
+		expect(screen.queryByLabelText("May change workflow files")).toBeNull();
+		expect(screen.queryByLabelText("app_id")).toBeNull();
+		expect(screen.queryByLabelText("app_slug")).toBeNull();
+		expect(screen.queryByLabelText("client_id")).toBeNull();
+	});
+
+	it("does not send an app option's default when connecting with a token", async () => {
+		const fake = draw(
+			plugin({
+				name: "github",
+				accounts: {
+					connect: ["app", "tokens"],
+					access_levels: [],
+					options_schema: githubOptionsSchema(),
+				},
+			}),
+		);
+		fake.handle("list_accounts", () => ({ accounts: [] }));
+		fake.handle("connect_account", () => ({
+			account: account("github", "work"),
+			authorization_url: null,
+		}));
+
+		await screen.findByText("No accounts yet.");
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "work" } });
+		fireEvent.change(screen.getByLabelText("How"), { target: { value: "tokens" } });
+		fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+		await waitFor(() =>
+			expect(fake.calls.find((call) => call.id === "connect_account")?.body).toEqual({
+				integration: "github",
+				name: "work",
+				reconnect: false,
 				method: "tokens",
 			}),
 		);
