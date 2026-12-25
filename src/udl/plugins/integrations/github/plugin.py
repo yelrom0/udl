@@ -600,12 +600,14 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             permissions["workflows"] = "write"
         base = callback_url.split("/accounts/callback")[0]
         parsed = urlsplit(base)
-        public = parsed.scheme == "https" and parsed.hostname not in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-            "0.0.0.0",
-        }
+        host = parsed.hostname or ""
+        try:
+            local = (
+                ipaddress.ip_address(host).is_loopback or ipaddress.ip_address(host).is_unspecified
+            )
+        except ValueError:
+            local = host == "localhost"
+        public = parsed.scheme == "https" and not local
         manifest: JsonObject = {
             "name": str(chosen)[:34],
             "url": base,
@@ -641,12 +643,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     def disconnect_note(self, account: Account, credentials: BaseModel | None) -> str | None:
         """Where the person deletes the app on GitHub: disconnecting only forgets it here."""
         if isinstance(credentials, GitHubAppCredentials):
-            raw_options = account.options
-            owner = (
-                raw_options.get("app_owner")
-                if isinstance(raw_options, dict)
-                else getattr(raw_options, "app_owner", None)
-            )
+            owner = account.options.get("app_owner")
             page = (
                 f"https://github.com/organizations/{owner}/settings/apps/{credentials.slug}"
                 if owner
