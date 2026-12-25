@@ -119,7 +119,7 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 	);
 	await expect(tasks.getByRole("link", { name: second })).toBeVisible();
 	// (Its own note, and what points at it.)
-	await expect(named(page, "Notes").getByText("The feature's own note.")).toBeVisible();
+	await expect(named(page, "Comments").getByText("The feature's own note.")).toBeVisible();
 
 	// (A task's page, from the task's own title.)
 	await tasks.getByRole("link", { name: `${first} The first thing` }).click();
@@ -137,7 +137,7 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 
 	// (Its spec, its own note — the timeline 29.7's proof reads — and its pull.)
 	await expect(named(page, "Spec").getByRole("heading", { name: "How it works" })).toBeVisible();
-	await expect(named(page, "Notes").getByText("The task's own note.")).toBeVisible();
+	await expect(named(page, "Comments").getByText("The task's own note.")).toBeVisible();
 	await expect(named(page, "Pull").getByRole("link", { name: /#99/ })).toBeVisible();
 	// (Its state, with a move a person may make.)
 	await expect(named(page, "State").getByRole("combobox", { name: "Move to" })).toBeVisible();

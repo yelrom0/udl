@@ -4,7 +4,7 @@ import { gotoWorkspace, SIGNED_IN } from "./helpers";
 /**
  * 29.14's proof, in a real browser: a feature's page starts with its contents — a link to each
  * of its sections by anchor, a spec's own headings under the spec — and its sections fold, the
- * fold kept for the reader who made it: reload and Notes is still folded, in both themes.
+ * fold kept for the reader who made it: reload and Comments is still folded, in both themes.
  */
 
 test.use({ storageState: SIGNED_IN });
@@ -75,9 +75,9 @@ test("a page's contents jump to its sections, and a fold is kept (29.14)", async
 	await contents.getByRole("link", { name: "Tasks" }).click();
 	await expect(named(page, "Tasks").getByRole("link", { name: `${feature}.1` })).toBeVisible();
 
-	// (Notes folds from its own header, and stays folded across a reload — for this reader.)
-	const notes = named(page, "Notes");
-	const header = notes.getByRole("button", { name: "Notes" });
+	// (Comments folds from its own header, and stays folded across a reload — for this reader.)
+	const notes = named(page, "Comments");
+	const header = notes.getByRole("button", { name: "Comments" });
 	await expect(header).toHaveAttribute("aria-expanded", "true");
 	await header.click();
 	await expect(header).toHaveAttribute("aria-expanded", "false");
@@ -86,7 +86,7 @@ test("a page's contents jump to its sections, and a fold is kept (29.14)", async
 		.poll(
 			async () =>
 				page
-					.locator('.udl-plugin-slot [aria-label="Notes"] button')
+					.locator('.udl-plugin-slot [aria-label="Comments"] button')
 					.first()
 					.getAttribute("aria-expanded"),
 			{ timeout: 15_000 },
@@ -97,11 +97,11 @@ test("a page's contents jump to its sections, and a fold is kept (29.14)", async
 	await page
 		.locator('.udl-plugin-slot nav[aria-label="Contents"]')
 		.first()
-		.getByRole("link", { name: "Notes" })
+		.getByRole("link", { name: "Comments" })
 		.click();
-	await expect(named(page, "Notes").getByRole("button", { name: "Notes" })).toHaveAttribute(
+	await expect(named(page, "Comments").getByRole("button", { name: "Comments" })).toHaveAttribute(
 		"aria-expanded",
 		"true",
 	);
-	await expect(named(page, "Notes").getByText("The feature's own note.")).toBeVisible();
+	await expect(named(page, "Comments").getByText("The feature's own note.")).toBeVisible();
 });

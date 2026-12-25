@@ -1,10 +1,12 @@
 import type { UIContext } from "@udl/ui-sdk";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { setCurrentAbout } from "../chatLink";
 import { Card } from "../inbox/cards";
 import { messageOf } from "../json";
 import { KeyLink } from "../keyLink";
 import { Markdown } from "../markdown";
 import type { QuestionThread } from "../model";
+import { Comments, useCommentSource } from "../parts/comments";
 import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
 import { useAnswer } from "./useAnswer";
@@ -23,8 +25,9 @@ export interface ThreadProps {
  * it was answered with — with the answer, the follow-ups and the outcome in one place.
  */
 export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps) {
-	const { question, thread, tasks, features } = found;
+	const { question, thread, tasks, features, notes } = found;
 	const { answering, refused, answer } = useAnswer(ctx, project, refresh);
+	const commentSource = useCommentSource(ctx, project);
 	const [typing, setTyping] = useState<string | null>(null);
 	const [typed, setTyped] = useState<string | null>(null);
 	const [replyFailed, setReplyFailed] = useState<string | null>(null);
@@ -34,6 +37,10 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 	const [closing, setClosing] = useState(false);
 
 	const open = question.state === "open";
+	useEffect(() => {
+		setCurrentAbout(`question:${project}:${question.key}`);
+		return () => setCurrentAbout(null);
+	}, [project, question.key]);
 	const busy = answering.has(question.key);
 
 	/** A write of the page's: whether it worked, and a refusal is said, not swallowed. */
@@ -245,6 +252,34 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 					</form>
 				</>
 			)}
+
+			<Comments
+				ctx={ctx}
+				id="notes"
+				item={`question:${project}:${question.key}`}
+				notes={notes}
+				project={project}
+				spec={question.text}
+				onAdd={async (note) => {
+					await ctx.call("orch_add_note", {
+						owner_kind: "question",
+						owner: question.key,
+						project,
+						...note,
+					});
+					await refresh();
+				}}
+				onRetryMention={async (run) => {
+					await ctx.call("orch_retry_mention", { run });
+					await refresh();
+				}}
+				onStopMention={async (run) => {
+					await ctx.call("orch_stop_mention", { run });
+					await refresh();
+				}}
+				page="qa"
+				source={commentSource}
+			/>
 
 			<footer className="text-xs opacity-60">
 				<a className="link" href={workspaceHref(`/ui/p/orch/questions${projectQuery(project)}`)}>

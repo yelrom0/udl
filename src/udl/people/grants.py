@@ -199,6 +199,16 @@ async def statements_for(
     The last owner of a workspace is never denied by a rule or a custom role. Any other kind
     gets nothing.
     """
+    if principal.read_only_project is not None:
+        from udl.people.policy import Statement
+
+        return (
+            Statement(
+                effect="allow",
+                permissions=("orch.read",),
+                resources=(f"project:{principal.read_only_project}",),
+            ),
+        )
     if principal.kind is PrincipalKind.AGENT:
         # (57.4: what an agent holds itself: its access roles and the custom roles, bindings and
         # rules of `agent:<name>` and its groups. Its owner's ceiling is checked beside this.)
@@ -518,6 +528,8 @@ def needs_permission_check(who: Principal | None) -> bool:
     unknown kind gets nothing from `statements_for`."""
     if who is None:
         return False
+    if who.read_only_project is not None:
+        return True
     return not (who.kind is PrincipalKind.CHAT and who.on_behalf_of is None)
 
 

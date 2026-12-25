@@ -4214,6 +4214,7 @@ describe("allowing a program to connect", () => {
 
 	it("sends both scopes when Read and change is chosen", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-both");
+		fakeAssign();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -4512,6 +4513,7 @@ describe("allowing a program to connect", () => {
 
 	it("keeps Allow disabled while an admin has not approved the program and checks again", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-pending");
+		fakeAssign();
 		let approved = false;
 		serve((call) => {
 			if (call.path === "/auth/methods") {

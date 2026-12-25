@@ -14,6 +14,7 @@ makes a provider out of one.
 # System Imports
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
 
 # Package Imports
@@ -22,7 +23,14 @@ from pydantic import ValidationError
 # Local Imports
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DoesNotExist, PluginError, SecretStoreError, UDLError
-from udl.plugins.ai.base import AIProviderConnection, AnAI, ProviderHealth
+from udl.plugins.ai.base import (
+    AIProviderConnection,
+    AnAI,
+    ChatChunk,
+    ChatRequest,
+    ChatResponse,
+    ProviderHealth,
+)
 from udl.plugins.ai.models import (
     AIModel,
     AIModelList,
@@ -167,6 +175,31 @@ class AIProviders:
         options = await load_secrets(provider.options_of(connection.options), self._service.secrets)
         self._service.require_local_for(provider, options)
         return self._make(provider, options)
+
+    async def chat(self, provider: str, request: ChatRequest) -> ChatResponse:
+        """Ask the AI provider called `provider` one chat request (66.2)."""
+        found = await self._connections(provider)
+        return await (await self._ready(found[0])).chat(request)
+
+    async def stream(self, provider: str, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        """Ask the AI provider called `provider` one chat request, streamed (66.3)."""
+        found = await self._connections(provider)
+        async for chunk in (await self._ready(found[0])).stream(request):
+            yield chunk
+
+    async def local_for(self, name: str) -> bool | None:
+        """Whether the provider called `name` starts a program on this machine (True), runs
+        elsewhere (False), or udl cannot tell (None)."""
+        try:
+            found = await self._connections(name)
+            connection = found[0]
+            provider = self._plugin(connection.plugin)
+            options = await load_secrets(
+                provider.options_of(connection.options), self._service.secrets
+            )
+        except UDLError, PluginError, ValidationError, SecretStoreError:
+            return None
+        return provider.local_for(options)
 
     async def _health(self, connection: AIProviderConnection) -> ProviderHealth | None:
         """Whether `connection` answers, or None when udl cannot even make it (its plugin is
