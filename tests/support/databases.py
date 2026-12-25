@@ -29,7 +29,7 @@ CONNECTIONS: dict[str, Callable[[pytest.FixtureRequest], str]] = {
     "memory": lambda _: "memory://",
     "sqlite": lambda request: f"sqlite+aiosqlite:///{request.getfixturevalue('tmp_path')}/udl.db",
     "postgres": lambda request: request.getfixturevalue("postgres_url"),
-    "mongodb": lambda request: request.getfixturevalue("mongodb_url"),
+    "mongodb": lambda request: request.getfixturevalue("mongodb_emptied_url"),
 }
 
 type OlderRecordHook = Callable[[type[Record], Record, Sequence[str]], Awaitable[None]]
