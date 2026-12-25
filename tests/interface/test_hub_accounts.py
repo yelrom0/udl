@@ -26,12 +26,12 @@ from pydantic import SecretStr
 
 # Local Imports
 from support.accounts import Fakes
-from support.github import BASE, FakeGitHub
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import registry, settings
+from support.github import BASE, FakeGitHub
 from support.integrations import fake_integration, http_to
-from support.oauth import BASE, FakeAuthorizationServer
+from support.oauth import FakeAuthorizationServer
 from udl.config import APISettings, AutomationsSettings, WebSettings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
@@ -331,7 +331,8 @@ async def test_an_app_begun_in_a_second_workspace_is_stored_there(tmp_path: Path
             headers={"X-UDL-Workspace": "b"},
         )
         assert begun.status_code == 201, begun.text
-        state = parse_qs(urlsplit(begun.json()["authorization_url"]).query)["state"][0]
+        query: dict[str, list[str]] = parse_qs(urlsplit(begun.json()["authorization_url"]).query)
+        state = query["state"][0]
         fake.manifest("code-1", begun.json()["manifest"])
         page = await client.get(
             f"/accounts/callback?code=code-1&state={state}&workspace=a",
