@@ -237,6 +237,20 @@ test("a phone reads the header in order, opens the menu by keyboard, and finds t
 	await expect(page.locator("#nav")).toBeChecked();
 	await expect(page.getByRole("combobox", { name: "Theme" })).toBeVisible();
 	await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+	const phoneColumnWidth = await page
+		.locator(".drawer-side > div")
+		.first()
+		.evaluate((element) => element.getBoundingClientRect().width);
+	const phoneEntries = await page.locator(".drawer-side ul.menu > li").evaluateAll((items) =>
+		items.map((item) => {
+			const link = item.querySelector("a, button") ?? item;
+			return link.getBoundingClientRect().width;
+		}),
+	);
+	expect(phoneEntries.length).toBeGreaterThan(8);
+	for (const width of phoneEntries) {
+		expect(Math.abs(width - (phoneColumnWidth - 16))).toBeLessThanOrEqual(2);
+	}
 	const headerBox = await page.locator("header.udl-header").boundingBox();
 	const sideBox = await page.locator(".drawer-side").boundingBox();
 	expect(headerBox).not.toBeNull();
@@ -329,6 +343,10 @@ test("a short window scrolls the menu in one column, every entry as wide as the 
 	await board(page, 1280, 600);
 	const menu = page.locator(".drawer-side ul.menu");
 	await expect(menu).toHaveCSS("flex-wrap", "nowrap");
+	const columnWidth = await page
+		.locator(".drawer-side > div")
+		.first()
+		.evaluate((element) => element.getBoundingClientRect().width);
 	const metrics = await menu.evaluate((element) => {
 		const list = element as HTMLElement;
 		const entries = [...list.children].map((child) => {
@@ -361,6 +379,6 @@ test("a short window scrolls the menu in one column, every entry as wide as the 
 	}
 	for (const entry of metrics.entries) {
 		expect(Math.abs(entry.x - first.x)).toBeLessThanOrEqual(1);
-		expect(Math.abs(entry.width - (metrics.width - 16))).toBeLessThanOrEqual(2);
+		expect(Math.abs(entry.width - (columnWidth - 16))).toBeLessThanOrEqual(2);
 	}
 });

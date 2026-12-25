@@ -87,6 +87,23 @@ export const Route = createRootRoute({
 	component: Layout,
 });
 
+function ThemeAndSignOut({ onSignOut }: { readonly onSignOut: () => void }) {
+	return (
+		<>
+			<ThemeSwitcher />
+			<button
+				type="button"
+				className="btn btn-ghost btn-sm btn-square"
+				aria-label="Sign out"
+				title="Sign out"
+				onClick={onSignOut}
+			>
+				<Icon name="log-out" className="size-4" />
+			</button>
+		</>
+	);
+}
+
 function useWide(): boolean {
 	const [wide, setWide] = useState(() => window.innerWidth >= 1024);
 	useEffect(() => {
@@ -261,20 +278,11 @@ function Layout() {
 					<HeaderPoint />
 					<PanelButtons />
 					{wide ? (
-						<>
-							<ThemeSwitcher />
-							<button
-								type="button"
-								className="btn btn-ghost btn-sm btn-square"
-								aria-label="Sign out"
-								title="Sign out"
-								onClick={() => {
-									void signOut().then(() => navigate({ to: "/login" }));
-								}}
-							>
-								<Icon name="log-out" className="size-4" />
-							</button>
-						</>
+						<ThemeAndSignOut
+							onSignOut={() => {
+								void signOut().then(() => navigate({ to: "/login" }));
+							}}
+						/>
 					) : null}
 				</div>
 			</header>
@@ -295,18 +303,11 @@ function Layout() {
 						footer={
 							wide ? undefined : (
 								<div className="flex items-center justify-between gap-2 border-t border-base-300 p-2">
-									<ThemeSwitcher />
-									<button
-										type="button"
-										className="btn btn-ghost btn-sm btn-square"
-										aria-label="Sign out"
-										title="Sign out"
-										onClick={() => {
+									<ThemeAndSignOut
+										onSignOut={() => {
 											void signOut().then(() => navigate({ to: "/login" }));
 										}}
-									>
-										<Icon name="log-out" className="size-4" />
-									</button>
+									/>
 								</div>
 							)
 						}

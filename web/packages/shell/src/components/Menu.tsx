@@ -123,7 +123,7 @@ export function Menu({
 
 	return (
 		<div className="flex h-full w-56 flex-col bg-base-200">
-			<ul className="menu min-h-0 flex-1 flex-nowrap overflow-y-auto p-2">
+			<ul className="menu min-h-0 w-full flex-1 flex-nowrap overflow-y-auto p-2">
 				{editing ? (
 					<>
 						{entries.map((page, index) => {
