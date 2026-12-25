@@ -9,9 +9,10 @@ however many tasks a project has.
 
 # System Imports
 import contextlib
+import inspect
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 # Package Imports
 import pytest
@@ -21,7 +22,14 @@ from support.engine import settings
 from support.orch import orch_registry
 from udl.core.service import UDLService
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.models import IN_PROGRESS, MERGED, OwnerKind, PullState
+from udl.plugins.apps.orch.models import (
+    IN_PROGRESS,
+    MERGED,
+    MergeList,
+    NoteKind,
+    OwnerKind,
+    PullState,
+)
 from udl.plugins.apps.orch.records import (
     Agent,
     AgentRecords,
@@ -29,7 +37,7 @@ from udl.plugins.apps.orch.records import (
     FeatureRecords,
     Link,
     Note,
-    NoteKind,
+    NoteRecords,
     Project,
     ProjectRecords,
     Review,
@@ -120,10 +128,8 @@ async def _seeded(tmp_path: Path, count: int) -> UDLService:
     return running
 
 
-def _count_calls(db: Any) -> dict[str, int]:
+def _count_calls(db: object) -> dict[str, int]:
     """Count every database call the service makes, as the speed test does."""
-    import inspect
-
     count: dict[str, int] = {"n": 0}
     for name in [
         x for x in dir(type(db)) if not x.startswith("_") and x not in ("close", "open", "connect")
@@ -132,8 +138,10 @@ def _count_calls(db: Any) -> dict[str, int]:
         if not inspect.iscoroutinefunction(method):
             continue
 
-        def wrap(method: Any = method, name: str = name) -> Any:
-            async def counted(*args: Any, **kwargs: Any) -> Any:
+        def wrap(
+            method: Callable[..., Awaitable[object]] = method, name: str = name
+        ) -> Callable[..., Awaitable[object]]:
+            async def counted(*args: object, **kwargs: object) -> object:
                 count["n"] += 1
                 count[name] = count.get(name, 0) + 1
                 return await method(*args, **kwargs)
@@ -168,3 +176,42 @@ async def test_the_three_calls_make_the_same_reads_for_20_and_200_tasks(
             await service.__aexit__(None, None, None)
     assert counts[20] == counts[200], (operation, counts)
     assert counts[200] <= 15, (operation, counts)
+
+
+async def test_old_notes_are_not_read_by_the_merge_list(tmp_path: Path) -> None:
+    """45.15: the merge list reads only the 14 days' notes, and a recent merged-by still counts."""
+    running = await _seeded(tmp_path, 2)
+    try:
+        records = AppRecords(running.db)
+        tasks = await TaskRecords(records).tasks("udl")
+        old_task, recent_task = tasks[0], tasks[1]
+        recent_notes = await NoteRecords(records).for_owner(OwnerKind.TASK, old_task.id)
+        for one in recent_notes:
+            await records.delete(Note, one.id)
+        old = await records.save(
+            Note(
+                owner_kind=OwnerKind.TASK,
+                owner=old_task.id,
+                note_kind=NoteKind.SYSTEM,
+                text="Merged by old.",
+                author="udl",
+                at=NOW - timedelta(days=40),
+            )
+        )
+        old = await records.db.update_record(
+            old.model_copy(update={"created_at": NOW - timedelta(days=40)})
+        )
+        assert old
+        since = NOW - timedelta(days=14)
+        grouped = await NoteRecords(records).for_owners(
+            OwnerKind.TASK, [old_task.id, recent_task.id], since=since
+        )
+        assert grouped[old_task.id] == []
+        assert grouped[recent_task.id]
+        rows = await running.call("orch_merge_list", {"project": "udl"})
+        assert isinstance(rows, MergeList)
+        done = {row.task: row for row in rows.done}
+        assert done[old_task.key].merged_by == ""
+        assert done[recent_task.key].merged_by == "doer"
+    finally:
+        await running.__aexit__(None, None, None)

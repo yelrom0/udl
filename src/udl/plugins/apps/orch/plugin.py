@@ -3752,11 +3752,11 @@ class Orch(AppPlugin[OrchSettings]):
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
         tasks = await stored.TaskRecords(self.records).tasks(project)
+        since = self.clock.now() - timedelta(days=merged.DAYS)
         # (One read per record kind for the whole list, not one per task (45.15), and the pulls
         # read all at once. A pull that cannot be read is that row's blocker, not the list's.)
-        read = await self._merge_rows(service, found, tasks)
+        read = await self._merge_rows(service, found, tasks, since=since)
         rows = [row for row in read if row is not None]
-        since = self.clock.now() - timedelta(days=merged.DAYS)
         ready = order([one for one in rows if one.state == READY and not one.hold])
         if found.auto_merge:
             # (The first ready pull the merger may act on is the one it is on; the rest are next
@@ -4129,15 +4129,18 @@ class Orch(AppPlugin[OrchSettings]):
         service: UDLService | None,
         project: stored.Project,
         tasks: Sequence[stored.Task],
+        *,
+        since: datetime | None = None,
     ) -> list[MergeRow | None]:
         """Every task's merge row, with the links, notes and reviews read once per kind for the
-        whole project (45.15)."""
+        whole project (45.15). `since` keeps only notes stored since then (the merge list's 14
+        days); the promotion list passes none."""
         links: dict[str, list[stored.Link]] = {}
         for link in await stored.LinkRecords(self.records).for_project(project.name):
             if link.owner_kind == OwnerKind.TASK:
                 links.setdefault(link.owner, []).append(link)
         notes = await stored.NoteRecords(self.records).for_owners(
-            OwnerKind.TASK, [task.id for task in tasks]
+            OwnerKind.TASK, [task.id for task in tasks], since=since
         )
         reviews: dict[str, list[stored.Review]] = {}
         for review in await stored.ReviewRecords(self.records).for_project(project.name):
