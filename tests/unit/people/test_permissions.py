@@ -466,8 +466,8 @@ def test_an_operation_without_a_known_area_fails_at_start_up() -> None:
 
 def test_named_areas_are_the_namespaces_of_the_named_permissions() -> None:
     prefixes = {info.name.split(".", 1)[0] for info in NAMED_PERMISSIONS}
-    assert NAMED_AREAS <= prefixes
-    assert prefixes - NAMED_AREAS == {"orch", "github"}
+    assert prefixes >= NAMED_AREAS
+    assert {"orch", "github"} == prefixes - NAMED_AREAS
 
 
 def test_a_plugin_cannot_use_a_named_permission_area_as_its_namespace() -> None:

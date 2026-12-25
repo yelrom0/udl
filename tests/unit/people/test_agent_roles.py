@@ -99,12 +99,13 @@ def test_the_new_agent_roles_match_the_old_table_operation_by_operation() -> Non
         for powers in powers_cases:
             if powers is not None and role is not AgentRole.MANAGER:
                 continue
+            old_sets: dict[AgentRole, frozenset[str]] = {
+                AgentRole.IMPLEMENTER: IMPLEMENTER,
+                AgentRole.MANAGER: MANAGER,
+                AgentRole.REVIEWER: frozenset(),
+            }
             for op in ops:
-                old_set = {
-                    AgentRole.IMPLEMENTER: IMPLEMENTER,
-                    AgentRole.MANAGER: MANAGER,
-                    AgentRole.REVIEWER: frozenset(),
-                }[role]
+                old_set = old_sets[role]
                 switched: frozenset[str] = frozenset()
                 if role is AgentRole.MANAGER and powers is not None:
                     if powers.assign:
