@@ -8,12 +8,11 @@ from typing import TYPE_CHECKING
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from pydantic import AwareDatetime, BaseModel, SecretStr
-
-from udl.plugins.secrets.base import SecretRef, SecretStore
+from pydantic import AwareDatetime, BaseModel, ValidationError
 
 if TYPE_CHECKING:
-    from uuid import UUID
+    from udl.clock import Clock
+    from udl.plugins.integrations.base import AccountHandle
 
 STEPS = [
     "Open GitHub → Settings → SSH and GPG keys",
@@ -51,34 +50,39 @@ class _StoredKey(BaseModel):
     made_at: AwareDatetime
 
 
-def key_ref(account_id: UUID) -> SecretRef:
-    return SecretRef.of("accounts", account_id, "signing-key")
+def _load(text: str) -> _StoredKey:
+    try:
+        return _StoredKey.model_validate(json.loads(text))
+    except (ValueError, ValidationError) as error:
+        from udl.errors import PluginFailed
+
+        raise PluginFailed("The signing key kept for this account cannot be read") from error
 
 
-async def read(store: SecretStore, account_id: UUID) -> SigningKey:
-    value = await store.get(key_ref(account_id))
-    if value is None:
+async def read(account: AccountHandle[object]) -> SigningKey:
+    kept = await account.secret_get("signing-key")
+    if kept is None:
         return SigningKey(steps=STEPS)
-    kept = _StoredKey.model_validate_json(value.get_secret_value())
-    return SigningKey(public_key=kept.public_key, made_at=kept.made_at, steps=STEPS)
+    stored = _load(kept)
+    return SigningKey(public_key=stored.public_key, made_at=stored.made_at, steps=STEPS)
 
 
-async def make(
-    store: SecretStore, account_id: UUID, *, replace: bool, now: datetime
-) -> tuple[SigningKey, bytes]:
-    existing = await store.get(key_ref(account_id))
-    if existing is not None and not replace:
-        from udl.errors import NotAllowed
+async def make(account: AccountHandle[object], clock: Clock, *, replace: bool) -> SigningKey:
+    from udl.errors import NotAllowed
 
+    kept = await account.secret_get("signing-key")
+    if kept is not None and not replace:
         raise NotAllowed(
             "This account already has a signing key",
             hint="Ask to replace it to make a new one.",
         )
     private, public = generate_key()
-    kept = _StoredKey(private_key=private.decode("ascii"), public_key=public, made_at=now)
-    await store.set(key_ref(account_id), SecretStr(kept.model_dump_json()))
-    return SigningKey(public_key=public, made_at=now, steps=STEPS), private
+    made = clock.now()
+    stored = _StoredKey(private_key=private.decode("ascii"), public_key=public, made_at=made)
+    await account.secret_set("signing-key", stored.model_dump_json())
+    return SigningKey(public_key=public, made_at=made, steps=STEPS)
 
 
-async def remove(store: SecretStore, account_id: UUID) -> None:
-    await store.delete(key_ref(account_id))
+async def remove(account: AccountHandle[object]) -> SigningKey:
+    await account.secret_delete("signing-key")
+    return SigningKey(steps=STEPS)

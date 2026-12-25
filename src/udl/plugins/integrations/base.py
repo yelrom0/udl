@@ -252,6 +252,13 @@ class AccountHandle[A: AccountOptions](ABC):
         ReauthRequired when they are refused or missing: the account then needs connecting
         again. An integration that finds them refused raises ReauthRequired too."""
 
+    @property
+    def lock(self) -> object:
+        """A lock held while changing secrets kept beside the account."""
+        from contextlib import nullcontext
+
+        return nullcontext()
+
     async def secret_get(self, name: str) -> str | None:
         """A secret kept beside the account's credentials, by name (None: not there)."""
         raise PluginError(f"{self.ref} cannot keep secrets of its own")

@@ -727,54 +727,37 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         self, account: AccountHandle[GitHubOptions], request: _NoRequest
     ) -> signing.SigningKey:
         """The public half of the account's signing key, if it has one."""
-        kept = await account.secret_get("signing-key")
-        if kept is None:
-            return signing.SigningKey(steps=signing.STEPS)
-        return signing.SigningKey.model_validate_json(kept)
+        return await signing.read(account)
 
-    @integration_operation("make_signing_key", title="Make or replace a signing key")
+    @integration_operation(
+        "make_signing_key",
+        title="Make or replace a signing key",
+        hints=OperationHints(admin=True, browser_only=True, mcp=False, destructive=True),
+    )
     async def make_signing_key(
         self, account: AccountHandle[GitHubOptions], request: _MakeSigningKey
     ) -> signing.SigningKey:
         """Make a signing key for the account, or replace the one it has."""
-        if not browser_caller(current_principal.get()):
-            from udl.errors import NotAllowed
+        async with self._account_lock(account):
+            return await signing.make(account, self.clock, replace=request.replace)
 
-            raise NotAllowed("Only a signed-in person may make a signing key")
-        kept = await account.secret_get("signing-key")
-        if kept is not None and not request.replace:
-            from udl.errors import NotAllowed
-
-            raise NotAllowed(
-                "This account already has a signing key",
-                hint="Ask to replace it to make a new one.",
-            )
-        from datetime import UTC, datetime
-
-        from udl.plugins.secrets.base import SecretRef
-
-        made = datetime.now(UTC)
-        private, public = signing.generate_key()
-        stored = signing.SigningKey(
-            public_key=public, made_at=made, steps=signing.STEPS
-        ).model_dump(mode="json")
-        stored["private_key"] = private.decode("ascii")
-        import json
-
-        await account.secret_set("signing-key", json.dumps(stored))
-        return signing.SigningKey(public_key=public, made_at=made, steps=signing.STEPS)
-
-    @integration_operation("remove_signing_key", title="Remove a signing key")
+    @integration_operation(
+        "remove_signing_key",
+        title="Remove a signing key",
+        hints=OperationHints(admin=True, browser_only=True, mcp=False, destructive=True),
+    )
     async def remove_signing_key(
         self, account: AccountHandle[GitHubOptions], request: _NoRequest
     ) -> signing.SigningKey:
         """Remove the account's signing key from udl."""
-        if not browser_caller(current_principal.get()):
-            from udl.errors import NotAllowed
+        async with self._account_lock(account):
+            return await signing.remove(account)
 
-            raise NotAllowed("Only a signed-in person may remove a signing key")
-        await account.secret_delete("signing-key")
-        return signing.SigningKey(steps=signing.STEPS)
+    def _account_lock(self, account: AccountHandle[GitHubOptions]) -> object:
+        from contextlib import nullcontext
+
+        lock = getattr(account, "lock", None)
+        return lock if lock is not None else nullcontext()
 
     async def check(self, account: AccountHandle[GitHubOptions]) -> AccountHealth:
         """Whether the token still works in each of the account's repositories."""

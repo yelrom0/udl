@@ -101,3 +101,19 @@ async def test_disconnecting_deletes_the_key_and_says_to_delete_it_on_github(
     note = str(done.model_dump().get("notice") or "").lower()
     assert "github" in note and "delete" in note
     assert not [ref for ref in await service.secrets.list() if "signing-key" in str(ref)]
+
+
+async def test_two_makes_at_once_leave_one_key_and_refuse_the_other(service: UDLService) -> None:
+    import asyncio
+
+    first, second = await asyncio.gather(
+        service.call("github_make_signing_key", {"account": "github:one"}),
+        service.call("github_make_signing_key", {"account": "github:one"}),
+        return_exceptions=True,
+    )
+    found = [one for one in (first, second) if not isinstance(one, BaseException)]
+    failed = [one for one in (first, second) if isinstance(one, NotAllowed)]
+    assert len(found) == 1
+    assert len(failed) == 1
+    shown = await service.call("github_signing_key", {"account": "github:one"})
+    assert shown.model_dump()["public_key"] == found[0].model_dump()["public_key"]
