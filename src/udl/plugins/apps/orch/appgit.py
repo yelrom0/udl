@@ -52,7 +52,7 @@ _SAFE_GIT: Final = (
     "-c core.sshCommand=false -c http.proxy= -c core.askPass=true"
 )
 _HOST_BUNDLE: Final = (
-    _UNSET_GIT + "f=$(mktemp) || exit 1; trap 'rm -f \"$f\"' EXIT; "
+    _UNSET_GIT + "f=$(mktemp) || exit 1; trap 'rm -f \"$f\"' EXIT; trap 'exit 143' HUP INT TERM; "
     f'out=$({_SAFE_GIT} -C "$1" bundle create "$f" "$2" "^$3" 2>&1); rc=$?; '
     'if [ $rc -eq 0 ]; then size=$(wc -c < "$f"); '
     'if [ "$size" -gt "$4" ]; then rm -f "$f"; exit 9; fi; base64 -w0 "$f"; '
@@ -62,7 +62,7 @@ _HOST_BUNDLE: Final = (
 )
 _HOST_FETCH: Final = (
     _UNSET_GIT
-    + "f=$(mktemp) || exit 1; r=$(mktemp) || exit 1; trap 'rm -f \"$f\" \"$r\"' EXIT; rc=0; "
+    + 'f=$(mktemp) || exit 1; r=$(mktemp) || exit 1; trap \'rm -f "$f" "$r"\' EXIT; rc=0; '
     'IFS= read -r n; head -c "$n" | base64 -d > "$f"; '
     'tail -c +$((n + 2)) > "$r"; '
     'if [ -s "$f" ]; then '
@@ -417,12 +417,27 @@ async def push_from_host(
             if ref != wanted or head_sha != sha:
                 raise NotAllowed("The bundle names another commit or ref than the push asked for")
             incoming = f"refs/udl/incoming/{branch}"
-            await _local(
-                local,
-                ["-C", str(path), "fetch", "--no-tags", str(bundle), f"{wanted}:{incoming}"],
-                token="",
-                within=within,
-            )
+            try:
+                await _local(
+                    local,
+                    [
+                        "-C",
+                        str(path),
+                        "-c",
+                        "transfer.fsckObjects=true",
+                        "fetch",
+                        "--no-tags",
+                        str(bundle),
+                        f"{wanted}:{incoming}",
+                    ],
+                    token="",
+                    within=within,
+                )
+            except PluginFailed as failed:
+                raise NotAllowed(
+                    "The bundle contains an object that is not valid",
+                    hint=failed.hint or failed.message,
+                ) from failed
             got = await _local(
                 local, ["-C", str(path), "rev-parse", incoming], token="", within=within
             )

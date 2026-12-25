@@ -39,6 +39,10 @@ class _GitServer:
         self.root = root
         self.token = token
         self.seen_auth: list[str] = []
+        self.hold_receive = False
+        self.discard_receive = False
+        self.holding = threading.Event()
+        self.proceed = threading.Event()
         server = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -46,6 +50,18 @@ class _GitServer:
                 return
 
             def _handle(self) -> None:
+                if (
+                    server.hold_receive
+                    and self.command == "POST"
+                    and self.path.endswith("git-receive-pack")
+                ):
+                    server.holding.set()
+                    server.proceed.wait(timeout=15)
+                    if server.discard_receive:
+                        self.send_response(500)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
                 auth = self.headers.get("Authorization", "")
                 server.seen_auth.append(auth)
                 expected = (
@@ -798,7 +814,7 @@ async def test_two_thousand_branches_fetch_without_a_large_environment(
 
 
 @pytest.mark.anyio
-async def test_a_cancelled_push_leaves_no_lock_no_bundle_and_no_half_ref(
+async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_retry_works(
     tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import asyncio
@@ -806,7 +822,7 @@ async def test_a_cancelled_push_leaves_no_lock_no_bundle_and_no_half_ref(
 
     monkeypatch.setattr(appgit, "_token", _token)
     _use_server(monkeypatch, server)
-    local = LocalShell(Host.local(str(tmp_path)))
+    shell = LocalShell(Host.local(str(tmp_path)))
     checkout = tmp_path / "cancel"
     _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(checkout))
     _git(checkout, "config", "user.email", "a@b.test")
@@ -817,22 +833,16 @@ async def test_a_cancelled_push_leaves_no_lock_no_bundle_and_no_half_ref(
     _git(checkout, "commit", "-m", "c")
     sha = _git(checkout, "rev-parse", "HEAD")
     base = _git(checkout, "rev-parse", "origin/main")
-
-    class SlowShell:
-        async def run(self, args: list[str], **kwargs: object) -> object:
-            if len(args) > 2 and args[2] == appgit._HOST_BUNDLE:
-                await asyncio.sleep(30)
-            return await local.run(args, **kwargs)  # type: ignore[arg-type]
-
-    slow = SlowShell()
-    service = _service(local)
-    service.hosts = SimpleNamespace(shell=lambda name: _async(slow))  # type: ignore[assignment]
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    server.hold_receive = True
     before = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))
     task = asyncio.create_task(
         appgit.push_from_host(
-            service,
+            _service(shell),
             _repo(),
-            slow,
+            shell,
             worktree=str(checkout),
             branch="feat/cancel",
             sha=sha,
@@ -841,10 +851,14 @@ async def test_a_cancelled_push_leaves_no_lock_no_bundle_and_no_half_ref(
             within=timedelta(minutes=1),
         )
     )
-    await asyncio.sleep(0.2)
+    assert await asyncio.to_thread(server.holding.wait, 10)
+    server.discard_receive = True
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    server.proceed.set()
+    server.hold_receive = False
+    await asyncio.sleep(0.2)
     path = appgit.bare_path("udl", "acme/widgets")
     assert not appgit._lock(path).locked()
     after = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))
@@ -859,7 +873,18 @@ async def test_a_cancelled_push_leaves_no_lock_no_bundle_and_no_half_ref(
     )
     incoming = _git(path, "for-each-ref", "--format=%(refname)", "refs/udl/incoming/")
     assert incoming == ""
-
-
-async def _async(value: object) -> object:
-    return value
+    ps = subprocess.run(["pgrep", "-af", str(path)], capture_output=True, text=True)
+    assert ps.stdout.strip() == ""
+    server.discard_receive = False
+    await appgit.push_from_host(
+        _service(shell),
+        _repo(),
+        shell,
+        worktree=str(checkout),
+        branch="feat/cancel",
+        sha=sha,
+        base=base,
+        origin_sha=None,
+        within=timedelta(minutes=1),
+    )
+    assert _git(bare, "rev-parse", "refs/heads/feat/cancel") == sha
