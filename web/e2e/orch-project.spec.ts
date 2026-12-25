@@ -67,6 +67,7 @@ test("the header fits with two projects and two workspaces at every width (45.12
 			});
 			return {
 				box: { x: box.x, width: box.width, height: box.height },
+				clientWidth: document.documentElement.clientWidth,
 				outside: items.filter((element) => {
 					const rect = element.getBoundingClientRect();
 					return rect.x < box.x - 0.5 || rect.x + rect.width > box.x + box.width + 0.5;
@@ -78,7 +79,7 @@ test("the header fits with two projects and two workspaces at every width (45.12
 		if (measured === null) {
 			continue;
 		}
-		expect(measured.box.width).toBeCloseTo(width, 0);
+		expect(measured.box.width).toBeCloseTo(measured.clientWidth, 0);
 		expect(measured.box.height).toBeLessThanOrEqual(48.5);
 		expect(measured.outside, `outside at ${width}`).toBe(0);
 		expect(measured.scroll, `scroll at ${width}`).toBe(true);

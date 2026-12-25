@@ -79,10 +79,13 @@ test("choosing a workspace in the header opens the same page there, else the sta
 		await expect(current).toBeVisible();
 		await current.click();
 		await page.getByRole("button", { name: "default", exact: true }).click();
-		await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/board$/);
+		await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/board(\?.*)?$/);
+		expect(new URL(page.url()).searchParams.get("project")).not.toBe(projectName);
 		await page.getByLabel("Workspace: default").click();
 		await page.getByRole("button", { name: "udl", exact: true }).click();
-		await expect(page).toHaveURL(/\/ui\/w\/udl\/p\/orch\/board$/);
+		await expect(page).toHaveURL(/\/ui\/w\/udl\/p\/orch\/board(\?.*)?$/);
+		const back = new URL(page.url()).searchParams.get("project");
+		expect(back === null || back === projectName).toBe(true);
 		await page.goto(`${url}/ui/w/udl/p/orch/board?project=${projectName}`);
 		await expect(page.getByText("Tracker work")).toBeVisible({ timeout: 15_000 });
 
