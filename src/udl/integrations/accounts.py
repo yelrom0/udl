@@ -40,6 +40,7 @@ import re
 import secrets
 from collections import defaultdict
 from collections.abc import Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, NoReturn, Self
@@ -241,30 +242,17 @@ class _Handle[A: AccountOptions](AccountHandle[A]):
         return await self._manager.credentials(self.account, self._integration)
 
     @property
-    def lock(self) -> asyncio.Lock:
-        return self._manager._locks[self.account.id]
+    def lock(self) -> AbstractAsyncContextManager[None]:
+        return self._manager.lock_for(self.account)
 
     async def secret_get(self, name: str) -> str | None:
-        if name == CREDENTIALS:
-            raise ConfigError("An integration reads its credentials through credentials()")
-        ref = SecretRef.of("accounts", self.account.id, name)
-        value = await self._manager._service.secrets.get(ref)
-        return None if value is None else value.get_secret_value()
+        return await self._manager.kept_secret(self.account, name)
 
     async def secret_set(self, name: str, value: str) -> None:
-        from pydantic import SecretStr
-
-        if name == CREDENTIALS:
-            raise ConfigError("An integration reads its credentials through credentials()")
-        ref = SecretRef.of("accounts", self.account.id, name)
-        await self._manager._service.secrets.set(ref, SecretStr(value))
+        await self._manager.keep_secret(self.account, name, value)
 
     async def secret_delete(self, name: str) -> None:
-        if name == CREDENTIALS:
-            raise ConfigError("An integration reads its credentials through credentials()")
-        ref = SecretRef.of("accounts", self.account.id, name)
-        await self._manager._service.secrets.delete(ref)
-
+        await self._manager.forget_secret(self.account, name)
 
 class AccountManager:
     """The accounts of a service's databases, with their credentials in its secret store."""
@@ -367,6 +355,32 @@ class AccountManager:
     async def save_if_present(self, account: Account) -> Account | None:
         """Store `account` only if it is still there, answering the stored record or None."""
         return await self._save_existing(account)
+
+    def lock_for(self, account: Account) -> asyncio.Lock:
+        """The lock held while changing an account's kept secrets."""
+        return self._locks[account.id]
+
+    def _check_secret_name(self, name: str) -> None:
+        if name == CREDENTIALS:
+            raise ConfigError("An integration reads its credentials through credentials()")
+
+    async def kept_secret(self, account: Account, name: str) -> str | None:
+        """A secret kept beside an account's credentials, by name."""
+        self._check_secret_name(name)
+        value = await self._service.secrets.get(SecretRef.of("accounts", account.id, name))
+        return None if value is None else value.get_secret_value()
+
+    async def keep_secret(self, account: Account, name: str, value: str) -> None:
+        """Keep a secret beside an account's credentials, by name."""
+        from pydantic import SecretStr
+
+        self._check_secret_name(name)
+        await self._service.secrets.set(SecretRef.of("accounts", account.id, name), SecretStr(value))
+
+    async def forget_secret(self, account: Account, name: str) -> None:
+        """Forget a secret kept beside an account's credentials, by name."""
+        self._check_secret_name(name)
+        await self._service.secrets.delete(SecretRef.of("accounts", account.id, name))
 
     async def remove(self, account: Account) -> bool:
         """Delete an account and forget its credentials. Returns whether it was there."""

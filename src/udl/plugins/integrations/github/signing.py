@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -12,6 +12,8 @@ from pydantic import AwareDatetime, BaseModel, ValidationError
 if TYPE_CHECKING:
     from udl.clock import Clock
     from udl.plugins.integrations.base import AccountHandle, AccountOptions
+
+A = TypeVar("A", bound="AccountOptions")
 
 STEPS = [
     "Open GitHub → Settings → SSH and GPG keys",
@@ -58,7 +60,7 @@ def _load(text: str) -> _StoredKey:
         raise PluginFailed("The signing key kept for this account cannot be read") from None
 
 
-async def read(account: AccountHandle[AccountOptions]) -> SigningKey:
+async def read[A: AccountOptions](account: AccountHandle[A]) -> SigningKey:
     kept = await account.secret_get("signing-key")
     if kept is None:
         return SigningKey(steps=STEPS)
@@ -66,7 +68,9 @@ async def read(account: AccountHandle[AccountOptions]) -> SigningKey:
     return SigningKey(public_key=stored.public_key, made_at=stored.made_at, steps=STEPS)
 
 
-async def make(account: AccountHandle[AccountOptions], clock: Clock, *, replace: bool) -> SigningKey:
+async def make[A: AccountOptions](
+    account: AccountHandle[A], clock: Clock, *, replace: bool
+) -> SigningKey:
     from udl.errors import NotAllowed
 
     kept = await account.secret_get("signing-key")
@@ -82,6 +86,6 @@ async def make(account: AccountHandle[AccountOptions], clock: Clock, *, replace:
     return SigningKey(public_key=public, made_at=made, steps=STEPS)
 
 
-async def remove(account: AccountHandle[AccountOptions]) -> SigningKey:
+async def remove[A: AccountOptions](account: AccountHandle[A]) -> SigningKey:
     await account.secret_delete("signing-key")
     return SigningKey(steps=STEPS)
