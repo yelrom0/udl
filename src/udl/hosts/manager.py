@@ -199,7 +199,7 @@ class Hosts:
             found.append(ContainerEngineInfo(name="podman", found=False, rootless=True))
         try:
             docker = await shell.run(
-                ["docker", "version", "--format", "{{.ServerVersion}}"], check=False
+                ["docker", "version", "--format", "{{.Server.Version}}"], check=False
             )
             found.append(
                 ContainerEngineInfo(

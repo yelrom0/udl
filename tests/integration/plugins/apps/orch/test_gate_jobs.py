@@ -1307,7 +1307,9 @@ class _CappedShell:
         if limits is not None:
             if self.mode == "timeout":
                 raise TimeoutError
-            return ProcessResult(returncode=137, stdout="", stderr="", limits="enforced")
+            return ProcessResult(
+                returncode=137, stdout="", stderr="", limits="enforced", oom=self.mode == "memory"
+            )
         return await self._shell.run(
             argv,
             cwd=cwd,

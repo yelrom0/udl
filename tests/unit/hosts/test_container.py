@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -39,7 +40,7 @@ def last_call(log: Path) -> list[str]:
 def test_container_argv_refuses_an_image_option_and_bad_mount_paths(tmp_path: Path) -> None:
     copy = tmp_path / "copy"
     copy.mkdir()
-    common = {
+    common: dict[str, Any] = {
         "name": "n",
         "argv": ["true"],
         "cwd": str(copy),
@@ -61,8 +62,10 @@ def test_container_argv_refuses_an_image_option_and_bad_mount_paths(tmp_path: Pa
         Mount(str(tmp_path / "a"), "/ca,che"),
         Mount(str(tmp_path / "a"), "/ca\nche"),
     ):
+        common["mounts"] = [mount]
         with pytest.raises(ValueError, match="mount"):
-            container_argv("docker", image="python:3.12", **{**common, "mounts": [mount]})
+            container_argv("docker", image="python:3.12", **common)
+    common["mounts"] = []
     from udl.plugins.apps.orch.models import Guard
 
     with pytest.raises(ValueError, match="image"):
@@ -281,6 +284,25 @@ async def test_engine_choice_prefers_rootless_podman_then_docker(tmp_path: Path)
     chosen = await choose_engine(LocalShell(host), "auto")
     assert chosen.name == "podman"
     assert chosen.rootless is True
+
+
+async def test_docker_must_be_asked_with_dots_in_the_version_template(tmp_path: Path) -> None:
+    from udl.hosts.container import choose_engine
+    from udl.hosts.manager import Hosts
+    from udl.hosts.shell import Host
+
+    engine_script(
+        tmp_path,
+        "docker",
+        'case "$*" in *"{{.Server.Version}}"*) echo 24.0;; '
+        '*) echo "template: bad character U+007B" >&2; exit 1;; esac',
+    )
+    host = Host.local(str(tmp_path))
+    host = host.model_copy(update={"env": {"PATH": f"{tmp_path}:{os.environ['PATH']}"}})
+    chosen = await choose_engine(LocalShell(host), "auto")
+    assert chosen.name == "docker"
+    engines = await Hosts.containers(LocalShell(host))
+    assert next(one for one in engines if one.name == "docker").found is True
 
 
 async def test_a_chosen_engine_that_is_missing_is_named_and_the_other_is_not_taken(

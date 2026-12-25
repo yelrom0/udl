@@ -98,7 +98,7 @@ async def choose_engine(
     if chosen in ("auto", "docker"):
         try:
             found = await shell.run(
-                ["docker", "version", "--format", "{{.ServerVersion}}"],
+                ["docker", "version", "--format", "{{.Server.Version}}"],
                 check=False,
             )
             docker_ok = found.returncode == 0

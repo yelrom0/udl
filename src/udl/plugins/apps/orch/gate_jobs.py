@@ -824,6 +824,9 @@ class GateJobs:
                 finally:
                     watch.cancel()
                     await asyncio.gather(watch, return_exceptions=True)
+                    if not work.done():
+                        work.cancel()
+                    await asyncio.gather(work, return_exceptions=True)
                 current = await self._jobs.job(running.id)
                 if current is not None and current.state is GateState.STOPPED:
                     await self._stop_unit_for(current)
