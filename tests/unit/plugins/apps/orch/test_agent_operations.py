@@ -149,7 +149,7 @@ def test_orch_offers_the_agents_operations() -> None:
     # idempotent: pausing a paused agent is not an error.)
     assert offered["list_agents"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(read_only=True, resource=project_resource)
+    ) == OperationHints(read_only=True, filters_itself=True, resource=project_resource)
     assert offered["get_agent"].hints.model_copy(update={"resource_async": None}) == OperationHints(
         read_only=True
     )

@@ -121,6 +121,12 @@ MATRIX: dict[str, tuple[str | tuple[str, ...], str]] = {
     ),
     "set_membership": ("users set-role", "PUT /hub/members/{user}"),
     "remove_member": ("users rm", "DELETE /hub/members/{user}"),
+    "list_groups": ("groups", "GET /groups"),
+    "get_group": ("groups show", "GET /groups/{name}"),
+    "set_group": ("groups set", "PUT /groups/{name}"),
+    "delete_group": ("groups rm", "DELETE /groups/{name}"),
+    "add_to_group": ("groups add", "POST /groups/{name}/members"),
+    "remove_from_group": ("groups remove", "DELETE /groups/{name}/members/{member}"),
     "disable_user": ("users disable", "POST /hub/users/{user}/disable"),
     "enable_user": ("users enable", "POST /hub/users/{user}/enable"),
     "set_hub_admin": ("users hub-admin", "PUT /hub/users/{user}/hub-admin"),
@@ -146,6 +152,14 @@ MATRIX: dict[str, tuple[str | tuple[str, ...], str]] = {
     "set_audit_enabled": (("audit on", "audit off"), "POST /hub/audit"),
     "get_audit_entry": ("audit show", "GET /hub/audit/entries/{seq}"),
     "set_audit_choices": ("audit record", "POST /hub/audit/choices"),
+    "list_roles": ("roles", "GET /roles"),
+    "set_role": ("roles set", "PUT /roles/{name}"),
+    "delete_role": ("roles rm", "DELETE /roles/{name}"),
+    "list_bindings": ("bindings", "GET /bindings"),
+    "bind_role": ("bindings add", "POST /bindings"),
+    "unbind_role": ("bindings rm", "DELETE /bindings"),
+    "set_access_rule": ("rules set", "PUT /rules"),
+    "delete_access_rule": ("rules rm", "DELETE /rules/{rule_id}"),
 }
 
 # (The audit log's operations are the hub's, and a standalone udl serves them too.)

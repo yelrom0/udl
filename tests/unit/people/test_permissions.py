@@ -308,10 +308,10 @@ def test_project_statements_are_bound_to_one_project() -> None:
     assert not evaluate(guest, "orch.read", "project:beta").allowed
 
 
-def test_project_statements_escape_glob_characters_in_the_project_name() -> None:
-    statements = project_statements("viewer", "alpha*")
+def test_project_statements_use_the_project_name_as_it_is() -> None:
+    statements = project_statements("viewer", "alpha")
 
-    assert evaluate(statements, "orch.read", "project:alpha*").allowed
+    assert evaluate(statements, "orch.read", "project:alpha").allowed
     assert not evaluate(statements, "orch.read", "project:alphab").allowed
 
 
@@ -403,6 +403,21 @@ def test_the_table_shows_projects_the_role_is_in_and_not_in(registry: OperationR
     assert not maintainer[("orch_get_task", "project:other")]
 
 
+@pytest.mark.parametrize("role", ["owner", "admin", "member", "guest"])
+def test_a_built_in_role_keeps_what_it_may_do_on_the_workspace(
+    role: str, registry: OperationRegistry
+) -> None:
+    """A built-in role that may do an operation on the workspace still may on every resource
+    the operation touches (57.3's hierarchy: the workspace covers them all but the hub)."""
+    statements = BUILT_IN_ROLES[role]
+    for line in role_table_lines(registry):
+        line_role, _name, permission, resource, allowed = line.split("\t")
+        if line_role.split(" (")[0] != role or resource == "hub":
+            continue
+        if evaluate(statements, permission, "workspace").allowed:
+            assert allowed == "True", line
+
+
 def test_plugin_areas_use_the_plugins_own_title(registry: OperationRegistry) -> None:
     found = catalogue(registry)
 
@@ -452,3 +467,34 @@ def test_a_plugin_cannot_use_a_named_permission_area_as_its_namespace() -> None:
     with pytest.raises(PluginError, match="audit") as raised:
         catalogue(OperationRegistry([op]))
     assert op.name in str(raised.value)
+
+
+def test_a_deny_on_one_feature_does_not_hide_its_project_from_may_see() -> None:
+    from udl.people.grants import ResourceFilter, allowed_anywhere
+    from udl.people.policy import Statement
+
+    allowed = Statement(effect="allow", permissions=("orch.read",), resources=("project:udl",))
+    deny = Statement(effect="deny", permissions=("orch.read",), resources=("feature:udl/42",))
+    assert allowed_anywhere([allowed, deny], "orch.read")
+    assert ResourceFilter((allowed, deny), "orch.read").may_see("project:udl")
+
+    only = Statement(effect="allow", permissions=("orch.read",), resources=("feature:udl/42",))
+    same = Statement(effect="deny", permissions=("orch.read",), resources=("feature:udl/42",))
+    assert not ResourceFilter((only, same), "orch.read").may_see("project:udl")
+    assert not allowed_anywhere([only, same], "orch.read")
+
+
+def test_allowed_anywhere_finds_what_a_deny_does_not_cover() -> None:
+    from udl.people.grants import allowed_anywhere
+    from udl.people.policy import Effect, Statement
+
+    def statement(effect: Effect, *resources: str) -> Statement:
+        return Statement(effect=effect, permissions=("orch.read",), resources=resources)
+
+    assert allowed_anywhere(
+        [statement("allow", "project:*"), statement("deny", "project:secret")], "orch.read"
+    )
+    assert allowed_anywhere([statement("allow", "host:web*")], "orch.read")
+    assert not allowed_anywhere(
+        [statement("allow", "feature:udl/42"), statement("deny", "feature:udl/42")], "orch.read"
+    )

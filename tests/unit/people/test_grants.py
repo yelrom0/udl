@@ -374,3 +374,35 @@ async def test_the_statements_are_read_once_for_both_checks(
         finally:
             current_principal.reset(token)
         assert len(calls) == 1
+
+
+def test_touches_needs_an_on_resource_and_anywhere_is_only_whole() -> None:
+    from udl.core.operations import Touches
+    from udl.people.grants import permitted
+    from udl.people.policy import ANYWHERE, Statement
+
+    with pytest.raises(ValueError, match="at least one"):
+        Touches(on=())
+    statements = (Statement(effect="allow", permissions=("*",), resources=("workspace",)),)
+    assert permitted(statements, "orch.read", Touches(on=("workspace",))) is True
+    assert permitted(statements, "orch.read", Touches(on=("workspace", ANYWHERE))) is False
+    assert permitted(statements, "orch.read", Touches(on=(ANYWHERE,))) is True
+
+
+def test_the_filtering_lists_declare_filters_itself() -> None:
+    from udl.core.operations import OperationRegistry
+
+    operations = OperationRegistry.discover(orch_registry())
+    filtering = {
+        "list_features",
+        "list_tasks",
+        "list_questions",
+        "list_actions",
+        "merge_list",
+        "inbox",
+        "search",
+        "list_agents",
+    }
+    for operation in operations:
+        if operation.name.startswith("orch_") and operation.name[len("orch_") :] in filtering:
+            assert operation.hints.filters_itself, operation.name

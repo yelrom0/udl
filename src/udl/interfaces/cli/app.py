@@ -279,7 +279,7 @@ add_commands(
         **hosts.RENDERERS,
         **secrets.RENDERERS,
     },
-    helps={**ai.HELPS, **automations.HELPS, **hosts.HELPS, **secrets.HELPS},
+    helps={**ai.HELPS, **automations.HELPS, **hosts.HELPS, **people.HELPS, **secrets.HELPS},
     groups={
         ("accounts",): accounts.app,
         ("fetch",): fetch.app,

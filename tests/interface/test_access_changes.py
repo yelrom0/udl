@@ -796,16 +796,165 @@ async def test_every_way_of_ending_access_ends_an_mcp_get_stream_at_once(
         await end_stream(task, stream)
 
 
+async def test_an_open_stream_ends_when_its_reader_leaves_the_group_that_gave_it_access(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.GUEST)
+        token = await token_for(hub, "alice", scopes=("read",))
+        admin = {"X-API-Key": KEY, "X-UDL-Workspace": "default"}
+        made = await client.put(
+            "/roles/reader",
+            json={
+                "statements": [
+                    {"effect": "allow", "permissions": ["events.read"], "resources": ["workspace"]}
+                ]
+            },
+            headers=admin,
+        )
+        assert made.status_code == 200, made.text
+        assert (await client.put("/groups/readers", json={}, headers=admin)).status_code == 200
+        bound = await client.post(
+            "/bindings",
+            json={"subject": "group:readers", "role": "reader", "resource": "workspace"},
+            headers=admin,
+        )
+        assert bound.status_code == 200, bound.text
+        joined = await client.post(
+            "/groups/readers/members", json={"member": "user:alice"}, headers=admin
+        )
+        assert joined.status_code == 200, joined.text
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        left = await client.delete("/groups/readers/members/user:alice", headers=admin)
+        assert left.status_code == 200, left.text
+        await end_stream(task, stream)
+
+
+async def test_a_stream_ends_when_the_groups_binding_that_gave_it_access_is_removed(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.GUEST)
+        token = await token_for(hub, "alice", scopes=("read",))
+        admin = {"X-API-Key": KEY, "X-UDL-Workspace": "default"}
+        made = await client.put(
+            "/roles/reader",
+            json={
+                "statements": [
+                    {"effect": "allow", "permissions": ["events.read"], "resources": ["workspace"]}
+                ]
+            },
+            headers=admin,
+        )
+        assert made.status_code == 200, made.text
+        assert (await client.put("/groups/readers", json={}, headers=admin)).status_code == 200
+        assert (
+            await client.post(
+                "/bindings",
+                json={"subject": "group:readers", "role": "reader", "resource": "workspace"},
+                headers=admin,
+            )
+        ).status_code == 200
+        joined = await client.post(
+            "/groups/readers/members", json={"member": "user:alice"}, headers=admin
+        )
+        assert joined.status_code == 200, joined.text
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        removed = await client.request(
+            "DELETE",
+            "/bindings",
+            params={"subject": "group:readers", "role": "reader", "resource": "workspace"},
+            headers=admin,
+        )
+        assert removed.status_code == 200, removed.text
+        await end_stream(task, stream)
+
+
+def test_notify_access_changed_refuses_a_bare_handle() -> None:
+    from udl.people.access_changes import notify_access_changed
+
+    with pytest.raises(ValueError, match="kind-prefixed"):
+        notify_access_changed(handle="alice")
+
+
+@pytest.mark.parametrize(
+    ("principal", "handle"),
+    [
+        (Principal(kind=PrincipalKind.USER, name="alice"), "user:alice"),
+        (Principal(kind=PrincipalKind.USER, name="alice"), "group:readers"),
+        (Principal(kind=PrincipalKind.AGENT, name="bot"), "agent:bot"),
+        (Principal(kind=PrincipalKind.AGENT, name="bot"), "group:readers"),
+    ],
+)
+async def test_access_change_signals_reach_the_watcher_of_a_person_or_agent(
+    principal: Principal, handle: str
+) -> None:
+    from udl.people.access_changes import AccessChanged, watch_access_changes
+
+    watcher = watch_access_changes(principal)
+    try:
+        assert watcher.matches(AccessChanged(handle=handle))
+    finally:
+        watcher.close()
+
+
+async def test_a_person_named_like_an_agent_is_not_woken_for_the_agent() -> None:
+    from udl.people.access_changes import AccessChanged, watch_access_changes
+
+    watcher = watch_access_changes(Principal(kind=PrincipalKind.USER, name="bot"))
+    try:
+        assert not watcher.matches(AccessChanged(handle="agent:bot"))
+    finally:
+        watcher.close()
+
+
+async def test_a_signal_is_sent_before_the_event_and_a_failing_event_still_wakes(
+    tmp_path: Path,
+) -> None:
+    from udl.people.access_changes import watch_access_changes
+    from udl.people.groups import Groups
+
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, _app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        armed = False
+
+        async def fail(*_: object) -> None:
+            if armed:
+                raise RuntimeError("the event bus is down")
+
+        async def no_agent(_name: str) -> bool:
+            return False
+
+        groups = Groups(
+            hub, workspace="default", on_changed=fail, agent_exists=no_agent
+        )
+        await groups.set("readers")
+        watcher = watch_access_changes(Principal(kind=PrincipalKind.USER, name="alice"))
+        armed = True
+        try:
+            with pytest.raises(RuntimeError):
+                await groups.add("readers", "user:alice")
+            assert watcher.changed
+        finally:
+            watcher.close()
+
+
 _ACCESS_WAY_KINDS: Final = (
     "AccessToken",
     "OAuthGrant",
     "PersonSession",
     "WebSession",
     "Membership",
+    "GroupMember",
     "AgentToken",
     "ChatToken",
     "ProjectMember",
     "User",
+    "RoleBinding",
+    "AccessRule",
+    "CustomRole",
 )
 # Named like access records but not credentials or memberships: an agent's run and its log.
 _ACCESS_KINDS: Final = (*_ACCESS_WAY_KINDS, "AgentSession", "SessionEvent")
@@ -821,6 +970,14 @@ _NO_SIGNAL_NEEDED: Final[dict[tuple[str, str], str]] = {
     ("people/oauth_server.py", "_new_grant"): "a new grant is made",
     ("people/oauth_server.py", "refresh_grant"): "signals through _delete_grant",
     ("people/oauth_server.py", "_note_grant_used"): "only last used",
+    ("people/roles.py", "save_role"): "the service operation signals after the write",
+    ("people/roles.py", "delete_role"): "the service operation signals after the write",
+    ("people/roles.py", "bind_role"): "the service operation signals after the write",
+    ("people/roles.py", "unbind_role"): "the service operation signals after the write",
+    ("people/roles.py", "delete_binding"): "the service operation signals after the write",
+    ("people/roles.py", "set_access_rule"): "the service operation signals after the write",
+    ("people/roles.py", "delete_access_rule"): "the service operation signals after the write",
+    ("people/memberships.py", "_drop_person_access"): "the caller signals the membership end",
     ("people/sessions.py", "sign_in"): "a new session is made",
     ("people/sessions.py", "check_and_slide"): "expired already",
     ("people/sessions.py", "_check_after_lost_swap"): "expired already",
@@ -893,7 +1050,10 @@ def test_every_record_kind_named_like_access_is_in_the_access_kinds() -> None:
     access = {
         name
         for name in names
-        if any(word in name.lower() for word in ("token", "session", "grant", "member"))
+        if any(
+            word in name.lower()
+            for word in ("token", "session", "grant", "member", "binding", "rule", "role")
+        )
     }
     assert access <= set(_ACCESS_KINDS), access - set(_ACCESS_KINDS)
 

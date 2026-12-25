@@ -15,7 +15,7 @@ from typing import Final
 from uuid import UUID
 
 # Local Imports
-from udl.people.principals import Principal
+from udl.people.principals import Principal, PrincipalKind
 
 __all__ = [
     "AccessChanged",
@@ -82,23 +82,42 @@ def _principal_ids(principal: Principal | None) -> set[UUID]:
     return ids
 
 
+def _principal_names(principal: Principal) -> set[str]:
+    """The handles a principal is named by: by its kind, never a bare name (so a person called
+    `bot` is not woken for the agent `bot`)."""
+    prefix = {
+        PrincipalKind.USER: "user",
+        PrincipalKind.OWNER: "user",
+        PrincipalKind.AGENT: "agent",
+        PrincipalKind.CHAT: "chat",
+        PrincipalKind.DEVICE: "device",
+        PrincipalKind.SYSTEM: "system",
+        PrincipalKind.PUBLIC: "public",
+    }.get(principal.kind, principal.kind.value)
+    names = {f"{prefix}:{principal.name}"}
+    if principal.kind in (PrincipalKind.USER, PrincipalKind.OWNER):
+        names.add(f"human:{principal.name}")
+    return names
+
+
 def watch_access_changes(principal: Principal | None) -> AccessWatcher:
     """Watch access changes that end `principal`'s credential or access."""
     ids = _principal_ids(principal)
     credential = principal.credential if principal is not None else None
     names: set[str] = set()
     if principal is not None:
-        names.add(principal.name)
-        names.add(f"user:{principal.name}")
-        names.add(f"human:{principal.name}")
+        names.update(_principal_names(principal))
         if principal.on_behalf_of is not None:
-            names.add(principal.on_behalf_of.name)
-            names.add(f"user:{principal.on_behalf_of.name}")
+            names.update(_principal_names(principal.on_behalf_of))
 
     def predicate(change: AccessChanged) -> bool:
         if change.user_id is not None and change.user_id not in ids:
             return False
-        if change.handle is not None and change.handle not in names:
+        if (
+            change.handle is not None
+            and change.handle not in names
+            and not change.handle.startswith("group:")
+        ):
             return False
         return not (change.credential is not None and change.credential != credential)
 
@@ -111,7 +130,12 @@ def watch_access_changes(principal: Principal | None) -> AccessWatcher:
 def notify_access_changed(
     *, user_id: UUID | None = None, credential: str | None = None, handle: str | None = None
 ) -> None:
-    """Tell waiting streams that an access change has been stored."""
+    """Tell waiting streams that an access change has been stored.
+
+    `handle` must be a kind-prefixed handle (`user:<name>`, `agent:<name>`, `group:<name>`,
+    `role:<name>`): a bare name matches nobody and is refused here."""
+    if handle is not None and ":" not in handle:
+        raise ValueError(f"an access change's handle must be kind-prefixed, not {handle!r}")
     change = AccessChanged(user_id=user_id, credential=credential, handle=handle)
     with _lock:
         watchers = list(_watchers)
