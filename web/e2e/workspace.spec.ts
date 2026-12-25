@@ -93,6 +93,9 @@ test("choosing a workspace in the header opens the same page there, else the sta
 		await page.getByRole("button", { name: "default", exact: true }).click();
 		await expect(page).toHaveURL(/\/ui\/w\/default\/$/);
 
+		await page.goto(`${url}/ui/w/udl/`);
+		await page.getByLabel("Workspace: udl").click();
+		await page.getByRole("button", { name: "udl", exact: true }).click();
 		await page.setViewportSize({ width: 360, height: 800 });
 		await page.goto(`${url}/ui/w/udl/`);
 		await page.getByRole("button", { name: "Menu" }).click();
