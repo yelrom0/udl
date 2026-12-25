@@ -275,21 +275,24 @@ function Layout() {
 					</Link>
 					{wide && <WorkspaceMenu />}
 				</div>
-				<div className="flex h-full min-w-0 flex-1 items-center justify-end gap-1 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
-					<span
-						data-testid="live-dot"
-						className="inline-flex items-center gap-1"
-						title={connection}
-					>
+				<div className="flex h-full min-w-0 flex-1 items-center gap-1 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
+					{wide ? <HeaderPoint place="start" /> : null}
+					<div className="ml-auto flex h-full min-w-0 items-center gap-1 sm:gap-2">
 						<span
-							className={`inline-block size-2 rounded-full ${connection === "live" ? "bg-success" : "bg-base-content/30"}`}
-							aria-hidden="true"
-						/>
-						<span className={connection === "live" ? "sr-only" : undefined}>{connection}</span>
-					</span>
-					<HeaderPoint />
-					<PanelButtons />
-					{wide ? <ThemeAndSignOut onSignOut={signOutNow} /> : null}
+							data-testid="live-dot"
+							className="inline-flex items-center gap-1"
+							title={connection}
+						>
+							<span
+								className={`inline-block size-2 rounded-full ${connection === "live" ? "bg-success" : "bg-base-content/30"}`}
+								aria-hidden="true"
+							/>
+							<span className={connection === "live" ? "sr-only" : undefined}>{connection}</span>
+						</span>
+						<HeaderPoint />
+						<PanelButtons />
+						{wide ? <ThemeAndSignOut onSignOut={signOutNow} /> : null}
+					</div>
 				</div>
 			</header>
 			<div className="drawer min-h-0 flex-1 lg:drawer-open">
@@ -297,6 +300,11 @@ function Layout() {
 				<div className="drawer-side z-10">
 					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
 					{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
+					{!wide ? (
+						<div className="w-full border-b border-base-300 p-2">
+							<HeaderPoint place="start" />
+						</div>
+					) : null}
 					<Menu
 						pages={shownPages}
 						path={path}
