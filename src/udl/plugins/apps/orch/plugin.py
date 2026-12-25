@@ -26,6 +26,7 @@ from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from uuid import UUID, uuid4
+from weakref import WeakKeyDictionary
 
 # Package Imports
 from pydantic import BaseModel, SecretStr, ValidationError
@@ -1392,6 +1393,22 @@ def _guard_values(guards: Mapping[str, Guard]) -> dict[str, Guard | Literal["off
     for name, guard in guards.items():
         values[name] = guard
     return values
+
+
+_GUARD_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+    WeakKeyDictionary()
+)
+"""One lock per project for changing its repos and guards (per event loop, as queue.py does), so
+two people changing different guards at once lose neither."""
+
+
+def _project_guard_lock(project: str) -> asyncio.Lock:
+    """The lock for changing `project`'s repos and guards on this event loop."""
+    held = _GUARD_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    found = held.get(project)
+    if found is None:
+        found = held[project] = asyncio.Lock()
+    return found
 
 
 class Orch(AppPlugin[OrchSettings]):
@@ -3359,38 +3376,39 @@ class Orch(AppPlugin[OrchSettings]):
         """Create or edit a repo of a project, by its name: what is not given is kept (and a new
         one needs its GitHub repository and the account udl reaches it through)."""
         project = await self._project(request.project)
-        repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
-        found = await repos.repo(project, request.name)
-        given = request.model_dump(exclude={"project", "name"}, exclude_none=True)
-        if request.tests is not None:
-            given["tests"] = dict(request.tests)
-        requested_gate = given.pop("gate", None)
-        requested_checks = given.pop("checks", None)
-        if found is None:
-            missing = [name for name in ("github", "account") if name not in given]
-            if missing:
-                raise NotAllowed(
-                    f"{request.name!r} is a new repo, so it needs {' and '.join(missing)}",
-                    hint="A repo is its GitHub repository (owner/repo) and the github account "
-                    "udl reaches it through (github:<name>).",
-                )
-        guards: dict[str, Guard | Literal["off"]] = (
-            dict(default_repo_guards()) if found is None else dict(found.guards)
-        )
-        if requested_gate is not None:
-            gate_guard = guards.get("gate")
-            if isinstance(gate_guard, Guard):
-                guards["gate"] = gate_guard.model_copy(update={"command": requested_gate})
+        async with _project_guard_lock(project):
+            repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
+            found = await repos.repo(project, request.name)
+            given = request.model_dump(exclude={"project", "name"}, exclude_none=True)
+            if request.tests is not None:
+                given["tests"] = dict(request.tests)
+            requested_gate = given.pop("gate", None)
+            requested_checks = given.pop("checks", None)
+            if found is None:
+                missing = [name for name in ("github", "account") if name not in given]
+                if missing:
+                    raise NotAllowed(
+                        f"{request.name!r} is a new repo, so it needs {' and '.join(missing)}",
+                        hint="A repo is its GitHub repository (owner/repo) and the github "
+                        "account udl reaches it through (github:<name>).",
+                    )
+            guards: dict[str, Guard | Literal["off"]] = (
+                dict(default_repo_guards()) if found is None else dict(found.guards)
+            )
+            if requested_gate is not None:
+                gate_guard = guards.get("gate")
+                if isinstance(gate_guard, Guard):
+                    guards["gate"] = gate_guard.model_copy(update={"command": requested_gate})
+                else:
+                    guards["gate"] = Guard(command=requested_gate, title="gate", on="push")
+            if requested_checks is not None:
+                _replace_request_guards(guards, requested_checks)
+            given["guards"] = guards
+            if found is None:
+                found = stored.Repo(project=project, name=request.name, **given)
             else:
-                guards["gate"] = Guard(command=requested_gate, title="gate", on="push")
-        if requested_checks is not None:
-            _replace_request_guards(guards, requested_checks)
-        given["guards"] = guards
-        if found is None:
-            found = stored.Repo(project=project, name=request.name, **given)
-        else:
-            found = found.model_copy(update=given)
-        return as_shape(Repo, await repos.save_repo(found))
+                found = found.model_copy(update=given)
+            return as_shape(Repo, await repos.save_repo(found))
 
     async def delete_repo(self, request: DeleteRepoRequest) -> Deleted:
         """Delete a repo of a project (its tasks stay: a task names its repo, it does not hang
@@ -3425,41 +3443,53 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def set_guard(self, request: SetGuardRequest) -> Guards:
         """Set one guard of a project or a repo, leaving all the other guards as they are."""
-        project, repo = await self._guard_place(request.project, request.repo)
-        projects = stored.ProjectRecords(self.records)
-        if repo is None:
-            if request.guard == "off":
-                raise NotAllowed(
-                    "A project's guard cannot be switched off; remove it, or switch it off "
-                    "on a repo.",
-                    hint="Set `off` on the repo whose guard it is, or remove the project's guard.",
+        project_name = await self._project(request.project)
+        async with _project_guard_lock(project_name):
+            project, repo = await self._guard_place(project_name, request.repo)
+            projects = stored.ProjectRecords(self.records)
+            if repo is None:
+                if request.guard == "off":
+                    raise NotAllowed(
+                        "A project's guard cannot be switched off; remove it, or switch it off "
+                        "on a repo.",
+                        hint="Set `off` on the repo whose guard it is, or remove the project's "
+                        "guard.",
+                    )
+                project = project.model_copy(
+                    update={"guards": {**project.guards, request.name: request.guard}}
                 )
-            project = project.model_copy(
-                update={"guards": {**project.guards, request.name: request.guard}}
+                saved = await projects.save_project(project)
+                return Guards(project=saved.name, guards=_guard_values(saved.guards))
+            repos = stored.RepoRecords(self.records, projects)
+            guards: dict[str, Guard | Literal["off"]] = {
+                **repo.guards,
+                request.name: request.guard,
+            }
+            saved_repo = await repos.save_repo(repo.model_copy(update={"guards": guards}))
+            return Guards(
+                project=project.name, repo=saved_repo.name, guards=dict(saved_repo.guards)
             )
-            saved = await projects.save_project(project)
-            return Guards(project=saved.name, guards=_guard_values(saved.guards))
-        repos = stored.RepoRecords(self.records, projects)
-        guards: dict[str, Guard | Literal["off"]] = {**repo.guards, request.name: request.guard}
-        saved_repo = await repos.save_repo(repo.model_copy(update={"guards": guards}))
-        return Guards(project=project.name, repo=saved_repo.name, guards=dict(saved_repo.guards))
 
     async def remove_guard(self, request: RemoveGuardRequest) -> Deleted:
         """Remove one guard of a project or a repo; removing one that is not there is no error."""
-        project, repo = await self._guard_place(request.project, request.repo)
-        projects = stored.ProjectRecords(self.records)
-        if repo is None:
-            was = request.name in project.guards
-            guards = {name: guard for name, guard in project.guards.items() if name != request.name}
-            await projects.save_project(project.model_copy(update={"guards": guards}))
+        project_name = await self._project(request.project)
+        async with _project_guard_lock(project_name):
+            project, repo = await self._guard_place(project_name, request.repo)
+            projects = stored.ProjectRecords(self.records)
+            if repo is None:
+                was = request.name in project.guards
+                guards = {
+                    name: guard for name, guard in project.guards.items() if name != request.name
+                }
+                await projects.save_project(project.model_copy(update={"guards": guards}))
+                return Deleted(deleted=was)
+            repos = stored.RepoRecords(self.records, projects)
+            was = request.name in repo.guards
+            guards: dict[str, Guard | Literal["off"]] = {
+                name: guard for name, guard in repo.guards.items() if name != request.name
+            }
+            await repos.save_repo(repo.model_copy(update={"guards": guards}))
             return Deleted(deleted=was)
-        repos = stored.RepoRecords(self.records, projects)
-        was = request.name in repo.guards
-        guards: dict[str, Guard | Literal["off"]] = {
-            name: guard for name, guard in repo.guards.items() if name != request.name
-        }
-        await repos.save_repo(repo.model_copy(update={"guards": guards}))
-        return Deleted(deleted=was)
 
     async def list_features(self, request: ListFeaturesRequest) -> Features:
         """A project's features, in their order."""
@@ -6334,7 +6364,14 @@ class Orch(AppPlugin[OrchSettings]):
             for name, guard in repo.guards.items()
             if isinstance(guard, Guard) and guard.on == "request" and guard.enabled
         }
-        if check_name != "gate" and check_name not in named:
+        if check_name == "gate":
+            gate_guard = repo.guards.get("gate")
+            if not isinstance(gate_guard, Guard) or not gate_guard.enabled:
+                raise NotAllowed(
+                    f"{repo.name!r} has no gate to run",
+                    hint="Add a guard named `gate` in the repo's settings, or run a named check.",
+                )
+        elif check_name not in named:
             check_names = ", ".join(sorted(named))
             raise NotAllowed(
                 f"{repo.name!r} has no check {check_name!r}"

@@ -1,8 +1,13 @@
 """The guards operations (62.4 step 3): list, set and remove one guard at a time."""
 
+# System Imports
+import asyncio
+from typing import Any
+
 # Package Imports
 import pytest
 
+# System Imports
 # Local Imports
 from udl.core.models import Deleted as DeletedShape
 from udl.core.operations import project_resource
@@ -159,3 +164,43 @@ async def test_an_agent_cannot_set_or_remove_a_guard(service: UDLService) -> Non
     repo = await repos.repo("udl", "udl")
     assert repo is not None
     assert set(repo.guards) == {"gate"}
+
+
+async def test_ten_guard_changes_at_once_all_stay(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two people setting guards of one repo at once lose none of them (one project lock)."""
+    original = AppRecords.list
+
+    async def slow(self: AppRecords, kind: Any, query: Any = None) -> Any:
+        found = await original(self, kind, query)
+        await asyncio.sleep(0)
+        return found
+
+    monkeypatch.setattr(AppRecords, "list", slow)
+    await asyncio.gather(
+        *[
+            service.call(
+                "orch_set_guard",
+                {
+                    "project": "udl",
+                    "repo": "udl",
+                    "name": f"g{number}",
+                    "guard": {"command": ["true"]},
+                },
+            )
+            for number in range(10)
+        ]
+    )
+    found = await service.call("orch_list_guards", {"project": "udl", "repo": "udl"})
+    assert isinstance(found, Guards)
+    assert {f"g{number}" for number in range(10)} <= set(found.guards)
+
+
+async def test_run_checks_refuses_a_gate_that_was_removed(service: UDLService) -> None:
+    await service.call("orch_set_feature", {"key": "1", "title": "A feature"})
+    await service.call("orch_set_task", {"key": "1.1", "title": "A task"})
+    await service.call("orch_remove_guard", {"project": "udl", "repo": "udl", "name": "gate"})
+    with pytest.raises(NotAllowed, match="gate") as caught:
+        await service.call("orch_run_checks", {"key": "1.1", "check": "gate"})
+    assert caught.value.hint
