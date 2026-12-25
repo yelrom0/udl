@@ -431,7 +431,10 @@ async def test_a_failed_entry_build_keeps_a_small_pending_entry_and_blocks_until
         assert isinstance(third, Workspace)
         entries = await AuditLog(services.hub, "hub").entries()
         assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
-        assert entries[0].request.get("left_out") == "the entry could not be built"
+        assert (
+            entries[0].request.get("left_out")
+            == "the entry could not be built; the request and the credential are not recorded"
+        )
         assert entries[0].outcome is AuditOutcome.OK
         assert entries[0].error is None
 
@@ -466,7 +469,10 @@ async def test_a_write_that_runs_out_of_time_keeps_a_small_pending_entry(
         entries = await AuditLog(services.hub, "hub").entries()
         assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
         assert entries[0].outcome is AuditOutcome.OK
-        assert entries[0].request.get("left_out") == "the entry could not be written in time"
+        assert (
+            entries[0].request.get("left_out") == "the entry could not be written in time; "
+            "the request and the credential are not recorded"
+        )
 
 
 async def test_a_cancelled_call_whose_write_runs_out_of_time_still_keeps_the_small_entry(
@@ -500,7 +506,10 @@ async def test_a_cancelled_call_whose_write_runs_out_of_time_still_keeps_the_sma
         await ops.call("create_workspace", CreateWorkspaceRequest(name="after"))
         entries = await AuditLog(services.hub, "hub").entries()
         assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
-        assert entries[0].request.get("left_out") == "the entry could not be written in time"
+        assert (
+            entries[0].request.get("left_out") == "the entry could not be written in time; "
+            "the request and the credential are not recorded"
+        )
 
 
 @pytest.mark.parametrize("times", [1, 2])
