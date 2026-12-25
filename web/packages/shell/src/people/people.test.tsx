@@ -13,9 +13,11 @@ import { answerConfirmation, confirmations } from "../stores/confirmation";
 import { setGenerated } from "../stores/generated";
 import { clear } from "../stores/live";
 import { plugins, setPlugins, type UIPluginInfo } from "../stores/plugins";
+import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
 import { QuietEventSource, startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import type { Account } from "./api";
+import { landing } from "./landing";
 import { scopeLabel, scopesInWords } from "./oauth";
 import { resetPeopleForTests, usePeople } from "./store";
 import { tokenExpiresAt, tokenMaxDate, tokenMinDate } from "./tokenDates";
@@ -156,6 +158,7 @@ beforeEach(() => {
 	window.history.replaceState({}, "", "/");
 	session.setState({ state: "unknown" });
 	resetPeopleForTests();
+	preferences.getState().clear();
 	clear();
 	localStorage.clear();
 	registerPlugins([]);
@@ -350,6 +353,76 @@ describe("signing in to a hub", () => {
 			code: "123456",
 		});
 		expect(session.getState().state).toBe("signed-in");
+	});
+
+	it("lands on the chosen start page after a password sign-in", async () => {
+		let signedIn = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/sign-in") {
+				signedIn = true;
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/session/preferences" && call.method === "GET") {
+				return answer(200, { start_page: { to: "/downloads" } });
+			}
+			if (call.path === "/sites" && !signedIn) {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/login");
+
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		expect(await screen.findByRole("heading", { level: 1, name: "Downloads" })).toBeTruthy();
+	});
+
+	it("lands on the chosen start page after a passkey sign-in", async () => {
+		const keys = fakePasskeys();
+		let signedIn = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/passkeys/sign-in/options") {
+				return answer(200, { challenge: "x" });
+			}
+			if (call.path === "/auth/passkeys/sign-in/verify") {
+				signedIn = true;
+				return answer(200, { user: "alice" });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/session/preferences" && call.method === "GET") {
+				return answer(200, { start_page: { to: "/downloads" } });
+			}
+			if (call.path === "/sites" && !signedIn) {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/login");
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Use a passkey" }));
+
+		expect(await screen.findByRole("heading", { level: 1, name: "Downloads" })).toBeTruthy();
+		expect(keys.get).toHaveBeenCalled();
 	});
 
 	it("lands a guest without the dashboard on their first readable page", async () => {
@@ -1536,6 +1609,47 @@ describe("the account page", () => {
 		});
 	}
 
+	it("chooses a start page on the account page, including settings pages", async () => {
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ reads: ["downloads", "events", "settings"] }));
+			}
+			if (call.path === "/session/preferences" && call.method === "GET") {
+				return answer(200, { start_page: { to: "/events" } });
+			}
+			if (call.path === "/session/preferences/start_page" && call.method === "PUT") {
+				return new Response(null, { status: 204 });
+			}
+			if (call.path === "/sites") {
+				return answer(200, EMPTY);
+			}
+			return answer(200, EMPTY);
+		});
+		session.setState({ state: "signed-in" });
+		usePeople.setState({
+			available: true,
+			viewer: "person",
+			hubAdmin: false,
+			reads: ["downloads", "events", "settings"],
+		});
+		draw("/ui/account");
+		const select = (await screen.findByLabelText("Start page")) as HTMLSelectElement;
+		expect(select.value).toBe("/events");
+		expect(within(select).getByRole("option", { name: "General" })).toBeTruthy();
+		expect(within(select).getByRole("option", { name: "Account" })).toBeTruthy();
+		fireEvent.change(select, { target: { value: "/chains" } });
+		await waitFor(() =>
+			expect(
+				calls.find(
+					(call) => call.path === "/session/preferences/start_page" && call.method === "PUT",
+				)?.body,
+			).toEqual({ value: { to: "/chains" } }),
+		);
+	});
+
 	it("says plainly that the API key has no account page", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
@@ -1605,17 +1719,17 @@ describe("the account page", () => {
 		expect(screen.queryByRole("link", { name: "Account" })).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 		expect(await screen.findByText("Alice")).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
+		expect(screen.getAllByRole("link", { name: "Account" }).length).toBeGreaterThan(0);
 	});
 
-	it("a member sees the pages whose area is in reads, and Account", async () => {
+	it("a member sees the pages whose area is in reads, and Settings for Account", async () => {
 		hubAccount({ reads: ["downloads", "events"] });
 		draw("/ui/downloads");
 		expect(await screen.findByRole("heading", { name: "Downloads" })).toBeTruthy();
 		expect(screen.getByRole("link", { name: "Downloads" })).toBeTruthy();
 		expect(screen.getByRole("link", { name: "Events" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
-		expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
+		expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
+		expect(screen.queryByRole("link", { name: "Account" })).toBeNull();
 		expect(screen.queryByRole("link", { name: "AI" })).toBeNull();
 		expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
 	});
@@ -1626,7 +1740,7 @@ describe("the account page", () => {
 		expect(await screen.findByText("Your role doesn't include this page.")).toBeTruthy();
 		expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
 		expect(screen.queryByRole("alert")).toBeNull();
-		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
+		expect(screen.getAllByRole("link", { name: "Account" }).length).toBeGreaterThan(0);
 	});
 
 	it("a plugin's page is read by its namespace", async () => {
@@ -1707,7 +1821,7 @@ describe("the account page", () => {
 		expect(streams).toBe(1);
 	});
 
-	it("shows a hub admin the ordinary nav plus Account", async () => {
+	it("shows a hub admin the ordinary nav and Settings", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -1719,7 +1833,7 @@ describe("the account page", () => {
 		});
 		draw("/ui/downloads");
 		expect(await screen.findByRole("heading", { name: "Downloads" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
 		expect(screen.getByRole("link", { name: "Downloads" })).toBeTruthy();
 	});
 
@@ -2836,6 +2950,7 @@ describe("the hub's generated pages (32.10)", () => {
 			accounts: null,
 			event_types: [],
 			area,
+			section: "settings",
 			...(needs === undefined ? {} : { needs }),
 		};
 	}
@@ -3066,8 +3181,8 @@ describe("the hub's generated pages (32.10)", () => {
 		hubAccount({ reads: [], manages: [] });
 		draw("/ui/p/hub-members/");
 		expect(await screen.findByText("Your role doesn't include this page.")).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Tokens" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
+		expect(screen.getAllByRole("link", { name: "Tokens" }).length).toBeGreaterThan(0);
+		expect(screen.getAllByRole("link", { name: "Account" }).length).toBeGreaterThan(0);
 		expect(screen.queryByRole("link", { name: "Members" })).toBeNull();
 		expect(screen.queryByRole("link", { name: "Invitations" })).toBeNull();
 		expect(screen.queryByRole("link", { name: "Hub" })).toBeNull();
@@ -3086,7 +3201,7 @@ describe("the hub's generated pages (32.10)", () => {
 		hubAccount({ reads: ["people"], manages: [] });
 		draw("/ui/p/hub-members/");
 		expect(await screen.findByRole("heading", { name: "Members" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Tokens" })).toBeTruthy();
+		expect(screen.getAllByRole("link", { name: "Tokens" }).length).toBeGreaterThan(0);
 		expect(screen.queryByRole("link", { name: "Invitations" })).toBeNull();
 		expect(screen.queryByRole("link", { name: "Hub" })).toBeNull();
 		cleanup();
@@ -3102,8 +3217,8 @@ describe("the hub's generated pages (32.10)", () => {
 		hubAccount({ reads: ["people", "hub"], manages: ["people"] });
 		draw("/ui/p/hub-invitations/");
 		expect(await screen.findByRole("heading", { name: "Invitations" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Members" })).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Tokens" })).toBeTruthy();
+		expect(screen.getAllByRole("link", { name: "Members" }).length).toBeGreaterThan(0);
+		expect(screen.getAllByRole("link", { name: "Tokens" }).length).toBeGreaterThan(0);
 		expect(screen.queryByRole("link", { name: "Hub" })).toBeNull();
 		cleanup();
 		draw("/ui/p/hub-admin/");
@@ -3133,7 +3248,7 @@ describe("the hub's generated pages (32.10)", () => {
 		draw("/ui/p/hub-admin/");
 		expect(await screen.findByRole("heading", { name: "Hub" })).toBeTruthy();
 		for (const name of ["Members", "Invitations", "Tokens", "Hub", "Account"]) {
-			expect(screen.getByRole("link", { name })).toBeTruthy();
+			expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
 		}
 	});
 
@@ -3153,7 +3268,7 @@ describe("the hub's generated pages (32.10)", () => {
 		draw("/ui/p/hub-invitations/");
 		expect(await screen.findByRole("heading", { name: "Invitations" })).toBeTruthy();
 		for (const name of ["Members", "Invitations", "Tokens", "Hub"]) {
-			expect(screen.getByRole("link", { name })).toBeTruthy();
+			expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
 		}
 	});
 
@@ -4897,6 +5012,9 @@ describe("returning to a next page after signing in", () => {
 			if (call.path === "/auth/account") {
 				return answer(200, account());
 			}
+			if (call.path === "/session/preferences" && call.method === "GET") {
+				return answer(200, { start_page: { to: "/events" } });
+			}
 			if (call.path === "/sites") {
 				return answer(401, { message: "Sign in required" });
 			}
@@ -4916,6 +5034,14 @@ describe("returning to a next page after signing in", () => {
 			expect(router.state.location.pathname).toBe("/account");
 		});
 		expect(assign).not.toHaveBeenCalled();
+	});
+
+	it("goes to a next page without asking for plugins, pages or preferences first", async () => {
+		const calls = serve(() => answer(200, EMPTY));
+
+		await expect(landing("/account")).resolves.toBe("/account");
+
+		expect(calls).toEqual([]);
 	});
 
 	it("ignores a next page outside the shell and lands where the person may read", async () => {

@@ -592,6 +592,10 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
         Route("/session", sign_out, methods=["DELETE"]),
     ):
         app.router.routes.insert(0, route)
+    # (The web UI's own preferences: the same cookie, the same checks for writes.)
+    from udl.interfaces.web.preferences import add_preference_routes
+
+    add_preference_routes(app, settings)
 
 
 def _is_stream(request: Request) -> bool:
@@ -922,11 +926,15 @@ def _is_mcp_path(request: Request) -> bool:
 
 
 def _token_route_allowed(request: Request) -> bool:
-    """Whether the matched route is an operation, its stream or MCP: the only things a token
-    calls. (No route context is a direct Python call; nothing is refused there.)"""
+    """Whether the matched route may be called with one of udl's tokens: only operations, their
+    streams and MCP. Every plain route refuses tokens unless it declares `allows_tokens`, and a
+    matched endpoint nobody declared is refused too; a direct Python call (neither a route nor a
+    matched endpoint in the scope) is not refused."""
     route = request.scope.get("route")
     if route is None:
-        return True
+        # (Starlette's own routes set `endpoint` and no `route`; a direct Python call sets
+        # neither. A matched endpoint nobody declared for tokens is refused.)
+        return request.scope.get("endpoint") is None
     if isinstance(getattr(route, "operation_id", None), str):
         return True
     return bool(getattr(route, "allows_tokens", False))

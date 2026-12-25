@@ -34,7 +34,7 @@ from fastapi.security import APIKeyHeader
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.datastructures import Headers
-from starlette.routing import Route
+from starlette.routing import Match, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Local Imports
@@ -172,6 +172,14 @@ class _McpRoute(Route):
     """An MCP route: a personal token may call it."""
 
     allows_tokens: bool = True
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        match, child_scope = super().matches(scope)
+        if match is not Match.NONE:
+            # (A plain Starlette Route does not put itself in the child scope, so a token
+            # could never see allows_tokens; the MCP route must name itself as the route.)
+            child_scope["route"] = self
+        return match, child_scope
 
 
 def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService) -> FastAPI:

@@ -175,6 +175,8 @@ class GeneratedNav(_Frozen):
     """What it says."""
     icon: str | None = None
     """The icon's name (the shell maps it to lucide's)."""
+    section: Literal["main", "settings"] | None = None
+    """Where the page sits: the main menu (the default) or the Settings list (45.7)."""
 
 
 class Generated(_Frozen):

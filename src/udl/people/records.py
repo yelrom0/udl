@@ -20,8 +20,8 @@ from pydantic import AwareDatetime, Field, StringConstraints, field_validator
 # Local Imports
 from udl.auth.passwords import hash_password
 from udl.auth.recovery import generate_recovery_codes, hash_recovery_code
-from udl.db.models import utcnow
-from udl.db.records import Name, Record, RecordScope
+from udl.db.models import JsonObject, utcnow
+from udl.db.records import Name, Record, RecordScope, SyncRule
 from udl.hub.records import WorkspaceName
 from udl.plugins.secrets.base import SecretRef
 
@@ -42,6 +42,12 @@ OAUTH_ACCESS_PREFIX: Final = "udl_oat_"
 
 OAUTH_REFRESH_PREFIX: Final = "udl_ort_"
 """What every OAuth refresh token starts with: `udl_ort_<family>.<secret>`."""
+
+PREFERENCE_KEY_PATTERN: Final = r"^[a-z0-9._-]{1,80}$"
+"""What a web UI preference is keyed by: lowercase letters, digits, `.`, `_` and `-`."""
+
+type PreferenceKey = Annotated[str, StringConstraints(pattern=PREFERENCE_KEY_PATTERN)]
+"""The key of one web UI preference (at most 80 characters)."""
 
 TOKEN_PREFIX: Final = "udl_pat_"  # noqa: S105 - (a prefix, not a key)
 """What every personal access token starts with."""
@@ -250,6 +256,29 @@ class PersonSession(Record):
                 "ip": "203.0.113.5",
                 "user_agent": "Firefox on Linux",
             }
+        )
+
+
+class PersonPreference(Record):
+    """What one person's browser remembers about the web UI (45.6), kept in the hub's database
+    by the person's user_id so it follows them to another browser and workspace."""
+
+    kind = "person_preference"
+    indexed = ("user_id", "key")
+    unique = (("user_id", "key"),)
+    scope = RecordScope.HUB
+    sync = SyncRule.NEVER
+
+    user_id: UUID
+    key: PreferenceKey
+    value: JsonObject = Field(default_factory=dict)
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            key="menu.favourites",
+            value={"entries": ["sites"]},
         )
 
 
