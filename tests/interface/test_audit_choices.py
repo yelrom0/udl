@@ -42,7 +42,6 @@ async def test_nothing_of_what_is_off_is_found_in_the_files_the_log_or_the_pendi
                 "program": False,
                 "credential": False,
                 "links": False,
-                "changed": False,
             },
         },
     )
