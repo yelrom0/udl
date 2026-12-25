@@ -2,7 +2,7 @@ import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import type { Entry } from "../contents";
 import { featureCrumbs } from "../crumbs";
-import { useFeature } from "../hooks";
+import { useReading, useFeature } from "../hooks";
 import { specHeadings } from "../markdown";
 import { Page, Said } from "../page";
 import { Links } from "../parts/links";
@@ -35,7 +35,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 	const feature = info?.feature ?? null;
 	// (Every write names the project: a feature's own answer says which one it is.)
 	const project = feature?.project ?? "";
-	const reading = info === null && error === null;
+	const reading = useReading(info === null && error === null);
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `feature/${key}`;
 	const entries: readonly Entry[] = [

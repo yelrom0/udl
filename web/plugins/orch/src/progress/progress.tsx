@@ -1,7 +1,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "../crumbs";
-import { usePageProject, useProgress } from "../hooks";
+import { usePageProject, useProgress, useReading } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { asSize, type FeatureProgress, type ModelRow, type RecentTask } from "../model";
 import { Page, Said } from "../page";
@@ -250,7 +250,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 				</div>
 			</div>
 			{shownError !== null && <p className="text-error">{shownError}</p>}
-			{!shownLoaded && <Said>Reading the progress…</Said>}
+			{useReading(!shownLoaded && shownError === null) && <Said>Reading the progress…</Said>}
 			{shownLoaded && shownError === null && report === null && (
 				<Said>No project yet, so there is nothing to measure.</Said>
 			)}

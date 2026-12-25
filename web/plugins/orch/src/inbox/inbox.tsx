@@ -6,6 +6,7 @@ import { trail } from "../crumbs";
 import { useInbox, usePageProject } from "../hooks";
 import { inboxOf } from "../model";
 import { Page, Said } from "../page";
+import { useReading } from "../hooks";
 import { useAnswer } from "../qa/useAnswer";
 import { Contents, entryOf, Section } from "../sections";
 import { ActionsCard } from "./actions";
@@ -65,6 +66,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 		refresh,
 	);
 	const shownError = page.none ? null : (page.error ?? error);
+	const reading = useReading(inbox === null && shownError === null);
 
 	if (shownError !== null) {
 		return (
@@ -78,7 +80,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 	if (inbox === null) {
 		return (
 			<Page ctx={ctx} crumbs={trail()} title="Inbox">
-				<Said>Reading what waits on a person…</Said>
+				{reading && <Said>Reading what waits on a person…</Said>}
 			</Page>
 		);
 	}

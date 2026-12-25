@@ -38,6 +38,24 @@ const NO_INBOX: InboxState = { inbox: null, error: null, refused: false };
 /** What a page that can change what it read is given: the state, and a way to read it again. */
 export type Refreshable<T> = T & { refresh(): Promise<void> };
 
+/** Whether "Reading …" should be drawn: only after `delay` ms with nothing to show. */
+export function useReading(nothing: boolean, delay = 150): boolean {
+	const [shown, setShown] = useState(false);
+	useEffect(() => {
+		if (!nothing) {
+			setShown(false);
+			return;
+		}
+		const timer = setTimeout(() => {
+			setShown(true);
+		}, delay);
+		return () => {
+			clearTimeout(timer);
+		};
+	}, [nothing, delay]);
+	return nothing && shown;
+}
+
 /** The questions before they are read. */
 const NO_QUESTIONS: QuestionsState = { project: "", questions: null, error: null };
 
