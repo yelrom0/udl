@@ -100,9 +100,7 @@ async def audit_switch(state: AuditState, audit: AuditSettings) -> tuple[bool, A
                 raise
             return (
                 audit.enabled if audit.enabled is not None else state.last_enabled,
-                effective_choices(
-                    state.last_choices, audit.record, audit.details, audit.reads
-                ),
+                effective_choices(state.last_choices, audit.record, audit.details, audit.reads),
             )
         if found:
             value = found[0].enabled
@@ -671,9 +669,7 @@ async def audit_mcp_connected(
         actor=_principal_label(who),
         on_behalf_of=_on_behalf_of(who),
         via=via,
-        credential=(
-            who.credential if who is not None and choices.credential else None
-        ),
+        credential=(who.credential if who is not None and choices.credential else None),
         origin=_origin(who, secret_values, choices=choices),
         action="mcp.connected",
         request=recorded,

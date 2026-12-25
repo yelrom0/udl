@@ -638,6 +638,7 @@ async def test_an_open_stream_closes_when_the_person_is_removed_from_its_workspa
         try:
             await asyncio.wait_for(started.wait(), 2)
             assert status[0] == 200
+
             async def noop(_user: str, _workspace: str) -> None:
                 return None
 

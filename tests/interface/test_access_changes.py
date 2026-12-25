@@ -927,9 +927,7 @@ async def test_a_signal_is_sent_before_the_event_and_a_failing_event_still_wakes
         async def no_agent(_name: str) -> bool:
             return False
 
-        groups = Groups(
-            hub, workspace="default", on_changed=fail, agent_exists=no_agent
-        )
+        groups = Groups(hub, workspace="default", on_changed=fail, agent_exists=no_agent)
         await groups.set("readers")
         watcher = watch_access_changes(Principal(kind=PrincipalKind.USER, name="alice"))
         armed = True

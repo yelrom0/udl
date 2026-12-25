@@ -459,7 +459,9 @@ class Chats:
             who = await reading.principal_for(self._service, self._records, owner)
             if not await reading.readable(self._service, who, project):
                 raise NotAllowed("You may not read that item's project")
-            if not await reading.item_detail(self._service, self._records, owner, request.about.item):
+            if not await reading.item_detail(
+                self._service, self._records, owner, request.about.item
+            ):
                 raise DoesNotExist(f"There is no item {request.about.item!r}")
         if request.provider:
             chat = await self._records.save(

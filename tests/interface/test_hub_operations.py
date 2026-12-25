@@ -2764,9 +2764,7 @@ async def test_an_import_and_its_accepted_key_are_recorded_even_with_every_kind_
             count = len(entries)
             await main_ops.call("create_workspace", CreateWorkspaceRequest(name="skipped"))
             assert len(await AuditLog(main_services.hub, "hub").entries()) == count
-            report = await verify_database(
-                main_services.hub, "hub", keys_db=main_services.hub
-            )
+            report = await verify_database(main_services.hub, "hub", keys_db=main_services.hub)
             assert report.ok is True
 
 

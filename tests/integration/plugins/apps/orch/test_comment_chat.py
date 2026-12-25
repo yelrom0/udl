@@ -525,9 +525,7 @@ async def test_attaching_a_chat_to_an_unreadable_item_is_refused(
     token = as_owner()
     try:
         with pytest.raises(NotAllowed):
-            await service.call(
-                "orch_chat_about", {"chat": chat.id, "item": "task:udl:26.1"}
-            )
+            await service.call("orch_chat_about", {"chat": chat.id, "item": "task:udl:26.1"})
     finally:
         current_principal.reset(token)
     read: object = await service.call("orch_chat_get", {"chat": chat.id})

@@ -459,13 +459,9 @@ class AuditSettings(_Frozen):
     """Turn the audit log on (True) or off (False); when unset, the stored setting decides."""
     reads: Annotated[bool, FileOnly()] = False
     """Record reads as well as changes."""
-    record: Annotated[AuditRecordSettings, FileOnly()] = Field(
-        default_factory=AuditRecordSettings
-    )
+    record: Annotated[AuditRecordSettings, FileOnly()] = Field(default_factory=AuditRecordSettings)
     """The kinds of calls recorded, set in [audit.record]."""
-    details: Annotated[AuditDetailSettings, FileOnly()] = Field(
-        default_factory=AuditDetailSettings
-    )
+    details: Annotated[AuditDetailSettings, FileOnly()] = Field(default_factory=AuditDetailSettings)
     """What an entry holds, set in [audit.details]."""
     max_field: Annotated[PositiveInt, FileOnly()] = 4096
     """The longest value kept in an entry's fields."""

@@ -207,9 +207,7 @@ async def switch_audit_choices(
     changed_off: list[str] = []
     new = stored
     for _attempt in range(8):
-        found = await db.list_records(
-            AuditSwitch, RecordQuery(where={"key": "global"}, limit=1)
-        )
+        found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
         current = found[0] if found else None
         stored = current.choices if current is not None else AuditChoices.standard()
         currently = (
