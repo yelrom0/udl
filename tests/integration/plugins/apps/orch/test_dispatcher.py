@@ -2025,7 +2025,13 @@ async def test_a_task_with_no_worktree_is_prepared_on_its_agent_s_host(
     asked: list[tuple[str, str, str]] = []
 
     async def counted(
-        task: Task, *, repo: Repo, host: Host, shell: HostShell, stacked_on: str | None
+        task: Task,
+        *,
+        repo: Repo,
+        host: Host,
+        shell: HostShell,
+        stacked_on: str | None,
+        service: UDLService | None = None,
     ) -> space.Worktree:
         asked.append((task.key, repo.name, host.name))
         return space.Worktree(
@@ -2069,7 +2075,13 @@ async def test_a_stacked_tasks_base_is_the_merge_base_not_its_head(
     git("update-ref", "refs/remotes/origin/feat/F-1.1", below_sha, cwd=path)
 
     async def prepared(
-        task: Task, *, repo: Repo, host: Host, shell: HostShell, stacked_on: str | None
+        task: Task,
+        *,
+        repo: Repo,
+        host: Host,
+        shell: HostShell,
+        stacked_on: str | None,
+        service: UDLService | None = None,
     ) -> space.Worktree:
         return space.Worktree(
             host=host.name, path=str(path), branch="feat/F-1.2", base=stacked_on or repo.base_branch
