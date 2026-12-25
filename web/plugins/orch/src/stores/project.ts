@@ -82,6 +82,30 @@ export function needsProject(path: string): boolean {
 	return !SELF_CONTAINED.includes(path);
 }
 
+/** The route a page path of this plugin's is on (`/p/orch/tasks/1.1` is `tasks/$key`), or "". */
+export function routeOfPath(path: string): string {
+	const match = /^\/p\/orch(?:\/(.*))?$/.exec(path);
+	const rest = match?.[1] ?? "";
+	const parts = rest.split("/").filter((one) => one !== "");
+	if (parts.length === 0) {
+		return "";
+	}
+	const first = parts[0] ?? "";
+	if (parts.length === 1) {
+		return first;
+	}
+	if (first === "tasks" || first === "features") {
+		return `${first}/$key`;
+	}
+	if (first === "agents") {
+		return "agents/$name";
+	}
+	if (first === "questions") {
+		return "questions/$key";
+	}
+	return parts.join("/");
+}
+
 /**
  * Put `project` into the address without a new step in the history (45.12): the page a person
  * opens without a project in its address gets one written down for copying and reloading.

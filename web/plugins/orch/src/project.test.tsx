@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import type { JsonValue } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { usePageProject } from "./hooks";
 import {
@@ -199,10 +200,10 @@ describe("usePageProject (45.12)", () => {
 	});
 
 	it("ignores a late answer for the list it no longer waits for", async () => {
-		let answerFirst: ((value: unknown) => void) | undefined;
+		let answerFirst: ((value: JsonValue) => void) | undefined;
 		const first = fakeCtx(
 			() =>
-				new Promise((resolve) => {
+				new Promise<JsonValue>((resolve) => {
 					answerFirst = resolve;
 				}),
 		);

@@ -1,5 +1,6 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createStore } from "zustand/vanilla";
 import { asArray, asObject, asText, messageOf } from "./json";
 import { mergeListOf, progressOf, type Session } from "./model";
 import { type AgentState, type AgentsState, agentStore, agentsStore } from "./stores/agents";
@@ -15,6 +16,7 @@ import { type FeatureState, featureStore } from "./stores/feature";
 import { type InboxState, inboxStore, type Loaded } from "./stores/inbox";
 import { type ProgressState, progressStore } from "./stores/progress";
 import {
+	chooseProject,
 	needsProject,
 	type ProjectOption,
 	projectsOf,
@@ -167,15 +169,25 @@ const NO_PROGRESS: ProgressState = {
 	error: null,
 };
 
+/** An idle progress store, before the page knows its project. */
+function idleProgress(project: string): Loaded<ProgressState> {
+	return {
+		store: createStore<ProgressState>(() => ({ ...NO_PROGRESS, project })),
+		refresh: async () => {},
+		stop: () => {},
+	};
+}
+
 /** A project's progress (29.11): its burn-up, forecast, features and learned hours. */
 export function useProgress(
 	ctx: UIContext,
 	project: string,
 	since: string,
+	ready = true,
 ): Refreshable<ProgressState> {
 	const make = useCallback(
-		(one: UIContext) => progressStore(one, project, since),
-		[project, since],
+		(one: UIContext) => (ready ? progressStore(one, project, since) : idleProgress(project)),
+		[project, since, ready],
 	);
 	return useLoaded(ctx, make, NO_PROGRESS);
 }
@@ -264,11 +276,20 @@ export function usePageProject(
 		}
 	}
 	useEffect(() => {
-		if (!needed || !loaded || listError !== null || requested !== "" || project === "") {
+		if (!needed || !loaded || listError !== null) {
+			return;
+		}
+		if (requested !== "" && projects.some((one) => one.name === requested)) {
+			if (selected !== requested) {
+				chooseProject(requested);
+			}
+			return;
+		}
+		if (requested !== "" || project === "") {
 			return;
 		}
 		putProjectInAddress(project);
-	}, [needed, loaded, listError, requested, project]);
+	}, [needed, loaded, listError, requested, project, projects, selected]);
 	if (!needed) {
 		return NO_PAGE_PROJECT;
 	}
