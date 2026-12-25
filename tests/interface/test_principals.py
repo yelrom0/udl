@@ -142,7 +142,7 @@ async def test_a_service_refuses_an_agent_before_it_reads_the_request(
     async with keyed.service() as service:
         current_principal.set(await OrchTokens(AppRecords(service.db)).principal_for(token))
 
-        with pytest.raises(NotAllowed, match="may not call"):
+        with pytest.raises(NotAllowed, match="implementer"):
             await service.call(DOWNLOAD, DownloadRequest(urls=["not-a-url"]))
 
 
@@ -152,7 +152,7 @@ async def test_a_service_method_is_guarded_too(keyed: Harness, token: str) -> No
     async with keyed.service() as service:
         current_principal.set(await OrchTokens(AppRecords(service.db)).principal_for(token))
 
-        with pytest.raises(NotAllowed, match="may not call"):
+        with pytest.raises(NotAllowed, match="implementer"):
             await service.download(DownloadRequest(urls=[URL], record=False))
 
 

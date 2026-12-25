@@ -138,10 +138,10 @@ def test_orch_offers_the_progress_operations() -> None:
 
     assert [name for name in offered if name in PROGRESS_OPERATIONS] == PROGRESS_OPERATIONS
     assert offered["progress"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, resource=project_resource
+        read_only=True, narrow="orch.review_all", resource=project_resource
     )
     assert offered["estimate"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, resource=project_resource
+        read_only=True, narrow="orch.review_all", resource=project_resource
     )
     assert offered["progress"].request is ProgressRequest
     assert offered["progress"].response is Progress

@@ -2844,13 +2844,36 @@ async def _call_statements(
 
     if who is None or not needs_permission_check(who):
         return None
+    if who.is_agent and who.roles is None and who.role is not None:
+        # (An old-shaped agent principal: its stored record gives the access roles its old
+        # role and powers mean, as the role table read them on every call.)
+        from udl.plugins.apps.base import AppRecords
+        from udl.plugins.apps.orch.records import AgentRecords
+
+        found = await AgentRecords(AppRecords(service.db)).agent(who.name)
+        if found is not None and str(found.role) == who.role:
+            who = who.model_copy(update={"roles": found.access_roles()})
     return await statements_for(
         who,
-        service.workspace,
+        service.workspace or "default",
         hub=service.hub_db,
         db=service.db,
         registry=service.registry,
     )
+
+
+async def guard_operation(
+    service: UDLService,
+    who: Principal,
+    op: Operation,
+    request: BaseModel | None,
+) -> None:
+    """The one guard a service's operation method runs when called directly, as
+    `UDLService.call` runs it: the caller's own refusal, then the operation's permission
+    checked against the same statements and its owner's ceiling."""
+    await _refuse_caller(service, who, op.name, admin=op.hints.admin, hints=op.hints)
+    statements = await _call_statements(service, who)
+    await _check_permission(service, op, statements, request)
 
 
 async def _check_permission(
@@ -2882,7 +2905,7 @@ async def _check_permission(
     )
 
     permission = required_permission(op)
-    narrow = op.hints.narrow
+    narrow = op.hints.narrow if who is not None and who.is_agent else None
     checked: tuple[str, ...] = ()
     if request is None:
         own_ok = allowed_anywhere(statements, permission, narrow=narrow)
@@ -2954,8 +2977,10 @@ async def _check_permission(
             )
         if not own_ok:
             if who is not None and who.is_agent:
+                named = who.role or "agent"
                 raise NotAllowed(
-                    f"agent `{who.name}` may not call {op.name} ({permission})",
+                    f"{op.name} is not one of the operations a {named} agent may call "
+                    f"({permission})",
                     hint="An agent's access roles decide which operations it may call.",
                 )
             raise NotAllowed(

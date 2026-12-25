@@ -848,6 +848,14 @@
         "additionalProperties": false,
         "description": "An action (its secrets hidden: each kept secret shows where the store keeps it).",
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "created_at": {
             "description": "When it was made.",
             "format": "date-time",
@@ -1134,6 +1142,21 @@
         "additionalProperties": false,
         "description": "An agent: the harness it runs, where and how, its role and its place in the hierarchy.\n\nIt reports to the humans unless its `manager` is another agent, and its `projects` are the\nones it works (empty: all of them).",
         "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The built-in or custom access roles it holds (57.4). None: the old shape, read from\n`role` and `manages`; an empty list gives nothing.",
+            "title": "Access"
+          },
           "brief": {
             "default": "",
             "description": "What it is told of itself, as markdown, added to its instructions.",
@@ -4277,6 +4300,7 @@
           "interrupted",
           "does_not_exist",
           "not_allowed",
+          "owner_may_not",
           "unauthorized",
           "secret_store_error",
           "template_failed",
@@ -14878,6 +14902,14 @@
         "additionalProperties": false,
         "description": "A schedule.",
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "actions": {
             "description": "The actions it runs when it fires.",
             "items": {
@@ -16059,6 +16091,14 @@
       "SetActionRequestBody": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "description": {
             "default": "",
             "description": "What it is for.",
@@ -16118,6 +16158,21 @@
         "additionalProperties": false,
         "description": "Creating or editing an agent: what is not given is kept, and a new one needs a title and\na runner. `manager` set to `\"\"` clears it (the agent reports to the humans).",
         "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The built-in or custom access roles it holds (57.4). Left out: kept (for a new agent,\nthe roles its `role` and `manages` give it); an empty list gives nothing.",
+            "title": "Access"
+          },
           "brief": {
             "anyOf": [
               {
@@ -16960,6 +17015,14 @@
       "SetScheduleRequestBody": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "actions": {
             "anyOf": [
               {
@@ -17065,6 +17128,14 @@
       "SetSubscriptionRequestBody": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "accounts": {
             "anyOf": [
               {
@@ -18357,6 +18428,14 @@
         "additionalProperties": false,
         "description": "A subscription.",
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "accounts": {
             "anyOf": [
               {

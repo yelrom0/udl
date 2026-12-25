@@ -155,18 +155,27 @@ class ManagerPowers(BaseModel):
     """Create and split tasks within the features its reports work on."""
 
 
-def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
-    """The manager powers `roles` give, read by the one permission engine (57.4): each power
-    is on when its named permission is allowed on the workspace."""
-    from udl.people.permissions import evaluate_for, workspace_statements
-    from udl.people.policy import WORKSPACE
+def powers_for_statements(statements: Iterable[object]) -> ManagerPowers:
+    """The manager powers `statements` give, read by the one permission engine (57.4)."""
+    from udl.people.permissions import evaluate_for
+    from udl.people.policy import WORKSPACE, Statement
 
-    statements = [statement for name in roles for statement in workspace_statements(name)]
+    given = [statement for statement in statements if isinstance(statement, Statement)]
     return ManagerPowers(
-        assign=evaluate_for(statements, "orch.assigns", None, WORKSPACE).allowed,
-        answer=evaluate_for(statements, "orch.answers", None, WORKSPACE).allowed,
-        review=evaluate_for(statements, "orch.review", None, WORKSPACE).allowed,
-        plan=evaluate_for(statements, "orch.plan", None, WORKSPACE).allowed,
+        assign=evaluate_for(given, "orch.assigns", None, WORKSPACE).allowed,
+        answer=evaluate_for(given, "orch.answers", None, WORKSPACE).allowed,
+        review=evaluate_for(given, "orch.review", None, WORKSPACE).allowed,
+        plan=evaluate_for(given, "orch.plan", None, WORKSPACE).allowed,
+    )
+
+
+def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
+    """The manager powers the built-in access `roles` give, read by the one permission engine
+    (57.4): each power is on when its named permission is allowed on the workspace."""
+    from udl.people.permissions import workspace_statements
+
+    return powers_for_statements(
+        [statement for name in roles for statement in workspace_statements(name)]
     )
 
 

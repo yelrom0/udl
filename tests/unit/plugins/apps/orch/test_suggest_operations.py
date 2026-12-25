@@ -52,7 +52,7 @@ def test_orch_offers_suggest_as_a_read_only_operation() -> None:
     (found,) = [op for op in Orch.operations() if op.name == "suggest"]
 
     assert found.hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, resource=project_resource
+        read_only=True, narrow="orch.assigns", resource=project_resource
     )
     assert found.request is SuggestRequest
     assert found.response is Suggestions

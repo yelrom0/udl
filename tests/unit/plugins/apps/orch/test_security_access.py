@@ -170,7 +170,7 @@ async def test_the_gate_refuses_an_agent_and_a_chat_through_the_service(
         Caller(kind=PrincipalKind.AGENT, name="deepseek-a", role=AgentRole.IMPLEMENTER.value)
     )
     try:
-        with pytest.raises(NotAllowed, match="may not call orch_issue_token"):
+        with pytest.raises(NotAllowed, match="not one of the operations"):
             await service.call("orch_issue_token", {"agent": "deepseek-a"})
     finally:
         current_principal.reset(agent)

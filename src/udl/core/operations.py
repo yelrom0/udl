@@ -580,11 +580,11 @@ def refuse_scopes(who: Principal, name: str, hints: OperationHints) -> None:
 
 
 def _role_bound(method: OperationMethod, name: str, hints: OperationHints) -> OperationMethod:
-    """`method`, refusing an agent any operation its role does not allow, and refusing local
-    operations in a workspace that is not allowed local work. The role table is orch's (27.2);
-    this is the only thing that reads it for a call. It is the decorator's own wrapper (so a
-    service's method is bound once, and `UDLService.download` is the guarded method), and
-    UDLService.call checks too, before it validates a request.
+    """`method`, holding whoever calls it to the same check as `UDLService.call`: an agent by its
+    statements and its owner's ceiling (57.4), a chat by its own set, and local operations in a
+    workspace that is not allowed local work. It is the decorator's own wrapper (so a service's
+    method is bound once, and `UDLService.download` is the guarded method), and UDLService.call
+    checks too, before it validates a request.
 
     Whatever else the method takes (an operation may have keyword-only parameters of its own,
     such as download's on_event) is passed through untouched."""
@@ -599,7 +599,10 @@ def _role_bound(method: OperationMethod, name: str, hints: OperationHints) -> Op
             service.require_local()
         who = current_principal.get()
         if who is not None:
-            refuse_scopes(who, name, hints)
+            from udl.core.service import guard_operation
+
+            op = service.operations.get(name)
+            await guard_operation(service, who, op, request)
         return await method(service, request, **extra)
 
     setattr(refuse, "_udl_role_bound", True)  # noqa: B010  (a marker, so it is not wrapped twice)

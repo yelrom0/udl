@@ -210,11 +210,12 @@ async def statements_for(
         own_statements: list[Statement] = []
         for name in roles:
             own_statements.extend(workspace_statements(name))
-        if hub is not None and workspace is not None:
+        store = hub if hub is not None else db
+        if store is not None and workspace is not None:
             current = now or utcnow()
-            subjects = await _subjects_for(hub, workspace, f"agent:{principal.name}")
+            subjects = await _subjects_for(store, workspace, f"agent:{principal.name}")
             own_statements.extend(
-                await _custom_statements_for_subjects(hub, workspace, subjects, current)
+                await _custom_statements_for_subjects(store, workspace, subjects, current)
             )
         return _without_hub(own_statements)
     if principal.kind is PrincipalKind.CHAT:
@@ -594,6 +595,8 @@ async def require_permission(
     who = current_principal.get()
     if who is None or not needs_permission_check(who):
         return
+    if not who.is_agent:
+        narrow = None
     statements = await statements_for(
         who,
         service.workspace,

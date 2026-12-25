@@ -336,7 +336,9 @@ def test_every_command_shown_is_one_udl_has() -> None:
 
 
 ROLE_ROW: Final = re.compile(
-    r"^\|\s*`(?P<role>owner|admin|member|guest)`\s*\|\s*(?P<what>[^|]*?)\s*\|$", re.M
+    r"^\|\s*`(?P<role>owner|admin|member|guest|agent-[a-z-]+|automation-basic)`\s*\|"
+    r"\s*(?P<what>[^|]*?)\s*\|$",
+    re.M,
 )
 """One row of the people guide's built-in role table: the role, and what it may do."""
 

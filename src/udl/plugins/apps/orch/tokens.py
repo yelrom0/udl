@@ -3,8 +3,8 @@
 - tokens.py -
 ------------
 
-An agent's token: what an agent sends to call udl as itself (27.2), and the one place roles are
-compared.
+An agent's token: what an agent sends to call udl as itself (27.2). Its access roles are what
+the permission engine checks (57.4).
 
 A token is `udl_agent_<random>`; only its SHA-256 is kept (orch.records.AgentToken), and the
 token itself is in udl's secret store at `apps/orch/agents/<name>/token`, where the dispatcher
@@ -13,8 +13,9 @@ implementer the handful of operations that are its work, a manager the same (27.
 powers it switches on), a reviewer every orch_* operation that is not admin. Everything else —
 and every operation that is not orch's — is refused, whatever its hints.
 
-udl.interfaces.security asks a book (OrchTokens) who a token belongs to; udl.core.service asks
-refused() before it runs an operation an agent called. Nothing else compares a role.
+udl.interfaces.security asks a book (OrchTokens) who a token belongs to; udl.core.service
+checks the agent's statements and its owner's ceiling before it runs an operation an agent
+called.
 """
 
 # System Imports
