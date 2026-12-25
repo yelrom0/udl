@@ -911,3 +911,59 @@ def test_github_refusals_are_said_in_plain_words() -> None:
             hint="remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: error: Changes must be made through a pull request.",
         )
     )
+
+
+@pytest.mark.anyio
+async def test_a_remote_ssh_host_without_a_key_or_agent_fetches_and_pushes_twice(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.remote_shell import LocalAsRemoteShell
+
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    local = LocalShell(Host.local(str(tmp_path)))
+    remote = LocalAsRemoteShell()
+    checkout = tmp_path / "remote-checkout"
+    _git(tmp_path, "init", "remote-checkout")
+    base = _git(server.root / "acme" / "widgets.git", "rev-parse", "main")
+    _git(checkout, "fetch", str(server.root / "acme" / "widgets.git"), "main")
+    _git(checkout, "checkout", "-b", "feat/remote", "FETCH_HEAD")
+    _git(checkout, "config", "user.email", "a@b.test")
+    _git(checkout, "config", "user.name", "A")
+    (checkout / "r1.txt").write_text("r1\n")
+    _git(checkout, "add", "r1.txt")
+    _git(checkout, "commit", "-m", "r1")
+    sha1 = _git(checkout, "rev-parse", "HEAD")
+    await appgit.fetch_to_host(
+        _service(local), _repo(), remote, str(checkout), within=timedelta(minutes=1)
+    )
+    await appgit.push_from_host(
+        _service(local),
+        _repo(),
+        remote,
+        worktree=str(checkout),
+        branch="feat/remote",
+        sha=sha1,
+        base=base,
+        origin_sha=None,
+        within=timedelta(minutes=1),
+    )
+    (checkout / "r2.txt").write_text("r2\n")
+    _git(checkout, "add", "r2.txt")
+    _git(checkout, "commit", "-m", "r2")
+    sha2 = _git(checkout, "rev-parse", "HEAD")
+    await appgit.push_from_host(
+        _service(local),
+        _repo(),
+        remote,
+        worktree=str(checkout),
+        branch="feat/remote",
+        sha=sha2,
+        base=sha1,
+        origin_sha=sha1,
+        within=timedelta(minutes=1),
+    )
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-parse", "refs/heads/feat/remote") == sha2
