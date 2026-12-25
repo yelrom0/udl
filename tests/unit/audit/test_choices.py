@@ -13,7 +13,7 @@ from support.interfaces import Harness
 from udl.audit.contents import load_content
 from udl.audit.context import RequestOrigin, current_correlation, current_origin
 from udl.audit.log import AuditLog
-from udl.audit.models import AuditEntry, AuditSwitch
+from udl.audit.models import AuditEntry, AuditEntryView, AuditSwitch
 from udl.audit.redact import MASK
 from udl.audit.switch import switch_audit_choices
 from udl.audit.writer import (
@@ -643,7 +643,8 @@ async def test_small_entry_never_holds_a_credential(
         assert len(service.audit_state.pending) == 1
         small = service.audit_state.pending[0]
         assert small.credential is None
-        assert "credential" in small.left_out
+        assert small.left_out == []
+        assert "credential" in str(small.request["left_out"])
         assert marker not in small.model_dump_json()
         monkeypatch.undo()
         await append_shielded(service.db, "hub", small)
@@ -757,5 +758,58 @@ async def test_switch_change_follows_the_rule_for_secrets(
         assert entry.origin.user_agent is None
         assert entry.origin.request_id is None
         assert marker not in entry.model_dump_json()
+    finally:
+        await service.close()
+
+
+async def test_a_small_entry_does_not_say_credential_was_turned_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = "stored-secret-value-123"
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+        who = Principal(kind=PrincipalKind.OWNER, name="owner", credential=marker)
+        op = service.operations.get("get_config")
+
+        class Ask(BaseModel):
+            note: str
+
+        async def timeout_append(*_args: object, **_kwargs: object) -> object:
+            raise TimeoutError("too slow")
+
+        monkeypatch.setattr("udl.audit.writer._append_shielded", timeout_append)
+        await write_or_keep_small(
+            state=service.audit_state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            op=op,
+            who=who,
+            request=Ask(note="hello"),
+            result=None,
+            error=None,
+            choices=AuditChoices.everything(),
+        )
+        small = service.audit_state.pending[0]
+        monkeypatch.undo()
+        await append_shielded(service.db, "hub", small)
+        entry = [
+            one for one in await AuditLog(service.db, "hub").entries() if one.action == "get_config"
+        ][-1]
+        token = current_principal.set(who)
+        try:
+            view = await service.call("get_audit_entry", {"seq": entry.seq})
+        finally:
+            current_principal.reset(token)
+        assert isinstance(view, AuditEntryView)
+        assert view.left_out == []
+        assert view.left_out_text == ""
+        assert "credential" not in view.left_out
+        assert "credential" in str(view.request["left_out"])
+        assert marker not in view.model_dump_json()
     finally:
         await service.close()
