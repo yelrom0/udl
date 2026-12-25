@@ -211,3 +211,30 @@ describe("the guards page", () => {
 		});
 	});
 });
+
+describe("the guards page details", () => {
+	it("shows a repo's switched-off guard as off, from project, with the project's command and no Remove", async () => {
+		await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				(request.repo === "udl"
+					? guardsAnswer({ repo: "udl", guards: { gate: "off" } })
+					: guardsAnswer({ guards: { gate: guard() } })) as unknown as JsonValue,
+		});
+		const repo = screen.getByRole("region", { name: "udl" });
+		expect(within(repo).getByText("from project")).toBeTruthy();
+		expect(within(repo).getByRole("button", { name: "Switch gate on" }).textContent).toBe("off");
+		expect(within(repo).getByText("make check")).toBeTruthy();
+		expect(within(repo).queryByRole("button", { name: "Remove gate" })).toBeNull();
+	});
+
+	it("refuses an open quote in the command form without calling the server", async () => {
+		const fake = await drawn();
+		fireEvent.click(screen.getByRole("button", { name: "Add guard" }));
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "fmt" } });
+		fireEvent.change(screen.getByLabelText("Command"), { target: { value: "echo 'open" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(screen.getByRole("alert").textContent).toContain("unclosed quote");
+		expect(fake.calls.some((one) => one.name === "orch_set_guard")).toBe(false);
+	});
+});

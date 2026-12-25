@@ -1,10 +1,11 @@
 import type { JsonObject, JsonValue, RouteProps, UIContext } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { pageCrumbs } from "../crumbs";
 import { ago } from "../inbox/ago";
 import { asArray, asFlag, asObject, asText, messageOf } from "../json";
 import { Page, Said } from "../page";
+import { parseCommand, quoteCommand } from "./shell";
 
 /** One guard, as the page reads it from `orch_list_guards`. */
 interface GuardView {
@@ -45,13 +46,16 @@ interface RepoInfo {
 
 interface RepoView {
 	readonly repo: RepoInfo;
-	readonly answer: AnswerView;
+	readonly answer: AnswerView | null;
+	readonly error: string | null;
 }
 
 /** A guard form, with what was typed kept as strings until it is saved. */
 interface Draft {
 	readonly repo: string | null;
+	readonly editing: string | null;
 	readonly original: string | null;
+	readonly fromProject: boolean;
 	name: string;
 	title: string;
 	command: string;
@@ -69,7 +73,7 @@ function guardOf(value: JsonValue | undefined): GuardView | null {
 	const one = asObject(value);
 	const command = asArray(one.command)
 		.map((part) => asText(part))
-		.filter((part) => part !== "");
+		.filter((part, _index, all) => all.length > 0 || part !== "");
 	if (command.length === 0) {
 		return null;
 	}
@@ -146,27 +150,52 @@ function answerOf(value: JsonValue | undefined): AnswerView {
 	};
 }
 
-function draftOf(repo: string | null, name: string | null, guard: GuardView | null): Draft {
+function draftOf(
+	repo: string | null,
+	editing: string | null,
+	guard: GuardView | null,
+	fromProject = false,
+): Draft {
 	return {
 		repo,
-		original: name,
-		name: name ?? "",
+		editing,
+		original: fromProject ? null : editing,
+		fromProject,
+		name: editing ?? "",
 		title: guard?.title ?? "",
-		command: guard?.command.join(" ") ?? "",
+		command: guard === null ? "" : quoteCommand(guard.command),
 		on: guard?.on ?? "push",
 		required: guard?.required ?? true,
 		enabled: guard?.enabled ?? true,
 		step: String(guard?.step ?? 1),
 		within: guard?.within === null || guard?.within === undefined ? "" : String(guard.within),
-		memory: guard?.memory === null || guard?.memory === undefined ? "" : String(guard.memory),
-		paths: guard?.paths.join(", ") ?? "",
+		memory:
+			guard?.memory === null || guard?.memory === undefined ? "" : String(guard.memory / 1024 ** 3),
+		paths: guard?.paths.join("\n") ?? "",
 		env: Object.entries(guard?.env ?? {})
 			.map(([key, value]) => `${key}=${value}`)
 			.join("\n"),
 	};
 }
 
+/** Turn the form into a guard, or say what is wrong without guessing anything. */
 function guardBody(draft: Draft): JsonObject {
+	if (draft.name.trim() === "") {
+		throw new Error("A guard needs a name");
+	}
+	let command: string[];
+	try {
+		command = parseCommand(draft.command);
+	} catch (caught) {
+		throw new Error(`Command: ${messageOf(caught)}`);
+	}
+	if (command.length === 0) {
+		throw new Error("A guard needs a command");
+	}
+	const step = Number(draft.step);
+	if (!Number.isInteger(step) || step <= 0) {
+		throw new Error("Step must be a whole number above 0");
+	}
 	const env: Record<string, string> = {};
 	for (const line of draft.env.split("\n")) {
 		const trimmed = line.trim();
@@ -174,29 +203,38 @@ function guardBody(draft: Draft): JsonObject {
 			continue;
 		}
 		const at = trimmed.indexOf("=");
-		if (at > 0) {
-			env[trimmed.slice(0, at).trim()] = trimmed.slice(at + 1).trim();
+		if (at <= 0) {
+			throw new Error(`Environment line needs KEY=VALUE: ${trimmed}`);
 		}
+		env[trimmed.slice(0, at).trim()] = trimmed.slice(at + 1).trim();
 	}
 	const body: JsonObject = {
-		command: draft.command.split(/\s+/).filter((part) => part !== ""),
+		command,
 		title: draft.title,
 		on: draft.on,
 		required: draft.required,
 		enabled: draft.enabled,
-		step: Number(draft.step) || 1,
+		step,
 		paths: draft.paths
-			.split(/[,\n]/)
+			.split("\n")
 			.map((part) => part.trim())
 			.filter((part) => part !== ""),
 		env,
 		run_in: "host",
 	};
 	if (draft.within.trim() !== "") {
-		body.within = Number(draft.within);
+		const within = Number(draft.within);
+		if (!Number.isInteger(within) || within < 1 || within > 1440) {
+			throw new Error("Limit must be a whole number of minutes from 1 to 1440");
+		}
+		body.within = within;
 	}
 	if (draft.memory.trim() !== "") {
-		body.memory = Number(draft.memory);
+		const gib = Number(draft.memory);
+		if (!Number.isFinite(gib) || gib <= 0) {
+			throw new Error("Memory must be a number above 0 GiB");
+		}
+		body.memory = Math.round(gib * 1024 ** 3);
 	}
 	return body;
 }
@@ -243,6 +281,158 @@ function LastResult({ last }: { readonly last: LastView | undefined }) {
 	);
 }
 
+function GuardForm({
+	draft,
+	formError,
+	onChange,
+	onSave,
+	onCancel,
+}: {
+	readonly draft: Draft;
+	readonly formError: string | null;
+	readonly onChange: (draft: Draft) => void;
+	readonly onSave: () => void;
+	readonly onCancel: () => void;
+}) {
+	return (
+		<form
+			className="flex flex-col gap-2 rounded-lg border border-base-content/20 p-3"
+			onSubmit={(event) => {
+				event.preventDefault();
+				onSave();
+			}}
+		>
+			{formError !== null && (
+				<p className="text-error" role="alert">
+					{formError}
+				</p>
+			)}
+			<h2 className="font-semibold">
+				{draft.editing === null ? "Add guard" : `Edit ${draft.editing}`}
+			</h2>
+			{draft.fromProject && (
+				<p className="text-xs opacity-70">
+					This makes the repo&apos;s own version of the project&apos;s guard.
+				</p>
+			)}
+			<label className="flex flex-col gap-1">
+				<span>Name</span>
+				<input
+					// biome-ignore lint/a11y/noAutofocus: the form opens in place of its row
+					autoFocus
+					className="input input-sm input-bordered"
+					disabled={draft.original !== null}
+					onChange={(event) => {
+						onChange({ ...draft, name: event.target.value });
+					}}
+					value={draft.name}
+				/>
+			</label>
+			<label className="flex flex-col gap-1">
+				<span>Title</span>
+				<input
+					className="input input-sm input-bordered"
+					onChange={(event) => {
+						onChange({ ...draft, title: event.target.value });
+					}}
+					value={draft.title}
+				/>
+			</label>
+			<label className="flex flex-col gap-1">
+				<span>Command</span>
+				<input
+					className="input input-sm input-bordered"
+					onChange={(event) => {
+						onChange({ ...draft, command: event.target.value });
+					}}
+					value={draft.command}
+				/>
+			</label>
+			<label className="flex items-center gap-2">
+				<span>When it runs</span>
+				<select
+					aria-label="When it runs"
+					onChange={(event) => {
+						onChange({ ...draft, on: event.target.value === "request" ? "request" : "push" });
+					}}
+					value={draft.on}
+				>
+					<option value="push">Before each push</option>
+					<option value="request">When asked for</option>
+				</select>
+			</label>
+			<label className="flex items-center gap-2">
+				<input
+					checked={draft.required}
+					onChange={(event) => {
+						onChange({ ...draft, required: event.target.checked });
+					}}
+					type="checkbox"
+				/>
+				<span>Required</span>
+			</label>
+			<label className="flex flex-col gap-1">
+				<span>Step</span>
+				<input
+					className="input input-sm input-bordered"
+					onChange={(event) => {
+						onChange({ ...draft, step: event.target.value });
+					}}
+					value={draft.step}
+				/>
+			</label>
+			<label className="flex flex-col gap-1">
+				<span>Limit (minutes)</span>
+				<input
+					className="input input-sm input-bordered"
+					onChange={(event) => {
+						onChange({ ...draft, within: event.target.value });
+					}}
+					value={draft.within}
+				/>
+			</label>
+			<label className="flex flex-col gap-1">
+				<span>Memory (GiB)</span>
+				<input
+					className="input input-sm input-bordered"
+					onChange={(event) => {
+						onChange({ ...draft, memory: event.target.value });
+					}}
+					value={draft.memory}
+				/>
+			</label>
+			<label className="flex flex-col gap-1">
+				<span>Paths (one a line)</span>
+				<textarea
+					className="textarea textarea-bordered textarea-sm"
+					onChange={(event) => {
+						onChange({ ...draft, paths: event.target.value });
+					}}
+					value={draft.paths}
+				/>
+			</label>
+			<label className="flex flex-col gap-1">
+				<span>Environment (KEY=VALUE, one a line)</span>
+				<textarea
+					className="textarea textarea-bordered textarea-sm"
+					onChange={(event) => {
+						onChange({ ...draft, env: event.target.value });
+					}}
+					value={draft.env}
+				/>
+			</label>
+			<div className="flex gap-2">
+				<button className="btn btn-sm btn-primary" type="submit">
+					Save guard
+				</button>
+				<button className="btn btn-sm btn-ghost" onClick={onCancel} type="button">
+					Cancel
+				</button>
+			</div>
+		</form>
+	);
+}
+
 function GuardRow({
 	ctx,
 	project,
@@ -253,7 +443,11 @@ function GuardRow({
 	repo,
 	mayChange,
 	defaultGuard,
-	onEdit,
+	draft,
+	formError,
+	onDraft,
+	onSave,
+	onCancel,
 	reload,
 }: {
 	readonly ctx: UIContext;
@@ -265,12 +459,17 @@ function GuardRow({
 	readonly repo: string | null;
 	readonly mayChange: boolean;
 	readonly defaultGuard: GuardView | null;
-	readonly onEdit: (draft: Draft) => void;
+	readonly draft: Draft | null;
+	readonly formError: string | null;
+	readonly onDraft: (draft: Draft) => void;
+	readonly onSave: () => void;
+	readonly onCancel: () => void;
 	readonly reload: () => Promise<void>;
 }) {
 	const effective = guard === "off" ? inherited : guard;
 	const shown = effective ?? inherited;
 	const title = shown?.title || name;
+	const off = guard === "off" || effective?.enabled === false;
 	const [busy, setBusy] = useState(false);
 	const run = async (work: () => Promise<unknown>) => {
 		setBusy(true);
@@ -283,12 +482,25 @@ function GuardRow({
 			setBusy(false);
 		}
 	};
+	if (draft !== null) {
+		return (
+			<li className="rounded-lg border border-base-content/15 p-2">
+				<GuardForm
+					draft={draft}
+					formError={formError}
+					onCancel={onCancel}
+					onChange={onDraft}
+					onSave={onSave}
+				/>
+			</li>
+		);
+	}
 	return (
 		<li className="flex flex-col gap-1 rounded-lg border border-base-content/15 p-2">
 			<div className="flex flex-wrap items-center gap-2">
 				{mayChange && (
 					<button
-						aria-label={`Switch ${name} ${effective?.enabled === false ? "on" : "off"}`}
+						aria-label={`Switch ${name} ${off ? "on" : "off"}`}
 						className="btn btn-xs btn-ghost"
 						disabled={busy}
 						onClick={() => {
@@ -327,7 +539,7 @@ function GuardRow({
 						}}
 						type="button"
 					>
-						{effective?.enabled === false ? "off" : "on"}
+						{off ? "off" : "on"}
 					</button>
 				)}
 				<span className="font-medium">{title}</span>
@@ -337,9 +549,7 @@ function GuardRow({
 				{shown?.required === false && (
 					<span className="badge badge-ghost badge-xs">not required</span>
 				)}
-				{inherited !== null && guard !== "off" && (
-					<span className="badge badge-ghost badge-xs">from project</span>
-				)}
+				{inherited !== null && <span className="badge badge-ghost badge-xs">from project</span>}
 				{shown?.within !== null && shown?.within !== undefined && (
 					<span className="text-xs opacity-60">{`limit ${shown.within} min`}</span>
 				)}
@@ -350,34 +560,36 @@ function GuardRow({
 							className="btn btn-xs btn-ghost"
 							disabled={busy}
 							onClick={() => {
-								onEdit(draftOf(repo, name, shown));
+								onDraft(draftOf(repo, name, shown, inherited !== null));
 							}}
 							type="button"
 						>
 							Edit
 						</button>
-						<button
-							aria-label={`Remove ${name}`}
-							className="btn btn-xs btn-ghost"
-							disabled={busy}
-							onClick={() => {
-								void (async () => {
-									if (!(await ctx.confirm(`Remove guard ${name}?`))) {
-										return;
-									}
-									await run(() =>
-										ctx.call("orch_remove_guard", {
-											project,
-											...(repo === null ? {} : { repo }),
-											name,
-										}),
-									);
-								})();
-							}}
-							type="button"
-						>
-							Remove
-						</button>
+						{inherited === null && (
+							<button
+								aria-label={`Remove ${name}`}
+								className="btn btn-xs btn-ghost"
+								disabled={busy}
+								onClick={() => {
+									void (async () => {
+										if (!(await ctx.confirm(`Remove guard ${name}?`))) {
+											return;
+										}
+										await run(() =>
+											ctx.call("orch_remove_guard", {
+												project,
+												...(repo === null ? {} : { repo }),
+												name,
+											}),
+										);
+									})();
+								}}
+								type="button"
+							>
+								Remove
+							</button>
+						)}
 						{defaultGuard !== null && !sameGuard(guard, defaultGuard) && (
 							<button
 								aria-label={`Back to the default ${name}`}
@@ -402,7 +614,7 @@ function GuardRow({
 				)}
 			</div>
 			{shown !== null && shown !== undefined && (
-				<code className="text-xs opacity-70">{shown.command.join(" ")}</code>
+				<code className="text-xs opacity-70">{quoteCommand(shown.command)}</code>
 			)}
 		</li>
 	);
@@ -417,6 +629,7 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 	const [error, setError] = useState<string | null>(null);
 	const [draft, setDraft] = useState<Draft | null>(null);
 	const [formError, setFormError] = useState<string | null>(null);
+	const loadSeq = useRef(0);
 
 	useEffect(() => {
 		void (async () => {
@@ -441,25 +654,44 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 		if (project === "") {
 			return;
 		}
+		const seq = ++loadSeq.current;
 		try {
 			const info = await ctx.call("orch_get_project", { name: project });
+			if (seq !== loadSeq.current) {
+				return;
+			}
 			const repoList = asArray(asObject(info).repos).map((one) => ({
 				name: asText(asObject(one).name),
 				title: asText(asObject(one).title) || asText(asObject(one).name),
 			}));
 			const own = answerOf(await ctx.call("orch_list_guards", { project }));
+			if (seq !== loadSeq.current) {
+				return;
+			}
 			setProjectAnswer(own);
 			const views: RepoView[] = [];
 			for (const repo of repoList) {
-				const answer = answerOf(
-					await ctx.call("orch_list_guards", { project, repo: repo.name, defaults: true }),
-				);
-				views.push({ repo, answer });
+				try {
+					const answer = answerOf(
+						await ctx.call("orch_list_guards", { project, repo: repo.name, defaults: true }),
+					);
+					if (seq !== loadSeq.current) {
+						return;
+					}
+					views.push({ repo, answer, error: null });
+				} catch (caught) {
+					views.push({ repo, answer: null, error: messageOf(caught) });
+				}
+			}
+			if (seq !== loadSeq.current) {
+				return;
 			}
 			setRepoViews(views);
 			setError(null);
 		} catch (caught) {
-			setError(messageOf(caught));
+			if (seq === loadSeq.current) {
+				setError(messageOf(caught));
+			}
 		}
 	}, [ctx, project]);
 
@@ -474,12 +706,19 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 			return;
 		}
 		setFormError(null);
+		let body: JsonObject;
+		try {
+			body = guardBody(draft);
+		} catch (caught) {
+			setFormError(messageOf(caught));
+			return;
+		}
 		try {
 			await ctx.call("orch_set_guard", {
 				project,
 				...(draft.repo === null ? {} : { repo: draft.repo }),
 				name: draft.name.trim(),
-				guard: guardBody(draft),
+				guard: body,
 			});
 			setDraft(null);
 			await load();
@@ -487,6 +726,9 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 			setFormError(messageOf(caught));
 		}
 	};
+
+	const formFor = (repo: string | null, editing: string | null) =>
+		draft !== null && draft.repo === repo && draft.editing === editing ? draft : null;
 
 	if (error !== null) {
 		return (
@@ -536,6 +778,7 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 	}
 
 	const projectRows = Object.entries(projectAnswer.guards);
+	const projectAdd = formFor(null, null);
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Guards")} title="Guards">
 			<Said>What checks a push before it goes, and what runs when asked for.</Said>
@@ -557,143 +800,6 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 					</select>
 				</label>
 			)}
-			{draft !== null && (
-				<form
-					className="flex flex-col gap-2 rounded-lg border border-base-content/20 p-3"
-					onSubmit={(event) => {
-						event.preventDefault();
-						void save();
-					}}
-				>
-					{formError !== null && (
-						<p className="text-error" role="alert">
-							{formError}
-						</p>
-					)}
-					<h2 className="font-semibold">
-						{draft.original === null ? "Add guard" : `Edit ${draft.original}`}
-					</h2>
-					<label className="flex flex-col gap-1">
-						<span>Name</span>
-						<input
-							className="input input-sm input-bordered"
-							disabled={draft.original !== null}
-							onChange={(event) => {
-								setDraft({ ...draft, name: event.target.value });
-							}}
-							value={draft.name}
-						/>
-					</label>
-					<label className="flex flex-col gap-1">
-						<span>Title</span>
-						<input
-							className="input input-sm input-bordered"
-							onChange={(event) => {
-								setDraft({ ...draft, title: event.target.value });
-							}}
-							value={draft.title}
-						/>
-					</label>
-					<label className="flex flex-col gap-1">
-						<span>Command</span>
-						<input
-							className="input input-sm input-bordered"
-							onChange={(event) => {
-								setDraft({ ...draft, command: event.target.value });
-							}}
-							value={draft.command}
-						/>
-					</label>
-					<label className="flex items-center gap-2">
-						<span>When it runs</span>
-						<select
-							aria-label="When it runs"
-							onChange={(event) => {
-								setDraft({ ...draft, on: event.target.value === "request" ? "request" : "push" });
-							}}
-							value={draft.on}
-						>
-							<option value="push">Before each push</option>
-							<option value="request">When asked for</option>
-						</select>
-					</label>
-					<label className="flex items-center gap-2">
-						<input
-							checked={draft.required}
-							onChange={(event) => {
-								setDraft({ ...draft, required: event.target.checked });
-							}}
-							type="checkbox"
-						/>
-						<span>Required</span>
-					</label>
-					<label className="flex flex-col gap-1">
-						<span>Step</span>
-						<input
-							className="input input-sm input-bordered"
-							onChange={(event) => {
-								setDraft({ ...draft, step: event.target.value });
-							}}
-							value={draft.step}
-						/>
-					</label>
-					<label className="flex flex-col gap-1">
-						<span>Limit (minutes)</span>
-						<input
-							className="input input-sm input-bordered"
-							onChange={(event) => {
-								setDraft({ ...draft, within: event.target.value });
-							}}
-							value={draft.within}
-						/>
-					</label>
-					<label className="flex flex-col gap-1">
-						<span>Memory (bytes)</span>
-						<input
-							className="input input-sm input-bordered"
-							onChange={(event) => {
-								setDraft({ ...draft, memory: event.target.value });
-							}}
-							value={draft.memory}
-						/>
-					</label>
-					<label className="flex flex-col gap-1">
-						<span>Paths</span>
-						<input
-							className="input input-sm input-bordered"
-							onChange={(event) => {
-								setDraft({ ...draft, paths: event.target.value });
-							}}
-							value={draft.paths}
-						/>
-					</label>
-					<label className="flex flex-col gap-1">
-						<span>Environment (KEY=VALUE, one a line)</span>
-						<textarea
-							className="textarea textarea-bordered textarea-sm"
-							onChange={(event) => {
-								setDraft({ ...draft, env: event.target.value });
-							}}
-							value={draft.env}
-						/>
-					</label>
-					<div className="flex gap-2">
-						<button className="btn btn-sm btn-primary" type="submit">
-							Save guard
-						</button>
-						<button
-							className="btn btn-sm btn-ghost"
-							onClick={() => {
-								setDraft(null);
-								setFormError(null);
-							}}
-							type="button"
-						>
-							Cancel
-						</button>
-					</div>
-				</form>
-			)}
 			<section className="flex flex-col gap-2">
 				<h2 className="text-lg font-semibold">For every repo of this project</h2>
 				{mayChange && (
@@ -708,43 +814,82 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 						Add guard
 					</button>
 				)}
+				{projectAdd !== null && (
+					<GuardForm
+						draft={projectAdd}
+						formError={formError}
+						onCancel={() => {
+							setDraft(null);
+							setFormError(null);
+						}}
+						onChange={(one) => {
+							setDraft(one);
+						}}
+						onSave={() => {
+							void save();
+						}}
+					/>
+				)}
 				<ul className="flex flex-col gap-2">
 					{projectRows.map(([name, guard]) => (
 						<GuardRow
 							ctx={ctx}
-							project={project}
 							defaultGuard={null}
+							draft={formFor(null, name)}
+							formError={formError}
 							guard={guard}
 							inherited={null}
 							key={name}
 							last={projectAnswer.last[name]}
 							mayChange={mayChange}
 							name={name}
-							onEdit={(one) => {
+							onCancel={() => {
+								setDraft(null);
+								setFormError(null);
+							}}
+							onDraft={(one) => {
 								setFormError(null);
 								setDraft(one);
 							}}
+							onSave={() => {
+								void save();
+							}}
+							project={project}
 							reload={load}
 							repo={null}
 						/>
 					))}
 				</ul>
 			</section>
-			{repoViews.map(({ repo, answer }) => {
+			{repoViews.map(({ repo, answer, error: repoError }) => {
+				if (answer === null) {
+					return (
+						<section aria-label={repo.name} className="flex flex-col gap-2" key={repo.name}>
+							<h2 className="text-lg font-semibold">{repo.title}</h2>
+							<p className="text-error" role="alert">
+								{repoError}
+							</p>
+						</section>
+					);
+				}
 				const names = [
 					...new Set([...Object.keys(projectAnswer.guards), ...Object.keys(answer.guards)]),
 				];
 				const defaultNames = Object.keys(answer.defaults);
+				const missingDefaults = defaultNames.filter(
+					(name) => answer.guards[name] === undefined && projectAnswer.guards[name] === undefined,
+				);
+				const repoAdd = formFor(repo.name, null);
 				return (
 					<section aria-label={repo.name} className="flex flex-col gap-2" key={repo.name}>
 						<h2 className="text-lg font-semibold">{repo.title}</h2>
 						{answer.defaultsProblem !== null && (
 							<p className="text-xs opacity-70">{answer.defaultsProblem}</p>
 						)}
-						{mayChange && defaultNames.length > 0 && Object.keys(answer.guards).length === 0 && (
+						{mayChange && missingDefaults.length > 0 && (
 							<div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-base-content/20 p-2">
 								<span>udl suggests these for this repo</span>
-								{defaultNames.map((name) => {
+								{missingDefaults.map((name) => {
 									const one = answer.defaults[name];
 									return one === undefined ? null : (
 										<span className="badge badge-ghost" key={name}>
@@ -756,22 +901,27 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 									className="btn btn-xs btn-primary"
 									onClick={() => {
 										void (async () => {
-											try {
-												for (const name of defaultNames) {
-													const one = answer.defaults[name];
-													if (one === undefined) {
-														continue;
-													}
+											let failed: string | null = null;
+											for (const name of missingDefaults) {
+												const one = answer.defaults[name];
+												if (one === undefined) {
+													continue;
+												}
+												try {
 													await ctx.call("orch_set_guard", {
 														project,
 														repo: repo.name,
 														name,
 														guard: guardJson(one),
 													});
+												} catch (caught) {
+													failed = messageOf(caught);
+													break;
 												}
-												await load();
-											} catch (caught) {
-												ctx.toast(messageOf(caught), "error");
+											}
+											await load();
+											if (failed !== null) {
+												ctx.toast(failed, "error");
 											}
 										})();
 									}}
@@ -794,28 +944,54 @@ export const GuardsPage: Component<RouteProps> = ({ ctx, search }) => {
 								Add guard to {repo.name}
 							</button>
 						)}
+						{repoAdd !== null && (
+							<GuardForm
+								draft={repoAdd}
+								formError={formError}
+								onCancel={() => {
+									setDraft(null);
+									setFormError(null);
+								}}
+								onChange={(one) => {
+									setDraft(one);
+								}}
+								onSave={() => {
+									void save();
+								}}
+							/>
+						)}
 						<ul className="flex flex-col gap-2">
 							{names.map((name) => {
 								const own = answer.guards[name];
 								const projectGuard = projectAnswer.guards[name];
-								const inherited =
+								const inheritedProject =
 									projectGuard !== undefined && projectGuard !== "off" ? projectGuard : null;
+								const inherited = own === undefined || own === "off" ? inheritedProject : null;
 								const guard: GuardView | "off" = own === undefined ? (inherited ?? "off") : own;
 								return (
 									<GuardRow
 										ctx={ctx}
-										project={project}
 										defaultGuard={answer.defaults[name] ?? null}
-										guard={own === undefined ? (inherited ?? "off") : guard}
-										inherited={own === undefined ? inherited : null}
+										draft={formFor(repo.name, name)}
+										formError={formError}
+										guard={guard}
+										inherited={inherited}
 										key={name}
 										last={answer.last[name] ?? projectAnswer.last[name]}
 										mayChange={mayChange && answer.mayChange}
 										name={name}
-										onEdit={(one) => {
+										onCancel={() => {
+											setDraft(null);
+											setFormError(null);
+										}}
+										onDraft={(one) => {
 											setFormError(null);
 											setDraft(one);
 										}}
+										onSave={() => {
+											void save();
+										}}
+										project={project}
 										reload={load}
 										repo={repo.name}
 									/>

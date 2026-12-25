@@ -7,47 +7,14 @@
 	"isolation": "shadow",
 	"contributes": {
 		"nav": [
-			{
-				"title": "Inbox",
-				"route": "inbox",
-				"icon": "inbox"
-			},
-			{
-				"title": "Board",
-				"route": "board",
-				"icon": "layout-dashboard"
-			},
-			{
-				"title": "Progress",
-				"route": "progress",
-				"icon": "chart-line"
-			},
-			{
-				"title": "Agents",
-				"route": "agents",
-				"icon": "users"
-			},
-			{
-				"title": "Q&A",
-				"route": "questions",
-				"icon": "message-circle-question"
-			},
-			{
-				"title": "Merge",
-				"route": "merge",
-				"icon": "git-pull-request"
-			},
-			{
-				"title": "To action",
-				"route": "actions",
-				"icon": "list-checks"
-			},
-			{
-				"title": "Guards",
-				"route": "guards",
-				"icon": "shield-check",
-				"section": "settings"
-			}
+			{ "title": "Inbox", "route": "inbox", "icon": "inbox" },
+			{ "title": "Board", "route": "board", "icon": "layout-dashboard" },
+			{ "title": "Progress", "route": "progress", "icon": "chart-line" },
+			{ "title": "Agents", "route": "agents", "icon": "users" },
+			{ "title": "Q&A", "route": "questions", "icon": "message-circle-question" },
+			{ "title": "Merge", "route": "merge", "icon": "git-pull-request" },
+			{ "title": "To action", "route": "actions", "icon": "list-checks" },
+			{ "title": "Guards", "route": "guards", "icon": "shield-check", "section": "settings" }
 		],
 		"routes": [
 			"inbox",
@@ -64,26 +31,9 @@
 			"actions",
 			"guards"
 		],
-		"widgets": [
-			{
-				"slot": "dashboard",
-				"id": "orch"
-			}
-		],
-		"panels": [
-			{
-				"id": "chat",
-				"title": "Chat",
-				"icon": "message-square",
-				"shortcut": "Ctrl+J"
-			}
-		],
-		"header": [
-			{
-				"id": "bell",
-				"title": "What waits on you"
-			}
-		],
+		"widgets": [{ "slot": "dashboard", "id": "orch" }],
+		"panels": [{ "id": "chat", "title": "Chat", "icon": "message-square", "shortcut": "Ctrl+J" }],
+		"header": [{ "id": "bell", "title": "What waits on you" }],
 		"operationViews": ["orch_list_runners"],
 		"resultViews": ["orch_import_plan"]
 	},
