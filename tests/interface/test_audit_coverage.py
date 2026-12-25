@@ -1,6 +1,7 @@
 """Generated over the registry: every change is recorded, and reads only when asked."""
 
 # System Imports
+from collections.abc import Mapping
 from pathlib import Path
 from uuid import UUID
 
@@ -22,6 +23,7 @@ from udl.hub.config import HubSettings
 from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.services import WorkspaceServices
 from udl.plugins.apps.orch.plugin import Orch
+from udl.plugins.registry import APPS
 
 
 class Dummy(BaseModel):
@@ -915,7 +917,6 @@ async def test_a_cancelled_call_that_changed_something_still_writes_its_entry(
     cancel: str,
 ) -> None:
     import asyncio
-    from collections.abc import Mapping
 
     import anyio
 
@@ -925,6 +926,7 @@ async def test_a_cancelled_call_that_changed_something_still_writes_its_entry(
     from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 
     harness = Harness(tmp_path, audit={"enabled": True}) if how == "config" else Harness(tmp_path)
+    harness.registry.register(APPS, Orch)
     service = harness.service()
     await service.start()
     try:
@@ -933,7 +935,17 @@ async def test_a_cancelled_call_that_changed_something_still_writes_its_entry(
         if who_kind == "person":
             who = Principal(kind=PrincipalKind.OWNER, name=OWNER.name)
         else:
-            who = Principal(kind=PrincipalKind.AGENT, name="bot", credential="tok")
+            who = Principal(
+                kind=PrincipalKind.AGENT, name="bot", role="implementer", credential="tok"
+            )
+            await service.call("orch_set_project", {"name": "demo", "title": "Demo"})
+            await service.call(
+                "orch_set_feature", {"project": "demo", "key": "F-1", "title": "Feature"}
+            )
+            await service.call(
+                "orch_set_task",
+                {"project": "demo", "key": "F-1.1", "feature": "F-1", "title": "Task"},
+            )
         started = anyio.Event()
         release = anyio.Event()
         original = writer.audit_target
@@ -954,7 +966,18 @@ async def test_a_cancelled_call_that_changed_something_still_writes_its_entry(
         try:
 
             async def run_call() -> None:
-                await service.call("emit_event", {"type": "custom.cancelled", "data": {}})
+                if who_kind == "agent":
+                    await service.call(
+                        "orch_add_note",
+                        {
+                            "project": "demo",
+                            "owner_kind": "task",
+                            "owner": "F-1.1",
+                            "text": "cancelled note",
+                        },
+                    )
+                else:
+                    await service.call("emit_event", {"type": "custom.cancelled", "data": {}})
 
             if cancel == "task":
                 task = asyncio.create_task(run_call())
@@ -980,7 +1003,74 @@ async def test_a_cancelled_call_that_changed_something_still_writes_its_entry(
         finally:
             current_principal.reset(token)
         entries = await _entries(service)
-        assert [one.action for one in entries if one.action == "emit_event"] == ["emit_event"]
+        if who_kind == "agent":
+            note_entries = [one for one in entries if one.action == "orch_add_note"]
+            assert [one.outcome for one in note_entries] == [AuditOutcome.OK]
+            from udl.plugins.apps.orch.models import TaskInfo
+
+            found = await service.call("orch_get_task", {"project": "demo", "key": "F-1.1"})
+            assert isinstance(found, TaskInfo)
+            assert [note.text for note in found.notes] == ["cancelled note"]
+        else:
+            assert [one.action for one in entries if one.action == "emit_event"] == ["emit_event"]
+    finally:
+        await service.close()
+
+
+async def test_a_refused_call_cancelled_in_a_scope_still_raises_and_records_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import anyio
+
+    from udl.audit import writer
+    from udl.audit.models import AuditTarget
+    from udl.core.contracts import PermissionService
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+        who = Principal(kind=PrincipalKind.AGENT, name="bot", credential="tok")
+        started = anyio.Event()
+        release = anyio.Event()
+        original = writer.audit_target
+
+        async def hold(
+            op: Operation,
+            request: BaseModel | Mapping[str, object] | None,
+            *,
+            service: PermissionService | None = None,
+            workspace: str | None = None,
+        ) -> AuditTarget:
+            started.set()
+            await release.wait()
+            return await original(op, request, service=service, workspace=workspace)
+
+        monkeypatch.setattr(writer, "audit_target", hold)
+        caught: list[BaseException] = []
+        token = current_principal.set(who)
+        try:
+            with anyio.fail_after(10):
+                async with anyio.create_task_group() as tg:
+
+                    async def call() -> None:
+                        try:
+                            await service.call("emit_event", {"type": "custom.refused", "data": {}})
+                        except NotAllowed as error:
+                            caught.append(error)
+
+                    tg.start_soon(call)
+                    await started.wait()
+                    tg.cancel_scope.cancel()
+                    release.set()
+        finally:
+            current_principal.reset(token)
+        assert len(caught) == 1
+        assert isinstance(caught[0], NotAllowed)
+        entries = await _entries(service)
+        refused = [one for one in entries if one.action == "emit_event"]
+        assert [one.outcome for one in refused] == [AuditOutcome.REFUSED]
     finally:
         await service.close()
 
