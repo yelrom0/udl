@@ -48,6 +48,8 @@ from udl.plugins.apps.orch.models import (
 )
 from udl.plugins.apps.orch.reaper import JobLike
 from udl.plugins.apps.orch.records import LinkRecords, Task, TaskRecords
+from udl.plugins.apps.orch.sshsig import sign_range
+from udl.plugins.integrations.github import signing
 from udl.process import ProcessResult
 
 __all__ = [
@@ -82,6 +84,7 @@ class RepoLike(Protocol):
     name: str
     github: str
     account: str
+    sign_commits: bool | None
     base_branch: str
     gate: list[str]
     checks: dict[str, list[str]]
@@ -405,14 +408,38 @@ async def check_push(
         )
     if task.stacked_on:
         base = await _rebase_stacked(task, repo=repo, shell=shell, path=path, records=records)
+        await _sign(task, repo, shell, service, path, branch, base)
         sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
         return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha, base=base)
     onto = await _built_on(task, repo=repo, records=records)
     if not await _contains(shell, path, onto):
         await _rebase(shell, path, onto, key=task.key)
-    sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
     base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
+    await _sign(task, repo, shell, service, path, branch, base)
+    sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
     return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha, base=base)
+
+
+async def _sign(
+    task: Task,
+    repo: RepoLike,
+    shell: HostShell,
+    service: UDLService | None,
+    path: str,
+    branch: str,
+    base: str,
+) -> None:
+    """Sign the branch's commits with its account's key, when it has one and signing is on."""
+    if service is None or repo.sign_commits is False:
+        return
+    account = await service.accounts.get(repo.account)
+    handle = await service.accounts.handle(account)
+    key = await signing.private_half(handle)
+    if key is None:
+        return
+    head = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
+    if head != base:
+        await sign_range(shell, path, f"refs/heads/{branch}", base, head, key)
 
 
 async def _rebase_stacked(

@@ -54,7 +54,7 @@ class _StoredKey(BaseModel):
 def _load(text: str) -> _StoredKey:
     try:
         return _StoredKey.model_validate(json.loads(text))
-    except (ValueError, ValidationError):
+    except ValueError, ValidationError:
         from udl.errors import PluginFailed
 
         raise PluginFailed("The signing key kept for this account cannot be read") from None
@@ -89,3 +89,11 @@ async def make[A: AccountOptions](
 async def remove[A: AccountOptions](account: AccountHandle[A]) -> SigningKey:
     await account.secret_delete("signing-key")
     return SigningKey(steps=STEPS)
+
+
+async def private_half[A: AccountOptions](account: AccountHandle[A]) -> bytes | None:
+    """The account's private signing key, or None when it has none."""
+    kept = await account.secret_get("signing-key")
+    if kept is None:
+        return None
+    return _load(kept).private_key.encode("ascii")

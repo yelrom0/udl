@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -45,6 +45,7 @@ from udl.plugins.apps.orch.records import (
     Task,
     TaskRecords,
 )
+from udl.plugins.apps.orch.sshsig import verify_commit
 from udl.plugins.apps.orch.workspace import prepare
 from udl.plugins.integrations.base import AccountStatus, ConnectMethod
 from udl.plugins.integrations.github.plugin import GitHubIntegration

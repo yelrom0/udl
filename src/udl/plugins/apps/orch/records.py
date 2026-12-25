@@ -231,6 +231,8 @@ class Repo(Record):
     """The github:<name> account udl reaches it through (25.4)."""
     base_branch: BranchName = "main"
     """The branch PRs go into."""
+    sign_commits: bool | None = None
+    """Whether udl signs the commits it pushes (None: as soon as its account has a signing key)."""
     gate: Gate = Field(default_factory=lambda: ["make", "check"])
     """The argv that is its gate, run before a push (e.g. ["make", "check"])."""
     checks: dict[Name, Gate] = Field(default_factory=dict)
