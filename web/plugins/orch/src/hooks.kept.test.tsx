@@ -59,16 +59,11 @@ describe("pages kept while the tab is open", () => {
 
 	it("signing out and another person leave nothing of the last one behind", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
-		const session = createStore(() => ({ state: "signed-in" }));
-		const people = createStore(() => ({ viewer: "person" }));
+		const person = createStore(() => ({ id: "alice" as string | null }));
 		Object.assign(fake.ctx.stores, {
-			session: {
-				getState: () => session.getState(),
-				subscribe: (listener: (state: { state: string }) => void) => session.subscribe(listener),
-			},
-			people: {
-				getState: () => people.getState(),
-				subscribe: (listener: (state: { viewer: string }) => void) => people.subscribe(listener),
+			person: {
+				getState: () => person.getState(),
+				subscribe: (listener: (state: { id: string | null }) => void) => person.subscribe(listener),
 			},
 		});
 		const first = renderHook(() => useBoard(fake.ctx, "udl"));
@@ -76,14 +71,42 @@ describe("pages kept while the tab is open", () => {
 		first.unmount();
 		expect(keptCount()).toBeGreaterThan(0);
 
-		session.setState({ state: "signed-out" });
+		person.setState({ id: null });
 		expect(keptCount()).toBe(0);
 
 		const again = renderHook(() => useBoard(fake.ctx, "udl"));
 		await waitFor(() => expect(again.result.current.tasks).toHaveLength(1));
 		again.unmount();
-		people.setState({ viewer: "key" });
+		person.setState({ id: "bob" });
 		expect(keptCount()).toBe(0);
+
+		const third = renderHook(() => useBoard(fake.ctx, "udl"));
+		await waitFor(() => expect(third.result.current.tasks).toHaveLength(1));
+		third.unmount();
+		person.setState({ id: "carol" });
+		expect(keptCount()).toBe(0);
+	});
+
+	it("keeps the kept tasks while the new features answer before the new tasks", async () => {
+		let holdTasks = false;
+		let release = (): void => {};
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_tasks" && holdTasks) {
+				return new Promise((resolve) => {
+					release = () => resolve(ANSWERS.orch_list_tasks as never);
+				});
+			}
+			return ANSWERS[name] as never;
+		});
+		const first = renderHook(() => useBoard(fake.ctx, "udl"));
+		await waitFor(() => expect(first.result.current.tasks).toHaveLength(1));
+		first.unmount();
+		holdTasks = true;
+		const second = renderHook(() => useBoard(fake.ctx, "udl"));
+		await waitFor(() => expect(second.result.current.arrived.features).toBe(true));
+		expect(second.result.current.tasks.map((one) => one.key)).toEqual(["29.2"]);
+		release?.();
+		second.unmount();
 	});
 
 	it("a workspace change leaves the last workspace's pages behind", async () => {

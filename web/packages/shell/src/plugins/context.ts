@@ -9,6 +9,7 @@ import { api } from "../api";
 import { usePeople } from "../people/store";
 import { ask } from "../stores/confirms";
 import { live } from "../stores/live";
+import { person } from "../stores/person";
 import type { UIPluginInfo } from "../stores/plugins";
 import { plugins, setNavCount } from "../stores/plugins";
 import { session } from "../stores/session";
@@ -111,6 +112,7 @@ export function contextOf({ info, navigate }: ContextOptions): UIContext {
 			theme: storeOf(theme),
 			session: storeOf(session),
 			people: storeOf(usePeople),
+			person: storeOf(person),
 		},
 		navigate,
 		setNavCount: (route, count) => {

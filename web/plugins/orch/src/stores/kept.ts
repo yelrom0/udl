@@ -1,15 +1,12 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
 import type { Loaded } from "./inbox";
-import { on } from "./once";
 
 /** How many stores one tab keeps: the pages visited last. */
 const MAX = 20;
 
 interface Entry {
 	state: unknown;
-	old: boolean;
-	unsubscribes: (() => void)[];
 }
 
 const entries = new Map<string, Entry>();
@@ -29,23 +26,13 @@ function watchShell(ctx: UIContext): void {
 	}
 	watching.add(ctx);
 	const stores = ctx.stores as Readonly<Record<string, ShellStore | undefined>>;
-	const session = stores.session;
-	if (session?.subscribe !== undefined) {
-		let was = session.getState?.();
-		session.subscribe((next) => {
-			if (next !== was) {
-				was = next;
-				clearKept();
-			}
-		});
-	}
-	const people = stores.people;
-	if (people?.subscribe !== undefined) {
-		let viewer = (people.getState?.() as { viewer?: string } | undefined)?.viewer;
-		people.subscribe((next) => {
-			const now = (next as { viewer?: string } | undefined)?.viewer;
-			if (now !== viewer) {
-				viewer = now;
+	const person = stores.person;
+	if (person?.subscribe !== undefined) {
+		let was = (person.getState?.() as { id?: string | null } | undefined)?.id ?? null;
+		person.subscribe((next) => {
+			const now = (next as { id?: string | null } | undefined)?.id ?? null;
+			if (now !== was) {
+				was = now;
 				clearKept();
 			}
 		});
@@ -54,11 +41,6 @@ function watchShell(ctx: UIContext): void {
 
 /** Forget every kept store (signing out, another person, another workspace). */
 export function clearKept(): void {
-	for (const entry of entries.values()) {
-		for (const unsubscribe of entry.unsubscribes) {
-			unsubscribe();
-		}
-	}
 	entries.clear();
 }
 
@@ -80,11 +62,6 @@ export function keptKeys(): string[] {
 	return [...entries.keys()];
 }
 
-/** Whether an event moved a kept store while its page was away. */
-export function isKeptOld(key: string): boolean {
-	return entries.get(key)?.old ?? false;
-}
-
 /** What a kept store had last time, or `initial` when there is none. */
 export function peekKept<T>(key: string, initial: T): T {
 	return (entries.get(key)?.state as T | undefined) ?? initial;
@@ -98,8 +75,7 @@ export function openKept<T>(
 	ctx: UIContext,
 	key: string,
 	initial: T,
-	make: () => Loaded<T>,
-	watched: readonly string[] = [],
+	make: (start: T) => Loaded<T>,
 ): Loaded<T> {
 	watchShell(ctx);
 	const known = entries.get(key);
@@ -108,13 +84,7 @@ export function openKept<T>(
 		entries.delete(key);
 		entries.set(key, known);
 	}
-	const entry: Entry = known ?? {
-		state: initial,
-		old: false,
-		unsubscribes: on(ctx, watched, () => {
-			entry.old = true;
-		}),
-	};
+	const entry: Entry = known ?? { state: initial };
 	if (!known) {
 		entries.set(key, entry);
 		while (entries.size > MAX) {
@@ -122,28 +92,29 @@ export function openKept<T>(
 			if (oldest === undefined || oldest === key) {
 				break;
 			}
-			const gone = entries.get(oldest);
-			for (const unsubscribe of gone?.unsubscribes ?? []) {
-				unsubscribe();
-			}
 			entries.delete(oldest);
 		}
 	}
 	const outer = createStore<T>(() => entry.state as T);
 	let stopped = false;
-	const inner = make();
+	const inner = make(entry.state as T);
 	const unsubscribe = inner.store.subscribe((next) => {
-		if (!stopped) {
-			entry.state = next;
-			entry.old = false;
-			outer.setState(next);
+		if (stopped) {
+			return;
 		}
+		const why = (next as { error?: unknown }).error;
+		if (typeof why === "string" && refusal(why)) {
+			entry.state = initial;
+			outer.setState(initial);
+			return;
+		}
+		entry.state = next;
+		outer.setState(next);
 	});
 	return {
 		store: outer,
 		refresh: async () => {
 			await inner.refresh();
-			entry.old = false;
 		},
 		stop: () => {
 			if (stopped) {
@@ -155,4 +126,11 @@ export function openKept<T>(
 			entry.state = outer.getState();
 		},
 	};
+}
+
+/** Whether a refusal means the person may no longer see what was kept (403, 404, no project). */
+function refusal(why: string): boolean {
+	return /\b(403|404)\b|not allowed|no project|does not exist|not found|forbidden|isn't available|denied|refused/i.test(
+		why,
+	);
 }

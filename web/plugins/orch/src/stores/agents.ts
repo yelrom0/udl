@@ -51,13 +51,16 @@ const WATCHED: readonly string[] = [
 
 /** The agents' page (29.6): the tree, read when the store is made and again when any of the
  * above moves. */
-export function agentsStore(ctx: UIContext): Loaded<AgentsState> {
-	const store = createStore<AgentsState>(() => ({
-		items: [],
-		usage: [],
-		loaded: false,
-		error: null,
-	}));
+export function agentsStore(ctx: UIContext, start?: AgentsState): Loaded<AgentsState> {
+	const store = createStore<AgentsState>(
+		() =>
+			start ?? {
+				items: [],
+				usage: [],
+				loaded: false,
+				error: null,
+			},
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {
@@ -142,17 +145,20 @@ const ONE_WATCHED: readonly string[] = [
  * a task's key is only unique within one. Its own project's rates are the first of them: the one
  * its current task is in.
  */
-export function agentStore(ctx: UIContext, name: string): Loaded<AgentState> {
-	const store = createStore<AgentState>(() => ({
-		info: null,
-		usage: null,
-		agents: [],
-		tasks: [],
-		merge: mergeListOf(undefined),
-		progress: progressOf(undefined),
-		loaded: false,
-		error: null,
-	}));
+export function agentStore(ctx: UIContext, name: string, start?: AgentState): Loaded<AgentState> {
+	const store = createStore<AgentState>(
+		() =>
+			start ?? {
+				info: null,
+				usage: null,
+				agents: [],
+				tasks: [],
+				merge: mergeListOf(undefined),
+				progress: progressOf(undefined),
+				loaded: false,
+				error: null,
+			},
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {

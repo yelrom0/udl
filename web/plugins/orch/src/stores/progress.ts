@@ -43,13 +43,17 @@ export function progressStore(
 	ctx: UIContext,
 	project: string,
 	since: string,
+	start?: ProgressState,
 ): Loaded<ProgressState> {
-	const store = createStore<ProgressState>(() => ({
-		project,
-		report: null,
-		loaded: false,
-		error: null,
-	}));
+	const store = createStore<ProgressState>(
+		() =>
+			start ?? {
+				project,
+				report: null,
+				loaded: false,
+				error: null,
+			},
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {

@@ -43,14 +43,21 @@ const WATCHED: readonly string[] = [
 ];
 
 /** A feature's page (29.5), read when the store is made and again when any of the above moves. */
-export function featureStore(ctx: UIContext, key: string): Loaded<FeatureState> {
-	const store = createStore<FeatureState>(() => ({
-		info: null,
-		points: { points: 0, merged: 0, forecast: null },
-		pace: 0,
-		pulls: {},
-		error: null,
-	}));
+export function featureStore(
+	ctx: UIContext,
+	key: string,
+	start?: FeatureState,
+): Loaded<FeatureState> {
+	const store = createStore<FeatureState>(
+		() =>
+			start ?? {
+				info: null,
+				points: { points: 0, merged: 0, forecast: null },
+				pace: 0,
+				pulls: {},
+				error: null,
+			},
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {

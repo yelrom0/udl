@@ -46,19 +46,22 @@ const WATCHED: readonly string[] = [
 ];
 
 /** The board's four lists (29.4), read when the store is made and again when any of them moves. */
-export function boardStore(ctx: UIContext, wanted = ""): Loaded<BoardState> {
-	const store = createStore<BoardState>(() => ({
-		project: "",
-		features: [] as readonly Feature[],
-		tasks: [] as readonly Task[],
-		agents: [] as readonly Agent[],
-		suggestions: [] as readonly Suggestion[],
-		merge: mergeListOf(undefined),
-		progress: progressOf(undefined),
-		error: null,
-		partErrors: {},
-		arrived: {},
-	}));
+export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loaded<BoardState> {
+	const store = createStore<BoardState>(
+		() =>
+			start ?? {
+				project: "",
+				features: [] as readonly Feature[],
+				tasks: [] as readonly Task[],
+				agents: [] as readonly Agent[],
+				suggestions: [] as readonly Suggestion[],
+				merge: mergeListOf(undefined),
+				progress: progressOf(undefined),
+				error: null,
+				partErrors: {},
+				arrived: {},
+			},
+	);
 	let stopped = false;
 	const say = (part: BoardPart, error: unknown): void => {
 		if (stopped) {

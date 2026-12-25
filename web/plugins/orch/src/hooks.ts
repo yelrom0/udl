@@ -85,7 +85,7 @@ const NO_BOARD: BoardState = {
  */
 function useLoaded<T>(
 	ctx: UIContext,
-	make: (ctx: UIContext) => Loaded<T>,
+	make: (ctx: UIContext, start?: T) => Loaded<T>,
 	initial: T,
 	kept = "",
 ): Refreshable<T> {
@@ -97,7 +97,8 @@ function useLoaded<T>(
 	const [refresh, setRefresh] = useState<() => Promise<void>>(() => async () => {});
 	useEffect(() => {
 		setKeptWorkspace(workspaceFromLocation() ?? "default");
-		const loaded = kept === "" ? make(ctx) : openKept(ctx, kept, initial, () => make(ctx), ["*"]);
+		const loaded =
+			kept === "" ? make(ctx) : openKept(ctx, kept, initial, (start) => make(ctx, start));
 		const { store, stop, refresh: again } = loaded;
 		setRefresh(() => again);
 		const unsubscribe = store.subscribe((next) => {
@@ -129,7 +130,8 @@ export function useInbox(
 	ready = true,
 ): Refreshable<InboxState> {
 	const make = useCallback(
-		(context: UIContext) => (ready ? inboxStore(context, who, project) : idleLoaded(NO_INBOX)),
+		(context: UIContext, start?: InboxState) =>
+			ready ? inboxStore(context, who, project, start) : idleLoaded(NO_INBOX),
 		[who, project, ready],
 	);
 	return useLoaded(ctx, make, NO_INBOX, ready ? `inbox:${who ?? ""}:${project}` : "");
@@ -156,13 +158,19 @@ const NO_TASK: TaskState = {
 
 /** A feature, with its own row of the project's progress (29.5). */
 export function useFeature(ctx: UIContext, key: string): Refreshable<FeatureState> {
-	const make = useCallback((inner: UIContext) => featureStore(inner, key), [key]);
+	const make = useCallback(
+		(inner: UIContext, start?: FeatureState) => featureStore(inner, key, start),
+		[key],
+	);
 	return useLoaded(ctx, make, NO_FEATURE, `feature:${key}`);
 }
 
 /** A task, with what it takes, whether its pull may merge, and its session (29.5). */
 export function useTask(ctx: UIContext, key: string): Refreshable<TaskState> {
-	const make = useCallback((inner: UIContext) => taskStore(inner, key), [key]);
+	const make = useCallback(
+		(inner: UIContext, start?: TaskState) => taskStore(inner, key, start),
+		[key],
+	);
 	return useLoaded(ctx, make, NO_TASK, `task:${key}`);
 }
 
@@ -200,7 +208,8 @@ export function useQuestions(
 export function useBoard(ctx: UIContext, project = "", ready = true): Refreshable<BoardState> {
 	// (A stable maker: the store is remade when the project does, not on every draw.)
 	const make = useCallback(
-		(one: UIContext) => (ready ? boardStore(one, project) : idleLoaded(NO_BOARD)),
+		(one: UIContext, start?: BoardState) =>
+			ready ? boardStore(one, project, start) : idleLoaded(NO_BOARD),
 		[project, ready],
 	);
 	return useLoaded(ctx, make, NO_BOARD, ready ? `board:${project}` : "");
@@ -231,7 +240,8 @@ export function useProgress(
 	ready = true,
 ): Refreshable<ProgressState> {
 	const make = useCallback(
-		(one: UIContext) => (ready ? progressStore(one, project, since) : idleProgress(project)),
+		(one: UIContext, start?: ProgressState) =>
+			ready ? progressStore(one, project, since, start) : idleProgress(project),
 		[project, since, ready],
 	);
 	return useLoaded(ctx, make, NO_PROGRESS, ready ? `progress:${project}:${since}` : "");
@@ -322,7 +332,8 @@ export function usePageProject(
 
 /** The harnesses an agent may be given (29.6, 25.11). */
 export function useRunners(ctx: UIContext): Refreshable<RunnersState> {
-	return useLoaded(ctx, runnersStore, NO_RUNNERS);
+	const make = useCallback((inner: UIContext) => runnersStore(inner), []);
+	return useLoaded(ctx, make, NO_RUNNERS);
 }
 
 /** The harnesses on the local host: what a chat may run on (29.12). */
@@ -337,12 +348,19 @@ export function useChatRunners(ctx: UIContext): Refreshable<RunnersState> {
 
 /** Every agent (29.6). */
 export function useAgents(ctx: UIContext): Refreshable<AgentsState> {
-	return useLoaded(ctx, agentsStore, NO_AGENTS, "agents");
+	const make = useCallback(
+		(inner: UIContext, start?: AgentsState) => agentsStore(inner, start),
+		[],
+	);
+	return useLoaded(ctx, make, NO_AGENTS, "agents");
 }
 
 /** One agent, its queue and its project's rates (29.6). */
 export function useAgent(ctx: UIContext, name: string): Refreshable<AgentState> {
-	const make = useCallback((inner: UIContext) => agentStore(inner, name), [name]);
+	const make = useCallback(
+		(inner: UIContext, start?: AgentState) => agentStore(inner, name, start),
+		[name],
+	);
 	return useLoaded(ctx, make, NO_AGENT, `agent:${name}`);
 }
 

@@ -87,7 +87,8 @@ export type UIContext = {
 	/** The shared live connection. */
 	events: EventSource;
 	theme: Theme;
-	/** The shell's stores, by name (`runs`, `downloads`, `plugins`, `toasts`). */
+	/** The shell's stores, by name (`runs`, `downloads`, `plugins`, `toasts`, `person`).
+	 * `person` is `{ id: string | null }`: the signed-in person's id (or `"key"`), null signed out. */
 	stores: Readonly<Record<string, Store>>;
 	navigate(to: string): void;
 	/** Put a live count on one of this plugin's own nav entries, or take it off with `null`

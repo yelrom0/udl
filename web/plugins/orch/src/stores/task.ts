@@ -43,15 +43,18 @@ const WATCHED: readonly string[] = [
 ];
 
 /** A task's page (29.5), read when the store is made and again when any of the above moves. */
-export function taskStore(ctx: UIContext, key: string): Loaded<TaskState> {
-	const store = createStore<TaskState>(() => ({
-		info: null,
-		estimate: null,
-		readiness: null,
-		session: null,
-		agents: [],
-		error: null,
-	}));
+export function taskStore(ctx: UIContext, key: string, start?: TaskState): Loaded<TaskState> {
+	const store = createStore<TaskState>(
+		() =>
+			start ?? {
+				info: null,
+				estimate: null,
+				readiness: null,
+				session: null,
+				agents: [],
+				error: null,
+			},
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {

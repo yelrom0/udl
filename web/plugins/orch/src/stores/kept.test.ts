@@ -3,11 +3,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { fakeCtx, settle } from "../testing/fake";
 import type { Loaded } from "./inbox";
-import { clearKept, isKeptOld, keptCount, keptKeys, openKept, setKeptWorkspace } from "./kept";
+import { clearKept, keptCount, keptKeys, openKept, setKeptWorkspace } from "./kept";
 
 /** A little store whose read answers a number from udl, and can be held back. */
-function counter(fake: ReturnType<typeof fakeCtx>, initial = 0): Loaded<{ n: number }> {
-	const store = createStore<{ n: number }>(() => ({ n: initial }));
+function counter(
+	fake: ReturnType<typeof fakeCtx>,
+	initial = 0,
+	start?: { n: number },
+): Loaded<{ n: number }> {
+	const store = createStore<{ n: number }>(() => start ?? { n: initial });
 	let stopped = false;
 	const read = async (): Promise<void> => {
 		const n = (await fake.ctx.call("read", {})) as number;
@@ -34,16 +38,14 @@ describe("stores kept while the tab is open", () => {
 	it("draws what it had at once on a second visit and reads anew behind it", async () => {
 		let answer: JsonValue = 1;
 		const fake = fakeCtx(() => answer);
-		const first = openKept(fake.ctx, "board", { n: 0 }, () => counter(fake), ["orch.task.changed"]);
+		const first = openKept(fake.ctx, "board", { n: 0 }, (start) => counter(fake, 0, start));
 		await settle();
 		expect(first.store.getState().n).toBe(1);
 		first.stop();
 
 		answer = 2;
 		const before = fake.calls.length;
-		const second = openKept(fake.ctx, "board", { n: 0 }, () => counter(fake), [
-			"orch.task.changed",
-		]);
+		const second = openKept(fake.ctx, "board", { n: 0 }, (start) => counter(fake, 0, start));
 		// (At once, before the new read answers.)
 		expect(second.store.getState().n).toBe(1);
 		await settle();
@@ -52,31 +54,78 @@ describe("stores kept while the tab is open", () => {
 		second.stop();
 	});
 
-	it("an event while away marks the kept store old and does not read it", async () => {
-		const fake = fakeCtx(() => 1);
-		const first = openKept(fake.ctx, "board", { n: 0 }, () => counter(fake), ["orch.task.changed"]);
+	it("starts its inner store from what was kept, so a partial answer keeps the rest", async () => {
+		let answer: JsonValue = { n: 1, other: "kept" };
+		const fake = fakeCtx(() => answer);
+		const partial = (start?: {
+			n: number;
+			other: string;
+		}): Loaded<{ n: number; other: string }> => {
+			const store = createStore<{ n: number; other: string }>(() => start ?? { n: 0, other: "" });
+			const read = async (): Promise<void> => {
+				const got = (await fake.ctx.call("read", {})) as { n: number };
+				store.setState((was) => ({ ...was, n: got.n }));
+			};
+			void read();
+			return { store, refresh: read, stop: () => {} };
+		};
+		const first = openKept(fake.ctx, "board", { n: 0, other: "kept" }, partial);
 		await settle();
 		first.stop();
-		const before = fake.calls.length;
-
-		fake.emit("orch.task.changed", { task: "29.2" });
+		answer = { n: 2 };
+		const second = openKept(fake.ctx, "board", { n: 0, other: "" }, partial);
+		expect(second.store.getState()).toEqual({ n: 1, other: "kept" });
 		await settle();
-		expect(fake.calls).toHaveLength(before);
-		expect(isKeptOld("board")).toBe(true);
-
-		const second = openKept(fake.ctx, "board", { n: 0 }, () => counter(fake), [
-			"orch.task.changed",
-		]);
-		expect(second.store.getState().n).toBe(1);
-		await settle();
-		expect(isKeptOld("board")).toBe(false);
+		expect(second.store.getState()).toEqual({ n: 2, other: "kept" });
 		second.stop();
+	});
+
+	it("keeps what it had on a network failure, and empties it on a refusal", async () => {
+		let fail: Error | null = null;
+		const fake = fakeCtx(() => {
+			if (fail !== null) {
+				throw fail;
+			}
+			return 1;
+		});
+		const make = (start?: {
+			n: number;
+			error?: string | null;
+		}): Loaded<{ n: number; error?: string | null }> => {
+			const store = createStore<{ n: number; error?: string | null }>(
+				() => start ?? { n: 0, error: null },
+			);
+			const read = async (): Promise<void> => {
+				try {
+					const n = (await fake.ctx.call("read", {})) as number;
+					store.setState({ n, error: null });
+				} catch (error) {
+					store.setState({ error: error instanceof Error ? error.message : String(error) });
+				}
+			};
+			void read();
+			return { store, refresh: read, stop: () => {} };
+		};
+		const first = openKept(fake.ctx, "board", { n: 0, error: null }, make);
+		await settle();
+		first.stop();
+		fail = new Error("Failed to fetch");
+		const second = openKept(fake.ctx, "board", { n: 0, error: null }, make);
+		await settle();
+		expect(second.store.getState().n).toBe(1);
+		expect(second.store.getState().error).toContain("Failed to fetch");
+		second.stop();
+		fail = new Error("not allowed");
+		const third = openKept(fake.ctx, "board", { n: 0, error: null }, make);
+		await settle();
+		expect(third.store.getState().n).toBe(0);
+		third.stop();
 	});
 
 	it("keeps at most twenty stores, forgetting the oldest visit", async () => {
 		const fake = fakeCtx(() => 1);
 		for (let i = 0; i < 21; i += 1) {
-			const opened = openKept(fake.ctx, `page-${i}`, { n: 0 }, () => counter(fake), []);
+			const opened = openKept(fake.ctx, `page-${i}`, { n: 0 }, (start) => counter(fake, 0, start));
 			await settle();
 			opened.stop();
 		}
@@ -84,24 +133,24 @@ describe("stores kept while the tab is open", () => {
 		expect(keptKeys()).not.toContain("page-0");
 		expect(keptKeys()).toContain("page-20");
 		// (Opening the evicted one again starts empty, not with old data.)
-		const again = openKept(fake.ctx, "page-0", { n: 0 }, () => counter(fake), []);
+		const again = openKept(fake.ctx, "page-0", { n: 0 }, (start) => counter(fake, 0, start));
 		expect(again.store.getState().n).toBe(0);
 		again.stop();
 	});
 
 	it("leaves nothing behind on signing out and on a workspace change", async () => {
 		const fake = fakeCtx(() => 1);
-		const first = openKept(fake.ctx, "board", { n: 0 }, () => counter(fake), []);
+		const first = openKept(fake.ctx, "board", { n: 0 }, (start) => counter(fake, 0, start));
 		await settle();
 		first.stop();
 		clearKept();
 		expect(keptCount()).toBe(0);
-		const after = openKept(fake.ctx, "board", { n: 0 }, () => counter(fake), []);
+		const after = openKept(fake.ctx, "board", { n: 0 }, (start) => counter(fake, 0, start));
 		expect(after.store.getState().n).toBe(0);
 		after.stop();
 
 		setKeptWorkspace("a");
-		const inA = openKept(fake.ctx, "board", { n: 0 }, () => counter(fake), []);
+		const inA = openKept(fake.ctx, "board", { n: 0 }, (start) => counter(fake, 0, start));
 		await settle();
 		inA.stop();
 		setKeptWorkspace("b");

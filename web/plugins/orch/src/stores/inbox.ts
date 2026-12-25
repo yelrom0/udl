@@ -46,8 +46,13 @@ const WATCHED: readonly string[] = [
  * The inbox (28.4), read once when the store is made and again when one of the events above
  * moves it: one read at a time, so a burst is one read rather than one per event.
  */
-export function inboxStore(ctx: UIContext, who?: "me" | "all", project = ""): Loaded<InboxState> {
-	const store = createStore<InboxState>(() => ({ inbox: null, error: null }));
+export function inboxStore(
+	ctx: UIContext,
+	who?: "me" | "all",
+	project = "",
+	start?: InboxState,
+): Loaded<InboxState> {
+	const store = createStore<InboxState>(() => start ?? { inbox: null, error: null });
 	let stopped = false;
 	const reads = coalesced(
 		async () => {
