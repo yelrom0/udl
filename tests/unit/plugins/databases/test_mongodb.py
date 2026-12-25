@@ -30,7 +30,7 @@ from support.records import Note, NoteStatus
 # Local Imports
 from udl.config import DBConnectionConfig
 from udl.db.models import Site
-from udl.db.records import Record, RecordQuery
+from udl.db.records import RECORD_KINDS, Record, RecordQuery
 from udl.errors import ConfigError, DatabaseError
 from udl.plugins.databases.mongodb import MongoDBPlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
@@ -398,6 +398,7 @@ async def test_a_unique_rule_old_documents_break_after_filling_is_a_database_err
             await db.connect()
     finally:
         await db.close()
+        RECORD_KINDS.pop("test_unique_old_fill", None)
 
     message = str(caught.value)
     assert "shared" in message

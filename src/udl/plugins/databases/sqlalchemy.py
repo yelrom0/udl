@@ -31,7 +31,7 @@ from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 from uuid import UUID, uuid4
 
 # Package Imports
@@ -86,6 +86,9 @@ from udl.errors import ConfigError, DatabaseError, DuplicateKey, ErrorInfo
 from .base import DatabasePlugin
 
 log = logging.getLogger(__name__)
+
+CLOSE_OPENING_SECONDS: Final = 5.0
+"""How long close() waits for a connection opening that was abandoned to finish."""
 
 type Migration = Callable[[Connection], None]
 """A step that upgrades the schema by one version, e.g. `conn.exec_driver_sql("ALTER TABLE …")`."""
@@ -370,6 +373,8 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 for one in self._aiosqlite_connections
                 if one is connection or one._thread.is_alive()  # pyright: ignore[reportPrivateUsage] - (no public check)
             ]
+            if connection not in self._aiosqlite_connections:
+                self._aiosqlite_connections.append(connection)
             return connection
 
         return {"async_creator_fn": connect}
@@ -410,11 +415,12 @@ class SQLAlchemyDatabase(DatabasePlugin):
         self._closing = True
         try:
             if self._openings:
-                _, pending = await asyncio.wait(set(self._openings), timeout=5)
+                _, pending = await asyncio.wait(set(self._openings), timeout=CLOSE_OPENING_SECONDS)
                 if pending:
                     log.warning(
-                        "A connection opening of the %r database did not end within 5 seconds",
+                        "A connection opening of the %r database did not end within %s seconds",
                         self.connection.name,
+                        CLOSE_OPENING_SECONDS,
                     )
             try:
                 if self._engine is not None:
