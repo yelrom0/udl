@@ -8,7 +8,7 @@ export UV_LOCKED := 1
 # runners have four cores. `make check PYTEST_WORKERS=0` runs one process.
 PYTEST_WORKERS ?= 4
 
-.PHONY: check check-lint check-py check-openapi check-web test-part check-coverage fmt test smoke web e2e openapi image-check
+.PHONY: check check-static check-lint check-py check-openapi check-web test-part check-coverage fmt test smoke web e2e openapi image-check
 
 check: check-py check-openapi check-web
 

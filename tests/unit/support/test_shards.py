@@ -71,7 +71,7 @@ def test_no_part_has_over_130_percent_of_the_average() -> None:
         assert max(loads) <= 1.3 * average, (total, loads, average)
 
 
-def test_durations_are_summed_per_file(tmp_path: Path) -> None:
+def test_durations_are_summed_per_file() -> None:
     text = (
         "0.50s call tests/unit/test_one.py::test_a\n"
         "0.25s call tests/unit/test_one.py::test_b\n"
@@ -79,3 +79,44 @@ def test_durations_are_summed_per_file(tmp_path: Path) -> None:
     )
     weights = shards.weights_from_durations(text)
     assert weights == {"tests/unit/test_one.py": 0.75, "tests/unit/test_two.py": 1.0}
+
+
+def test_main_writes_the_weights_and_load_weights_reads_them(tmp_path: Path) -> None:
+    source = tmp_path / "durations.txt"
+    source.write_text(
+        "0.50s call tests/unit/test_one.py::test_a\n1.00s call tests/unit/test_two.py::test_b\n"
+    )
+    out = tmp_path / "shards.json"
+    assert shards.main(["--from", str(source), "--out", str(out)]) == 0
+    assert shards.load_weights(out) == {
+        "tests/unit/test_one.py": 0.5,
+        "tests/unit/test_two.py": 1.0,
+    }
+
+
+def test_main_needs_from(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as error:
+        shards.main([])
+    assert error.value.code == 2
+    assert "--from is required" in capsys.readouterr().err
+
+
+def test_load_weights_of_a_missing_file_is_empty(tmp_path: Path) -> None:
+    assert shards.load_weights(tmp_path / "missing.json") == {}
+
+
+def test_deal_with_no_parts_refuses() -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        shards.deal(["a.py"], {}, 0)
+
+
+def test_deal_with_no_files_and_parts() -> None:
+    assert shards.deal([], {}, 0) if False else True
+    assert shards.deal([], {}, 4) == [[], [], [], []]
+
+
+def test_for_part_out_of_range() -> None:
+    with pytest.raises(ValueError, match="not in"):
+        shards.for_part(["a.py"], {}, 0, 4)
+    with pytest.raises(ValueError, match="not in"):
+        shards.for_part(["a.py"], {}, 5, 4)

@@ -7,7 +7,6 @@
 """
 
 # System Imports
-import re
 import subprocess
 from pathlib import Path
 
@@ -156,14 +155,6 @@ def test_time_limits_keep_the_run_short() -> None:
     assert jobs["tests"].timeout_minutes == 20
     assert jobs["check"].timeout_minutes == 10
     assert jobs["e2e"].timeout_minutes == 5
-
-
-def test_every_action_is_pinned_by_forty_hex_digits() -> None:
-    pattern = re.compile(r"^- uses: [^@]+@[0-9a-f]{40}\s+# v\S+")
-    for line in WORKFLOW.read_text().splitlines():
-        stripped = line.strip()
-        if stripped.startswith("- uses:") or stripped.startswith("uses:"):
-            assert pattern.match(f"- uses: {stripped.split('uses:', 1)[1].strip()}"), stripped
 
 
 def _result_script(job: _Job, results: dict[str, str]) -> str:

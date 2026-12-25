@@ -162,12 +162,14 @@ jobs:
         run: uv sync --locked --all-extras
 
       - name: Download the coverage files
+        if: needs.tests.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: coverage-*
           path: coverage-parts
 
       - name: Combine coverage and hold 90 %
+        if: needs.tests.result == 'success'
         run: make check-coverage COVERAGE_PATHS="coverage-parts/coverage-*/.coverage"
 
       - name: Every part passed
