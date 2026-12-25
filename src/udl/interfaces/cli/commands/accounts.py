@@ -127,7 +127,8 @@ def add(
                     shown = await service.call(
                         "get_account", AccountRequest(account=f"{integration}:{name}")
                     )
-                    existing = getattr(shown, "method", None)
+                    if isinstance(shown, AccountInfo):
+                        existing = shown
                 except DoesNotExist:
                     existing = None
             chosen = usual_way(plugin, tokens=tokens_stdin, existing=existing)

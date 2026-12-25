@@ -256,21 +256,20 @@ class _Handle[A: AccountOptions](AccountHandle[A]):
 
 
 def usual_way(
-    plugin: object,
+    plugin: type[Integration[Any, Any]],
     *,
-    tokens: bool = False,
-    existing: str | ConnectMethod | None = None,
+    tokens: bool,
+    existing: Account | AccountInfo | None,
 ) -> ConnectMethod:
     """Which way an account connects when nobody names one."""
     if tokens:
         return ConnectMethod.TOKENS
-    if existing is not None:
-        return ConnectMethod(existing)
-    ways = getattr(plugin, "connect", ())
-    for way in ways:
+    if existing is not None and existing.connected_at is not None:
+        return existing.method
+    for way in plugin.connect:
         if way is not ConnectMethod.APP:
             return way
-    return ways[0] if ways else ConnectMethod.TOKENS
+    return plugin.connect[0]
 
 
 class AccountManager:
@@ -617,9 +616,8 @@ class AccountManager:
         plugin = integrations.plugin(request.integration)
         integration = await integrations.get(request.integration)
         existing = await self.find(plugin.name, request.name)
-        existing_way = existing.method if existing is not None else None
         method = request.method or usual_way(
-            plugin, tokens=request.tokens is not None, existing=existing_way
+            plugin, tokens=request.tokens is not None, existing=existing
         )
         if method not in plugin.connect:
             ways = ", ".join(str(way) for way in plugin.connect)

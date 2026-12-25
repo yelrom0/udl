@@ -17,6 +17,8 @@ import pytest
 from support.cli import CLI
 from support.github import BASE, FakeGitHub
 from support.interfaces import Harness
+from udl.integrations.accounts import usual_way
+from udl.plugins.integrations.base import Account, ConnectMethod
 from udl.plugins.integrations.github.plugin import GitHubIntegration
 from udl.plugins.registry import INTEGRATIONS
 
@@ -56,3 +58,11 @@ def test_a_token_account_is_connected_again_with_a_token(cli: CLI) -> None:
 
     assert result.exit_code == 0, result.output
     assert "github:work" in result.stdout
+
+
+def test_an_account_never_connected_has_no_way_of_its_own_yet() -> None:
+    never = Account(
+        integration="github", name="udl-app", method=ConnectMethod.APP, connected_at=None
+    )
+
+    assert usual_way(GitHubIntegration, tokens=False, existing=never) is ConnectMethod.TOKENS

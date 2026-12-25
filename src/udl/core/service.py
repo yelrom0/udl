@@ -1681,9 +1681,7 @@ class UDLService:
         plugin = self.integrations.plugin(request.integration)
         existing = await self.accounts.find(plugin.name, request.name)
         method = request.method or usual_way(
-            plugin,
-            tokens=request.tokens is not None,
-            existing=existing.method if existing is not None else None,
+            plugin, tokens=request.tokens is not None, existing=existing
         )
         if (
             method is ConnectMethod.APP
