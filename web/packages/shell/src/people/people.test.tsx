@@ -84,6 +84,37 @@ function draw(path: string) {
 
 function account(overrides: Partial<Account> = {}): Account {
 	return {
+		ai_setup: {
+			available: true,
+			text: "You are connecting an AI program to udl.\n\nThis udl's address: https://hub.example/w/default/mcp\n\nTo check that the connection works, call the `get_me` tool.\n\n- Claude Code: `claude mcp add --transport http udl https://hub.example/w/default/mcp`; then `claude mcp login udl`",
+			address: "https://hub.example/w/default/mcp",
+			workspace: "default",
+			hub: true,
+			check_operation: "get_me",
+			programs: [
+				{
+					key: "claude-code",
+					name: "Claude Code",
+					steps: [
+						{
+							command: "claude mcp add --transport http udl https://hub.example/w/default/mcp",
+							text: null,
+						},
+						{ command: "claude mcp login udl", text: null },
+					],
+					note: "Sign in when Claude Code asks.",
+				},
+				{
+					key: "codex",
+					name: "Codex",
+					steps: [
+						{ command: "codex mcp add udl --url https://hub.example/w/default/mcp", text: null },
+						{ command: "codex mcp login udl", text: null },
+					],
+					note: "Sign in through the browser when Codex asks.",
+				},
+			],
+		},
 		user: {
 			handle: "alice",
 			display_name: "Alice",
@@ -4183,7 +4214,6 @@ describe("allowing a program to connect", () => {
 
 	it("sends both scopes when Read and change is chosen", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-both");
-		const assign = fakeAssign();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -4482,7 +4512,6 @@ describe("allowing a program to connect", () => {
 
 	it("keeps Allow disabled while an admin has not approved the program and checks again", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-pending");
-		const assign = fakeAssign();
 		let approved = false;
 		serve((call) => {
 			if (call.path === "/auth/methods") {
@@ -4949,6 +4978,255 @@ describe("connected programs on the account page", () => {
 		expect(await screen.findByText("Alice")).toBeTruthy();
 		expect(screen.queryByRole("heading", { name: "Connected programs" })).toBeNull();
 		expect(calls.some((call) => call.path === "/auth/account/oauth/grants")).toBe(false);
+	});
+
+	it("shows the AI setup prompt, copies it, and shows each program's steps", async () => {
+		const writeText = vi.fn(async (_text: string) => undefined);
+		Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		expect(await screen.findByRole("heading", { name: "Set up with your AI" })).toBeTruthy();
+		const prompt = screen.getByRole("region", { name: "AI setup prompt" });
+		expect(prompt.textContent).toContain("https://hub.example/w/default/mcp");
+		expect(prompt.textContent).toContain("`get_me`");
+		expect(prompt.textContent).toContain("claude mcp add --transport http udl");
+		expect(screen.getByText(/appears under Connected programs here/)).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+		expect(writeText).toHaveBeenCalledWith(account().ai_setup.text);
+		expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
+
+		const program = screen.getByLabelText("Your program") as HTMLSelectElement;
+		const steps = screen.getByLabelText("Claude Code steps");
+		expect(within(steps).getByText("claude mcp login udl")).toBeTruthy();
+		expect(within(steps).getByText("Sign in when Claude Code asks.")).toBeTruthy();
+		fireEvent.click(within(steps).getByRole("button", { name: "Copy Claude Code step 2" }));
+		expect(writeText).toHaveBeenCalledWith("claude mcp login udl");
+		expect(
+			await within(steps).findByRole("button", { name: "Copy Claude Code step 2" }),
+		).toBeTruthy();
+
+		fireEvent.change(program, { target: { value: "codex" } });
+		const codex = screen.getByLabelText("Codex steps");
+		expect(
+			within(codex).getByText("codex mcp add udl --url https://hub.example/w/default/mcp"),
+		).toBeTruthy();
+		expect(within(codex).getByText("Sign in through the browser when Codex asks.")).toBeTruthy();
+		fireEvent.click(within(codex).getByRole("button", { name: "Copy Codex step 1" }));
+		expect(writeText).toHaveBeenCalledWith(
+			"codex mcp add udl --url https://hub.example/w/default/mcp",
+		);
+	});
+
+	it("shows one sentence and no steps when setup is not available", async () => {
+		const unavailable = account();
+		const noAddress = {
+			...unavailable,
+			ai_setup: {
+				...unavailable.ai_setup,
+				available: false,
+				text: "This hub has no public address yet, so programs cannot connect until a hub admin sets [hub] public_url (see docs/hub.md).",
+				address: "",
+				programs: [],
+			},
+		};
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, noAddress);
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		expect(await screen.findByText(/This hub has no public address yet/)).toBeTruthy();
+		expect(screen.queryByRole("region", { name: "AI setup prompt" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Copy prompt" })).toBeNull();
+		expect(screen.queryByLabelText("Your program")).toBeNull();
+	});
+
+	it("polls for a new connection only after Copy, every 5 s for 10 min, and on focus", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			let grants: Array<Record<string, unknown>> = [];
+			const calls = serve((call) => {
+				if (call.path === "/auth/methods") {
+					return answer(200, { people: true, oauth: true });
+				}
+				if (call.path === "/auth/account" && call.method === "GET") {
+					return answer(200, account());
+				}
+				if (call.path === "/auth/account/oauth/grants" && call.method === "GET") {
+					return answer(200, { grants });
+				}
+				return answer(200, EMPTY);
+			});
+			usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+			draw("/ui/account");
+			expect(await screen.findByText("No connected programs yet.")).toBeTruthy();
+			const grantCalls = () =>
+				calls.filter((call) => call.path === "/auth/account/oauth/grants").length;
+			const initial = grantCalls();
+			await vi.advanceTimersByTimeAsync(12_000);
+			expect(grantCalls()).toBe(initial);
+
+			fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(grantCalls()).toBe(initial + 1);
+			grants = [
+				{
+					id: "g2",
+					client_name: "Claude Code",
+					workspace: "default",
+					scopes: ["read", "write"],
+					created_at: "2026-01-01T00:00:00Z",
+					last_used_at: null,
+				},
+			];
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(await screen.findByText("Claude Code is connected.")).toBeTruthy();
+			const afterPoll = grantCalls();
+			fireEvent(window, new Event("focus"));
+			expect(grantCalls()).toBe(afterPoll + 1);
+
+			await vi.advanceTimersByTimeAsync(10 * 60 * 1_000);
+			const afterLimit = grantCalls();
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(grantCalls()).toBe(afterLimit);
+			fireEvent(window, new Event("focus"));
+			expect(grantCalls()).toBe(afterLimit);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not announce connections that were there before the grants loaded", async () => {
+		const writeText = vi.fn(async (_text: string) => undefined);
+		Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+		const gate: { release?: () => void } = {};
+		let grantCalls = 0;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				grantCalls += 1;
+				if (grantCalls === 1) {
+					return new Promise<Response>((resolve) => {
+						gate.release = () =>
+							resolve(
+								answer(200, {
+									grants: [
+										{
+											id: "old",
+											client_name: "Old program",
+											workspace: "default",
+											scopes: ["read"],
+											created_at: "2026-01-01T00:00:00Z",
+											last_used_at: null,
+										},
+									],
+								}),
+							);
+					});
+				}
+				return answer(200, {
+					grants: [
+						{
+							id: "old",
+							client_name: "Old program",
+							workspace: "default",
+							scopes: ["read"],
+							created_at: "2026-01-01T00:00:00Z",
+							last_used_at: null,
+						},
+					],
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		expect(await screen.findByRole("button", { name: "Copy prompt" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+		expect(gate.release).toBeDefined();
+		gate.release?.();
+		await vi.waitFor(() => expect(screen.queryByText("Old program is connected.")).toBeNull());
+	});
+
+	it("copying a single step also starts looking for a new connection", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			const writeText = vi.fn(async (_text: string) => undefined);
+			Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+			const calls = serve((call) => {
+				if (call.path === "/auth/methods") {
+					return answer(200, { people: true, oauth: true });
+				}
+				if (call.path === "/auth/account" && call.method === "GET") {
+					return answer(200, account());
+				}
+				if (call.path === "/auth/account/oauth/grants" && call.method === "GET") {
+					return answer(200, { grants: [] });
+				}
+				return answer(200, EMPTY);
+			});
+			usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+			draw("/ui/account");
+			expect(await screen.findByRole("button", { name: "Copy Claude Code step 2" })).toBeTruthy();
+			const grantCalls = () =>
+				calls.filter((call) => call.path === "/auth/account/oauth/grants").length;
+			const initial = grantCalls();
+			fireEvent.click(screen.getByRole("button", { name: "Copy Claude Code step 2" }));
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(grantCalls()).toBe(initial + 1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("says so when copying fails without clipboard rights", async () => {
+		Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		expect(await screen.findByRole("button", { name: "Copy prompt" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+		expect(
+			await screen.findByText(/Could not copy. Select the prompt and copy it by hand./),
+		).toBeTruthy();
 	});
 });
 

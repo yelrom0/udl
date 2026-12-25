@@ -2,6 +2,7 @@
 
 # System Imports
 import asyncio
+import json
 import re
 import threading
 import time
@@ -607,3 +608,39 @@ def test_same_origin_refuses_another_origin(candidate: str) -> None:
         _same_origin(candidate, "https://hub.example.com", "hub", "browser sign-in")
     assert "unexpected browser sign-in address" in caught.value.message
     assert "log in with that address" in (caught.value.hint or "").lower()
+
+
+def test_setup_on_a_real_hub_prints_its_workspace_address_and_programs(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path) as (url, _cookie, _clock, _token):
+        login = cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n")
+        assert login.exit_code == 0, login.output
+        result = cli("--hub", "prod", "setup", "--json")
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.stdout)
+    assert body["available"] is True
+    assert body["hub"] is True
+    assert body["workspace"] == "default"
+    assert body["check_operation"] == "get_me"
+    assert body["address"] == f"{url}/w/default/mcp"
+    assert f"{url}/w/default/mcp" in body["text"]
+    assert "`get_me`" in body["text"]
+    assert [program["key"] for program in body["programs"]] == [
+        "claude-code",
+        "claude-ai",
+        "claude-code-app",
+        "codex",
+        "opencode",
+        "gemini",
+        "other",
+        "no-mcp",
+        "another-computer",
+    ]
+    for program in body["programs"]:
+        for step in program["steps"]:
+            assert step["command"] is not None or step["text"] is not None
+            if step["command"] is not None:
+                assert step["command"] in body["text"]
+            if step["text"] is not None:
+                assert step["text"] in body["text"]
