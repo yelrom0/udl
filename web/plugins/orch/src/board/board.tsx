@@ -54,7 +54,7 @@ export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 				<>
 					<Filters navigate={ctx.navigate} search={search} />
 					<div className="grid gap-4 lg:grid-cols-3">
-						<div className="flex flex-col gap-4 lg:col-span-2" id="features">
+						<div className="flex min-w-0 flex-col gap-4 lg:col-span-2" id="features">
 							{shown.length === 0 && (state !== "" || text !== "") && (
 								<Said>Nothing matches that.</Said>
 							)}
@@ -72,7 +72,7 @@ export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 								tasks={shown}
 							/>
 						</div>
-						<div className="flex flex-col gap-4">
+						<div className="flex min-w-0 flex-col gap-4">
 							<AgentsPane
 								agents={agents}
 								ctx={ctx}

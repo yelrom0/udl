@@ -6,7 +6,7 @@
  */
 
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { cleanPath, hiddenOf, type MenuEntry, menuEntries, menuOf } from "../people/nav";
 import type { NavEntry } from "../plugins/registry";
 import { preferences, usePreferences } from "../stores/preferences";
@@ -56,11 +56,13 @@ export function Menu({
 	path,
 	settingsActive,
 	onNavigate,
+	footer,
 }: {
 	readonly pages: readonly NavEntry[];
 	readonly path: string;
 	readonly settingsActive: boolean;
 	readonly onNavigate: () => void;
+	readonly footer?: ReactNode | undefined;
 }) {
 	const hidden = hiddenOf(usePreferences((state) => state.values.nav));
 	const entries = menuEntries(pages);
@@ -120,66 +122,46 @@ export function Menu({
 		moreOverride !== null && moreOverride.path === path ? moreOverride.open : view.open;
 
 	return (
-		<ul className="menu min-h-full w-56 bg-base-200 p-2">
-			{editing ? (
-				<>
-					{entries.map((page, index) => {
-						const key = keyOf(page);
-						const on = !hiddenSet.has(key);
-						return (
-							<li key={`${page.plugin.name}:${page.to}`} className="flex items-center gap-2">
-								<button
-									ref={index === 0 ? firstStar : undefined}
-									type="button"
-									className="btn btn-ghost btn-square btn-sm"
-									aria-pressed={on}
-									aria-label={`${page.title} in the menu`}
-									onClick={() => toggle(page)}
-								>
-									<span aria-hidden="true">{on ? "★" : "☆"}</span>
-								</button>
-								<span>{page.title}</span>
-							</li>
-						);
-					})}
-					<li className="px-2 py-1">
-						<StartPageSelect pages={pages} />
-					</li>
-					<li>
-						<button type="button" className="btn btn-sm" onClick={showAll}>
-							Show all
-						</button>
-					</li>
-					<li>
-						<button type="button" className="btn btn-sm" onClick={() => setEditing(false)}>
-							Done
-						</button>
-					</li>
-				</>
-			) : (
-				<>
-					{view.shown.map((page) => (
-						<MenuLink
-							key={`${page.plugin.name}:${page.to}`}
-							page={page}
-							settingsActive={settingsActive}
-							onNavigate={onNavigate}
-						/>
-					))}
-					{view.more.length > 0 && (
+		<div className="flex h-full w-56 flex-col bg-base-200">
+			<ul className="menu min-h-0 w-full flex-1 flex-nowrap overflow-y-auto p-2">
+				{editing ? (
+					<>
+						{entries.map((page, index) => {
+							const key = keyOf(page);
+							const on = !hiddenSet.has(key);
+							return (
+								<li key={`${page.plugin.name}:${page.to}`} className="flex items-center gap-2">
+									<button
+										ref={index === 0 ? firstStar : undefined}
+										type="button"
+										className="btn btn-ghost btn-square btn-sm"
+										aria-pressed={on}
+										aria-label={`${page.title} in the menu`}
+										onClick={() => toggle(page)}
+									>
+										<span aria-hidden="true">{on ? "★" : "☆"}</span>
+									</button>
+									<span>{page.title}</span>
+								</li>
+							);
+						})}
+						<li className="px-2 py-1">
+							<StartPageSelect pages={pages} />
+						</li>
 						<li>
-							<button
-								type="button"
-								aria-expanded={expanded}
-								onClick={() => setMoreOverride({ path, open: !expanded })}
-							>
-								More
-								<Count count={view.count} />
+							<button type="button" className="btn btn-sm" onClick={showAll}>
+								Show all
 							</button>
 						</li>
-					)}
-					{expanded &&
-						view.more.map((page) => (
+						<li>
+							<button type="button" className="btn btn-sm" onClick={() => setEditing(false)}>
+								Done
+							</button>
+						</li>
+					</>
+				) : (
+					<>
+						{view.shown.map((page) => (
 							<MenuLink
 								key={`${page.plugin.name}:${page.to}`}
 								page={page}
@@ -187,19 +169,42 @@ export function Menu({
 								onNavigate={onNavigate}
 							/>
 						))}
-					<li>
-						<button
-							ref={editButton}
-							type="button"
-							className="btn btn-ghost btn-sm"
-							aria-label="Edit menu"
-							onClick={() => setEditing(true)}
-						>
-							<Icon name="pencil" className="size-4" />
-						</button>
-					</li>
-				</>
-			)}
-		</ul>
+						{view.more.length > 0 && (
+							<li>
+								<button
+									type="button"
+									aria-expanded={expanded}
+									onClick={() => setMoreOverride({ path, open: !expanded })}
+								>
+									More
+									<Count count={view.count} />
+								</button>
+							</li>
+						)}
+						{expanded &&
+							view.more.map((page) => (
+								<MenuLink
+									key={`${page.plugin.name}:${page.to}`}
+									page={page}
+									settingsActive={settingsActive}
+									onNavigate={onNavigate}
+								/>
+							))}
+						<li>
+							<button
+								ref={editButton}
+								type="button"
+								className="btn btn-ghost btn-sm"
+								aria-label="Edit menu"
+								onClick={() => setEditing(true)}
+							>
+								<Icon name="pencil" className="size-4" />
+							</button>
+						</li>
+					</>
+				)}
+			</ul>
+			{footer === undefined ? null : <div className="mt-auto">{footer}</div>}
+		</div>
 	);
 }
