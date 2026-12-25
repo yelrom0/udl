@@ -755,7 +755,8 @@ Without Docker they are skipped, unless `UDL_TEST_POSTGRES_URL` or `UDL_TEST_MON
 server to use.
 
 **The plan lives in udl.** udl tracks its own work: the `udl` project's features and tasks, with their
-states and notes, are in udl's database (`udl orch features --project udl`, or the board at `/ui/p/orch/`).
+states and notes, are on the hub the CLI is logged in to (`udl --hub <name> -W udl orch features --project udl`,
+or that hub's board at `/ui/p/orch/`).
 The plans written before then are archived in [planning/archive/](planning/archive/), each task's card as it
 was (what it needs, what to build, the tests to write first, when it is done): [planning.md](planning/archive/planning.md)
 has the working agreement, the orchestrator's phases are in [02-agent-orchastrator.md](planning/archive/02-agent-orchastrator.md),
