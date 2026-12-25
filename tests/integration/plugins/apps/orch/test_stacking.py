@@ -285,7 +285,7 @@ async def test_a_closed_pull_below_then_a_new_open_one_lets_the_upper_task_push(
         owner_kind=OwnerKind.TASK,
         owner=below.key,
         kind="pull",
-        url="https://github.com/yelrom0/udl/pull/9",
+        url="https://github.com/yelrom0/udl/pull/57",
         state=PullState(state="closed"),
     )
     await links.add(
@@ -293,7 +293,7 @@ async def test_a_closed_pull_below_then_a_new_open_one_lets_the_upper_task_push(
         owner_kind=OwnerKind.TASK,
         owner=below.key,
         kind="pull",
-        url="https://github.com/yelrom0/udl/pull/10",
+        url="https://github.com/yelrom0/udl/pull/61",
         state=PullState(state="open"),
     )
     saved = await TaskRecords(records).task("udl", upper.key)
