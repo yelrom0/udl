@@ -98,6 +98,6 @@ async def test_disconnecting_deletes_the_key_and_says_to_delete_it_on_github(
 ) -> None:
     await service.call("github_make_signing_key", {"account": "github:one"})
     done = await service.call("disconnect_account", {"account": "github:one"})
-    note = str(done.model_dump().get("note") or "").lower()
+    note = str(done.model_dump().get("notice") or "").lower()
     assert "github" in note and "delete" in note
     assert not [ref for ref in await service.secrets.list() if "signing-key" in str(ref)]
