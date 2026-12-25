@@ -117,6 +117,19 @@ describe("Ready to merge (29.8)", () => {
 		});
 	});
 
+	it("says which guard files a push changed", () => {
+		const fake = draw();
+		render(
+			<Merge
+				ctx={fake.ctx}
+				merge={list({ ready: [row(3, { guard_files: ["Makefile", "pyproject.toml"] })] })}
+				project="udl"
+				refresh={again(fake)}
+			/>,
+		);
+		expect(screen.getByText("Changes its own checks: Makefile, pyproject.toml")).toBeTruthy();
+	});
+
 	it("offers no switch to turn on without a merger", () => {
 		// (Turning it on needs a merger: with none stored the button is disabled, not a trap.)
 		const fake = draw();

@@ -82,3 +82,40 @@ for (const width of [1280, 360]) {
 		await expect(checkRow.locator("code")).toHaveText("make check");
 	});
 }
+
+test("a person without admin rights sees the guards and no control", async ({ page }) => {
+	repo = `guards-viewer-${testInfoSafe()}`;
+	await page.route("**/plugins/orch/list_guards*", async (route) => {
+		const answer = await route.fetch();
+		const json = (await answer.json()) as { may_change?: boolean };
+		json.may_change = false;
+		await route.fulfill({ response: answer, json });
+	});
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await gotoWorkspace(page, "/ui/");
+	await call(page, "set_project", { name: "udl", title: "udl" });
+	await call(page, "set_repo", {
+		project: "udl",
+		name: repo,
+		github: "acme/widgets",
+		account: "github:work",
+	});
+	await call(page, "set_guard", {
+		project: "udl",
+		repo,
+		name: "gate",
+		guard: { command: ["make", "check"] },
+	});
+	await gotoWorkspace(page, "/ui/p/orch/guards?project=udl");
+	await expect(page.getByRole("heading", { level: 1, name: "Guards" })).toBeVisible();
+	const section = page.getByRole("region", { name: repo });
+	await expect(section).toBeVisible();
+	await expect(section.getByText("make check")).toBeVisible();
+	await expect(page.getByRole("button", { name: "Add guard" })).toHaveCount(0);
+	await expect(section.getByRole("button", { name: "Edit" })).toHaveCount(0);
+	await expect(section.getByRole("button", { name: "Remove" })).toHaveCount(0);
+});
+
+function testInfoSafe(): string {
+	return `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}

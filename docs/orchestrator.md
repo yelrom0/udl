@@ -37,10 +37,10 @@ limit. `paths` are git-style globs (`**`, `*`, a folder ending in `/`): a push g
 no changed file is left out and says so. On request a single guard can be run with `orch_run_checks`
 (`udl orch guards run --key 12.1 --check e2e`).
 
-New repos start with the defaults that fit their checkout (a Makefile, uv, pnpm, yarn or npm), and
-the form shows them before the repo is saved so any can be left out. A repo that already exists
-keeps its guards; its page offers the defaults that fit with **Use these**, and nothing changes
-until then. **Back to the default** restores one guard to the default that fits. A repo's own
+A new repo starts with the defaults that fit its checkout (a Makefile, uv, pnpm, yarn or npm); see
+and change them under Settings → Guards or with `udl orch guards`. A repo that already exists keeps
+its guards; its page offers the defaults that fit with **Use these**, and nothing changes until
+then. When a repo's checkout can't be looked at, the Guards page says why in one line. **Back to the default** restores one guard to the default that fits. A repo's own
 guards and project-wide guards are edited in Settings → Guards, or with `udl orch guards list`,
 `udl orch guards set` and `udl orch guards remove`.
 

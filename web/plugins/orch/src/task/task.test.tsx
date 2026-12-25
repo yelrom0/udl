@@ -447,3 +447,70 @@ describe("a task's contents (29.14)", () => {
 		}
 	});
 });
+
+describe("the guards of a task's last push", () => {
+	it("draws each state in words, the failed one open, used again and no push yet", async () => {
+		const answer = {
+			...(ANSWERS.orch_get_task as Record<string, unknown>),
+			last_push: {
+				job: "j-1",
+				state: "failed",
+				guard_files: ["Makefile"],
+				guards: [
+					{
+						name: "lint",
+						title: "Lint",
+						state: "failed",
+						required: true,
+						exit_code: 1,
+						seconds: 2,
+						why: "lint failed",
+						used_again: false,
+						output: "the last words of lint",
+					},
+					{
+						name: "unit",
+						title: "Unit",
+						state: "passed",
+						required: true,
+						exit_code: 0,
+						seconds: 3,
+						why: null,
+						used_again: true,
+						output: "",
+					},
+					{
+						name: "e2e",
+						title: "E2E",
+						state: "not_run",
+						required: true,
+						exit_code: null,
+						seconds: null,
+						why: "`lint` failed",
+						used_again: false,
+						output: "",
+					},
+				],
+			},
+		};
+		const fake = fakeCtx((name) => (name === "orch_get_task" ? answer : ANSWERS[name]) as never);
+		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
+		await read();
+		expect(screen.getByText("Changes its own checks: Makefile")).toBeTruthy();
+		expect(screen.getByText("failed")).toBeTruthy();
+		expect(screen.getByText("passed")).toBeTruthy();
+		expect(screen.getByText("not run")).toBeTruthy();
+		expect(screen.getByText("used again")).toBeTruthy();
+		expect(screen.getByText("2s")).toBeTruthy();
+		expect(screen.getByText("the last words of lint")).toBeTruthy();
+		const open = screen.getByText("Output").closest("details");
+		expect(open?.hasAttribute("open")).toBe(true);
+	});
+
+	it("says nothing was pushed yet when there is no last push", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
+		await read();
+		expect(screen.getByText("Nothing pushed yet.")).toBeTruthy();
+	});
+});
