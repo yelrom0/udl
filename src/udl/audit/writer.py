@@ -96,7 +96,9 @@ async def audit_switch(state: AuditState, audit: AuditSettings) -> tuple[bool, A
                 raise
             return (
                 audit.enabled if audit.enabled is not None else state.last_enabled,
-                state.last_choices,
+                effective_choices(
+                    state.last_choices, audit.record, audit.details, audit.reads
+                ),
             )
         if found:
             value = found[0].enabled
