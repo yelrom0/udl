@@ -30,7 +30,13 @@ from udl.clock import Clock, pause
 from udl.config import data_dir
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
-from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
+from udl.errors import (
+    ConfigError,
+    DoesNotExist,
+    NotAllowed,
+    PluginFailed,
+    ToolUnavailable,
+)
 from udl.hosts import Host, HostName, HostShell, HostTransport
 from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
@@ -178,7 +184,10 @@ async def _signs(service: UDLService | None, repo: RepoLike) -> bool:
     """Whether udl signs this repo's commits: a service, signing not off, and a key."""
     if service is None or repo.sign_commits is False:
         return False
-    account = await service.accounts.get(repo.account)
+    try:
+        account = await service.accounts.get(repo.account)
+    except DoesNotExist:
+        return False
     handle = await service.accounts.handle(account)
     return await signing.private_half(handle) is not None
 
@@ -454,7 +463,7 @@ async def _sign(
     base: str,
 ) -> None:
     """Sign the branch's commits with its account's key, when it has one and signing is on."""
-    if not await _signs(service, repo) or service is None:
+    if service is None or not await _signs(service, repo):
         return
     account = await service.accounts.get(repo.account)
     handle = await service.accounts.handle(account)

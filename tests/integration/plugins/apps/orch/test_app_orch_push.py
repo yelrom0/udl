@@ -775,3 +775,13 @@ async def test_with_a_key_an_agent_commits_without_the_persons_own(
     await service.call("github_remove_signing_key", {"account": "github:work"})
     path = await _prepared_again(service, tmp_path)
     assert _signs(path) == "true"
+
+
+async def test_a_task_starts_without_a_github_account(service: UDLService, tmp_path: Path) -> None:
+    """(The person pushes such a repo themselves, or over SSH: nothing to sign with, no error.)"""
+    repos = RepoRecords(AppRecords(service.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    await repos.save_repo(repo.model_copy(update={"account": "github:nobody"}))
+
+    assert (await _prepared_again(service, tmp_path)).exists()
