@@ -15,15 +15,16 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
 # Package Imports
 import aiosqlite
 import pytest
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
 
 # Local Imports
@@ -401,6 +402,60 @@ async def test_close_stops_a_checked_out_aiosqlite_connection(
         assert "did not end within 5 seconds" not in caplog.text
     finally:
         await checked_out.close()
+
+
+async def test_a_database_closed_while_a_connection_is_in_use_lets_it_close(
+    make_db: MakeDB,
+) -> None:
+    db = make_db("udl.db")
+    await db.connect()
+    checked = await db.engine.connect()
+    ready = await checked.execute(text("select 1"))
+    ready.close()
+    raw = db._aiosqlite_connections[-1]  # pyright: ignore[reportPrivateUsage]
+    driver = raw._connection  # pyright: ignore[reportPrivateUsage]
+    assert driver is not None
+    started = threading.Event()
+    release = threading.Event()
+
+    def hold() -> int:
+        started.set()
+        release.wait(timeout=10)
+        return 1
+
+    driver.create_function("hold", 0, hold)
+    query = asyncio.create_task(checked.execute(text("select hold()")))
+    closing: asyncio.Task[None] | None = None
+    connection_closing: asyncio.Task[None] | None = None
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        closing = asyncio.create_task(db.close())
+        deadline = time.monotonic() + 5
+        while raw._running:  # pyright: ignore[reportPrivateUsage]
+            assert time.monotonic() < deadline, "the database did not start closing"
+            await asyncio.sleep(0.01)
+        connection_closing = asyncio.create_task(raw.close())
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.wait_for(connection_closing, 2)
+        await asyncio.wait_for(closing, 5)
+        with pytest.raises(sqlite3.ProgrammingError):
+            driver.execute("select 1")
+    finally:
+        release.set()
+        for task in (query, closing, connection_closing):
+            if task is not None and not task.done():
+                task.cancel()
+        with suppress(BaseException):
+            await query
+        if closing is not None:
+            with suppress(BaseException):
+                await closing
+        if connection_closing is not None:
+            with suppress(BaseException):
+                await connection_closing
+        with suppress(BaseException):
+            await checked.close()
 
 
 async def test_an_open_connections_worker_is_found_by_name(make_db: MakeDB) -> None:
