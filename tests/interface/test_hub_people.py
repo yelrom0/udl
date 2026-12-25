@@ -1616,7 +1616,11 @@ def _answer(response: httpx.Response, name: str) -> tuple[object, ...]:
         body.get("code"),
         str(body.get("message", "")).replace(name, "NAME"),
         str(body.get("hint", "")).replace(name, "NAME"),
-        {k.lower(): v.replace(name, "NAME") for k, v in response.headers.items()},
+        {
+            k.lower(): v.replace(name, "NAME")
+            for k, v in response.headers.items()
+            if k.lower() != "x-request-id"
+        },
     )
 
 

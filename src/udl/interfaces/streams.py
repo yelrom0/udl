@@ -147,7 +147,6 @@ async def guarded_stream[T](
     """Yield from `source`, re-asking the stream's permission at least once a minute."""
     iterator = source
     name = _stream_name(request, permission)
-    logging_on = await _audit_stream(service, True, name, permission)
     count = 0
     digest = hashlib.sha256()
     watcher = watch_access_changes(current_principal.get())
@@ -168,10 +167,12 @@ async def guarded_stream[T](
     next_task: asyncio.Task[T] | None = None
     try:
         loop = asyncio.get_running_loop()
+        # (Listen before the opening check answers, so an event that arrives meanwhile is kept.)
+        next_task = asyncio.create_task(next_item())
+        logging_on = await _audit_stream(service, True, name, permission)
         if not await allowed():
             return
         deadline = loop.time() + STREAM_RECHECK_SECONDS
-        next_task = asyncio.create_task(next_item())
         while True:
             other_done, recheck = await wait_for_access(watcher, deadline, next_task)
             if recheck:
