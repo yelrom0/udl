@@ -815,3 +815,39 @@ async def test_a_cache_that_is_not_ready_leaves_a_one_line_note(tmp_path: Path) 
     assert list(mounts) == []
     assert mounts.note is not None
     assert "cache not ready" in mounts.note
+
+
+async def test_cache_volume_is_chowned_only_when_its_owner_is_wrong(tmp_path: Path) -> None:
+    from udl.hosts.container import _prepare_volume
+    from udl.hosts.shell import Host
+
+    log = tmp_path / "engine.log"
+    owner_file = tmp_path / "owner"
+    engine = tmp_path / "engine"
+    engine.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, pathlib, sys\n"
+        f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"owner = pathlib.Path({str(owner_file)!r})\n"
+        "if sys.argv[1] == 'create':\n"
+        "    script = sys.argv[-1]\n"
+        "    assert 'stat -c %u:%g' in script and 'chown -R 1000:1000' in script\n"
+        "    if not owner.exists() or owner.read_text() != '1000:1000':\n"
+        "        owner.write_text('1000:1000')\n"
+        "        with open(str(pathlib.Path(" + repr(str(log)) + ")) + '.chown', 'a') as out:\n"
+        "            out.write('chowned\\n')\n"
+        "if sys.argv[1] == 'inspect' and sys.argv[2] == '--format':\n"
+        "    print('0')\n"
+    )
+    engine.chmod(0o755)
+    base = LocalShell(Host.local(str(tmp_path)))
+    assert await _prepare_volume(
+        base, engine=str(engine), image="img", volume="vol", owner="1000:1000"
+    )
+    assert owner_file.read_text() == "1000:1000"
+    assert await _prepare_volume(
+        base, engine=str(engine), image="img", volume="vol", owner="1000:1000"
+    )
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len([one for one in calls if one[0] == "create"]) == 2
+    assert (tmp_path / "engine.log.chown").read_text().splitlines() == ["chowned"]

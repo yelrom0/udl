@@ -769,7 +769,12 @@ async def _prepare_volume(
         engine,
         name=name,
         image=image,
-        argv=["sh", "-c", f"chown -R {uid}:{gid or uid} {CACHE_TARGET}"],
+        argv=[
+            "sh",
+            "-c",
+            f'if [ "$(stat -c %u:%g {CACHE_TARGET} 2>/dev/null)" != "{uid}:{gid or uid}" ]; '
+            f"then chown -R {uid}:{gid or uid} {CACHE_TARGET}; fi",
+        ],
         cwd=None,
         copy=None,
         mounts=[Mount(volume, CACHE_TARGET, kind="volume")],
