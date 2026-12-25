@@ -35,7 +35,7 @@ not run, and the push ends failed with that guard's exit code and the end of its
 is not required does not stop a push. A guard can be limited by time and memory; it is stopped at its
 limit. `paths` are git-style globs (`**`, `*`, a folder ending in `/`): a push guard whose paths match
 no changed file is left out and says so. On request a single guard can be run with `orch_run_checks`
-(`udl orch guards run --key 12.1 --check e2e`).
+(`udl orch guards run 12.1 e2e`).
 
 A new repo starts with the defaults that fit its checkout (a Makefile, uv, pnpm, yarn or npm); see
 and change them under Settings → Guards or with `udl orch guards`. A repo that already exists keeps
