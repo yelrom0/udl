@@ -11,18 +11,25 @@ stream stops.
 # System Imports
 import asyncio
 import contextlib
+import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from typing import TypeIs
 
 # Package Imports
 from fastapi import Request
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Local Imports
 from udl.core.contracts import PermissionService
 from udl.core.operations import Touches
-from udl.errors import UDLError
+from udl.errors import NotAllowed, UDLError, Unauthorized
 from udl.interfaces.api.deps import ServiceDep
+from udl.people.access_changes import AccessWatcher, wait_for_access, watch_access_changes
 from udl.people.grants import require_permission
 from udl.people.policy import WORKSPACE
+from udl.people.principals import Principal, current_principal
+
+log = logging.getLogger(__name__)
 
 STREAM_RECHECK_SECONDS = 60.0
 """How often an open stream asks for its permission again."""
@@ -81,45 +88,200 @@ async def guarded_stream[T](
 ) -> AsyncGenerator[T]:
     """Yield from `source`, re-asking the stream's permission at least once a minute."""
     iterator = source
+    watcher = watch_access_changes(current_principal.get())
 
     async def next_item() -> T:
         return await anext(iterator)
 
+    async def allowed() -> bool:
+        watcher.reset()
+        try:
+            await _check_stream(
+                request, service, permission, resource=resource, resource_for=resource_for
+            )
+        except UDLError:
+            return False
+        return True
+
     next_task: asyncio.Task[T] | None = None
     try:
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + STREAM_RECHECK_SECONDS
         next_task = asyncio.create_task(next_item())
+        if not await allowed():
+            return
+        deadline = loop.time() + STREAM_RECHECK_SECONDS
         while True:
-            timeout = max(0.0, deadline - loop.time())
-            wait_task = asyncio.create_task(asyncio.sleep(timeout))
-            done, _ = await asyncio.wait(
-                {next_task, wait_task}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if wait_task in done:
-                try:
-                    await _check_stream(
-                        request, service, permission, resource=resource, resource_for=resource_for
-                    )
-                except UDLError:
+            other_done, recheck = await wait_for_access(watcher, deadline, next_task)
+            if recheck:
+                if not await allowed():
                     return
                 deadline = loop.time() + STREAM_RECHECK_SECONDS
-                if next_task not in done:
-                    continue
-            else:
-                wait_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await wait_task
+            if not other_done:
+                continue
             try:
                 item = next_task.result()
             except StopAsyncIteration:
                 return
+            while watcher.changed:
+                if not await allowed():
+                    return
+                deadline = loop.time() + STREAM_RECHECK_SECONDS
             yield item
             next_task = asyncio.create_task(next_item())
     finally:
+        watcher.close()
         if next_task is not None:
             next_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
                 await next_task
         with contextlib.suppress(Exception):
             await iterator.aclose()
+
+
+class _McpAccessEnded(Exception):
+    pass
+
+
+def _is_group(error: object) -> TypeIs[BaseExceptionGroup[BaseException]]:
+    return isinstance(error, BaseExceptionGroup)
+
+
+def _other_errors(error: BaseException) -> list[BaseException]:
+    """The app's own errors in `error`, leaving out the `_McpAccessEnded` this stream raised."""
+    if isinstance(error, _McpAccessEnded):
+        return []
+    if _is_group(error):
+        others: list[BaseException] = []
+        for inner in error.exceptions:
+            others.extend(_other_errors(inner))
+        return others
+    return [error]
+
+
+class McpAccessStream:
+    """An open MCP request that ends when the access behind it ends.
+
+    `recheck(watcher)` authenticates again and returns the fresh principal or the refusal.
+    `refuse(error)` answers the caller when nothing has started yet. `send` is the request's
+    send; on a GET the stream is cancelled and its refusal sent, on a POST the call runs to its
+    end and only its answer is withheld."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        scope: Scope,
+        receive: Receive,
+        method: str,
+        send: Send,
+        recheck: Callable[[AccessWatcher], Awaitable[Principal | Unauthorized | NotAllowed]],
+        refuse: Callable[[Unauthorized | NotAllowed], Awaitable[None]],
+        restore: Callable[[], None],
+    ) -> None:
+        self.app = app
+        self.scope = scope
+        self.receive = receive
+        self.method = method
+        self.send = send
+        self.recheck = recheck
+        self.refuse = refuse
+        self.restore = restore
+        self.started = False
+        self.finished = False
+        self.ended = False
+        self.refusal: Unauthorized | NotAllowed | None = None
+        self.watcher = watch_access_changes(current_principal.get())
+        self.loop = asyncio.get_running_loop()
+        self.deadline = self.loop.time() + STREAM_RECHECK_SECONDS
+
+    async def _finish_end(self) -> None:
+        if self.started and not self.finished:
+            self.finished = True
+            await self.send({"type": "http.response.body", "body": b"", "more_body": False})
+        elif not self.started and self.refusal is not None:
+            await self.refuse(self.refusal)
+
+    async def _end_access(self, error: Unauthorized | NotAllowed, *, now: bool) -> None:
+        self.ended = True
+        self.refusal = error
+        if now:
+            await self._finish_end()
+
+    async def _tracked_send(self, message: Message) -> None:
+        if self.ended:
+            return
+        while self.watcher.changed:
+            fresh = await self.recheck(self.watcher)
+            if not isinstance(fresh, Principal):
+                if self.method == "GET":
+                    await self._end_access(fresh, now=False)
+                    raise _McpAccessEnded(fresh)
+                await self._end_access(fresh, now=False)
+                return
+            current_principal.set(fresh)
+            self.deadline = self.loop.time() + STREAM_RECHECK_SECONDS
+        if message["type"] == "http.response.start":
+            self.started = True
+        elif message["type"] == "http.response.body" and not message.get("more_body", False):
+            self.finished = True
+        await self.send(message)
+
+    async def _run_app(self) -> None:
+        await self.app(self.scope, self.receive, self._tracked_send)
+
+    async def _stop_app(self, app_task: asyncio.Task[None]) -> None:
+        """Stop the app and take whatever it raises because of it; log its own errors."""
+        if not app_task.done():
+            app_task.cancel()
+        try:
+            await app_task
+        except asyncio.CancelledError:
+            pass
+        except BaseException as error:
+            for other in _other_errors(error):
+                log.error("MCP stream app failed: %s", other, exc_info=other)
+
+    async def run(self) -> None:
+        app_task: asyncio.Task[None] | None = None
+        try:
+            if self.method == "GET":
+                # (The check after KeyRequired's own, once the watcher exists: a change between
+                # KeyRequired's authentication and the watcher's creation is not signalled, so
+                # check here before the app starts.)
+                fresh = await self.recheck(self.watcher)
+                if not isinstance(fresh, Principal):
+                    await self.refuse(fresh)
+                    return
+                current_principal.set(fresh)
+                self.deadline = self.loop.time() + STREAM_RECHECK_SECONDS
+            app_task = asyncio.create_task(self._run_app())
+            while True:
+                other_done, changed = await wait_for_access(self.watcher, self.deadline, app_task)
+                if changed:
+                    fresh = await self.recheck(self.watcher)
+                    if not isinstance(fresh, Principal):
+                        if self.method == "GET":
+                            await self._stop_app(app_task)
+                            await self._end_access(fresh, now=True)
+                            return
+                        await self._end_access(fresh, now=False)
+                        with contextlib.suppress(Exception):
+                            await app_task
+                        await self._finish_end()
+                        return
+                    current_principal.set(fresh)
+                    self.deadline = self.loop.time() + STREAM_RECHECK_SECONDS
+                if other_done:
+                    if self.ended:
+                        await self._stop_app(app_task)
+                    else:
+                        await app_task
+                    if self.ended and not self.finished:
+                        await self._finish_end()
+                    return
+        finally:
+            if app_task is not None and not app_task.done():
+                app_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await app_task
+            self.watcher.close()
+            self.restore()

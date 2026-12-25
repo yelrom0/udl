@@ -5,6 +5,7 @@
  */
 
 import type { HeaderProps } from "@udl/ui-sdk";
+import { useEffect } from "react";
 import { mayReadPlugin } from "../people/nav";
 import { usePeople } from "../people/store";
 import type { Contribution, Registry } from "../plugins/registry";
@@ -29,11 +30,27 @@ export function HeaderPoint({
 	const hubAdmin = usePeople((people) => people.hubAdmin);
 	const reads = usePeople((people) => people.reads);
 	const isPerson = viewer === "person";
+	const unseenNotices = usePeople((people) => people.unseenNotices);
+	const loadNotices = usePeople((people) => people.loadNotices);
+	useEffect(() => {
+		if (isPerson) {
+			void loadNotices();
+		}
+	}, [isPerson, loadNotices]);
 	const fillings = fillingsOf(registry).filter((filling) =>
 		mayReadPlugin(filling.plugin.name, manifests, reads, hubAdmin, isPerson),
 	);
 	return (
 		<div className="udl-header-slot">
+			{isPerson && unseenNotices > 0 ? (
+				<a href="/ui/account" className="btn btn-ghost btn-sm gap-1">
+					<span>Changes</span>
+					<span className="badge badge-warning badge-sm" aria-hidden="true">
+						{unseenNotices}
+					</span>
+					<span className="sr-only"> {unseenNotices} unseen</span>
+				</a>
+			) : null}
 			{fillings.map((filling) => (
 				<PluginSlot
 					key={filling.key}

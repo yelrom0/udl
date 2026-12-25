@@ -76,6 +76,7 @@ from udl.plugins.apps.orch.models import (
     MERGED,
     QUEUED,
     READY,
+    AnswerRequest,
     HostHealth,
     MergeList,
     MergePolicy,
@@ -106,9 +107,11 @@ from udl.plugins.apps.orch.records import (
     StateChange,
     Task,
     TaskRecords,
+    Wait,
     WaitRecords,
 )
 from udl.plugins.apps.orch.settings import HealthSettings, OrchSettings
+from udl.plugins.apps.orch.timing import working_time
 from udl.plugins.apps.orch.tokens import secret_ref
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.registry import APPS, RUNNERS, PluginRegistry
@@ -540,6 +543,14 @@ async def session_of(service: UDLService, agent: str = AGENT) -> AgentSession | 
     return found[0] if found else None
 
 
+async def one_task_at_a_time(service: UDLService) -> None:
+    """Keep these single-task tests to one open task (63.3 made three the default)."""
+    records = AgentRecords(AppRecords(service.db))
+    agent = await records.agent(AGENT)
+    assert agent is not None
+    await records.save_agent(agent.model_copy(update={"max_open_tasks": 1}))
+
+
 async def resting(service: UDLService, clock: FakeClock) -> None:
     """Wait in real time until the watcher and every enabled agent loop are asleep on a tick."""
     agents = [one for one in await AgentRecords(AppRecords(service.db)).agents() if one.enabled]
@@ -716,6 +727,47 @@ async def test_the_instructions_are_the_rules_the_project_and_the_brief(
     assert "Never push to main." in spec.instructions
     assert "Build the task on your queue." in spec.instructions
     assert spec.cwd == "/work/F-1.1"
+
+
+async def test_a_task_waiting_on_tests_is_skipped_for_the_next_queued(
+    service: UDLService,
+) -> None:
+    """(63.3: a task waiting on its tests does not hold up the next one on the queue.)"""
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    first = await tasks.task("udl", "F-1.1")
+    assert first is not None
+    await tasks.move(first, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    await WaitRecords(records).opening(first.id, "tests", at=datetime.now(UTC))
+    await scripted(service, "F-1.2")
+    await ran(service, clock=FakeClock())
+    assert PROMPTS
+    assert "F-1.2" in PROMPTS[0]
+
+
+async def test_a_standing_clock_does_not_spin_when_every_open_task_waits(
+    service: UDLService,
+) -> None:
+    """(63.3: when every open task waits and the clock stands still, the loop sleeps.)"""
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+        await WaitRecords(records).opening(task.id, "tests", at=datetime.now(UTC))
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        async with asyncio.timeout(5):
+            for _ in range(5):
+                await clock.advance(timedelta(seconds=31))
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+    assert PROMPTS == []
 
 
 async def test_the_first_prompt_names_the_task_and_says_to_call_my_task(
@@ -1762,6 +1814,7 @@ async def test_a_session_a_person_stops_mid_turn_stays_ended(service: UDLService
 
 async def test_a_session_whose_pull_is_only_waiting_holds_no_turn(service: UDLService) -> None:
     """(The card's 5: while waiting on the checks or the bot, the agent holds no turn.)"""
+    await one_task_at_a_time(service)
     github = await service.apps.get("github")
     assert isinstance(github, FakeGitHub)
     github.pull = FakePull(
@@ -1784,7 +1837,7 @@ async def test_a_session_whose_pull_is_only_waiting_holds_no_turn(service: UDLSe
     assert prompts == 1, "the first turn, and then no turn while the checks run"
     session = await session_of(service)
     assert session is not None
-    assert session.state is SessionState.IDLE
+    assert session.state is SessionState.WAITING
     # (27.10: how long it waited on the checks is a `Wait`, not the agent's work — one record,
     # not one a tick, and it is still open.)
     task = (await tasks_of(service))["F-1.1"]
@@ -1797,6 +1850,7 @@ async def test_a_pull_only_waiting_on_the_bot_asks_once_how_long_to_wait(
 ) -> None:
     """(28.1: the rerun that would hurry the bot needs an operation udl lacks, so the wait is a
     question — asked once, not on every tick — and the session holds no turn meanwhile.)"""
+    await one_task_at_a_time(service)
     github = await service.apps.get("github")
     assert isinstance(github, FakeGitHub)
     github.pull = FakePull(
@@ -2142,6 +2196,7 @@ async def test_a_turn_that_made_progress_starts_the_nudge_count_again(
 async def test_the_live_session_events_do_not_wake_the_dispatcher(service: UDLService) -> None:
     """(The card's 3: a turn publishes as it runs, and waking on those would have the dispatcher
     read every pull again for every line a runner says.)"""
+    await one_task_at_a_time(service)
     github = await service.apps.get("github")
     assert isinstance(github, FakeGitHub)
     github.pull = FakePull(checks=[{"name": "check", "status": "in_progress", "conclusion": None}])
@@ -2685,6 +2740,7 @@ async def test_the_bot_s_wait_is_asked_once_however_it_was_answered(
 ) -> None:
     """(The wait is asked once per task, not once per open question: an answer that says "wait"
     does not make the next tick ask again.)"""
+    await one_task_at_a_time(service)
     github = await service.apps.get("github")
     assert isinstance(github, FakeGitHub)
     github.pull = FakePull(
@@ -4380,3 +4436,437 @@ class _Refusing:
 
     async def stop(self, ref: object) -> None:
         await self._refuses(ref)
+
+
+# ---------------------------------------------------------------------------------------------
+# 63.3: several open tasks, news between turns, and the choice table
+# ---------------------------------------------------------------------------------------------
+
+
+async def test_a_failed_gate_while_the_second_task_turns_is_told_after_it(
+    service: UDLService,
+) -> None:
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords
+
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    first = await tasks.task("udl", "F-1.1")
+    assert first is not None
+    await tasks.move(first, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    await WaitRecords(records).opening(first.id, "tests", at=datetime.now(UTC))
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="s-first", cwd="/work/F-1.1", host="local"),
+            state=SessionState.WAITING,
+            turns=1,
+        )
+    )
+
+    async def second(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        await GateJobRecords(records).save(
+            GateJob(
+                project="udl",
+                task="F-1.1",
+                agent=AGENT,
+                host="local",
+                purpose=GatePurpose.PUSH,
+                check="gate",
+                sha="abc",
+                state=GateState.FAILED,
+                queued_at=datetime.now(UTC),
+                started_at=datetime.now(UTC),
+                ended_at=datetime.now(UTC),
+                why="gate failed",
+            )
+        )
+        yield TextDelta(text="working on F-1.2")
+
+    SCRIPT["task:F-1.1"] = silent_turn
+    SCRIPT["task:F-1.2"] = second
+    await ran(service, clock=FakeClock(), turns=2)
+    assert "F-1.1" in PROMPTS[1]
+    assert "gate" in PROMPTS[1]
+
+
+async def test_github_ci_failing_on_the_first_picks_it_next(service: UDLService) -> None:
+    github = await service.apps.get("github")
+    assert isinstance(github, FakeGitHub)
+    github.pull = FakePull(
+        checks=[{"name": "check", "status": "in_progress", "conclusion": None}], comments=[]
+    )
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    first = await tasks.task("udl", "F-1.1")
+    assert first is not None
+    await tasks.move(first, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    await WaitRecords(records).opening(first.id, "ci", at=datetime.now(UTC))
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="s-first", cwd="/work/F-1.1", host="local"),
+            state=SessionState.WAITING,
+            turns=1,
+        )
+    )
+
+    async def second(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        github.pull = FakePull(
+            checks=[{"name": "check", "status": "completed", "conclusion": "failure"}],
+            comments=[],
+        )
+        yield TextDelta(text="working on F-1.2")
+
+    SCRIPT["task:F-1.1"] = silent_turn
+    SCRIPT["task:F-1.2"] = second
+    await ran(service, clock=FakeClock(), turns=2)
+    assert "F-1.1" in PROMPTS[1]
+    assert "check" in PROMPTS[1]
+
+
+async def test_two_results_in_one_turn_are_told_oldest_first(service: UDLService) -> None:
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords
+
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+        await WaitRecords(records).opening(task.id, "tests", at=datetime.now(UTC))
+        await SessionRecords(records).save_session(
+            AgentSession(
+                agent=AGENT,
+                project="udl",
+                task=key,
+                ref=SessionRef(runner="fake", id=f"s-{key}", cwd=f"/work/{key}", host="local"),
+                state=SessionState.WAITING,
+                turns=1,
+            )
+        )
+    third = Task(project="udl", feature="F-1", key="F-1.3", title="It 3", assignee=AGENT)
+    await tasks.save_task(third)
+    await tasks.move(third, QUEUED, by=Principal(kind="system", role="assign"))
+
+    async def second(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        old = datetime.now(UTC) - timedelta(minutes=2)
+        new = datetime.now(UTC)
+        for key, at in (("F-1.2", old), ("F-1.1", new)):
+            await GateJobRecords(records).save(
+                GateJob(
+                    project="udl",
+                    task=key,
+                    agent=AGENT,
+                    host="local",
+                    purpose=GatePurpose.PUSH,
+                    check="gate",
+                    sha="abc",
+                    state=GateState.FAILED,
+                    queued_at=at,
+                    started_at=at,
+                    ended_at=at,
+                    why="gate failed",
+                )
+            )
+        yield TextDelta(text="working")
+
+    SCRIPT["task:F-1.1"] = silent_turn
+    SCRIPT["task:F-1.2"] = silent_turn
+    SCRIPT["task:F-1.3"] = second
+    await ran(service, clock=FakeClock(), turns=2)
+    assert "F-1.2" in PROMPTS[1]
+
+
+async def test_an_answer_on_a_set_aside_task_brings_it_back(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    first = await tasks.task("udl", "F-1.1")
+    assert first is not None
+    await WaitRecords(records).opening(first.id, "tests", at=datetime.now(UTC))
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="s-first", cwd="/work/F-1.1", host="local"),
+            state=SessionState.WAITING,
+            turns=1,
+        )
+    )
+    await QuestionRecords(records).save_question(
+        Question(
+            project="udl",
+            key="Q-1",
+            asked_by=AGENT,
+            to="humans",
+            title="Which way?",
+            task="F-1.1",
+        )
+    )
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+
+    async def second(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        await app.answer(AnswerRequest(key="Q-1", answer="that way", project="udl"))
+        yield TextDelta(text="working on F-1.2")
+
+    SCRIPT["task:F-1.1"] = silent_turn
+    SCRIPT["task:F-1.2"] = second
+    await ran(service, clock=FakeClock(), turns=2)
+    assert "F-1.1" in PROMPTS[1]
+    assert "that way" in PROMPTS[1]
+
+
+async def test_a_cancelled_set_aside_task_ends_its_session(service: UDLService) -> None:
+    from udl.plugins.apps.orch.models import CANCELLED
+
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    task = await tasks.task("udl", "F-1.1")
+    assert task is not None
+    await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    session = await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="s-set-aside", cwd="/work/F-1.1", host="local"),
+            state=SessionState.WAITING,
+        )
+    )
+    await AppRecords(service.db).save(task.model_copy(update={"state": CANCELLED}))
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        await clock.advance(timedelta(seconds=31))
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+    left = await SessionRecords(records).session(session.id)
+    assert left is not None
+    assert left.state is SessionState.ENDED
+
+
+async def test_a_deleted_agent_with_three_open_tasks_is_not_dispatched(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    gone = await AgentRecords(records).save_agent(
+        Agent(name="gone", title="gone", runner="fake", host="local")
+    )
+    tasks = TaskRecords(records)
+    for key in ("F-1.1", "F-1.2", "F-1.3"):
+        task = await tasks.task("udl", key)
+        if task is None:
+            task = await tasks.save_task(Task(project="udl", feature="F-1", key=key, title=key))
+        await tasks.save_task(task.model_copy(update={"assignee": "gone"}))
+    assert await records.delete(Agent, gone.id) is True
+    assert "gone" not in {one.name for one in await AgentRecords(records).agents()}
+    await a_while(service)
+    assert PROMPTS == []
+
+
+async def test_a_manager_and_a_merger_still_take_their_own_work(service: UDLService) -> None:
+    """A manager's standing task still gets its turn through the dispatcher."""
+    await a_manager_and_its_reports(service)
+    SCRIPT["manager"] = the_manager_s_turn()
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(20):
+            if await session_of(service, "ernie-c") is not None:
+                break
+            await clock.advance(timedelta(seconds=31))
+        else:
+            raise AssertionError(f"the manager never had a session: {PROMPTS[-4:]}")
+        for _ in range(3):
+            await clock.advance(timedelta(seconds=31))
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+    assert any(prompt.startswith(MANAGER_KEY) for prompt in PROMPTS)
+
+
+async def test_a_merger_still_takes_its_own_work_through_the_dispatcher(
+    service: UDLService,
+) -> None:
+    """A merger's turn still merges a ready pull through the dispatcher."""
+    await a_merger_and_a_ready_pull(service)
+    SCRIPT["manager"] = the_merger_s_turn()
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(40):
+            one = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+            assert one is not None
+            if one.state in (MERGED, DONE):
+                break
+            await clock.advance(timedelta(seconds=31))
+        else:
+            now = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+            raise AssertionError(f"never merged: {now} sent: {PROMPTS[-4:]}")
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+    assert MERGER_PROMPT[0].startswith(MERGED_KEY)
+
+
+async def test_working_time_of_two_overlapping_tasks_is_not_counted_twice(
+    service: UDLService,
+) -> None:
+    """Two tasks in progress at once: while the agent is on the second, the first waits for
+    `tests`; while it is on the first, the second waits as `other`. Together their working time
+    is the time the agent was there, not twice it."""
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    now = datetime.now(UTC)
+    one = await tasks.task("udl", "F-1.1")
+    two = await tasks.task("udl", "F-1.2")
+    assert one is not None
+    assert two is not None
+    for task in (one, two):
+        await records.save(
+            StateChange(task=task.id, from_state=QUEUED, to_state=IN_PROGRESS, at=now, by=AGENT)
+        )
+    await records.save(
+        Wait(
+            task=one.id,
+            wait_kind="tests",
+            start=now + timedelta(seconds=10),
+            end=now + timedelta(seconds=50),
+        )
+    )
+    await records.save(
+        Wait(
+            task=two.id,
+            wait_kind="other",
+            start=now,
+            end=now + timedelta(seconds=10),
+        )
+    )
+    await records.save(
+        Wait(
+            task=two.id,
+            wait_kind="other",
+            start=now + timedelta(seconds=50),
+            end=now + timedelta(seconds=60),
+        )
+    )
+    end = now + timedelta(seconds=60)
+    changes_one = await records.list(StateChange, RecordQuery(where={"task": one.id}))
+    changes_two = await records.list(StateChange, RecordQuery(where={"task": two.id}))
+    waits_one = await records.list(Wait, RecordQuery(where={"task": one.id}))
+    waits_two = await records.list(Wait, RecordQuery(where={"task": two.id}))
+    worked_one = working_time(changes_one, waits_one, now=end)
+    worked_two = working_time(changes_two, waits_two, now=end)
+    assert worked_one == timedelta(seconds=20)
+    assert worked_two == timedelta(seconds=40)
+    assert worked_one + worked_two == timedelta(seconds=60)
+
+
+async def test_a_restart_with_one_running_and_two_waiting_starts_the_running_one(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    sessions = SessionRecords(records)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    third = await tasks.task("udl", "F-1.3")
+    if third is None:
+        third = await tasks.save_task(Task(project="udl", feature="F-1", key="F-1.3", title="It 3"))
+    await tasks.save_task(third.model_copy(update={"assignee": AGENT}))
+    await tasks.move(
+        third, IN_PROGRESS, by=Principal(kind="human", name="user:alice", role="start")
+    )
+    running = await sessions.save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="fake-run", cwd="/work/F-1.1", host="local"),
+            state=SessionState.RUNNING,
+            turns=1,
+        )
+    )
+    for key in ("F-1.2", "F-1.3"):
+        await sessions.save_session(
+            AgentSession(
+                agent=AGENT,
+                project="udl",
+                task=key,
+                ref=SessionRef(runner="fake", id=f"fake-{key}", cwd=f"/work/{key}", host="local"),
+                state=SessionState.WAITING,
+                turns=1,
+            )
+        )
+    STORE.specs["fake-run"] = SessionSpec(cwd="/work/F-1.1")
+    await ran(service, clock=FakeClock())
+    assert PROMPTS[0] == "udl restarted; continue where you were."
+    left = await sessions.session(running.id)
+    assert left is not None
+    assert left.state is not SessionState.ENDED
+    every = await tasks_of(service)
+    assert every["F-1.2"].state is IN_PROGRESS
+    assert every["F-1.3"].state is IN_PROGRESS
+
+
+async def test_github_is_asked_once_per_waiting_task_in_one_step(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    github = await service.apps.get("github")
+    assert isinstance(github, FakeGitHub)
+    github.pull = FakePull(
+        checks=[{"name": "check", "status": "in_progress", "conclusion": None}], comments=[]
+    )
+    tasks = TaskRecords(records)
+    for key in ("F-1.1", "F-1.2"):
+        task = await tasks.task("udl", key)
+        assert task is not None
+        await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+        await WaitRecords(records).opening(task.id, "ci", at=datetime.now(UTC))
+        await SessionRecords(records).save_session(
+            AgentSession(
+                agent=AGENT,
+                project="udl",
+                task=key,
+                ref=SessionRef(runner="fake", id=f"s-{key}", cwd=f"/work/{key}", host="local"),
+                state=SessionState.WAITING,
+            )
+        )
+    found, _ = await dispatcher(service)
+    agent = await AgentRecords(records).agent(AGENT)
+    assert agent is not None
+    before = github.reads
+    await found._open_entries(agent, ["udl"])  # pyright: ignore[reportPrivateUsage]
+    assert github.reads - before == 2
+
+
+@pytest.mark.parametrize("max_open", [1, 3])
+async def test_todays_dispatcher_tests_pass_with_one_open_task(
+    service: UDLService, max_open: int
+) -> None:
+    records = AgentRecords(AppRecords(service.db))
+    agent = await records.agent(AGENT)
+    assert agent is not None
+    await records.save_agent(agent.model_copy(update={"max_open_tasks": max_open}))
+    await scripted(service, "F-1.1")
+    await ran(service, clock=FakeClock())
+    assert "F-1.1" in PROMPTS[0]

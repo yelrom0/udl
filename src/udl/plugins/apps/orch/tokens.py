@@ -34,6 +34,7 @@ from udl.core.operations import Operation
 from udl.db.records import Name
 from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError, Unauthorized
 from udl.interfaces.security import AGENT_PREFIX, credentialless_is_owner
+from udl.people.access_changes import notify_access_changed
 from udl.people.policy import Statement
 from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.people.records import UserStatus
@@ -353,6 +354,7 @@ class OrchTokens:
             chat = await self._chat_records.by_id(kept.chat)
             if chat is None:
                 await self._records.delete(ChatToken, kept.id)  # (the chat went: so does it)
+                notify_access_changed(credential=str(kept.id))
                 return None
             idle = await self._chat_idle()
             if self._clock.now() - chat.updated_at > idle:
@@ -371,6 +373,7 @@ class OrchTokens:
                     )
                 )
                 await self._records.delete(ChatToken, kept.id)
+                notify_access_changed(credential=str(kept.id))
                 if self._service is not None:
                     with contextlib.suppress(UDLError, PluginError):
                         await self._service.secrets.delete(chat_secret_ref(chat.id))

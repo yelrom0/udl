@@ -1577,3 +1577,23 @@ async def test_the_config_says_when_its_secret_store_cannot_be_used(
     shown = await service.get_config(GetConfigRequest())
 
     assert shown.secret_store is None
+
+
+def test_mask_secrets_walks_nested_dicts_lists_sets_and_models() -> None:
+    class Nested(BaseModel):
+        hidden: SecretStr
+
+    service = UDLService.__new__(UDLService)
+    vars(service).update(
+        {
+            "settings": {
+                "one": Nested(hidden=SecretStr("secret-one")),
+                "two": [SecretStr("secret-two")],
+                "three": {SecretStr("secret-three")},
+                "four": {"inner": (SecretStr("secret-four"),)},
+            },
+            "_secrets": None,
+        }
+    )
+    masked = service.mask_secrets("a secret-one b secret-two c secret-three d secret-four")
+    assert masked == "a *** b *** c *** d ***"

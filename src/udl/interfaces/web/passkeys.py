@@ -28,12 +28,11 @@ from udl.db.models import JsonObject
 from udl.errors import NotAllowed
 from udl.interfaces.security import no_tokens
 from udl.interfaces.web.sessions import (
-    authenticate,
     browser_label,
     check_write_origin,
     client_of,
+    require_confirmed,
     set_person_session_cookie,
-    tokens_for_request,
 )
 from udl.people.records import PasskeyCredential, User, UserHandle
 from udl.people.sessions import PersonSessions
@@ -89,39 +88,34 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
     app.state.passkeys = passkeys
     person_sessions: PersonSessions | None = getattr(app.state, "person_sessions", None)
 
-    async def require_signed_in(request: Request, user: UserHandle | None = None) -> None:
-        principal = await authenticate(settings, request, tokens=tokens_for_request(request))
-        if principal.is_agent or principal.is_chat:
-            raise NotAllowed(
-                "Only a signed-in person may manage passkeys",
-                hint="Sign in with the hub's API key or an account session.",
-            )
-        if (
-            principal.is_user
-            and not principal.hub_admin
-            and user is not None
-            and principal.name != user
-        ):
+    async def require_signed_in(request: Request) -> User | None:
+        signed_in, _session = await require_confirmed(settings, request, allow_key=True)
+        return signed_in
+
+    def ensure_manages(signed_in: User | None, user: UserHandle) -> None:
+        if signed_in is not None and not signed_in.hub_admin and signed_in.handle != user:
             raise NotAllowed(
                 "A signed-in user may only manage their own passkeys",
                 hint="A hub admin may manage another user's passkeys.",
             )
 
     async def register_options(request: Request) -> Response:
+        signed_in = await require_signed_in(request)
         try:
             body = RegisterOptionsRequest.model_validate_json(await request.body())
         except ValueError:
             return _bad_request('Passkey registration options are {"user": "handle"}')
-        await require_signed_in(request, body.user)
+        ensure_manages(signed_in, body.user)
         options = await passkeys.registration_options(body.user)
         return JSONResponse(options, headers=_NO_STORE)
 
     async def register_verify(request: Request) -> Response:
+        signed_in = await require_signed_in(request)
         try:
             body = RegisterVerifyRequest.model_validate_json(await request.body())
         except ValueError:
             return _bad_request('A passkey registration is {"user", "credential", "name"}')
-        await require_signed_in(request, body.user)
+        ensure_manages(signed_in, body.user)
         try:
             record = await passkeys.verify_registration(body.user, body.credential, name=body.name)
         except ValueError as error:
@@ -159,6 +153,7 @@ def add_passkey_routes(app: FastAPI, settings: Settings) -> None:
             found,
             ip=client_of(request),
             user_agent=browser_label(request.headers.get("user-agent")),
+            signed_in_with=f"passkey:{record.credential_id}",
         )
         answer = JSONResponse(_record_json(record), headers=_NO_STORE)
         set_person_session_cookie(answer, token, settings)

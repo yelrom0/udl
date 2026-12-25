@@ -134,6 +134,8 @@ MATRIX: dict[str, tuple[str | tuple[str, ...], str]] = {
     "list_sign_in_locks": ("users locks", "GET /hub/sign-in-locks"),
     "reset_sign_in_lock": ("users unlock", "POST /hub/sign-in-locks/reset"),
     "list_my_sessions": ("sessions", "GET /hub/sessions"),
+    "list_access_notices": ("notices", "GET /hub/notices"),
+    "mark_access_notices_seen": ("notices seen", "POST /hub/notices/seen"),
     "revoke_session": ("sessions revoke", "DELETE /hub/sessions/{session_id}"),
     "list_tokens": ("tokens", "GET /hub/tokens"),
     "create_token": ("tokens create", "POST /hub/tokens"),

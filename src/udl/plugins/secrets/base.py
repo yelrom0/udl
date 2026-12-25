@@ -108,6 +108,11 @@ class SecretStore(ABC):
         say returns none."""
         return []
 
+    def known_values(self) -> set[str]:
+        """The secret values this store can read now, for masking output (63.1). A store that
+        cannot list its values synchronously returns none."""
+        return set()
+
 
 _AUTO: Final = "auto"
 

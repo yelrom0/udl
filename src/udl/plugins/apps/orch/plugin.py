@@ -43,7 +43,9 @@ from udl.errors import (
     DoesNotExist,
     NotAllowed,
     PluginError,
+    PluginFailed,
     SecretStoreError,
+    ToolUnavailable,
     UDLError,
 )
 from udl.hosts import LOCAL, Host
@@ -61,6 +63,7 @@ from udl.plugins.apps.base import (
 )
 from udl.plugins.apps.orch import actions as acted
 from udl.plugins.apps.orch import agents as agents_shape
+from udl.plugins.apps.orch import gate_jobs as gates_jobs
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
 from udl.plugins.apps.orch import merge as merged
@@ -115,6 +118,8 @@ from udl.plugins.apps.orch.events import (
     ACTION_NEEDED,
     AGENT_CHANGED,
     AGENT_IDLE,
+    GATE_ENDED,
+    GATE_STARTED,
     HOST_HEALTHY,
     HOST_UNHEALTHY,
     MODEL_SWITCHED,
@@ -178,7 +183,16 @@ from udl.plugins.apps.orch.models import (
     FinishActionRequest,
     Found,
     FoundTasks,
+    FoundTests,
+    FoundTestsRequest,
+    FoundTestSummary,
+    GateInfo,
+    GatePurpose,
+    Gates,
+    GatesRequest,
+    GateState,
     GetFeatureRequest,
+    GetGateRequest,
     GetProjectRequest,
     GetQuestionRequest,
     GetTaskRequest,
@@ -243,6 +257,8 @@ from udl.plugins.apps.orch.models import (
     Repo,
     Reviewed,
     ReviewRequest,
+    RunChecksRequest,
+    RunTestRequest,
     SearchRequest,
     SetActionRequest,
     SetAutoMergeRequest,
@@ -252,6 +268,8 @@ from udl.plugins.apps.orch.models import (
     SetTaskRequest,
     Size,
     SplitTaskRequest,
+    StopGateRequest,
+    StopTestRequest,
     Suggestions,
     SuggestRequest,
     Task,
@@ -1010,6 +1028,26 @@ async def _list_questions_resource(service: PermissionService, request: BaseMode
     return await _project_resource(service, request)
 
 
+async def _gate_resource(service: PermissionService, request: BaseModel) -> str:
+    """A gate job's own project, or the workspace when it has none (or is missing)."""
+    job_id = getattr(request, "job", None)
+    if isinstance(job_id, UUID):
+        job = await AppRecords(service.db).get(stored.GateJob, job_id)
+        if job is not None and job.project:
+            return f"project:{job.project}"
+    return WORKSPACE
+
+
+async def _found_test_resource(service: PermissionService, request: BaseModel) -> str:
+    """A found test's own project, or the workspace when it has none (or is missing)."""
+    test_id = getattr(request, "test", None)
+    if isinstance(test_id, UUID):
+        found = await AppRecords(service.db).get(stored.FoundTest, test_id)
+        if found is not None and found.project:
+            return f"project:{found.project}"
+    return WORKSPACE
+
+
 async def _filtered_project_resource(service: PermissionService, request: BaseModel) -> str:
     """A list filtered in the query: a named project, or anywhere (its answer is filtered)."""
     project = getattr(request, "project", None)
@@ -1035,7 +1073,12 @@ type ResourceRule = Callable[
 _PROJECT_OPERATIONS: Final = (
     "reorder_queue",
     "push",
+    "run_checks",
+    "run_test",
     "pr_status",
+    "gates",
+    "get_queue",
+    "my_task",
     "suggest",
     "list_actions",
     "block",
@@ -1135,6 +1178,11 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     # Sessions: the agent's and the project's.
     "get_session": _session_resource,
     "stop_session": _session_resource,
+    # A gate job's own project.
+    "get_gate": _gate_resource,
+    "stop_gate": _gate_resource,
+    "list_tests": _filtered_project_resource,
+    "stop_test": _found_test_resource,
     # Lists filtered in the query: a named project, else anywhere; the answer holds only what
     # is readable (57.3).
     "list_tasks": _list_tasks_resource,
@@ -1257,6 +1305,7 @@ class Orch(AppPlugin[OrchSettings]):
             stored.HostIssue,
             stored.NameRewrite,
             stored.ModelOutage,
+            stored.GateJob,
         )
 
     async def issue_token(
@@ -1296,6 +1345,8 @@ class Orch(AppPlugin[OrchSettings]):
             MODEL_SWITCHED,
             HOST_UNHEALTHY,
             HOST_HEALTHY,
+            GATE_STARTED,
+            GATE_ENDED,
             SESSION_STARTED,
             SESSION_EVENT,
             SESSION_ENDED,
@@ -1319,6 +1370,8 @@ class Orch(AppPlugin[OrchSettings]):
         freshness are the same monitor."""
         self._monitor_for: UDLService | None = None
         """The service the monitor reads (a service is one per udl, but a test makes more)."""
+        self._gates: gates_jobs.GateJobs | None = None
+        """The gate jobs worker (63.1), while this app is served."""
 
     @property
     def harnesses(self) -> Harnesses:
@@ -1449,6 +1502,47 @@ class Orch(AppPlugin[OrchSettings]):
                 "ready",
                 title="Mark a task's pull ready",
                 hints=OperationHints(open_world=True, permission="orch.work"),
+            ),
+            cls.operation(
+                "run_checks",
+                title="Run a repo check",
+                hints=OperationHints(open_world=True, local=True, permission="orch.write"),
+            ),
+            cls.operation(
+                "run_test",
+                title="Run a repo test",
+                hints=OperationHints(open_world=True, local=True, permission="orch.write"),
+                cli=CLISpec(path=("orch", "test"), arguments=("key", "test")),
+            ),
+            cls.operation(
+                "gates",
+                title="Gate jobs",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "gates", "list")),
+            ),
+            cls.operation(
+                "get_gate",
+                title="One gate job",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "gates", "show"), arguments=("job",)),
+            ),
+            cls.operation(
+                "stop_gate",
+                title="Stop a gate job",
+                hints=OperationHints(destructive=True, permission="orch.write"),
+                cli=CLISpec(path=("orch", "gates", "stop"), arguments=("job",)),
+            ),
+            cls.operation(
+                "list_tests",
+                title="Found tests",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "tests", "list")),
+            ),
+            cls.operation(
+                "stop_test",
+                title="Stop a found test",
+                hints=OperationHints(destructive=True, permission="orch.write"),
+                cli=CLISpec(path=("orch", "tests", "stop"), arguments=("test",)),
             ),
             cls.operation(
                 "merge_list",
@@ -1965,7 +2059,7 @@ class Orch(AppPlugin[OrchSettings]):
         if not full:
             sessions = stored.SessionRecords(self.records)
             for one in found:
-                current = await sessions.current(one.name)
+                current = await sessions.current_or_waiting(one.name)
                 if current is None:
                     continue
                 session_projects[one.name] = current.project
@@ -2391,7 +2485,7 @@ class Orch(AppPlugin[OrchSettings]):
         agent = await self._require_agent(request.agent)
         await self._may_control_agent(agent)
         sessions = stored.SessionRecords(self.records)
-        found = await sessions.current(agent.name)
+        found = await sessions.current_or_waiting(agent.name)
         if found is None:
             raise NotAllowed(
                 f"{agent.name!r} has no session to send to",
@@ -2538,7 +2632,7 @@ class Orch(AppPlugin[OrchSettings]):
         operation for the whole list), while `orch_get_agent` passes the line `orch_usage`
         gives, so the two never disagree."""
         sessions = stored.SessionRecords(self.records)
-        session = await sessions.current(agent.name)
+        session = await sessions.current_or_waiting(agent.name)
         assigned = await self.records.list(stored.Task, RecordQuery(where={"assignee": agent.name}))
         queue = sorted(
             (one for one in assigned if one.state in (QUEUED, IN_PROGRESS)),
@@ -2881,6 +2975,8 @@ class Orch(AppPlugin[OrchSettings]):
         repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
         found = await repos.repo(project, request.name)
         given = request.model_dump(exclude={"project", "name"}, exclude_none=True)
+        if request.tests is not None:
+            given["tests"] = dict(request.tests)
         if found is None:
             missing = [name for name in ("github", "account") if name not in given]
             if missing:
@@ -3504,15 +3600,30 @@ class Orch(AppPlugin[OrchSettings]):
         if self.service is None:  # (an app made outside a service has no agents to dispatch to)
             await keeping
             return
-        await asyncio.gather(
-            keeping,
-            Dispatcher(
-                ctx,
-                harnesses=self.harnesses,
-                health=self.monitor(ctx.service),
-                release=self.released,
-            ).run(),
+        health = self.monitor(ctx.service)
+        gates = gates_jobs.GateJobs(
+            ctx.records,
+            service=ctx.service,
+            clock=self.clock,
+            settings=self.settings,
+            repo_of=self._repo_of,
+            events=ctx.events,
+            held=health.held,
         )
+        self._gates = gates
+        try:
+            await asyncio.gather(
+                keeping,
+                Dispatcher(
+                    ctx,
+                    harnesses=self.harnesses,
+                    health=health,
+                    release=self.released,
+                    gates=gates,
+                ).run(),
+            )
+        finally:
+            self._gates = None
 
     async def _keep_links(
         self,
@@ -4292,6 +4403,11 @@ class Orch(AppPlugin[OrchSettings]):
             updated_at=self.clock.now(),
         )
 
+    @property
+    def gate_jobs(self) -> gates_jobs.GateJobs | None:
+        """The gate jobs worker (63.1), when this udl serves."""
+        return self._gates
+
     def monitor(self, service: UDLService) -> healths.Health:
         """The hosts' health as this app keeps it (27.13): one monitor per service, so the
         dispatcher's checks and a push's freshness are the same ones."""
@@ -4393,7 +4509,7 @@ class Orch(AppPlugin[OrchSettings]):
                 and not (visibility.projects & set(stored_agent.projects))
             ):
                 continue
-            current = await sessions.current(stored_agent.name)
+            current = await sessions.current_or_waiting(stored_agent.name)
             if (
                 not visibility.full
                 and current is not None
@@ -5180,7 +5296,28 @@ class Orch(AppPlugin[OrchSettings]):
         told to go on."""
         tasks = stored.TaskRecords(self.records)
         project = await self._project(request.project)
-        found = await queues.next_task(tasks, project=project, agent=request.agent)
+        found = None
+        sessions = stored.SessionRecords(self.records)
+        current = await sessions.current(request.agent)
+        if current is not None and current.task:
+            open_task = await tasks.task(project, current.task)
+            if open_task is not None and open_task.state == IN_PROGRESS:
+                jobs = stored.GateJobRecords(self.records)
+                waits = await stored.WaitRecords(self.records).open_for(open_task.id)
+                if not waits and await jobs.active(project, open_task.key) is None:
+                    found = open_task
+        if found is None:
+            working = await tasks.tasks(project, assignee=request.agent, state=IN_PROGRESS)
+            for one in sorted(
+                working, key=lambda task: (task.position is None, task.position or 0, task.key)
+            ):
+                waits = await stored.WaitRecords(self.records).open_for(one.id)
+                jobs = stored.GateJobRecords(self.records)
+                if not waits and await jobs.active(project, one.key) is None:
+                    found = one
+                    break
+        if found is None:
+            found = await queues.next_task(tasks, project=project, agent=request.agent)
         if found is None:
             return MyTaskResponse()
         feature = await stored.FeatureRecords(self.records).feature(project, found.feature)
@@ -5261,19 +5398,437 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="\n".join(f"{one.issue}: {one.detail} {one.hint}" for one in issues)
                 or "A check found it unhealthy; `udl orch hosts health` says what.",
             )
-        return await space.push(
-            task,
-            repo=repo,
-            host=host,
-            shell=await hosts.shell(host.name),
-            service=service,
-            records=self.records,
-            title=request.title,
-            body=request.body,
-            within=timedelta(minutes=self.settings.gate_minutes),
-            memory=self.settings.gate_memory,
-            cleanup=repo.gate_cleanup,
-            slots=self.settings.gates_per_host,
+        shell = await hosts.shell(host.name)
+        gates = self._gates
+        inline = False
+        if gates is None:
+            from udl.automations.runtime import automations_state
+
+            state, _ = await automations_state(service)
+            inline = not state.runs
+            gates = gates_jobs.GateJobs(
+                self.records,
+                service=service,
+                clock=self.clock,
+                settings=self.settings,
+                repo_of=self._repo_of,
+                events=AppEvents(service.bus, self.name, self.event_types()),
+            )
+        checked = await space.check_push(task, repo=repo, shell=shell, records=self.records)
+        passed = await gates.passed_gate(
+            project=task.project,
+            task=task.key,
+            host=host.name,
+            sha=checked.sha,
+            base=checked.base,
+        )
+        if passed is not None:
+            ran = gates_jobs.GateJobs.gate_run(passed)
+            if ran is not None:
+                result = await space.finish_push(
+                    task,
+                    check=checked,
+                    repo=repo,
+                    shell=shell,
+                    service=service,
+                    records=self.records,
+                    title=request.title,
+                    body=request.body,
+                    ran=ran,
+                )
+                return result.model_copy(
+                    update={"ahead": 0, "job": passed.id, "state": GateState.PASSED}
+                )
+        if inline:
+            ran = await space.run_gate(
+                task,
+                repo=repo,
+                host=host,
+                shell=shell,
+                service=service,
+                within=timedelta(minutes=self.settings.gate_minutes),
+                memory=self.settings.gate_memory,
+                cleanup=repo.gate_cleanup,
+                slots=self.settings.gates_per_host,
+            )
+            result = await space.finish_push(
+                task,
+                check=checked,
+                repo=repo,
+                shell=shell,
+                service=service,
+                records=self.records,
+                title=request.title,
+                body=request.body,
+                ran=ran,
+            )
+            return result.model_copy(update={"ahead": 0})
+        job = await gates.submit(
+            project=task.project,
+            task=task.key,
+            agent=task.assignee or (who.name if who is not None else "owner"),
+            host=host.name,
+            purpose=GatePurpose.PUSH,
+            check="gate",
+            sha=checked.sha,
+            origin_sha=checked.origin_sha,
+            base=checked.base,
+            title=request.title or "",
+            body=request.body or "",
+        )
+        if not request.wait:
+            ahead = await gates.ahead(job)
+            return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
+        ended = await gates.wait(
+            job.id,
+            within=timedelta(minutes=self.settings.gate_minutes) + space.GATE_MARGIN,
+        )
+        if ended is None:
+            raise NotAllowed(
+                f"The gate job {job.id} is gone",
+                hint="List the gate jobs with `udl orch gates list`.",
+            )
+        if ended.state in (GateState.WAITING, GateState.RUNNING):
+            raise NotAllowed(
+                f"The gate job {job.id} has not ended yet",
+                hint="List the gate jobs with `udl orch gates list`.",
+            )
+        if ended.state is not GateState.PASSED:
+            raise NotAllowed(
+                ended.why or f"the gate job {ended.state.value}",
+                hint=ended.output or None,
+            )
+        return gates_jobs.GateJobs.result(ended, task=task, ahead=0)
+
+    async def run_checks(self, request: RunChecksRequest) -> PushResult:
+        """Run a repo check (63.2): the gate, or a named check, in the task's worktree.
+
+        Only the task's own agent (or someone with `orch.write`) may; the check is a GateJob of
+        purpose `checks` on the agent's host, with the same caps and lane as a push's gate."""
+        tasks = stored.TaskRecords(self.records)
+        project = await self._project(request.project)
+        task = await tasks.task(project, request.key)
+        if task is None:
+            raise NotAllowed(
+                f"There is no task {request.key!r} in {project!r}",
+                hint="List them with `udl orch queue`.",
+            )
+        from udl.core.service import principal  # (the caller's, as each interface set it)
+
+        who = principal()
+        if who is not None and who.is_agent and who.name != task.assignee:
+            raise NotAllowed(
+                f"{task.key!r} is not yours to check: it is {task.assignee or 'nobody'}'s",
+                hint="An agent runs checks only on its own task.",
+            )
+        repo = await self._repo_of(task)
+        check_name = request.check
+        if check_name != "gate" and check_name not in repo.checks:
+            check_names = ", ".join(sorted(repo.checks))
+            raise NotAllowed(
+                f"{repo.name!r} has no check {check_name!r}"
+                + (f" (its checks: {check_names})" if check_names else ""),
+                hint=(
+                    f"The checks: {check_names}"
+                    if check_names
+                    else "It has no named checks: run `gate`, or add them in the repo's settings."
+                ),
+            )
+        agent = (
+            await stored.AgentRecords(self.records).agent(task.assignee)
+            if task.assignee and not names.is_person(task.assignee)
+            else None
+        )
+        service = self.service
+        if service is None:
+            raise NotAllowed("The orch app is not running on a service")
+        hosts = service.hosts
+        host = await hosts.get(agent.host if agent is not None else LOCAL)
+        monitor = self.monitor(service)
+        await monitor.freshly(host.name)
+        if await monitor.held(host.name):
+            issues = await stored.HostIssueRecords(self.records).for_host(host.name)
+            raise NotAllowed(
+                f"{host.name!r} is held: it is in trouble",
+                hint="\n".join(f"{one.issue}: {one.detail} {one.hint}" for one in issues)
+                or "A check found it unhealthy; `udl orch hosts health` says what.",
+            )
+        shell = await hosts.shell(host.name)
+        gates = self._gates
+        inline = False
+        if gates is None:
+            from udl.automations.runtime import automations_state
+
+            state, _ = await automations_state(service)
+            inline = not state.runs
+            gates = gates_jobs.GateJobs(
+                self.records,
+                service=service,
+                clock=self.clock,
+                settings=self.settings,
+                repo_of=self._repo_of,
+            )
+        checked = await space.check_checks(task, repo=repo, shell=shell, records=self.records)
+        job = await gates.submit(
+            project=task.project,
+            task=task.key,
+            agent=task.assignee or (who.name if who is not None else "owner"),
+            host=host.name,
+            purpose=GatePurpose.CHECKS,
+            check=check_name,
+            sha=checked.sha,
+            origin_sha=checked.origin_sha,
+            base=checked.base,
+            title="",
+            body="",
+        )
+        if inline:
+            ended = await gates.run_now(job.id)
+            if ended is None:
+                raise NotAllowed(
+                    f"The gate job {job.id} is gone",
+                    hint="List the gate jobs with `udl orch gates`.",
+                )
+            if ended.state is not GateState.PASSED:
+                raise NotAllowed(
+                    ended.why or f"the check {ended.state.value}",
+                    hint=ended.output or None,
+                )
+            return gates_jobs.GateJobs.result(ended, task=task, ahead=0)
+        if not request.wait:
+            ahead = await gates.ahead(job)
+            return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
+        ended = await gates.wait(
+            job.id,
+            within=timedelta(minutes=self.settings.gate_minutes) + space.GATE_MARGIN,
+        )
+        if ended is None:
+            raise NotAllowed(
+                f"The gate job {job.id} is gone",
+                hint="List the gate jobs with `udl orch gates`.",
+            )
+        if ended.state in (GateState.WAITING, GateState.RUNNING):
+            raise NotAllowed(
+                f"The gate job {job.id} has not ended yet",
+                hint="List the gate jobs with `udl orch gates`.",
+            )
+        if ended.state is not GateState.PASSED:
+            raise NotAllowed(
+                ended.why or f"the check {ended.state.value}",
+                hint=ended.output or None,
+            )
+        return gates_jobs.GateJobs.result(ended, task=task, ahead=0)
+
+    async def run_test(self, request: RunTestRequest) -> PushResult:
+        """Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.
+
+        Only the task's own agent (or someone with `orch.write`) may; the test is a GateJob of
+        purpose `test`, does not take a gate lane slot, and an agent has at most
+        `tests_per_agent` at once."""
+        if len(request.args) > 50:
+            raise NotAllowed("a test run takes at most 50 arguments")
+        for arg in request.args:
+            if len(arg) > 1000:
+                raise NotAllowed("each test argument is at most 1,000 characters")
+            if "\x00" in arg:
+                raise NotAllowed("a test argument cannot contain NUL")
+        tasks = stored.TaskRecords(self.records)
+        project = await self._project(request.project)
+        task = await tasks.task(project, request.key)
+        if task is None:
+            raise NotAllowed(
+                f"There is no task {request.key!r} in {project!r}",
+                hint="List them with `udl orch queue`.",
+            )
+        from udl.core.service import principal
+
+        who = principal()
+        if who is not None and who.is_agent and who.name != task.assignee:
+            raise NotAllowed(
+                f"{task.key!r} is not yours to test: it is {task.assignee or 'nobody'}'s",
+                hint="An agent runs tests only on its own task.",
+            )
+        repo = await self._repo_of(task)
+        command = repo.tests.get(request.test)
+        if command is None:
+            test_names = ", ".join(sorted(repo.tests))
+            raise NotAllowed(
+                f"{repo.name!r} has no test {request.test!r}"
+                + (f" (its tests: {test_names})" if test_names else ""),
+                hint="A person sets a repo's tests in its settings.",
+            )
+        agent_name = task.assignee or (who.name if who is not None else "owner")
+        service = self.service
+        if service is None:
+            raise NotAllowed("The orch app is not running on a service")
+        agent = (
+            await stored.AgentRecords(self.records).agent(agent_name)
+            if task.assignee and not names.is_person(task.assignee)
+            else None
+        )
+        host = await service.hosts.get(agent.host if agent is not None else LOCAL)
+        shell = await service.hosts.shell(host.name)
+        gates = self._gates
+        inline = False
+        if gates is None:
+            from udl.automations.runtime import automations_state
+
+            state, _ = await automations_state(service)
+            inline = not state.runs
+            gates = gates_jobs.GateJobs(
+                self.records,
+                service=service,
+                clock=self.clock,
+                settings=self.settings,
+                repo_of=self._repo_of,
+            )
+        sha = ""
+        if task.worktree:
+            try:
+                ran = await shell.run(
+                    ["git", "-C", task.worktree, "rev-parse", "HEAD"],
+                    within=timedelta(seconds=30),
+                    check=False,
+                )
+                sha = (ran.stdout or "").strip()
+            except PluginFailed, ToolUnavailable, TimeoutError:
+                sha = ""
+        job = await gates.submit(
+            project=task.project,
+            task=task.key,
+            agent=agent_name,
+            host=host.name,
+            purpose=GatePurpose.TEST,
+            check=request.test,
+            sha=sha,
+            origin_sha="",
+            base="",
+            title="",
+            body="",
+            args=list(request.args),
+            minutes=command.minutes,
+            waited=request.wait,
+        )
+        if inline:
+            ended = await gates.run_now(job.id)
+            if ended is None:
+                raise NotAllowed(f"The test job {job.id} is gone")
+            return gates_jobs.GateJobs.result(ended, task=task, ahead=0)
+        if not request.wait:
+            ahead = await gates.ahead(job)
+            return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
+        ended = await gates.wait(
+            job.id,
+            within=timedelta(minutes=command.minutes) + space.GATE_MARGIN,
+        )
+        if ended is None:
+            raise NotAllowed(f"The test job {job.id} is gone")
+        return gates_jobs.GateJobs.result(ended, task=task, ahead=0)
+
+    async def gates(self, request: GatesRequest) -> Gates:
+        """The gate jobs of a project, newest first, with their state and result (63.1)."""
+        project = await self._project(request.project)
+        found = await stored.GateJobRecords(self.records).jobs(
+            project=project,
+            task=request.task,
+            host=request.host,
+            limit=request.limit,
+        )
+        return Gates(items=[gates_jobs.GateJobs.summary(one) for one in found])
+
+    async def get_gate(self, request: GetGateRequest) -> GateInfo:
+        """One gate job, with the end of what it printed (63.1)."""
+        found = await stored.GateJobRecords(self.records).job(request.job)
+        if found is None:
+            raise DoesNotExist(f"There is no gate job {request.job}")
+        return gates_jobs.GateJobs.info(found)
+
+    async def stop_gate(self, request: StopGateRequest) -> GateInfo:
+        """Stop a waiting or running gate job (63.1)."""
+        jobs = stored.GateJobRecords(self.records)
+        found = await jobs.job(request.job)
+        if found is None:
+            raise DoesNotExist(f"There is no gate job {request.job}")
+        from udl.core.service import principal  # (the caller's, as each interface set it)
+
+        who = principal()
+        if who is not None and who.is_agent:
+            task = await stored.TaskRecords(self.records).task(found.project, found.task)
+            if task is None or task.assignee != who.name:
+                owner = task.assignee if task is not None else "nobody"
+                raise NotAllowed(
+                    f"{found.task!r} is not yours to stop: it is {owner}'s",
+                    hint="An agent stops only a gate job of its own task.",
+                )
+        gates = self._gates
+        if gates is None and self.service is not None:
+            gates = gates_jobs.GateJobs(
+                self.records,
+                service=self.service,
+                clock=self.clock,
+                settings=self.settings,
+                repo_of=self._repo_of,
+                events=AppEvents(self.service.bus, self.name, self.event_types()),
+            )
+        if gates is None:
+            raise NotAllowed("The orch app is not running on a service")
+        stopped = await gates.stop(request.job, request.reason)
+        if stopped is None:
+            raise DoesNotExist(f"There is no gate job {request.job}")
+        return gates_jobs.GateJobs.info(stopped)
+
+    async def list_tests(self, request: FoundTestsRequest) -> FoundTests:
+        """Tests an agent of udl started in its own terminal that udl found (63.8)."""
+        project = await self._project(request.project)
+        found = await stored.FoundTestRecords(self.records).all()
+        items = [
+            FoundTestSummary(
+                id=one.id,
+                host=one.host,
+                agent=one.agent,
+                project=one.project,
+                task=one.task,
+                name=one.name,
+                command=one.command,
+                first_seen=one.first_seen,
+            )
+            for one in found
+            if one.project == project and (request.task is None or one.task == request.task)
+        ]
+        items.sort(key=lambda one: one.first_seen, reverse=True)
+        return FoundTests(items=items[: request.limit])
+
+    async def stop_test(self, request: StopTestRequest) -> FoundTestSummary:
+        """End a found test, through its pidfds, after checking it is still the same run."""
+        from udl.plugins.apps.orch import reaper as reaper_module
+
+        found = await stored.FoundTestRecords(self.records).by_id(request.test)
+        if found is None:
+            raise DoesNotExist(f"There is no found test {request.test}")
+        from udl.core.service import principal
+
+        who = principal()
+        if who is not None and who.is_agent:
+            task = await stored.TaskRecords(self.records).task(found.project, found.task)
+            if task is None or task.assignee != who.name:
+                owner = task.assignee if task is not None else "nobody"
+                raise NotAllowed(
+                    f"{found.task!r} is not yours to stop: it is {owner}'s",
+                    hint="An agent stops only a found test of its own task.",
+                )
+        ended = await reaper_module.end_found(found)
+        if ended:
+            await stored.FoundTestRecords(self.records).delete(found.id)
+        return FoundTestSummary(
+            id=found.id,
+            host=found.host,
+            agent=found.agent,
+            project=found.project,
+            task=found.task,
+            name=found.name,
+            command=found.command,
+            first_seen=found.first_seen,
+            ended=ended,
         )
 
     async def _repo_of(self, task: stored.Task) -> stored.Repo:
