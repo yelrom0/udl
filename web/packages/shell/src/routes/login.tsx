@@ -109,15 +109,14 @@ function ApiKeyForm({ onDone }: { onDone: () => void | Promise<void> }) {
 	);
 }
 
-function nextPath(next: string | undefined): string | null {
+export function nextPath(next: string | undefined): string | null {
 	const target = safeNext(next);
 	if (target === null) {
 		return null;
 	}
 	const base = basePath();
 	const prefix = target.startsWith(base) ? base : "/ui";
-	const path = target === prefix ? "/" : target.slice(prefix.length);
-	return path.startsWith("/") ? path : `/${path}`;
+	return target === prefix ? "/" : target.slice(prefix.length);
 }
 
 async function goOnAfter(
