@@ -4,7 +4,7 @@
  * broken page: the panels start closed, at their own width.
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	closePanel,
 	DEFAULT_WIDTH,
@@ -16,6 +16,10 @@ import {
 	setPanelWidth,
 	togglePanel,
 } from "./panels";
+
+afterEach(() => {
+	window.history.replaceState({}, "", "/");
+});
 
 beforeEach(() => {
 	localStorage.clear();
@@ -126,6 +130,22 @@ describe("the panels store", () => {
 		const fresh = await import("./panels");
 
 		expect(fresh.panels.getState()).toEqual({ open: ["orch/chat"], width: fresh.DEFAULT_WIDTH });
+	});
+
+	it("keeps each workspace's panels apart, with old ones as default's", async () => {
+		localStorage.setItem(
+			"udl.panels",
+			JSON.stringify({ open: ["orch/chat"], width: DEFAULT_WIDTH }),
+		);
+		window.history.replaceState({}, "", "/ui/w/acme/tasks");
+		vi.resetModules();
+		const fresh = await import("./panels");
+		expect(fresh.panels.getState().open).toEqual([]);
+		fresh.openPanel("orch/inbox");
+		expect(JSON.parse(localStorage.getItem("udl.panels:acme") ?? "null")).toEqual({
+			open: ["orch/inbox"],
+			width: DEFAULT_WIDTH,
+		});
 	});
 
 	it("keeps a stored width only when it is a whole number in bounds", async () => {

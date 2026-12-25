@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 17.9a's leg of 29.9's Done when: an OpenRouter provider, its key given as an `op://` reference,
@@ -46,7 +46,7 @@ function card(page: Page, title: string) {
 test("an OpenRouter provider is set from the web, its key by reference, and never drawn back", async ({
 	page,
 }) => {
-	await page.goto("/ui/p/udl/");
+	await gotoWorkspace(page, "/ui/p/udl/");
 	await page.getByRole("tab", { name: "operations" }).click();
 
 	// (Its group is the AI providers', and its card is the one that adds one.)

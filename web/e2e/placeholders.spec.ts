@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 /**
  * A placeholder page shows what works today (24.10), in a real browser: Downloads draws the
@@ -11,7 +12,7 @@ import { expect, test } from "@playwright/test";
 test("downloads draws its own operations, and names the task that replaces it", async ({
 	page,
 }) => {
-	await page.goto("/ui/downloads");
+	await gotoWorkspace(page, "/ui/downloads");
 
 	// (The generated operations are drawn in place: the form's field is there, and so is its Run.)
 	const form = page.locator("article", { hasText: "download" }).first();
@@ -22,6 +23,6 @@ test("downloads draws its own operations, and names the task that replaces it", 
 	// (And the page says which task replaces it, named as the task.)
 	await expect(page.getByRole("link", { name: "Task 19.2" })).toHaveAttribute(
 		"href",
-		"/ui/p/orch/tasks/19.2",
+		"/ui/w/default/p/orch/tasks/19.2",
 	);
 });
