@@ -49,7 +49,7 @@ from udl.core.operations import (
 )
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Record
-from udl.errors import ErrorInfo, PluginError
+from udl.errors import ConfigError, ErrorInfo, PluginError
 from udl.http import HttpClientFactory
 from udl.integrations.oauth import OAuthClient, OAuthProvider, Tokens
 from udl.plugins.requirements import Requirement
@@ -111,6 +111,7 @@ class ConnectMethod(StrEnum):
 
     OAUTH = "oauth"  # an OAuth 2.0 authorization, in the browser
     TOKENS = "tokens"  # tokens the user gives (e.g. their own Slack app's)
+    APP = "app"  # an app udl creates in the service (GitHub's manifest flow)
     NONE = "none"  # nothing: a source that needs no login (its options say what it is)
 
 
@@ -376,6 +377,8 @@ class Integration[S: IntegrationSettings, A: AccountOptions](ABC):
     access_levels: ClassVar[tuple[str, ...]] = ()
     # For ConnectMethod.TOKENS: the tokens an account is connected with (its SecretStr fields).
     token_model: ClassVar[type[BaseModel] | None] = None
+    # For ConnectMethod.APP: the credentials an app account keeps (its private key SecretStr).
+    app_model: ClassVar[type[BaseModel] | None] = None
     # What a subscription's source_filter is (e.g. a Gmail search), checked by the integration.
     source_filter_model: ClassVar[type[BaseModel] | None] = None
     state_model: ClassVar[type[BaseModel] | None] = None  # its watcher's state (a cursor)
@@ -384,6 +387,33 @@ class Integration[S: IntegrationSettings, A: AccountOptions](ABC):
         self.settings = settings
         self.http = http
         self.clock = clock
+
+    async def start_app(
+        self,
+        *,
+        name: str,
+        options: JsonObject,
+        callback_url: str,
+        setup_url: str,
+    ) -> tuple[str, JsonObject]:
+        """Start creating an app account: its manifest and the page the browser posts it to.
+
+        Raises ConfigError when the integration does not create apps."""
+        raise ConfigError(f"{self.name} does not create apps")
+
+    async def finish_app(
+        self,
+        *,
+        code: str,
+        options: JsonObject,
+    ) -> tuple[BaseModel, JsonObject, AccountIdentity]:
+        """Finish creating an app account from the code GitHub sent back: its credentials, its
+        options (as changed) and who the app is."""
+        raise ConfigError(f"{self.name} does not create apps")
+
+    def disconnect_note(self, account: Account, credentials: BaseModel | None) -> str | None:
+        """What to tell the person when an account is disconnected (e.g. where its app lives)."""
+        return None
 
     @classmethod
     def event_types(cls) -> Sequence[EventType[Any]]:

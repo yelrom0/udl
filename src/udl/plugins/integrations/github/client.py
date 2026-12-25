@@ -27,7 +27,7 @@ import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import ClassVar, Final, Literal
+from typing import Any, ClassVar, Final, Literal
 
 # Package Imports
 import httpx
@@ -188,9 +188,11 @@ class GitHubClient:
         token: SecretStr | None,
         http: HttpClientFactory,
         clock: Clock | None = None,
+        app_tokens: Any | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._token = token
+        self._app_tokens = app_tokens
         self._http = http
         self._clock = clock or SystemClock()
         self._rate_limit: GhRateLimit | None = None
@@ -567,8 +569,8 @@ class GitHubClient:
         A GET that failed on a connection, or that GitHub answered with a 5xx, is tried again
         (retries times, backoff apart), then PluginError. Any other method is tried once: it may
         already have been done, and doing it twice is worse than saying it failed. An error that
-        is not retryable (a 401, a 404, a 403 that is not the rate limit) is raised at once.
-        """
+        is not retryable (a 401, a 404, a 403 that is not the rate limit) is raised at once,
+        except that an app account's 401 makes one new installation token and tries once more."""
         query = dict(params) if params is not None else None
         sent = {
             "Accept": ACCEPT,
@@ -576,15 +578,25 @@ class GitHubClient:
             "User-Agent": user_agent(),
         }
         sent.update(headers or {})
-        if self._token is not None:
+        app_repo: str | None = None
+        permissions: Mapping[str, str] = {"metadata": "read"}
+        if self._app_tokens is not None:
+            found = re.search(r"/repos/([^/]+/[^/]+)", url)
+            if found is None:
+                raise ConfigError(f"The GitHub App cannot call {url}: no repository in it")
+            app_repo = found.group(1)
+            permissions = _app_permissions(method, url)
+            token = await self._app_tokens.token(None, app_repo, permissions)
+            sent["Authorization"] = f"Bearer {token.get_secret_value()}"
+        elif self._token is not None:
             sent["Authorization"] = f"Bearer {self._token.get_secret_value()}"
         retryable = method in ("GET", "HEAD")
         failed: UDLError | None = None
         status = 0
-        for attempt in range(self.retries + 1 if retryable else 1):
+        tries = 0
+        auth_retried = False
+        while True:
             try:
-                # (udl.http's own factory also retries a connection twice; that is its business,
-                # and this loop adds a wait between its tries.)
                 async with self._http(tool=TOOL) as client:
                     response = await client.request(
                         method, url, params=query, headers=sent, json=json
@@ -596,12 +608,18 @@ class GitHubClient:
             else:
                 failed = None
                 status = response.status_code
+                if status == 401 and self._app_tokens is not None and not auth_retried:
+                    auth_retried = True
+                    if app_repo is None:
+                        raise ConfigError("The GitHub App's 401 had no repository to retry")
+                    self._app_tokens.invalidate_repo(app_repo)
+                    token = await self._app_tokens.token(None, app_repo, permissions)
+                    sent["Authorization"] = f"Bearer {token.get_secret_value()}"
+                    continue
                 if status < 500:
                     return self._read(response, url), response
-            if attempt == (self.retries if retryable else 0):
+            if not retryable or tries >= self.retries:
                 if failed is not None:
-                    # (A connection problem, as udl.http raises it: keep what it means, so the
-                    # caller knows trying again later may work.)
                     raise failed
                 if not retryable:
                     raise PluginError(
@@ -614,8 +632,8 @@ class GitHubClient:
                     f"{self.retries + 1} times",
                     hint="Check github.com's status, then try again.",
                 ) from None
-            await self._clock.sleep(self.backoff[attempt])
-        raise PluginError(f"Could not reach GitHub ({url})")  # pragma: no cover
+            await self._clock.sleep(self.backoff[tries])
+            tries += 1
 
     def _read(self, response: httpx.Response, url: str) -> JsonValue:
         """An answer's body, as plain JSON; None for a 204. Raises what an error status means,
@@ -678,9 +696,42 @@ def new_client(
     api_url: str = DEFAULT_API_URL,
     http: HttpClientFactory | None = None,
     clock: Clock | None = None,
+    app_tokens: Any | None = None,
 ) -> GitHubClient:
     """A client of GitHub on udl's API client (http: another, for a test's fake)."""
-    return GitHubClient(base_url=api_url, token=token, http=http or api_client, clock=clock)
+    return GitHubClient(
+        base_url=api_url,
+        token=token,
+        http=http or api_client,
+        clock=clock,
+        app_tokens=app_tokens,
+    )
+
+
+def _app_permissions(method: str, url: str) -> dict[str, str]:
+    """The permissions an app's call needs: only those the endpoint and method require."""
+    path = url.split("?", 1)[0]
+    if method == "GET":
+        if "/pulls" in path or "/issues/" in path:
+            return {"pull_requests": "read"}
+        if "/check-runs" in path:
+            return {"checks": "read"}
+        if "/actions/" in path:
+            return {"actions": "read"}
+        if "/commits/" in path:
+            return {"contents": "read"}
+        return {"metadata": "read"}
+    if method == "POST":
+        if "/rerun" in path:
+            return {"actions": "write"}
+        if "/comments" in path or path.endswith("/pulls"):
+            return {"pull_requests": "write"}
+        return {"metadata": "read"}
+    if method == "PATCH":
+        return {"pull_requests": "write"}
+    if method == "PUT" and "/merge" in path:
+        return {"pull_requests": "write", "contents": "write"}
+    return {"metadata": "read"}
 
 
 # ---------------------------------------------------------------------------------------------
