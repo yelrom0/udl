@@ -386,6 +386,11 @@ class EventBus:
 
     # -- listening -----------------------------------------------------------------------------
 
+    @property
+    def listener_count(self) -> int:
+        """How many `notices()` subscriptions are open now."""
+        return len(self._listeners)
+
     def run_changed(self, run: ActionRun) -> None:
         """Tell the listeners a run was queued or changed (the runner does, at each step)."""
         self._notify(BusNotice(NoticeKind.RUN, run=run))
