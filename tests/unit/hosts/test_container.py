@@ -159,7 +159,7 @@ async def test_container_argv_has_every_flag_the_guard_gets(tmp_path: Path) -> N
     assert "--cap-drop=ALL" in argv
     assert "--security-opt=no-new-privileges" in argv
     assert "--read-only" in argv
-    assert argv[argv.index("--tmpfs") + 1] == "/tmp"  # noqa: S108
+    assert argv[argv.index("--tmpfs") + 1] == "/tmp:rw,exec"  # noqa: S108
     assert argv[argv.index("--user") + 1] == "1000:1000"
     assert argv[argv.index("--pids-limit") + 1] == "512"
     assert argv[argv.index("--memory") + 1] == str(2 * 1024**3)

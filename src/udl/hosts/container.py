@@ -163,7 +163,11 @@ def container_argv(
         "nofile=64000:64000",
     ]
     if read_only:
-        result += ["--read-only", "--tmpfs", "/tmp"]  # noqa: S108 - (a tmpfs inside the container)
+        result += [
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,exec",  # noqa: S108 - (a tmpfs inside the container)
+        ]
     for one in tmpfs:
         result += ["--tmpfs", one]
     for capability in cap_add:

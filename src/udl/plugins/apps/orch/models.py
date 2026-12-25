@@ -625,7 +625,7 @@ _SECRET_WORDS: Final = (
     "CREDENTIAL",
 )
 _SECRET_WORD_PARTS: Final = {"AUTH", "KEY", "PAT", "PWD", "PASS"}
-_SAFE_ENV_NAMES: Final = {"POSTGRES_HOST_AUTH_METHOD"}
+_SAFE_ENV_NAMES: Final = {"POSTGRES_HOST_AUTH_METHOD", "POSTGRES_PASSWORD"}
 _LOGIN_IN_URL: Final = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
 
 
