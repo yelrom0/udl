@@ -93,6 +93,7 @@ function AccountPage() {
 	const shownPages = visiblePages(navPages, reads, hubAdmin, viewer === "person", manages);
 	const [account, setAccount] = useState<Account | null>(null);
 	const [grants, setGrants] = useState<OAuthGrantInfo[]>([]);
+	const [grantsLoaded, setGrantsLoaded] = useState(false);
 	const [grantsProblem, setGrantsProblem] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [problem, setProblem] = useState<string | null>(null);
@@ -101,12 +102,14 @@ function AccountPage() {
 	const loadGrants = useCallback(async () => {
 		if (oauthAvailable === false) {
 			setGrants([]);
+			setGrantsLoaded(true);
 			setGrantsProblem(null);
 			return;
 		}
 		try {
 			const connected = await getOAuthGrants();
 			setGrants(connected);
+			setGrantsLoaded(true);
 			setGrantsProblem(null);
 		} catch (error) {
 			setGrantsProblem(said(error));
@@ -261,7 +264,12 @@ function AccountPage() {
 					onNotice={setNotice}
 				/>
 			) : null}
-			<AISetupSection setup={account.ai_setup} grants={grants} reloadGrants={loadGrants} />
+			<AISetupSection
+				setup={account.ai_setup}
+				grants={grants}
+				grantsLoaded={grantsLoaded}
+				reloadGrants={loadGrants}
+			/>
 			<TokensSection
 				account={account}
 				reload={reload}
@@ -971,10 +979,12 @@ const CONNECTION_POLL_LIMIT_MS = 10 * 60 * 1_000;
 function AISetupSection({
 	setup,
 	grants,
+	grantsLoaded,
 	reloadGrants,
 }: {
 	setup: AISetupInfo;
 	grants: readonly OAuthGrantInfo[];
+	grantsLoaded: boolean;
 	reloadGrants: () => Promise<void>;
 }) {
 	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
@@ -982,14 +992,18 @@ function AISetupSection({
 	const [copiedStep, setCopiedStep] = useState<string | null>(null);
 	const [watching, setWatching] = useState(false);
 	const [connected, setConnected] = useState<string | null>(null);
-	const knownIds = useRef<Set<string>>(new Set());
+	const knownIds = useRef<Set<string> | null>(null);
 	const startedAt = useRef(0);
 
-	const copy = () => {
-		knownIds.current = new Set(grants.map((grant) => grant.id));
+	const startWatching = () => {
+		knownIds.current = grantsLoaded ? new Set(grants.map((grant) => grant.id)) : null;
 		startedAt.current = Date.now();
 		setWatching(true);
 		setConnected(null);
+	};
+
+	const copy = () => {
+		startWatching();
 		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
 			setCopyState("failed");
 			return;
@@ -1022,28 +1036,39 @@ function AISetupSection({
 	}, [watching, reloadGrants]);
 
 	useEffect(() => {
+		if (!grantsLoaded) {
+			return;
+		}
+		if (knownIds.current === null) {
+			if (watching) {
+				knownIds.current = new Set(grants.map((grant) => grant.id));
+			}
+			return;
+		}
 		if (!watching) {
 			return;
 		}
-		const fresh = grants.filter((grant) => !knownIds.current.has(grant.id));
+		const known = knownIds.current;
+		const fresh = grants.filter((grant) => !known.has(grant.id));
 		if (fresh.length === 0) {
 			return;
 		}
 		for (const grant of fresh) {
-			knownIds.current.add(grant.id);
+			known.add(grant.id);
 		}
 		const names = fresh.map((grant) => grant.client_name).join(", ");
 		setConnected(`${names} ${fresh.length === 1 ? "is" : "are"} connected.`);
-	}, [grants, watching]);
+	}, [grants, grantsLoaded, watching]);
 
-	const copyStep = (key: string, step: string) => {
+	const copyStep = (key: string, command: string) => {
 		setCopiedStep(key);
+		startWatching();
 		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
 			setCopyState("failed");
 			return;
 		}
 		void navigator.clipboard
-			.writeText(step)
+			.writeText(command)
 			.then(() => setCopiedStep(key))
 			.catch(() => setCopyState("failed"));
 	};
@@ -1086,26 +1111,25 @@ function AISetupSection({
 			)}
 			{setup.programs.length === 0 ? null : (
 				<div className="space-y-2">
-					<div role="tablist" aria-label="Choose a program" className="flex flex-wrap gap-1">
-						{setup.programs.map((program) => (
-							<button
-								key={program.key}
-								type="button"
-								role="tab"
-								aria-selected={program.key === selected?.key}
-								className={`btn btn-xs ${program.key === selected?.key ? "btn-primary" : "btn-ghost"}`}
-								onClick={() => {
-									setSelectedKey(program.key);
-									setCopiedStep(null);
-								}}
-							>
-								{program.name}
-							</button>
-						))}
-					</div>
+					<label className="flex items-center gap-2 text-sm">
+						Your program
+						<select
+							className="select select-bordered select-sm"
+							value={selected?.key ?? ""}
+							onChange={(event) => {
+								setSelectedKey(event.target.value);
+								setCopiedStep(null);
+							}}
+						>
+							{setup.programs.map((program) => (
+								<option key={program.key} value={program.key}>
+									{program.name}
+								</option>
+							))}
+						</select>
+					</label>
 					{selected === undefined ? null : (
-						<div
-							role="tabpanel"
+						<section
 							aria-label={`${selected.name} steps`}
 							className="space-y-2 rounded-box bg-base-200 p-3"
 						>
@@ -1114,18 +1138,25 @@ function AISetupSection({
 									{selected.steps.map((step, index) => {
 										const key = `${selected.key}:${index}`;
 										return (
-											<li key={key} className="flex flex-col gap-1 sm:flex-row sm:items-start">
-												<code className="min-w-0 flex-1 text-xs break-words whitespace-pre-wrap">
-													{step}
-												</code>
-												<button
-													type="button"
-													className="btn btn-xs self-start"
-													aria-label={`Copy ${selected.name} step ${index + 1}`}
-													onClick={() => copyStep(key, step)}
-												>
-													{copiedStep === key ? "Copied" : "Copy"}
-												</button>
+											<li key={key} className="flex flex-col gap-1">
+												{step.command === null ? null : (
+													<div className="flex flex-col gap-1 sm:flex-row sm:items-start">
+														<code className="min-w-0 flex-1 text-xs break-words whitespace-pre-wrap">
+															{step.command}
+														</code>
+														<button
+															type="button"
+															className="btn btn-xs self-start"
+															aria-label={`Copy ${selected.name} step ${index + 1}`}
+															onClick={() => copyStep(key, step.command ?? "")}
+														>
+															{copiedStep === key ? "Copied" : "Copy"}
+														</button>
+													</div>
+												)}
+												{step.text === null ? null : (
+													<p className="text-sm break-words">{step.text}</p>
+												)}
 											</li>
 										);
 									})}
@@ -1134,7 +1165,7 @@ function AISetupSection({
 							{selected.note === null ? null : (
 								<p className="text-sm opacity-80">{selected.note}</p>
 							)}
-						</div>
+						</section>
 					)}
 				</div>
 			)}

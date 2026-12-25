@@ -140,10 +140,11 @@ Connected programs** with what it may do and where. Disconnect one there.
 **Account → Set up with your AI** shows a prompt to paste into an AI program. The prompt names
 this udl's address and workspace, what udl is, the steps to take, and the rules for the AI: change
 nothing else on the computer, and never ask for a password, a token or the address from the
-sign-in page in the chat. A Copy button copies the prompt. After Copy, the page checks every five
-seconds for up to ten minutes, and when it gets focus, and says by name when a new program
-appears under **Connected programs**. Under the prompt, choose a program to see its steps one by
-one, each with its own Copy button, and its note; everything can be done without an AI.
+sign-in page in the chat. A Copy button copies the prompt. After Copy (or copying a single step),
+the page checks every five seconds for up to ten minutes, and when it gets focus, and says by name
+when a new program appears under **Connected programs**. Under the prompt, choose your program
+from the list to see its steps one by one — commands with Copy, sentences plain — and its note;
+everything can be done without an AI.
 
 A hub with no public address (`[hub] public_url` not set) shows one sentence and no steps:
 This hub has no public address yet, so programs cannot connect until a hub admin sets [hub] public_url (see docs/hub.md).
@@ -153,45 +154,51 @@ the address, workspace, check operation and each program's steps and notes.
 On a hub, the address is the workspace's `https://hub.example/w/default/mcp` (with the hub's own
 address and workspace). On a standalone udl, the address is `udl mcp` (stdio, no key needed).
 
-For Claude Code:
+For Claude Code (https://docs.claude.com/en/docs/claude-code/mcp):
 
 ```sh
 claude mcp add --transport http udl https://hub.example/w/default/mcp
 claude mcp login udl
 ```
 
-For claude.ai:
+For claude.ai (https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp):
 
-- Open https://claude.ai/customize/connectors, choose Add custom connector, and enter https://hub.example/w/default/mcp.
-- Choose OAuth for sign-in, select Add, then Connect and sign in.
+- Open https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp, then choose Customize → Connectors, "+" Add, and "Add custom connector".
+- Enter https://hub.example/w/default/mcp, check the sign-in method Claude found (OAuth), choose Add, then Connect and sign in.
+
+Claude reaches the hub from the internet, so the hub's address must be reachable from there. On a
+Team or Enterprise plan an owner adds the connector first.
 
 For Claude Code in the app:
 
 - In Claude Code in the app, open Customize → Connectors, choose Add custom connector, and enter https://hub.example/w/default/mcp.
 - Choose Add, then Connect and sign in.
 
-For Codex:
+For Codex (https://developers.openai.com/codex/mcp):
 
 ```sh
 codex mcp add udl --url https://hub.example/w/default/mcp
 codex mcp login udl
 ```
 
-For OpenCode (its own guide also shows adding a remote MCP server in its config; its mcp auth
-command opens the browser where it runs):
+For OpenCode (its guide, https://opencode.ai/docs/mcp-servers/, also shows adding a remote MCP
+server in its config):
 
 ```sh
 opencode mcp add udl --url https://hub.example/w/default/mcp
 opencode mcp auth udl
 ```
 
-For Gemini CLI (add `--scope user` to make the server available in every folder):
+Run it where the browser is.
+
+For Gemini CLI (https://geminicli.com/docs/tools/mcp-server; add `--scope user` to make the server
+available in every folder):
 
 ```sh
 gemini mcp add --transport http udl https://hub.example/w/default/mcp
 ```
 
-Start `gemini`, then run `/mcp auth udl` and sign in in the browser.
+Start gemini, then run /mcp auth udl and sign in in the browser.
 
 For another MCP program, use its plain streamable HTTP configuration:
 
@@ -221,8 +228,10 @@ commands instead of the browser-callback ones:
 ```sh
 claude mcp login --no-browser udl
 codex mcp login --no-browser udl
-opencode mcp auth udl (run where the browser is)
+opencode mcp auth udl
 ```
+
+Run it where the browser is.
 
 ```sh
 udl setup

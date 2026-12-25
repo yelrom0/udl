@@ -37,7 +37,11 @@ def test_setup_prints_the_prompt_and_its_steps_as_json(cli: CLI) -> None:
     for program in body["programs"]:
         assert program["name"]
         for step in program["steps"]:
-            assert step in body["text"]
+            assert step["command"] is not None or step["text"] is not None
+            if step["command"] is not None:
+                assert step["command"] in body["text"]
+            if step["text"] is not None:
+                assert step["text"] in body["text"]
     for secret in ("udl_pat_", "Authorization", "Bearer", "@"):
         assert secret not in body["text"]
 

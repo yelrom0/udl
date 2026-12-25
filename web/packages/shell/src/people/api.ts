@@ -81,10 +81,15 @@ export interface TokenInfo {
 	readonly last_used_at: string | null;
 }
 
+export interface AIStepInfo {
+	readonly command: string | null;
+	readonly text: string | null;
+}
+
 export interface AIProgramInfo {
 	readonly key: string;
 	readonly name: string;
-	readonly steps: readonly string[];
+	readonly steps: readonly AIStepInfo[];
 	readonly note: string | null;
 }
 
@@ -557,7 +562,13 @@ function parseAIProgram(value: unknown): AIProgramInfo {
 	return {
 		key: text(body.key, "ai program key"),
 		name: text(body.name, "ai program name"),
-		steps: strings(body.steps, "ai program steps"),
+		steps: list(body.steps, "ai program steps").map((item) => {
+			const step = object(item, "ai program step");
+			return {
+				command: optionalText(step.command, "ai program step command"),
+				text: optionalText(step.text, "ai program step text"),
+			};
+		}),
 		note: optionalText(body.note, "ai program note"),
 	};
 }

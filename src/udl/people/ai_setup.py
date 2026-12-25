@@ -27,6 +27,12 @@ NO_PUBLIC_ADDRESS = (
     "[hub] public_url (see docs/hub.md)."
 )
 
+CLAUDE_AI_GUIDE = "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp"
+CLAUDE_CODE_GUIDE = "https://docs.claude.com/en/docs/claude-code/mcp"
+CODEX_GUIDE = "https://developers.openai.com/codex/mcp"
+OPENCODE_GUIDE = "https://opencode.ai/docs/mcp-servers/"
+GEMINI_GUIDE = "https://geminicli.com/docs/tools/mcp-server"
+
 
 def read_operation(*, hub: bool) -> str:
     """The read operation that confirms the connection: `get_me` on a hub, `get_status` on a
@@ -34,12 +40,19 @@ def read_operation(*, hub: bool) -> str:
     return "get_me" if hub else "get_status"
 
 
+class AIStep(BaseModel):
+    """One step: a command to copy, a sentence to read, or a command and what goes with it."""
+
+    command: str | None = None
+    text: str | None = None
+
+
 class AIProgram(BaseModel):
     """One program's setup steps and anything that goes with them."""
 
     key: str
     name: str
-    steps: list[str]
+    steps: list[AIStep]
     note: str | None = None
 
 
@@ -79,6 +92,18 @@ def _public_address(base_url: str | None) -> str | None:
     return base_url.rstrip("/")
 
 
+def _cmd(command: str) -> AIStep:
+    return AIStep(command=command)
+
+
+def _say(text: str) -> AIStep:
+    return AIStep(text=text)
+
+
+def _both(command: str, text: str) -> AIStep:
+    return AIStep(command=command, text=text)
+
+
 def programs(*, address: str, hub: bool) -> list[AIProgram]:
     """The steps for each program, from the programs' own `--help` (run with a temporary home
     folder) or their guides."""
@@ -97,28 +122,42 @@ def programs(*, address: str, hub: bool) -> list[AIProgram]:
                 key="claude-code",
                 name="Claude Code",
                 steps=[
-                    f"claude mcp add --transport http {MCP_NAME} {address}",
-                    f"claude mcp login {MCP_NAME}",
+                    _cmd(f"claude mcp add --transport http {MCP_NAME} {address}"),
+                    _cmd(f"claude mcp login {MCP_NAME}"),
                 ],
-                note="Sign in when Claude Code asks, or run the second command.",
+                note=(
+                    "Sign in when Claude Code asks, or run the second command. "
+                    f"Guide: {CLAUDE_CODE_GUIDE}"
+                ),
             ),
             AIProgram(
                 key="claude-ai",
                 name="claude.ai",
                 steps=[
-                    f"Open https://claude.ai/customize/connectors, choose Add custom connector, "
-                    f"and enter {address}.",
-                    "Choose OAuth for sign-in, select Add, then Connect and sign in.",
+                    _say(
+                        f'Open {CLAUDE_AI_GUIDE}, then choose Customize → Connectors, "+" Add, '
+                        'and "Add custom connector".'
+                    ),
+                    _say(
+                        f"Enter {address}, check the sign-in method Claude found (OAuth), choose "
+                        "Add, then Connect and sign in."
+                    ),
                 ],
-                note="A custom connector works in claude.ai and the Claude apps.",
+                note=(
+                    "Claude reaches the hub from the internet, so the hub's address must be "
+                    "reachable from there. On a Team or Enterprise plan an owner adds the "
+                    "connector first."
+                ),
             ),
             AIProgram(
                 key="claude-code-app",
                 name="Claude Code in the app",
                 steps=[
-                    f"In Claude Code in the app, open Customize → Connectors, choose Add custom "
-                    f"connector, and enter {address}.",
-                    "Choose Add, then Connect and sign in.",
+                    _say(
+                        "In Claude Code in the app, open Customize → Connectors, choose Add custom "
+                        f"connector, and enter {address}."
+                    ),
+                    _say("Choose Add, then Connect and sign in."),
                 ],
                 note="The app keeps its own server list, separate from the claude command.",
             ),
@@ -126,40 +165,45 @@ def programs(*, address: str, hub: bool) -> list[AIProgram]:
                 key="codex",
                 name="Codex",
                 steps=[
-                    f"codex mcp add {MCP_NAME} --url {address}",
-                    f"codex mcp login {MCP_NAME}",
+                    _cmd(f"codex mcp add {MCP_NAME} --url {address}"),
+                    _cmd(f"codex mcp login {MCP_NAME}"),
                 ],
-                note="Sign in through the browser when Codex asks.",
+                note=f"Sign in through the browser when Codex asks. Guide: {CODEX_GUIDE}",
             ),
             AIProgram(
                 key="opencode",
                 name="OpenCode",
                 steps=[
-                    f"opencode mcp add {MCP_NAME} --url {address}",
-                    f"opencode mcp auth {MCP_NAME}",
+                    _cmd(f"opencode mcp add {MCP_NAME} --url {address}"),
+                    _both(f"opencode mcp auth {MCP_NAME}", "Run it where the browser is."),
                 ],
                 note=(
-                    "OpenCode's guide also shows adding a remote MCP server in its config. Its "
-                    "mcp auth command opens the browser where it runs."
+                    "OpenCode's guide also shows adding a remote MCP server in its config; its "
+                    f"mcp auth command opens the browser where it runs. Guide: {OPENCODE_GUIDE}"
                 ),
             ),
             AIProgram(
                 key="gemini",
                 name="Gemini CLI",
                 steps=[
-                    f"gemini mcp add --transport http {MCP_NAME} {address}",
-                    f"Start `gemini`, then run `/mcp auth {MCP_NAME}` and sign in in the browser.",
+                    _cmd(f"gemini mcp add --transport http {MCP_NAME} {address}"),
+                    _say(
+                        f"Start gemini, then run /mcp auth {MCP_NAME} and sign in in the browser."
+                    ),
                 ],
                 note=(
                     "Gemini CLI saves the server for the current project; add `--scope user` to "
-                    "make it available in every folder."
+                    f"make it available in every folder. Guide: {GEMINI_GUIDE}"
                 ),
             ),
             AIProgram(
                 key="other",
                 name="Other MCP programs",
                 steps=[
-                    f'{{"mcpServers": {{"{MCP_NAME}": {{"type": "http", "url": "{address}"}}}}}}'
+                    _cmd(
+                        f'{{"mcpServers": {{"{MCP_NAME}": '
+                        f'{{"type": "http", "url": "{address}"}}}}}}'
+                    )
                 ],
                 note=(
                     "Add this MCP server (streamable HTTP) where the program's own guide says; "
@@ -171,9 +215,9 @@ def programs(*, address: str, hub: bool) -> list[AIProgram]:
                 key="another-computer",
                 name="Another computer",
                 steps=[
-                    f"claude mcp login --no-browser {MCP_NAME}",
-                    f"codex mcp login --no-browser {MCP_NAME}",
-                    f"opencode mcp auth {MCP_NAME} (run where the browser is)",
+                    _cmd(f"claude mcp login --no-browser {MCP_NAME}"),
+                    _cmd(f"codex mcp login --no-browser {MCP_NAME}"),
+                    _both(f"opencode mcp auth {MCP_NAME}", "Run it where the browser is."),
                 ],
                 note=(
                     "Use the same add commands as on this computer, then sign in with these. "
@@ -187,27 +231,29 @@ def programs(*, address: str, hub: bool) -> list[AIProgram]:
         AIProgram(
             key="claude-code",
             name="Claude Code",
-            steps=[f"claude mcp add {MCP_NAME} -- {local}"],
+            steps=[_cmd(f"claude mcp add {MCP_NAME} -- {local}")],
         ),
         AIProgram(
             key="codex",
             name="Codex",
-            steps=[f"codex mcp add {MCP_NAME} -- {local}"],
+            steps=[_cmd(f"codex mcp add {MCP_NAME} -- {local}")],
         ),
         AIProgram(
             key="opencode",
             name="OpenCode",
-            steps=[f"opencode mcp add {MCP_NAME} -- {local}"],
+            steps=[_cmd(f"opencode mcp add {MCP_NAME} -- {local}")],
         ),
         AIProgram(
             key="gemini",
             name="Gemini CLI",
-            steps=[f"gemini mcp add {MCP_NAME} {local}"],
+            steps=[_cmd(f"gemini mcp add {MCP_NAME} {local}")],
         ),
         AIProgram(
             key="other",
             name="Other MCP programs",
-            steps=[f'{{"mcpServers": {{"{MCP_NAME}": {{"command": "udl", "args": ["mcp"]}}}}}}'],
+            steps=[
+                _cmd(f'{{"mcpServers": {{"{MCP_NAME}": {{"command": "udl", "args": ["mcp"]}}}}}}')
+            ],
             note=(
                 "Add this MCP server (stdio) where the program's own guide says; its "
                 "configuration is the program's own."
@@ -217,10 +263,19 @@ def programs(*, address: str, hub: bool) -> list[AIProgram]:
     ]
 
 
+def describe_step(step: AIStep) -> str:
+    """A step as one line: a command in code marks, a sentence plain, or both."""
+    if step.command is not None and step.text is not None:
+        return f"`{step.command}` ({step.text})"
+    if step.command is not None:
+        return f"`{step.command}`"
+    return step.text or ""
+
+
 def _describe(program: AIProgram) -> str:
     line = f"- {program.name}: "
     if program.steps:
-        line += "; then ".join(f"`{step}`" for step in program.steps)
+        line += "; then ".join(describe_step(step) for step in program.steps)
     if program.note:
         line += f". {program.note}"
     return line
@@ -277,8 +332,8 @@ def setup_for(*, base_url: str | None, workspace: str, hub: bool, allowed: bool 
         lines.extend(
             [
                 "",
-                "After you allow the connection in the browser, the program appears under "
-                "Connected programs on your Account page.",
+                "After the person allows the connection in the browser, the program appears "
+                "under Connected programs on their Account page.",
             ]
         )
     return AISetup(

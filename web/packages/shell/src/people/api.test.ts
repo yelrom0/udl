@@ -33,7 +33,12 @@ const account = {
 			{
 				key: "claude-code",
 				name: "Claude Code",
-				steps: ["claude mcp add --transport http udl https://hub.example/w/default/mcp"],
+				steps: [
+					{
+						command: "claude mcp add --transport http udl https://hub.example/w/default/mcp",
+						text: null,
+					},
+				],
 				note: null,
 			},
 		],

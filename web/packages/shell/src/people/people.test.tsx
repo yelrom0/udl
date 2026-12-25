@@ -96,8 +96,11 @@ function account(overrides: Partial<Account> = {}): Account {
 					key: "claude-code",
 					name: "Claude Code",
 					steps: [
-						"claude mcp add --transport http udl https://hub.example/w/default/mcp",
-						"claude mcp login udl",
+						{
+							command: "claude mcp add --transport http udl https://hub.example/w/default/mcp",
+							text: null,
+						},
+						{ command: "claude mcp login udl", text: null },
 					],
 					note: "Sign in when Claude Code asks.",
 				},
@@ -105,8 +108,8 @@ function account(overrides: Partial<Account> = {}): Account {
 					key: "codex",
 					name: "Codex",
 					steps: [
-						"codex mcp add udl --url https://hub.example/w/default/mcp",
-						"codex mcp login udl",
+						{ command: "codex mcp add udl --url https://hub.example/w/default/mcp", text: null },
+						{ command: "codex mcp login udl", text: null },
 					],
 					note: "Sign in through the browser when Codex asks.",
 				},
@@ -5005,7 +5008,8 @@ describe("connected programs on the account page", () => {
 		expect(writeText).toHaveBeenCalledWith(account().ai_setup.text);
 		expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
 
-		const steps = screen.getByRole("tabpanel", { name: "Claude Code steps" });
+		const program = screen.getByLabelText("Your program") as HTMLSelectElement;
+		const steps = screen.getByLabelText("Claude Code steps");
 		expect(within(steps).getByText("claude mcp login udl")).toBeTruthy();
 		expect(within(steps).getByText("Sign in when Claude Code asks.")).toBeTruthy();
 		fireEvent.click(within(steps).getByRole("button", { name: "Copy Claude Code step 2" }));
@@ -5014,8 +5018,8 @@ describe("connected programs on the account page", () => {
 			await within(steps).findByRole("button", { name: "Copy Claude Code step 2" }),
 		).toBeTruthy();
 
-		fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
-		const codex = screen.getByRole("tabpanel", { name: "Codex steps" });
+		fireEvent.change(program, { target: { value: "codex" } });
+		const codex = screen.getByLabelText("Codex steps");
 		expect(
 			within(codex).getByText("codex mcp add udl --url https://hub.example/w/default/mcp"),
 		).toBeTruthy();
@@ -5056,7 +5060,7 @@ describe("connected programs on the account page", () => {
 		expect(await screen.findByText(/This hub has no public address yet/)).toBeTruthy();
 		expect(screen.queryByRole("region", { name: "AI setup prompt" })).toBeNull();
 		expect(screen.queryByRole("button", { name: "Copy prompt" })).toBeNull();
-		expect(screen.queryByRole("tablist", { name: "Choose a program" })).toBeNull();
+		expect(screen.queryByLabelText("Your program")).toBeNull();
 	});
 
 	it("polls for a new connection only after Copy, every 5 s for 10 min, and on focus", async () => {
@@ -5109,6 +5113,94 @@ describe("connected programs on the account page", () => {
 			expect(grantCalls()).toBe(afterLimit);
 			fireEvent(window, new Event("focus"));
 			expect(grantCalls()).toBe(afterLimit);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not announce connections that were there before the grants loaded", async () => {
+		const writeText = vi.fn(async (_text: string) => undefined);
+		Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+		const gate: { release?: () => void } = {};
+		let grantCalls = 0;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				grantCalls += 1;
+				if (grantCalls === 1) {
+					return new Promise<Response>((resolve) => {
+						gate.release = () =>
+							resolve(
+								answer(200, {
+									grants: [
+										{
+											id: "old",
+											client_name: "Old program",
+											workspace: "default",
+											scopes: ["read"],
+											created_at: "2026-01-01T00:00:00Z",
+											last_used_at: null,
+										},
+									],
+								}),
+							);
+					});
+				}
+				return answer(200, {
+					grants: [
+						{
+							id: "old",
+							client_name: "Old program",
+							workspace: "default",
+							scopes: ["read"],
+							created_at: "2026-01-01T00:00:00Z",
+							last_used_at: null,
+						},
+					],
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		expect(await screen.findByRole("button", { name: "Copy prompt" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+		expect(gate.release).toBeDefined();
+		gate.release?.();
+		await vi.waitFor(() => expect(screen.queryByText("Old program is connected.")).toBeNull());
+	});
+
+	it("copying a single step also starts looking for a new connection", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			const writeText = vi.fn(async (_text: string) => undefined);
+			Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+			const calls = serve((call) => {
+				if (call.path === "/auth/methods") {
+					return answer(200, { people: true, oauth: true });
+				}
+				if (call.path === "/auth/account" && call.method === "GET") {
+					return answer(200, account());
+				}
+				if (call.path === "/auth/account/oauth/grants" && call.method === "GET") {
+					return answer(200, { grants: [] });
+				}
+				return answer(200, EMPTY);
+			});
+			usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+			draw("/ui/account");
+			expect(await screen.findByRole("button", { name: "Copy Claude Code step 2" })).toBeTruthy();
+			const grantCalls = () =>
+				calls.filter((call) => call.path === "/auth/account/oauth/grants").length;
+			const initial = grantCalls();
+			fireEvent.click(screen.getByRole("button", { name: "Copy Claude Code step 2" }));
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(grantCalls()).toBe(initial + 1);
 		} finally {
 			vi.useRealTimers();
 		}

@@ -243,16 +243,15 @@ test("the account page shows the AI setup, copies it, and lists a new connection
 	await expect(prompt).toContainText("`get_me`");
 	await expect(prompt).toContainText(`claude mcp add --transport http udl ${url}/w/default/mcp`);
 	await expect(
-		page.getByText(/appears under Connected programs on your Account page/),
+		page.getByText(/appears under Connected programs on their Account page/),
 	).toBeVisible();
-	await expect(page.getByRole("tab", { name: "Claude Code", exact: true })).toBeVisible();
-	await page.getByRole("tab", { name: "Codex", exact: true }).click();
+	const program = page.getByLabel("Your program");
+	await expect(program).toHaveValue("claude-code");
+	await program.selectOption("codex");
 	await expect(
-		page
-			.getByRole("tabpanel", { name: "Codex steps" })
-			.getByText(`codex mcp add udl --url ${url}/w/default/mcp`),
+		page.getByLabel("Codex steps").getByText(`codex mcp add udl --url ${url}/w/default/mcp`),
 	).toBeVisible();
-	await page.getByRole("tab", { name: "Claude Code", exact: true }).click();
+	await program.selectOption("claude-code");
 	await page.getByRole("button", { name: "Copy prompt" }).click();
 	await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
 	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(

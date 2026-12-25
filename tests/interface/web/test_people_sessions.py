@@ -202,6 +202,31 @@ async def test_password_and_totp_sign_in_gives_a_person_session(
     assert stored[0].user_id is not None
 
 
+async def test_the_ai_setup_check_operation_is_a_tool_at_the_workspace_mcp_address(
+    tmp_path: Path,
+) -> None:
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, app):
+        signed_in = await sign_in(client, clock)
+        assert signed_in.status_code == 200, signed_in.text
+        client.cookies.set(SESSION_COOKIE, session_cookie(signed_in))
+        account = await client.get("/auth/account")
+        assert account.status_code == 200, account.text
+        check = account.json()["ai_setup"]["check_operation"]
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(
+            transport=transport, base_url=ORIGIN, headers={"X-API-Key": KEY}
+        ) as http:
+            mcp_transport = streamable_http_client(f"{ORIGIN}/w/default/mcp", http_client=http)
+            async with Client(mcp_transport) as mcp:
+                tools = {tool.name for tool in (await mcp.list_tools()).tools}
+    assert check in tools
+    assert check == "get_me"
+
+
 async def test_the_account_carries_the_ai_setup_without_the_person_s_details(
     tmp_path: Path,
 ) -> None:
@@ -242,7 +267,11 @@ async def test_the_account_carries_the_ai_setup_without_the_person_s_details(
     ]
     for program in setup["programs"]:
         for step in program["steps"]:
-            assert step in setup["text"]
+            assert step["command"] is not None or step["text"] is not None
+            if step["command"] is not None:
+                assert step["command"] in setup["text"]
+            if step["text"] is not None:
+                assert step["text"] in setup["text"]
     text = setup["text"]
     for secret in (
         "alice",

@@ -639,4 +639,8 @@ def test_setup_on_a_real_hub_prints_its_workspace_address_and_programs(tmp_path:
     ]
     for program in body["programs"]:
         for step in program["steps"]:
-            assert step in body["text"]
+            assert step["command"] is not None or step["text"] is not None
+            if step["command"] is not None:
+                assert step["command"] in body["text"]
+            if step["text"] is not None:
+                assert step["text"] in body["text"]

@@ -8,6 +8,8 @@ from udl.people.ai_setup import (
     MCP_NAME,
     NO_PUBLIC_ADDRESS,
     WHAT_IS_UDL,
+    AIStep,
+    describe_step,
     read_operation,
     setup_for,
 )
@@ -42,7 +44,10 @@ def test_a_hub_setup_names_its_workspace_address_and_check_operation() -> None:
     ]
     for program in setup.programs:
         for step in program.steps:
-            assert step in setup.text
+            assert describe_step(step) in setup.text
+            assert (step.command is not None) != (step.text is not None) or (
+                step.command is not None and step.text is not None
+            )
         if program.note is not None:
             assert program.note in setup.text
     assert setup.programs[0].steps
@@ -72,9 +77,9 @@ def test_another_computer_gives_only_what_differs() -> None:
     setup = setup_for(base_url="https://hub.example.com", workspace="default", hub=True)
     another = next(program for program in setup.programs if program.key == "another-computer")
     assert another.steps == [
-        "claude mcp login --no-browser udl",
-        "codex mcp login --no-browser udl",
-        "opencode mcp auth udl (run where the browser is)",
+        AIStep(command="claude mcp login --no-browser udl"),
+        AIStep(command="codex mcp login --no-browser udl"),
+        AIStep(command="opencode mcp auth udl", text="Run it where the browser is."),
     ]
     assert "same add commands" in (another.note or "")
 
@@ -168,27 +173,37 @@ def test_every_program_step_matches_the_recorded_help() -> None:
     for setup in (hub, local):
         for program in setup.programs:
             for step in program.steps:
+                if step.command is None:
+                    continue
                 for prefix, help_text in fixtures.items():
-                    if not step.startswith(prefix + " "):
+                    if not step.command.startswith(prefix + " "):
                         continue
-                    for word in step.split():
+                    for word in step.command.split():
                         if word.startswith("--"):
                             assert word in help_text, f"{word} is not in {prefix} --help"
-                    assert MCP_NAME in step
+                    assert MCP_NAME in step.command
                     break
     for command in ("claude mcp add", "codex mcp add", "opencode mcp add"):
         assert any(
-            step.startswith(command + " ") for program in hub.programs for step in program.steps
+            step.command is not None and step.command.startswith(command + " ")
+            for program in hub.programs
+            for step in program.steps
         )
         assert any(
-            step.startswith(command + " ") for program in local.programs for step in program.steps
+            step.command is not None and step.command.startswith(command + " ")
+            for program in local.programs
+            for step in program.steps
         )
     for command in ("claude mcp login", "codex mcp login", "opencode mcp auth"):
         assert any(
-            step.startswith(command + " ") for program in hub.programs for step in program.steps
+            step.command is not None and step.command.startswith(command + " ")
+            for program in hub.programs
+            for step in program.steps
         )
-    assert any("--no-browser" in step for step in hub.programs[-1].steps)
-    assert any("--no-browser" in step for step in hub.programs[-1].steps)
+    assert any(
+        step.command is not None and "--no-browser" in step.command
+        for step in hub.programs[-1].steps
+    )
 
 
 def test_the_read_operation_is_one_function() -> None:
@@ -205,7 +220,14 @@ def test_the_people_guide_shows_every_step_the_code_shows() -> None:
     ):
         for program in setup.programs:
             for step in program.steps:
-                assert step in guide, f"docs/people.md is missing {program.name}: {step}"
+                if step.command is not None:
+                    assert step.command in guide, (
+                        f"docs/people.md is missing {program.name}: {step.command}"
+                    )
+                if step.text is not None:
+                    assert step.text in guide, (
+                        f"docs/people.md is missing {program.name}: {step.text}"
+                    )
         assert setup.address in guide or setup.address == "udl mcp"
     assert "udl setup" in guide
     assert NO_PUBLIC_ADDRESS in guide
