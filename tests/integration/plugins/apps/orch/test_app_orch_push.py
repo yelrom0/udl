@@ -23,6 +23,7 @@ from support.git_server import GitServer
 from support.git_server import git as _git
 from support.github import FakeGitHub
 from support.integrations import http_to
+from support.orch import roomy_health
 from udl.core.service import UDLService
 from udl.errors import NotAllowed, PluginFailed
 from udl.hosts import Host
@@ -141,6 +142,7 @@ async def service(
         http=http_to((server.base, Starlette(routes=[Mount("/api/v3", app=fake.app())]))),
     )
     async with found:
+        await roomy_health(found)
         found.accounts.callback_url = "http://127.0.0.1:8765/accounts/callback"
         connection = await found.connect_account(
             ConnectAccountRequest(

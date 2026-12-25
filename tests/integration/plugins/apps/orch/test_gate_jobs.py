@@ -42,6 +42,7 @@ from support.gate_jobs import (
     what_changed,
 )
 from support.git import git
+from support.orch import roomy_health
 from udl.core.operations import Operation, OperationHints
 from udl.core.service import UDLService
 from udl.errors import NotAllowed
@@ -171,24 +172,7 @@ def home(tmp_path: Path) -> Path:
 @pytest.fixture
 async def service(tmp_path: Path, home: Path) -> AsyncIterator[UDLService]:
     async with UDLService(settings(tmp_path), registry=orch_registry()) as running:
-        await running.call(
-            "set_plugin_settings",
-            {
-                "name": "orch",
-                "values": {
-                    "health": {
-                        "memory_min": 1,
-                        "swap_max_ratio": 1.0,
-                        "disk_min": 1,
-                        "btrfs_unallocated_min": 1,
-                        "btrfs_metadata_max_ratio": 1.0,
-                        "io_pressure_max": 100.0,
-                        "on_breach": "tell",
-                    }
-                },
-                "reset": [],
-            },
-        )
+        await roomy_health(running)
         await running.db.upsert_record(Host.local(str(home / "work")))
         records = AppRecords(running.db)
         await ProjectRecords(records).save_project(Project(name="udl", title="udl"))
