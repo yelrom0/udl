@@ -736,3 +736,82 @@ async def test_a_note_with_a_mention_written_while_nobody_listens_is_answered(
     finally:
         stop.set()
         await running
+
+
+async def test_a_note_arriving_while_dispatch_reads_the_runs_is_not_lost(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    events = AppEvents(service.bus, "orch", Orch.event_types())
+    records = AppRecords(service.db, events=events)
+    worker = spoken.Mentions(
+        records=records,
+        events=events,
+        service=service,
+        clock=service.clock,
+        settings=app.settings,
+        harnesses=app.harnesses,
+        answerer=FakeAnswerer("Still answered."),
+    )
+    original = worker._dispatch  # pyright: ignore[reportPrivateUsage]
+    racing = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def dispatch() -> None:
+        nonlocal calls
+        calls += 1
+        await original()
+        if calls == 1:
+            racing.set()
+            await release.wait()
+
+    monkeypatch.setattr(worker, "_dispatch", dispatch)
+    stop = asyncio.Event()
+    running = asyncio.create_task(worker.run(stop))
+    try:
+        await worker.listening.wait()
+        await racing.wait()
+        task = await TaskRecords(records).task("udl", "26.1")
+        assert task is not None
+        note = await NoteRecords(records).add(
+            Note(
+                owner_kind=OwnerKind.TASK,
+                owner=task.id,
+                note_kind=NoteKind.PROGRESS,
+                text="A note during dispatch.",
+                author="user:owner",
+                asked_by="user:owner",
+                mentions=[Mention(provider="fake", host="fake", model="opus", name="Opus")],
+            )
+        )
+        await events.emit(
+            NOTE_ADDED.name,
+            NoteAdded(
+                project="udl",
+                owner_kind="task",
+                owner="26.1",
+                note=str(note.id),
+                author="user:owner",
+                mentions=["Opus"],
+            ),
+            dedupe_key=f"note.added:{note.id}",
+        )
+
+        async def queued() -> bool:
+            return bool(await MentionRunRecords(records).for_note(note.id))
+
+        await wait_until(queued)
+        await asyncio.sleep(0.05)
+        release.set()
+
+        async def answered() -> bool:
+            found = await MentionRunRecords(records).for_note(note.id)
+            return bool(found) and found[0].state is MentionState.ANSWERED
+
+        await wait_until(answered)
+    finally:
+        release.set()
+        stop.set()
+        await asyncio.wait_for(running, 3)
