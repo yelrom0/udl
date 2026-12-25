@@ -85,6 +85,7 @@ from udl.plugins.apps.orch.events import (
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
+    DEFAULT_GATE,
     DONE,
     IN_PROGRESS,
     MERGED,
@@ -127,6 +128,15 @@ from udl.plugins.apps.orch.models import (
     Title,
     URLText,
     WaitKind,
+    default_repo_guards,
+    guards_from_old,
+    is_object_dict,
+)
+from udl.plugins.apps.orch.models import (
+    Guard as Guard,
+)
+from udl.plugins.apps.orch.models import (
+    GuardValue as GuardValue,
 )
 from udl.plugins.runners.base import SessionRef, TextDelta
 
@@ -178,6 +188,9 @@ class Project(Record):
     """Which project roles may make each decision (32.7): default maintainers."""
     stack: bool = False
     """Whether a task may start on top of one that is not merged yet (63.4)."""
+    guards: dict[Name, GuardValue] = Field(default_factory=dict)
+    """Guards for all its repos; a repo's guard of the same name replaces it, and `off` switches it
+    off there."""
 
     @model_validator(mode="after")
     def _fill_decisions(self) -> Self:
@@ -240,10 +253,8 @@ class Repo(Record):
     """The branch PRs go into."""
     sign_commits: bool | None = None
     """Whether udl signs the commits it pushes (None: as soon as its account has a signing key)."""
-    gate: Gate = Field(default_factory=lambda: ["make", "check"])
-    """The argv that is its gate, run before a push (e.g. ["make", "check"])."""
-    checks: dict[Name, Gate] = Field(default_factory=dict)
-    """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
+    guards: dict[Name, Guard] = Field(default_factory=default_repo_guards)
+    """Its guards (62.4): name → Guard, or off; old `gate` and `checks` are read as guards."""
     tests: dict[Name, TestCommand] = Field(default_factory=dict)
     """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
@@ -253,6 +264,26 @@ class Repo(Record):
     branch_pattern: CheckedBranchPattern = "{type}/{key}-{slug}"
     """How its task branches are named (23.1)."""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read_old_gate_and_checks(cls, value: object) -> object:
+        if is_object_dict(value):
+            return guards_from_old(value)
+        return value
+
+    @property
+    def gate(self) -> list[str]:
+        """The old name for the push guard's argv."""
+        guard = self.guards.get("gate")
+        if guard is not None:
+            return guard.command
+        return list(DEFAULT_GATE)
+
+    @property
+    def checks(self) -> dict[str, list[str]]:
+        """The old name for the request guards' argvs."""
+        return {name: guard.command for name, guard in self.guards.items() if guard.on == "request"}
+
     @classmethod
     def example(cls) -> Self:
         return cls(
@@ -261,8 +292,10 @@ class Repo(Record):
             github="yelrom0/udl",
             account="github:yelrom0",
             base_branch="main",
-            gate=["make", "check"],
-            checks={"unit": ["make", "test-unit"]},
+            guards={
+                "gate": Guard(command=["make", "check"], title="gate", on="push"),
+                "unit": Guard(command=["make", "test-unit"], title="unit", on="request"),
+            },
             checkouts={"local": "~/Documents/code/udl"},
             branch_pattern="{type}/{key}-{slug}",
         )

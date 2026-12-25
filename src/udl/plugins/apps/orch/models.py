@@ -18,7 +18,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Final, Literal, Protocol, Self, get_args
+from typing import Annotated, Final, Literal, Protocol, Self, TypeGuard, get_args
 from uuid import UUID
 
 # Package Imports
@@ -31,8 +31,10 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     StringConstraints,
+    TypeAdapter,
     computed_field,
     field_validator,
+    model_validator,
 )
 
 # Local Imports
@@ -115,6 +117,7 @@ __all__ = [
     "GetTaskRequest",
     "GitHubAccount",
     "GitHubSlug",
+    "Guard",
     "HealthIssue",
     "HealthKind",
     "HostHealth",
@@ -606,6 +609,101 @@ Gate = Annotated[list[GateArg], AfterValidator(_an_argv)]
 """A gate's argv: a program, then its arguments — at least one, none of them empty."""
 
 
+SECRET_ENV_WORDS: Final = {
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "PASS",
+    "KEY",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "AUTH",
+}
+
+
+def _looks_like_secret(name: str) -> bool:
+    """Whether an environment name looks like a secret."""
+    words = "".join(char if char.isalnum() else " " for char in name).upper().split()
+    return any(word in SECRET_ENV_WORDS for word in words)
+
+
+class Guard(_Model):
+    """One guard: a command that checks a push or runs on request (62.4)."""
+
+    command: Gate
+    """Its argv, as udl runs it."""
+    title: str = ""
+    """A short title for the guard."""
+    on: Literal["push", "request"] = "push"
+    """When it runs: before each push, or only when asked for."""
+    required: bool = True
+    """Whether a failure stops the push."""
+    paths: list[str] = Field(default_factory=list)
+    """Globs of files it runs for; empty: always."""
+    step: PositiveInt = 1
+    """Its step: starts when the step before has passed; guards of one step run side by side."""
+    within: PositiveInt | None = None
+    """Its time limit in minutes (None: the host's gate limit)."""
+    memory: NonNegativeInt | None = None
+    """Its memory limit in bytes (None: the host's gate limit)."""
+    env: dict[str, str] = Field(default_factory=dict)
+    """Plain environment values for it; a name that looks like a secret is refused."""
+    run_in: Literal["host"] = "host"
+    """Where it runs: the host (62.5 adds containers)."""
+
+    @field_validator("env")
+    @classmethod
+    def _no_secret_env(cls, value: dict[str, str]) -> dict[str, str]:
+        for name in value:
+            if _looks_like_secret(name):
+                raise ValueError(
+                    f"environment name {name!r} looks like a secret: guards take plain values, "
+                    "not secrets (put a secret in the account's credentials)"
+                )
+        return value
+
+
+GuardValue = Guard | Literal["off"]
+"""A guard in a project map; `off` switches it off there."""
+
+_GATE: TypeAdapter[Gate] = TypeAdapter(Gate)
+_CHECKS: TypeAdapter[dict[str, Gate]] = TypeAdapter(dict[str, Gate])
+
+
+def is_object_dict(value: object) -> TypeGuard[dict[str, object]]:
+    """Whether `value` is a string-keyed dict (a record's raw fields)."""
+    return isinstance(value, dict)
+
+
+def guards_from_old(data: dict[str, object]) -> dict[str, object]:
+    """Read an old repo's `gate` and `checks` as `guards` (62.4)."""
+    if "guards" in data:
+        return data
+    if "gate" not in data and "checks" not in data:
+        return data
+    copy = dict(data)
+    gate_raw = copy.pop("gate", None)
+    checks_raw = copy.pop("checks", {})
+    gate = _GATE.validate_python(gate_raw if gate_raw is not None else list(DEFAULT_GATE))
+    checks = _CHECKS.validate_python(checks_raw)
+    if "gate" in checks:
+        raise ValueError("`gate` is taken: it is the repo's own gate, set in `gate`")
+    guards: dict[str, Guard] = {
+        "gate": Guard(command=gate, title="gate", on="push", required=True, step=1)
+    }
+    for name, command in checks.items():
+        guards[name] = Guard(command=command, title=name, on="request", required=True, step=1)
+    copy["guards"] = guards
+    return copy
+
+
+def default_repo_guards() -> dict[str, Guard]:
+    return {
+        "gate": Guard(command=list(DEFAULT_GATE), title="gate", on="push", required=True, step=1)
+    }
+
+
 def slugify(text: str) -> str:
     """`text` as a branch's tail: lower case, and anything but a letter or digit a dash."""
     slug = "".join(char.lower() if char.isalnum() else "-" for char in text.strip())
@@ -717,6 +815,9 @@ class Project(_Model):
     """The agent that merges them: a reviewer or a manager of this project (28.7)."""
     stack: bool = False
     """Whether a task may start on top of one that is not merged yet (63.4)."""
+    guards: dict[Name, GuardValue] = Field(default_factory=dict)
+    """Guards for all its repos; a repo's guard of the same name replaces it, and `off` switches it
+    off there."""
 
 
 class ProjectChanged(BaseModel):
@@ -762,11 +863,8 @@ class Repo(_Model):
     """The branch PRs go into."""
     sign_commits: bool | None = None
     """Whether udl signs the commits it pushes (None: as soon as its account has a signing key)."""
-    gate: Gate = Field(default_factory=lambda: list(DEFAULT_GATE))
-    """The argv that is its gate (e.g. ["make", "check"]), run before a push."""
-    checks: dict[Name, Gate] = Field(default_factory=dict)
-    """Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
-    `gate` is refused: it is the repo's own gate."""
+    guards: dict[Name, Guard] = Field(default_factory=default_repo_guards)
+    """Its guards (62.4): name → Guard, or off; the old `gate` and `checks` are read as guards."""
     tests: dict[Name, TestCommand] = Field(default_factory=dict)
     """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
@@ -783,12 +881,25 @@ class Repo(_Model):
         The slug is slugified (lower case, dashes), so a task's title is a branch's tail."""
         return render_branch(self.branch_pattern, type=type, key=key, slug=slug)
 
-    @field_validator("checks")
+    @model_validator(mode="before")
     @classmethod
-    def _checks_not_named_gate(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
-        if "gate" in value:
-            raise ValueError("`gate` is taken: it is the repo's own gate, set in `gate`")
+    def _read_old_gate_and_checks(cls, value: object) -> object:
+        if is_object_dict(value):
+            return guards_from_old(value)
         return value
+
+    @property
+    def gate(self) -> list[str]:
+        """The old name for the push guard's argv."""
+        guard = self.guards.get("gate")
+        if guard is not None:
+            return guard.command
+        return list(DEFAULT_GATE)
+
+    @property
+    def checks(self) -> dict[str, list[str]]:
+        """The old name for the request guards' argvs."""
+        return {name: guard.command for name, guard in self.guards.items() if guard.on == "request"}
 
 
 class Principal(_Model):
