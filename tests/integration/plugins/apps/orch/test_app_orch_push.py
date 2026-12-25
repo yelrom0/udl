@@ -392,3 +392,74 @@ async def test_many_branches_with_one_new_commit(
         checkout, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/"
     ).splitlines()
     assert len(there) >= len(names)
+
+
+@pytest.mark.anyio
+async def test_receive_stops_a_stream_that_never_ends_and_passes_its_limit(tmp_path: Path) -> None:
+    from udl.plugins.apps.orch import appgit
+
+    async def endless() -> AsyncIterator[bytes]:
+        yield b"size 5\n"
+        while True:
+            yield b"AAAA\n"
+
+    with pytest.raises(NotAllowed):
+        await appgit._receive(endless(), tmp_path / "out.bundle", max_mib=1)
+
+
+@pytest.mark.anyio
+async def test_a_branch_that_stands_on_its_base_is_pushed_as_it_is(
+    service: UDLService, server: GitServer, fake: FakeGitHub
+) -> None:
+    from datetime import timedelta
+
+    from udl.plugins.apps.orch import appgit
+    from udl.plugins.apps.orch.records import RepoRecords
+
+    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
+    assert repo is not None
+    bare = server.root / "acme" / "widgets.git"
+    base = _git(bare, "rev-parse", "refs/heads/main")
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree and found.branch  # noqa: PT018
+    await appgit.push_from_host(
+        service,
+        repo,
+        await service.hosts.shell("local"),
+        worktree=found.worktree,
+        branch=found.branch,
+        sha=base,
+        base=base,
+        origin_sha=None,
+        within=timedelta(minutes=1),
+    )
+    assert _git(bare, "rev-parse", f"refs/heads/{found.branch}") == base
+
+
+@pytest.mark.anyio
+async def test_an_empty_push_of_a_commit_not_in_udls_copy_is_refused(
+    service: UDLService, server: GitServer, fake: FakeGitHub
+) -> None:
+    from datetime import timedelta
+
+    from udl.plugins.apps.orch import appgit
+    from udl.plugins.apps.orch.records import RepoRecords
+
+    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
+    assert repo is not None
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree and found.branch  # noqa: PT018
+    bare = server.root / "acme" / "widgets.git"
+    base = _git(bare, "rev-parse", "refs/heads/main")
+    with pytest.raises(NotAllowed):
+        await appgit.push_from_host(
+            service,
+            repo,
+            await service.hosts.shell("local"),
+            worktree=found.worktree,
+            branch=found.branch,
+            sha="0" * 40,
+            base=base,
+            origin_sha=None,
+            within=timedelta(minutes=1),
+        )
