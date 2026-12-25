@@ -61,6 +61,13 @@ def test_a_guard_refuses_an_environment_name_that_looks_like_a_secret(name: str)
     assert "secret" in str(caught.value).lower()
 
 
+@pytest.mark.parametrize("name", ["CI", "HOME", "PATH"])
+def test_a_guard_refuses_an_environment_name_udl_sets_itself(name: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        GuardData(command=["make"], env={name: "x"})
+    assert name in str(caught.value)
+
+
 def test_a_guard_takes_plain_environment_values() -> None:
     guard = GuardData(command=["make"], env={"CI": "1", "PYTHONUNBUFFERED": "1"})
 

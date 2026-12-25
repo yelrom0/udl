@@ -680,6 +680,8 @@ class Guard(_Model):
     @classmethod
     def _no_secret_env(cls, value: dict[str, str]) -> dict[str, str]:
         for name, item in value.items():
+            if name in {"CI", "HOME", "PATH"}:
+                raise ValueError(f"environment name {name!r} is set by udl itself")
             if _looks_like_secret(name):
                 raise ValueError(
                     f"environment name {name!r} looks like a secret: guards take plain values, "
