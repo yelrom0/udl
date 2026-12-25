@@ -1,6 +1,6 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { asArray, asObject, asText } from "./json";
+import { asArray, asObject, asText, messageOf } from "./json";
 import { mergeListOf, progressOf, type Session } from "./model";
 import { type AgentState, type AgentsState, agentStore, agentsStore } from "./stores/agents";
 import { type BoardState, boardStore } from "./stores/board";
@@ -14,6 +14,13 @@ import {
 import { type FeatureState, featureStore } from "./stores/feature";
 import { type InboxState, inboxStore, type Loaded } from "./stores/inbox";
 import { type ProgressState, progressStore } from "./stores/progress";
+import {
+	needsProject,
+	type ProjectOption,
+	projectsOf,
+	putProjectInAddress,
+	useSelectedProject,
+} from "./stores/project";
 import { type QuestionsState, questionsStore } from "./stores/questions";
 import { type RunnersState, runnersStore } from "./stores/runners";
 import { type SearchState, searchStore } from "./stores/search";
@@ -171,6 +178,101 @@ export function useProgress(
 		[project, since],
 	);
 	return useLoaded(ctx, make, NO_PROGRESS);
+}
+
+/** What a page that works in a project has: the project, the visible ones, and any refusal. */
+export interface PageProject {
+	/** Whether this page works in a project at all. */
+	readonly needed: boolean;
+	/** The project its calls name, or "" while it is being worked out or when none is available. */
+	readonly project: string;
+	/** The projects the person may see, by name. */
+	readonly projects: readonly ProjectOption[];
+	/** Whether the list of projects has been answered. */
+	readonly loaded: boolean;
+	/** What is wrong, in one sentence, or null. */
+	readonly error: string | null;
+}
+
+const NO_PAGE_PROJECT: PageProject = {
+	needed: false,
+	project: "",
+	projects: [],
+	loaded: false,
+	error: null,
+};
+
+/**
+ * The project a page works in (45.12): its address first, else the workspace's chosen project,
+ * else the only one, else the first by name. A page that says what it is of needs none.
+ */
+export function usePageProject(
+	ctx: UIContext,
+	path: string,
+	search: Readonly<Record<string, string>>,
+): PageProject {
+	const needed = needsProject(path);
+	const requested = needed ? (search.project ?? "").trim() : "";
+	const selected = useSelectedProject();
+	const [projects, setProjects] = useState<readonly ProjectOption[]>([]);
+	const [loaded, setLoaded] = useState(false);
+	const [listError, setListError] = useState<string | null>(null);
+	useEffect(() => {
+		if (!needed) {
+			return;
+		}
+		let active = true;
+		setLoaded(false);
+		setListError(null);
+		void (async () => {
+			try {
+				const answer = await ctx.call("orch_list_projects", {});
+				if (!active) {
+					return;
+				}
+				setProjects(projectsOf(answer));
+				setLoaded(true);
+			} catch (error) {
+				if (!active) {
+					return;
+				}
+				setProjects([]);
+				setListError(messageOf(error));
+				setLoaded(true);
+			}
+		})();
+		return () => {
+			active = false;
+		};
+	}, [ctx, needed]);
+	let project = "";
+	let error = listError;
+	if (needed && loaded && listError === null) {
+		if (requested !== "") {
+			if (projects.some((one) => one.name === requested)) {
+				project = requested;
+			} else {
+				// (The requested name is not repeated: it may be one the person may not see.)
+				error = "That project isn't available. Choose another project.";
+			}
+		} else {
+			const kept = projects.some((one) => one.name === selected) ? selected : "";
+			project = kept !== "" ? kept : (projects[0]?.name ?? "");
+			if (project === "") {
+				error = "There is no project to work in yet.";
+			}
+		}
+	}
+	useEffect(() => {
+		if (!needed || !loaded || listError !== null || requested !== "" || project === "") {
+			return;
+		}
+		putProjectInAddress(project);
+	}, [needed, loaded, listError, requested, project]);
+	if (!needed) {
+		return NO_PAGE_PROJECT;
+	}
+	return { needed, project, projects, loaded, error };
 }
 
 /** The harnesses an agent may be given (29.6, 25.11). */
