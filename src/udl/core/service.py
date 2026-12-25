@@ -545,6 +545,11 @@ class UDLService:
                     f"This principal is not allowed for workspace {self.workspace!r}",
                     hint="Use a token or session that includes this workspace.",
                 )
+        if op.hints.browser_only and not browser_caller(who):
+            raise NotAllowed(
+                f"{name} is done in a browser",
+                hint="Ask a person signed in to the browser, or use the server's own key.",
+            )
         await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
         statements = await _call_statements(self, who)
         if isinstance(request, Mapping):
