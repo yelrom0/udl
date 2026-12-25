@@ -77,6 +77,7 @@ __all__ = [
     "IntegrationOperation",
     "IntegrationSettings",
     "ItemsPage",
+    "JsonObject",
     "OAuthRequest",
     "OperationHints",
     "StateStore",
