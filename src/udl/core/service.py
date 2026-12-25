@@ -448,11 +448,7 @@ class UDLService:
         workspace = self.workspace or "default"
 
         async def changed(group: Group, added: list[str], removed: list[str]) -> None:
-            from udl.people.access_changes import notify_access_changed
-
             await publish_group_changed(self.bus, workspace, group.name, added, removed)
-            for member in (*added, *removed):
-                notify_access_changed(handle=member)
 
         return Groups(
             self.hub_db or self.db,

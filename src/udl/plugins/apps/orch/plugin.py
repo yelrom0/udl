@@ -947,17 +947,20 @@ async def _host_field_resource(service: PermissionService, request: BaseModel) -
     return WORKSPACE
 
 
-async def _gates_resource(service: PermissionService, request: BaseModel) -> str:
+async def _gates_resource(service: PermissionService, request: BaseModel) -> Touches:
+    resources: list[str] = []
     host = getattr(request, "host", None)
     if isinstance(host, str) and host:
-        return f"host:{host}"
+        resources.append(f"host:{host}")
     task = getattr(request, "task", None)
     project = getattr(request, "project", None)
     if isinstance(task, str) and task:
-        return await _task_resource_for(service, project, task)
-    if isinstance(project, str) and project:
-        return f"project:{project}"
-    return ANYWHERE
+        resources.append(await _task_resource_for(service, project, task))
+    elif isinstance(project, str) and project:
+        resources.append(f"project:{project}")
+    if not resources:
+        return ANYWHERE
+    return Touches(on=tuple(resources))
 
 
 async def _set_agent_rule(service: PermissionService, request: BaseModel) -> Touches:
