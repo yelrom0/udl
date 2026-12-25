@@ -10,6 +10,7 @@ import { StartPageSelect } from "../components/StartPageSelect";
 import {
 	type AccessNoticeInfo,
 	type Account,
+	type AISetupInfo,
 	changePassword,
 	confirmTotp,
 	createToken,
@@ -97,6 +98,21 @@ function AccountPage() {
 	const [problem, setProblem] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 
+	const loadGrants = useCallback(async () => {
+		if (oauthAvailable === false) {
+			setGrants([]);
+			setGrantsProblem(null);
+			return;
+		}
+		try {
+			const connected = await getOAuthGrants();
+			setGrants(connected);
+			setGrantsProblem(null);
+		} catch (error) {
+			setGrantsProblem(said(error));
+		}
+	}, [oauthAvailable]);
+
 	const reload = useCallback(async () => {
 		const loadAccount = getAccount()
 			.then((fresh) => {
@@ -116,22 +132,8 @@ function AccountPage() {
 				}
 				setProblem(said(error));
 			});
-		const loadGrants =
-			oauthAvailable !== false
-				? getOAuthGrants()
-						.then((connected) => {
-							setGrants(connected);
-							setGrantsProblem(null);
-						})
-						.catch((error: unknown) => {
-							setGrantsProblem(said(error));
-						})
-				: Promise.resolve().then(() => {
-						setGrants([]);
-						setGrantsProblem(null);
-					});
-		await Promise.all([loadAccount, loadGrants]);
-	}, [oauthAvailable]);
+		await Promise.all([loadAccount, loadGrants()]);
+	}, [loadGrants]);
 
 	useEffect(() => {
 		if (viewer !== "person") {
@@ -141,6 +143,25 @@ function AccountPage() {
 		setLoading(true);
 		void reload().finally(() => setLoading(false));
 	}, [viewer, reload]);
+
+	useEffect(() => {
+		if (viewer !== "person" || oauthAvailable === false) {
+			return;
+		}
+		const refresh = () => {
+			if (document.visibilityState === "visible") {
+				void loadGrants();
+			}
+		};
+		const timer = window.setInterval(refresh, 2000);
+		window.addEventListener("focus", refresh);
+		document.addEventListener("visibilitychange", refresh);
+		return () => {
+			window.clearInterval(timer);
+			window.removeEventListener("focus", refresh);
+			document.removeEventListener("visibilitychange", refresh);
+		};
+	}, [viewer, oauthAvailable, loadGrants]);
 
 	if (available === false) {
 		return (
@@ -259,6 +280,7 @@ function AccountPage() {
 					onNotice={setNotice}
 				/>
 			) : null}
+			<AISetupSection setup={account.ai_setup} />
 			<TokensSection
 				account={account}
 				reload={reload}
@@ -958,6 +980,46 @@ function SessionsSection({
 			>
 				End all other sessions
 			</button>
+		</Card>
+	);
+}
+
+function AISetupSection({ setup }: { setup: AISetupInfo }) {
+	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+
+	const copy = () => {
+		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+			setCopyState("failed");
+			return;
+		}
+		void navigator.clipboard
+			.writeText(setup.text)
+			.then(() => setCopyState("copied"))
+			.catch(() => setCopyState("failed"));
+	};
+
+	return (
+		<Card title="Set up with your AI">
+			<p className="text-sm opacity-80">
+				Paste this prompt into your AI program. After you allow the connection in the browser, the
+				program appears under Connected programs without a reload.
+			</p>
+			<section
+				aria-label="AI setup prompt"
+				className="max-h-96 overflow-auto rounded-box bg-base-200 p-3 text-xs break-words whitespace-pre-wrap"
+			>
+				<pre className="whitespace-pre-wrap">{setup.text}</pre>
+			</section>
+			<div className="flex flex-wrap gap-2">
+				<button type="button" className="btn btn-sm" onClick={copy}>
+					{copyState === "copied" ? "Copied" : "Copy prompt"}
+				</button>
+			</div>
+			{copyState === "failed" ? (
+				<p role="alert" className="text-sm text-error">
+					Could not copy. Select the prompt and copy it by hand.
+				</p>
+			) : null}
 		</Card>
 	);
 }

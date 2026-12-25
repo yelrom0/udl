@@ -200,6 +200,59 @@ async def test_password_and_totp_sign_in_gives_a_person_session(
     assert stored[0].user_id is not None
 
 
+async def test_the_account_carries_the_ai_setup_without_the_person_s_details(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        await clock.advance(timedelta(seconds=30))
+        signed_in = await sign_in(client, clock)
+        assert signed_in.status_code == 200, signed_in.text
+        client.cookies.set(SESSION_COOKIE, session_cookie(signed_in))
+        made = await client.post(
+            "/auth/account/tokens",
+            json={"name": "laptop", "scopes": ["read"], "workspaces": None},
+            headers=write_headers(session_cookie(signed_in)),
+        )
+        assert made.status_code == 201, made.text
+        issued_token = made.json()["token"]
+        account = await client.get("/auth/account")
+
+    assert account.status_code == 200, account.text
+    setup = account.json()["ai_setup"]
+    assert setup["address"] == f"{ORIGIN}/w/default/mcp"
+    assert setup["workspace"] == "default"
+    assert setup["hub"] is True
+    assert setup["check_operation"] == "get_me"
+    assert "`get_me`" in setup["text"]
+    assert setup["address"] in setup["text"]
+    assert "claude mcp add --transport http udl" in setup["text"]
+    assert [program["key"] for program in setup["programs"]] == [
+        "claude-code",
+        "codex",
+        "opencode",
+        "other",
+        "another-computer",
+    ]
+    for program in setup["programs"]:
+        assert program["steps"]
+        for step in program["steps"]:
+            assert step in setup["text"]
+    text = setup["text"]
+    for secret in (
+        "alice",
+        "Alice",
+        "alice@example.com",
+        PASSWORD,
+        SECRET,
+        RECOVERY,
+        issued_token,
+        "udl_pat_",
+        "Authorization",
+        "Bearer",
+    ):
+        assert secret not in text
+
+
 async def test_unknown_wrong_password_wrong_code_and_wrong_recovery_answer_alike(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -135,6 +135,73 @@ udl tokens rm <token-id>
 A connected program (an MCP client or another OAuth application) is listed under **Account →
 Connected programs** with what it may do and where. Disconnect one there.
 
+## Setting up with your AI
+
+**Account → Set up with your AI** shows a prompt to paste into an AI program. The prompt names
+this udl's address and workspace, what udl is, and the steps for each program. A Copy button
+copies the prompt. After you allow the connection in the browser, the program appears under
+**Connected programs** on the same page without a reload.
+
+The same text and steps are printed by `udl setup`; `udl setup --json` also gives the steps and
+what goes with each program. On a hub, the address is the workspace's
+`https://hub.example/w/default/mcp` (with the hub's own address and workspace). On a standalone
+udl, the address is `udl mcp` (stdio, no key needed).
+
+For Claude Code:
+
+```sh
+claude mcp add --transport http udl https://hub.example/w/default/mcp
+claude mcp login udl
+```
+
+For Codex:
+
+```sh
+codex mcp add udl --url https://hub.example/w/default/mcp
+codex mcp login udl
+```
+
+For OpenCode (its own guide also shows adding a remote MCP server in its config):
+
+```sh
+opencode mcp add udl --url https://hub.example/w/default/mcp
+opencode mcp auth udl
+```
+
+For another MCP program, use its plain streamable HTTP configuration:
+
+```json
+{"mcpServers": {"udl": {"type": "http", "url": "https://hub.example/w/default/mcp"}}}
+```
+
+On a standalone udl (no hub), the same programs use stdio instead:
+
+```sh
+claude mcp add udl -- udl mcp
+codex mcp add udl -- udl mcp
+opencode mcp add udl -- udl mcp
+```
+
+```json
+{"mcpServers": {"udl": {"command": "udl", "args": ["mcp"]}}}
+```
+
+On another computer, use the hub's sign-in without a browser callback:
+
+```sh
+claude mcp add --transport http udl https://hub.example/w/default/mcp
+claude mcp login --no-browser udl
+codex mcp add udl --url https://hub.example/w/default/mcp
+codex mcp login --no-browser udl
+opencode mcp add udl --url https://hub.example/w/default/mcp
+opencode mcp auth udl
+```
+
+```sh
+udl setup
+udl setup --json
+```
+
 ### Connecting a program on another computer
 
 A program that listens only on this computer (an MCP client such as Claude Code) signs in with a

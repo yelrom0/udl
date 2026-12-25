@@ -71,6 +71,7 @@ from udl.people.account import (
     revoke_own_session,
     revoke_own_token,
 )
+from udl.people.ai_setup import setup_for
 from udl.people.credentials import consume_recovery_code, consume_totp
 from udl.people.grants import manageable_areas, readable_areas, statements_for
 from udl.people.lockout import Lockout
@@ -1046,9 +1047,15 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             if principal is not None and workspace_service is not None
             else ()
         )
+        setup = setup_for(
+            base_url=settings.public_url or f"http://{settings.api.host}:{settings.api.port}",
+            workspace=workspace_name,
+            hub=True,
+        )
         return answer(
             request,
             {
+                "ai_setup": setup.model_dump(mode="json"),
                 "user": {
                     "handle": user.handle,
                     "display_name": user.display_name,

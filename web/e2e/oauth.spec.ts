@@ -227,6 +227,57 @@ test("a guest is refused on the consent page and cannot allow the program", asyn
 	await expect(page.getByRole("button", { name: "Allow", exact: true })).toBeDisabled();
 });
 
+test("the account page shows the AI setup, copies it, and lists a new connection without a reload", async ({
+	page,
+	context,
+	playwright,
+}) => {
+	const { url } = hub();
+	const handle = unique("peter");
+	const password = "correct horse battery";
+	await acceptPasswordInvite(page, handle, password);
+	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	await expect(page.getByRole("heading", { name: "Set up with your AI" })).toBeVisible();
+	const prompt = page.getByRole("region", { name: "AI setup prompt" });
+	await expect(prompt).toContainText(`${url}/w/default/mcp`);
+	await expect(prompt).toContainText("`get_me`");
+	await expect(prompt).toContainText(`claude mcp add --transport http udl ${url}/w/default/mcp`);
+	await expect(page.getByText(/appears under Connected programs without a reload/)).toBeVisible();
+	await page.getByRole("button", { name: "Copy prompt" }).click();
+	await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+		await prompt.textContent(),
+	);
+	await page.evaluate(() => {
+		(window as unknown as { marker: number }).marker = 1;
+	});
+
+	const request = await playwright.request.newContext({ baseURL: url });
+	let deviceCode = "";
+	try {
+		const answer = await request.post("/oauth/device_authorization", {
+			form: { client_id: "udl-cli", scope: "read write", name: "my-laptop" },
+		});
+		const text = await answer.text();
+		expect(answer.status(), text).toBe(200);
+		deviceCode = (JSON.parse(text) as { user_code: string }).user_code;
+	} finally {
+		await request.dispose();
+	}
+	const second = await context.newPage();
+	await second.goto(`${url}/ui/device#${deviceCode}`);
+	await expect(second.getByRole("heading", { name: "Connect a program" })).toBeVisible();
+	await second.getByLabel("Code").fill(deviceCode);
+	await second.getByRole("button", { name: "Continue" }).click();
+	await expect(second.getByRole("heading", { name: "Allow my-laptop to sign in?" })).toBeVisible();
+	await second.getByRole("button", { name: "Allow", exact: true }).click();
+	await expect(second.getByText("Approved. You can return to the program.")).toBeVisible();
+	await second.close();
+	await page.bringToFront();
+	await expect(page.getByText("my-laptop")).toBeVisible({ timeout: 10_000 });
+	expect(await page.evaluate(() => (window as unknown as { marker: number }).marker)).toBe(1);
+});
+
 test("device page approves and refuses codes from signed out at 360px by keyboard", async ({
 	page,
 	playwright,

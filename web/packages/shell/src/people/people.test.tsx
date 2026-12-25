@@ -84,6 +84,21 @@ function draw(path: string) {
 
 function account(overrides: Partial<Account> = {}): Account {
 	return {
+		ai_setup: {
+			text: "You are connecting an AI program to udl.\n\nThis udl's address: https://hub.example/w/default/mcp\n\nTo check that the connection works, call the `get_me` tool.\n\n- Claude Code: `claude mcp add --transport http udl https://hub.example/w/default/mcp`; then `claude mcp login udl`",
+			address: "https://hub.example/w/default/mcp",
+			workspace: "default",
+			hub: true,
+			check_operation: "get_me",
+			programs: [
+				{
+					key: "claude-code",
+					name: "Claude Code",
+					steps: ["claude mcp add --transport http udl https://hub.example/w/default/mcp"],
+					note: null,
+				},
+			],
+		},
 		user: {
 			handle: "alice",
 			display_name: "Alice",
@@ -4949,6 +4964,70 @@ describe("connected programs on the account page", () => {
 		expect(await screen.findByText("Alice")).toBeTruthy();
 		expect(screen.queryByRole("heading", { name: "Connected programs" })).toBeNull();
 		expect(calls.some((call) => call.path === "/auth/account/oauth/grants")).toBe(false);
+	});
+
+	it("shows the AI setup prompt, copies it, and says what happens next", async () => {
+		const writeText = vi.fn(async (_text: string) => undefined);
+		Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		expect(await screen.findByRole("heading", { name: "Set up with your AI" })).toBeTruthy();
+		const prompt = screen.getByRole("region", { name: "AI setup prompt" });
+		expect(prompt.textContent).toContain("https://hub.example/w/default/mcp");
+		expect(prompt.textContent).toContain("`get_me`");
+		expect(prompt.textContent).toContain("claude mcp add --transport http udl");
+		expect(screen.getByText(/appears under Connected programs without a reload/)).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+		expect(writeText).toHaveBeenCalledWith(account().ai_setup.text);
+		expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
+	});
+
+	it("notices a new connected program without a reload", async () => {
+		let grants: Array<Record<string, unknown>> = [];
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants" && call.method === "GET") {
+				return answer(200, { grants });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		expect(await screen.findByText("No connected programs yet.")).toBeTruthy();
+		const before = calls.filter((call) => call.path === "/auth/account/oauth/grants").length;
+		grants = [
+			{
+				id: "g2",
+				client_name: "Claude Code",
+				workspace: "default",
+				scopes: ["read", "write"],
+				created_at: "2026-01-01T00:00:00Z",
+				last_used_at: null,
+			},
+		];
+		fireEvent(window, new Event("focus"));
+		expect(await screen.findByText("Claude Code")).toBeTruthy();
+		const after = calls.filter((call) => call.path === "/auth/account/oauth/grants").length;
+		expect(after).toBeGreaterThan(before);
 	});
 });
 
