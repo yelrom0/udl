@@ -65,6 +65,9 @@ def test_udl_mcp_serves_the_tools_on_stdio_on_its_service(
     assert result.stdout == ""  # (stdout is the protocol's)
     [(tools, config)] = served
     assert tools == [name for name, op in operations().items() if op.hints.mcp]
+    from udl.people.ai_setup import setup_for
+
+    assert setup_for(base_url=None, workspace="default", hub=False).check_operation in tools
     assert config.settings.max_per_site == 5
 
 
