@@ -48,7 +48,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlmodel._compat import SQLModelConfig
 
 from udl.clock import Clock
 from udl.config import Duration
@@ -168,7 +167,7 @@ class Project(Record):
     kind = "orch_project"
     indexed = ("name",)
     unique = (("name",),)
-    model_config = SQLModelConfig(hide_input_in_errors=True)
+    model_config = {"hide_input_in_errors": True}  # noqa: RUF012
 
     name: Name
     title: Title
@@ -242,7 +241,7 @@ class Repo(Record):
     kind = "orch_repo"
     indexed = ("project", "name", "github")
     unique = (("project", "name"),)
-    model_config = SQLModelConfig(hide_input_in_errors=True)
+    model_config = {"hide_input_in_errors": True}  # noqa: RUF012
 
     project: Name
     name: Name
