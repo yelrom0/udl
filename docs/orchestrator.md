@@ -34,13 +34,15 @@ failed required guard. If a required guard fails, the others of its step are sto
 not run, and the push ends failed with that guard's exit code and the end of its output. A guard that
 is not required does not stop a push. A guard can be limited by time and memory; it is stopped at its
 limit. `paths` are git-style globs (`**`, `*`, a folder ending in `/`): a push guard whose paths match
-no changed file is left out and says so. On request a single guard can be run with `orch_run_checks`.
+no changed file is left out and says so. On request a single guard can be run with `orch_run_checks`
+(`udl orch guards run --key 12.1 --check e2e`).
 
 New repos start with the defaults that fit their checkout (a Makefile, uv, pnpm, yarn or npm), and
 the form shows them before the repo is saved so any can be left out. A repo that already exists
 keeps its guards; its page offers the defaults that fit with **Use these**, and nothing changes
 until then. **Back to the default** restores one guard to the default that fits. A repo's own
-guards and project-wide guards are edited in Settings → Guards.
+guards and project-wide guards are edited in Settings → Guards, or with `udl orch guards list`,
+`udl orch guards set` and `udl orch guards remove`.
 
 A push whose branch changes one of the project's `guard_files` (by default `Makefile`,
 `package.json`, `pyproject.toml`, `Containerfile` and `.github/workflows/**`) goes on, and the pull
@@ -49,24 +51,32 @@ guards of the last push in plan order, with their result, time and the end of th
 the one that failed). A guard that passed for the same commit, base, host and settings is used again
 on the next push of that commit, marked "used again".
 
-A Python repo's guards, through the API:
+A Python repo's guards:
 
 ```sh
-curl -X POST http://127.0.0.1:8765/plugins/orch/set_guard \
-  -H 'X-UDL-CSRF: 1' -H 'Content-Type: application/json' \
-  -d '{"project":"app","name":"unit","guard":{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"step":2,"within":20,"paths":["src/**","tests/**"]}}'
+udl orch guards set --project app --name format --guard '{"command":["uv","run","ruff","format","--check","."],"title":"Format","on":"push","step":1}'
+udl orch guards set --project app --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"step":2,"within":20,"paths":["src/**","tests/**"]}'
+udl orch guards list --project app
 ```
 
-In a `udl.toml` or an import, the same guard for a web repo:
+A web repo's guard:
 
-```json
-{"project":"web","name":"lint","guard":{"command":["pnpm","lint"],"title":"Lint","on":"push","required":true,"step":1,"paths":["**/*.ts","**/*.tsx"]}}
+```sh
+udl orch guards set --project web --name lint --guard '{"command":["pnpm","lint"],"title":"Lint","on":"push","required":true,"step":1,"paths":["**/*.ts","**/*.tsx"]}'
 ```
 
-A mixed repo with a Python API and a web client uses both, in steps: `lint` (step 1, side by side
-for Python and web), then `unit` and `build` (step 2), then `e2e` (step 3, `on: "request"` or
-`paths: ["web/**"]`). The pull request's **Local gates** block lists each guard of the plan in order,
-with its result, exit code, time, "used again", "not required" and why one was left out.
+A mixed repo, a Python API and a web client, in three steps:
+
+```sh
+udl orch guards set --project mixed --name lint-python --guard '{"command":["uv","run","ruff","check","."],"title":"Python lint","on":"push","required":true,"step":1}'
+udl orch guards set --project mixed --name lint-web --guard '{"command":["pnpm","lint"],"title":"Web lint","on":"push","required":true,"step":1}'
+udl orch guards set --project mixed --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"step":2}'
+udl orch guards set --project mixed --name build-web --guard '{"command":["pnpm","build"],"title":"Web build","on":"push","required":true,"step":2}'
+udl orch guards set --project mixed --name e2e --guard '{"command":["pnpm","e2e"],"title":"End to end","on":"push","required":false,"step":3,"paths":["web/**"]}'
+```
+
+The pull request's **Local gates** block lists each guard of the plan in order, with its result,
+exit code, time, "used again", "not required" and why one was left out.
 
 ## The parts
 
