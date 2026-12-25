@@ -397,9 +397,9 @@ async def test_every_public_github_client_call_has_a_permission(
         assert name in calls, f"new public call {name} needs a permission test"
         try:
             await method(*calls[name])
-        except Exception as error:
-            assert "no permission is known" not in str(error).lower(), name
-            assert "has no permission" not in str(error).lower(), name
+        except Exception as error:  # noqa: BLE001
+            assert "no permission is known" not in str(error).lower(), name  # noqa: PT017
+            assert "has no permission" not in str(error).lower(), name  # noqa: PT017
 
 
 async def test_reconnecting_an_app_account_over_mcp_is_refused_and_the_old_one_still_works(

@@ -511,7 +511,7 @@ async def remote_branch_sha(
             str(path),
             "for-each-ref",
             "--format=%(objectname)",
-            f"refs/remotes/origin/{branch}",
+            f"refs/heads/{branch}",
         ],
         token="",
         within=within,

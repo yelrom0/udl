@@ -14,9 +14,15 @@ from pathlib import Path
 class GitServer:
     """A real smart-HTTP git server in front of `git http-backend`, with Basic auth."""
 
-    def __init__(self, root: Path, token: str | Callable[[], str] = "ghs_secret_app_token") -> None:
+    def __init__(
+        self,
+        root: Path,
+        token: str | Callable[[], str] = "ghs_secret_app_token",  # noqa: S107
+        accepts: Callable[[str], bool] | None = None,
+    ) -> None:
         self.root = root
         self._token = token
+        self.accepts = accepts
         self.seen_auth: list[str] = []
         self.hold_receive = False
         self.discard_receive = False
@@ -43,10 +49,11 @@ class GitServer:
                         return
                 auth = self.headers.get("Authorization", "")
                 server.seen_auth.append(auth)
-                expected = (
-                    "Basic " + base64.b64encode(f"x-access-token:{server.token}".encode()).decode()
-                )
-                if auth != expected:
+                given = ""
+                if auth.startswith("Basic "):
+                    given = base64.b64decode(auth[6:]).decode().partition(":")[2]
+                ok = server.accepts(given) if server.accepts is not None else given == server.token
+                if not ok:
                     self.send_response(401)
                     self.send_header("WWW-Authenticate", 'Basic realm="git"')
                     self.send_header("Content-Length", "0")
@@ -85,7 +92,10 @@ class GitServer:
                 if self.headers.get("Git-Protocol"):
                     env["GIT_PROTOCOL"] = self.headers["Git-Protocol"]
                 done = subprocess.run(
-                    ["git", "http-backend"], input=body, env=env, capture_output=True
+                    ["git", "http-backend"],  # noqa: S607
+                    input=body,
+                    env=env,
+                    capture_output=True,
                 )
                 head, _, payload = done.stdout.partition(b"\r\n\r\n")
                 if not payload and b"\n\n" in done.stdout:
@@ -105,8 +115,8 @@ class GitServer:
                 self.end_headers()
                 self.wfile.write(payload)
 
-            do_GET = _handle
-            do_POST = _handle
+            do_GET = _handle  # noqa: N815
+            do_POST = _handle  # noqa: N815
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -126,7 +136,8 @@ class GitServer:
 
 
 def make_git_server(
-    root: Path, token: str | Callable[[], str] = "ghs_secret_app_token"
+    root: Path,
+    token: str | Callable[[], str] = "ghs_secret_app_token",  # noqa: S107
 ) -> GitServer:
     """A `GitServer` over `root`, which must hold `<owner>/<repo>.git` bare repositories."""
     return GitServer(root, token)

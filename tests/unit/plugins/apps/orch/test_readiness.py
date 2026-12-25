@@ -469,7 +469,7 @@ def test_a_failed_check_that_blocks_the_bot_names_allowed_bots() -> None:
             name="claude-review",
             status="completed",
             conclusion="failure",
-            output="Claude Code is not allowed to create pull requests for this repository; add the bot to allowed_bots.",
+            output="Claude Code is not allowed to create pull requests for this repository; add the bot to allowed_bots.",  # noqa: E501
         )
     ]
     found = readiness(_pull(checks=checks), bot=BOT, task=_task(), tasks={})

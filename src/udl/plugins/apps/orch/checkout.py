@@ -21,13 +21,13 @@ from pydantic import BaseModel, ConfigDict
 
 from udl.automations.events import EventType
 from udl.clock import Clock
-from udl.errors import DoesNotExist, PluginFailed, ToolUnavailable
 from udl.core.service import UDLService
+from udl.errors import DoesNotExist, PluginFailed, ToolUnavailable
 
 # Local Imports
 from udl.hosts.shell import HostShell
-from udl.plugins.apps.orch.appgit import RepoLike, fetch_to_host, is_app_repo
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.appgit import RepoLike, fetch_to_host, is_app_repo
 from udl.plugins.apps.orch.models import HostName, Key, NoteKind, OwnerKind
 from udl.plugins.apps.orch.records import (
     Note,

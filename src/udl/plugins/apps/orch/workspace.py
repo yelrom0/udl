@@ -390,6 +390,8 @@ async def check_push(
     seen = await _sha_of(shell, path, _pushed(branch))
     app_repo = service is not None and await appgit.is_app_repo(service, repo)
     if app_repo:
+        if service is None:
+            raise NotAllowed("An app repository needs a service")
         await appgit.fetch_to_host(service, repo, shell, path, within=GIT)
         moved = await appgit.remote_branch_sha(service, repo, branch, within=GIT) or ""
     else:

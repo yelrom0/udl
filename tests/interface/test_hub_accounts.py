@@ -26,12 +26,12 @@ from pydantic import SecretStr
 
 # Local Imports
 from support.accounts import Fakes
-from support.github import BASE, FakeGitHub
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import registry, settings
+from support.github import BASE, FakeGitHub
 from support.integrations import fake_integration, http_to
-from support.oauth import BASE, FakeAuthorizationServer
+from support.oauth import BASE, FakeAuthorizationServer  # noqa: F811
 from udl.config import APISettings, AutomationsSettings, WebSettings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService

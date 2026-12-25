@@ -1,22 +1,23 @@
-"""62.2 Done when: with an app account and no key, `orch_push` puts the branch on the server and opens the pull request."""
+"""62.2 Done when: with an app account and no key, `orch_push` puts the branch on the server and opens the pull request."""  # noqa: E501
 
 from __future__ import annotations
 
-import os
+import base64
+
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-
-from integration.plugins.apps.orch.test_app_push import _git
 from starlette.applications import Starlette
 from starlette.routing import Mount
+
+from integration.plugins.apps.orch.test_app_push import _git
 from support.engine import registry, settings
-from support.github import FakeGitHub
 from support.git_server import GitServer
+from support.github import FakeGitHub
 from support.integrations import http_to
+from udl.errors import NotAllowed
 from udl.core.service import UDLService
 from udl.hosts import Host
 from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
@@ -52,7 +53,7 @@ def fake() -> FakeGitHub:
 
 
 @pytest.fixture
-def server(tmp_path: Path) -> Iterator[GitServer]:
+def server(tmp_path: Path, fake: FakeGitHub) -> Iterator[GitServer]:
     root = tmp_path / "remote"
     (root / "acme").mkdir(parents=True)
     bare = root / "acme" / "widgets.git"
@@ -67,7 +68,7 @@ def server(tmp_path: Path) -> Iterator[GitServer]:
     _git(seed, "add", "README.md")
     _git(seed, "commit", "-m", "first")
     _git(seed, "push", str(bare), "main")
-    found = GitServer(root)
+    found = GitServer(root, accepts=lambda token: token in fake.installation_tokens)
     yield found
     found.close()
 
@@ -87,7 +88,6 @@ async def service(
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     fake.now = None
-    server._token = lambda: next(reversed(fake.installation_tokens), "")  # pyright: ignore[reportPrivateUsage]
     config = settings(tmp_path)
     found = UDLService(
         config,
@@ -174,7 +174,7 @@ async def test_the_worktree_is_prepared_without_a_key(service: UDLService, as_ag
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
     assert found is not None
     assert found.worktree is not None
-    assert Path(found.worktree).exists()
+    assert Path(found.worktree).exists()  # noqa: ASYNC240
 
 
 @pytest.mark.anyio
@@ -182,7 +182,7 @@ async def test_orch_push_puts_the_branch_on_the_server_and_opens_the_pull_reques
     service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None and found.worktree is not None
+    assert found is not None and found.worktree is not None  # noqa: PT018
     path = Path(found.worktree)
     _git(path, "config", "user.name", "A")
     _git(path, "config", "user.email", "a@b.test")
@@ -199,8 +199,6 @@ async def test_orch_push_puts_the_branch_on_the_server_and_opens_the_pull_reques
     branch = found.branch or ""
     assert _git(bare, "rev-parse", f"refs/heads/{branch}") == sha
     assert fake.pulls.get(REPO), result
-    import base64
-
     seen_tokens = [
         base64.b64decode(auth.split(" ", 1)[1]).decode().split(":", 1)[1]
         for auth in server.seen_auth
@@ -208,3 +206,74 @@ async def test_orch_push_puts_the_branch_on_the_server_and_opens_the_pull_reques
     ]
     assert seen_tokens
     assert all(token in fake.installation_tokens for token in seen_tokens)
+
+
+async def _commit_again(service: UDLService, name: str) -> tuple[Path, str, str]:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree and found.branch
+    path = Path(found.worktree)
+    (path / name).write_text(name)
+    _git(path, "add", name)
+    _git(path, "commit", "-m", f"feat: {name}")
+    return path, found.branch, _git(path, "rev-parse", "HEAD")
+
+
+async def test_a_second_push(
+    service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
+) -> None:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree
+    path = Path(found.worktree)
+    for key, value in (("user.name", "A"), ("user.email", "a@b.test"), ("commit.gpgsign", "false")):
+        _git(path, "config", key, value)
+    _, branch, first = await _commit_again(service, "one.txt")
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-parse", f"refs/heads/{branch}") == first
+    _, branch, second = await _commit_again(service, "two.txt")
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    assert _git(bare, "rev-parse", f"refs/heads/{branch}") == second
+
+
+async def test_somebody_else_pushed(
+    service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None, tmp_path: Path
+) -> None:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree
+    path = Path(found.worktree)
+    for key, value in (("user.name", "A"), ("user.email", "a@b.test"), ("commit.gpgsign", "false")):
+        _git(path, "config", key, value)
+    _, branch, _ = await _commit_again(service, "one.txt")
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", "-b", branch, str(bare), str(other))
+    for key, value in (("user.name", "B"), ("user.email", "b@b.test"), ("commit.gpgsign", "false")):
+        _git(other, "config", key, value)
+    (other / "theirs.txt").write_text("x")
+    _git(other, "add", "theirs.txt")
+    _git(other, "commit", "-m", "theirs")
+    _git(other, "push", "origin", branch)
+    theirs = _git(other, "rev-parse", "HEAD")
+    await _commit_again(service, "two.txt")
+    with pytest.raises(NotAllowed) as refused:
+        await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    assert _git(bare, "rev-parse", f"refs/heads/{branch}") == theirs
+    assert "has commits this worktree does not" in refused.value.message
+
+
+async def test_a_deleted_branch_is_pushed_again_as_a_new_one(
+    service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
+) -> None:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree
+    path = Path(found.worktree)
+    for key, value in (("user.name", "A"), ("user.email", "a@b.test"), ("commit.gpgsign", "false")):
+        _git(path, "config", key, value)
+    _, branch, _ = await _commit_again(service, "one.txt")
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    _git(bare, "update-ref", "-d", f"refs/heads/{branch}")
+    _, branch, second = await _commit_again(service, "two.txt")
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    assert _git(bare, "rev-parse", f"refs/heads/{branch}") == second
