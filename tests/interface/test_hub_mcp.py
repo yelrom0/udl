@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any, Final
 
 # Package Imports
+import anyio
 import httpx
+import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
 
@@ -24,9 +26,12 @@ from support.accounts import connected, issued, with_fake_integration
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
+from udl.audit.log import AuditLog
+from udl.audit.models import AuditVia, DecidedBy
 from udl.config import APISettings, Settings, WebSettings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
+from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
@@ -69,6 +74,7 @@ async def hub_app(
         api=APISettings(api_key=SecretStr(KEY)),
         hub=hub_settings(tmp_path),
         web=WebSettings(enabled=True),
+        audit={"enabled": True},
     )
     harness.registry.register(DATABASES, SQLitePlugin)
     fakes = with_fake_integration(harness)
@@ -178,3 +184,347 @@ async def test_an_integrations_operations_answer_the_same_over_the_api_and_mcp_i
                 else:
                     assert structured["account"] == api.json()["account"]
                     assert structured["thing"]["text"] == api.json()["thing"]["text"]
+
+
+async def test_an_mcp_client_connecting_writes_its_audit_entry(tmp_path: Path) -> None:
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        path = "/w/alpha/mcp"
+        await mcp_session(client, path, {"X-API-Key": KEY})
+        log = AuditLog(service.db, str(workspace.id))
+        entries = await log.entries()
+        connected = [one for one in entries if one.action == "mcp.connected"]
+        assert len(connected) == 1
+        assert connected[0].via is AuditVia.MCP
+        assert connected[0].by is DecidedBy.AI
+        assert connected[0].request == {"name": "test", "version": "1"}
+
+
+async def test_an_mcp_call_writes_its_audit_entry(tmp_path: Path) -> None:
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        path = "/w/alpha/mcp"
+        session = await mcp_session(client, path, {"X-API-Key": KEY})
+        log = AuditLog(service.db, str(workspace.id))
+        before = len(await log.entries())
+
+        read = await call_tool(client, path, session, "fake_list_things", {"account": "work"})
+        assert read.status_code == 200
+        entries = await log.entries()
+        assert len(entries) == before + 1
+        assert entries[-1].action == "fake_list_things"
+
+        changed = await call_tool(
+            client, path, session, "fake_do_thing", {"account": "work", "text": "audited"}
+        )
+        assert changed.status_code == 200
+        entries = await log.entries()
+        assert len(entries) == before + 2
+        assert entries[-1].action == "fake_do_thing"
+        assert entries[-1].via is AuditVia.MCP
+
+
+@pytest.mark.parametrize("interface", ["api", "mcp"])
+@pytest.mark.parametrize("where", ["operation", "entry"])
+async def test_an_audit_entry_is_written_when_the_caller_is_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interface: str, where: str
+) -> None:
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        op = service.operations.get("fake_do_thing")
+        original_op = op.method
+        started = anyio.Event()
+        release = anyio.Event()
+        written = anyio.Event()
+        original_append = AuditLog.append
+
+        async def hold(self: AuditLog, entry: object) -> object:
+            if getattr(entry, "action", "") != "fake_do_thing":
+                return await original_append(self, entry)  # type: ignore[arg-type]
+            if where == "entry":
+                started.set()
+                await release.wait()
+            result = await original_append(self, entry)  # type: ignore[arg-type]
+            written.set()
+            return result
+
+        monkeypatch.setattr(AuditLog, "append", hold)
+        if where == "operation":
+
+            async def wait(_service: UDLService, request: object) -> object:
+                started.set()
+                await release.wait()
+                return await original_op(_service, request)
+
+            object.__setattr__(op, "method", wait)
+        if interface == "api":
+
+            async def send() -> None:
+                await client.post(
+                    "/integrations/fake/do_thing",
+                    json={"account": "work", "text": "cancelled"},
+                    headers={"X-API-Key": KEY, "X-UDL-Workspace": "alpha"},
+                )
+        else:
+            session = await mcp_session(client, "/w/alpha/mcp", {"X-API-Key": KEY})
+
+            async def send() -> None:
+                await call_tool(
+                    client,
+                    "/w/alpha/mcp",
+                    session,
+                    "fake_do_thing",
+                    {"account": "work", "text": "cancelled"},
+                )
+
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(send)
+                await started.wait()
+                tg.cancel_scope.cancel()
+                release.set()
+            await written.wait()
+        object.__setattr__(op, "method", original_op)
+        log = AuditLog(service.db, str(workspace.id))
+        entries = await log.entries()
+        expected = ["mcp.connected", "fake_do_thing"] if interface == "mcp" else ["fake_do_thing"]
+        assert [entry.action for entry in entries] == expected
+
+
+async def test_an_mcp_call_cancelled_by_notification_after_its_change_still_writes_its_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        op = service.operations.get("fake_do_thing")
+        original_op = op.method
+        started = anyio.Event()
+        release = anyio.Event()
+        written = anyio.Event()
+        original_append = AuditLog.append
+
+        async def watch(self: AuditLog, entry: Any) -> Any:
+            result = await original_append(self, entry)
+            if getattr(entry, "action", "") == "fake_do_thing":
+                written.set()
+            return result
+
+        monkeypatch.setattr(AuditLog, "append", watch)
+
+        async def wait(_service: UDLService, request: Any) -> Any:
+            result = await original_op(_service, request)
+            started.set()
+            await release.wait()
+            return result
+
+        object.__setattr__(op, "method", wait)
+        path = "/w/alpha/mcp"
+        session = await mcp_session(client, path, {"X-API-Key": KEY})
+
+        async def send() -> None:
+            await call_tool(
+                client,
+                path,
+                session,
+                "fake_do_thing",
+                {"account": "work", "text": "cancelled by notification"},
+            )
+
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(send)
+                await started.wait()
+                note = await client.post(
+                    path,
+                    json={
+                        "jsonrpc": "2.0",
+                        "method": "notifications/cancelled",
+                        "params": {"requestId": 2},
+                    },
+                    headers=session,
+                )
+                assert note.status_code in (200, 202), note.text
+                release.set()
+                await written.wait()
+                tg.cancel_scope.cancel()
+        object.__setattr__(op, "method", original_op)
+        log = AuditLog(service.db, str(workspace.id))
+        entries = await log.entries()
+        assert [entry.action for entry in entries if entry.action == "fake_do_thing"] == [
+            "fake_do_thing"
+        ]
+
+
+async def test_an_api_and_an_mcp_call_carry_the_request_origin_and_id(tmp_path: Path) -> None:
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        log = AuditLog(service.db, str(workspace.id))
+
+        api = await client.post(
+            "/integrations/fake/do_thing",
+            json={"account": "work", "text": "from api"},
+            headers={
+                "X-API-Key": KEY,
+                "X-UDL-Workspace": "alpha",
+                "X-Request-ID": "req-api-1",
+                "User-Agent": "audit-api",
+            },
+        )
+        assert api.status_code == 200, api.text
+        assert api.headers.get("x-request-id") == "req-api-1"
+        api_entry = (await log.entries())[-1]
+        assert api_entry.origin.request_id == "req-api-1"
+        assert api_entry.origin.user_agent == "audit-api"
+        assert api_entry.origin.address is not None
+        assert api_entry.origin.interface is AuditVia.API
+
+        path = "/w/alpha/mcp"
+        session = await mcp_session(
+            client,
+            path,
+            {
+                "X-API-Key": KEY,
+                "X-Request-ID": "req-mcp-1",
+                "User-Agent": "audit-mcp",
+            },
+        )
+        changed = await call_tool(
+            client, path, session, "fake_do_thing", {"account": "work", "text": "from mcp"}
+        )
+        assert changed.status_code == 200, changed.text
+        assert changed.headers.get("x-request-id") == "req-mcp-1"
+        mcp_entry = (await log.entries())[-1]
+        assert mcp_entry.origin.request_id == "req-mcp-1"
+        assert mcp_entry.origin.user_agent == "audit-mcp"
+        assert mcp_entry.origin.address is not None
+        assert mcp_entry.origin.interface is AuditVia.MCP
+
+
+async def test_an_mcp_client_connecting_listing_tools_and_calling_a_tool_is_recorded(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.contents import load_content
+
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        path = "/w/alpha/mcp"
+        session = await mcp_session(client, path, {"X-API-Key": KEY})
+        listed = await client.post(
+            path,
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers=session,
+        )
+        assert listed.status_code == 200, listed.text
+        answer = await call_tool(client, path, session, "fake_list_things", {"account": "work"})
+        assert answer.status_code == 200, answer.text
+        structured = rpc_answer(answer)["result"]["structuredContent"]
+        entries = list(await AuditLog(service.db, str(workspace.id)).entries())
+        connected = [one for one in entries if one.action == "mcp.connected"]
+        assert len(connected) == 1
+        assert connected[0].request == {"name": "test", "version": "1"}
+        assert connected[0].by is DecidedBy.AI
+        calls = [one for one in entries if one.action == "fake_list_things"]
+        assert len(calls) == 1, [one.action for one in entries]
+        call = calls[0]
+        assert call.via is AuditVia.MCP
+        assert call.by is DecidedBy.AI
+        assert call.log == str(workspace.id)
+        assert call.request == {
+            "account": "work",
+            "contains": "",
+            "page": None,
+            "limit": 50,
+        }
+        answered = await load_content(service.db, str(workspace.id), call.answered)
+        assert answered == structured
+
+
+async def test_an_mcp_client_connecting_with_awkward_words_is_recorded_cleanly(
+    tmp_path: Path,
+) -> None:
+    from pydantic import SecretStr as PydanticSecretStr
+
+    from udl.audit.redact import MASK
+    from udl.plugins.secrets.base import SecretRef
+
+    async with hub_app(tmp_path) as (client, app, harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        await harness.secrets.set(SecretRef("test/secret"), PydanticSecretStr("supersecret"))
+        path = "/w/alpha/mcp"
+        initialize = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "badname",
+                    "version": 1.5,
+                    "token": "ghp_" + "a" * 30,
+                    "secret": "supersecret",
+                    "long": "x" * 5000,
+                },
+            },
+        }
+        answer = await client.post(
+            path,
+            content=json.dumps(initialize).encode(),
+            headers={**MCP_HEADERS, "X-API-Key": KEY, "Content-Type": "application/json"},
+        )
+        assert answer.status_code == 200, answer.text
+        entries = await AuditLog(service.db, str(workspace.id)).entries()
+        connected = [one for one in entries if one.action == "mcp.connected"]
+        assert len(connected) == 1
+        request = connected[0].request
+        assert request["name"] == "badname"
+        assert request["version"] == "1.5"
+        assert request["token"] == MASK
+        assert request["secret"] == MASK
+        assert isinstance(request["long"], dict)
+        assert request["long"]["length"] == 5000
+        head = request["long"]["head"]
+        assert isinstance(head, str)
+        assert head.startswith("x" * 10)

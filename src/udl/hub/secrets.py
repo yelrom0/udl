@@ -35,7 +35,10 @@ class NamespacedStore(SecretStore):
         self.workspace = workspace
         self.node_db = node_db
         self.prefix = SecretRef.of("ws", workspace)
-        self.name = wrapped.name
+
+    @property
+    def name(self) -> str:  # pyright: ignore[reportIncompatibleVariableOverride] - (the wrapped store may open lazily)
+        return self.wrapped.name
 
     def unavailable(self) -> str | None:
         return self.wrapped.unavailable()

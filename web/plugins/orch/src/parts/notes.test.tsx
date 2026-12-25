@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { Notes } from "./notes";
 
@@ -40,7 +40,9 @@ describe("<Notes>", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Add note" }));
 
 		expect(add).toHaveBeenCalledWith({ note_kind: "decision", text: "We chose the board." });
-		expect(await screen.findByRole("textbox", { name: "Note" })).toHaveProperty("value", "");
+		await waitFor(() =>
+			expect(screen.getByRole("textbox", { name: "Note" })).toHaveProperty("value", ""),
+		);
 	});
 
 	it("says nothing to add when the box is empty", () => {

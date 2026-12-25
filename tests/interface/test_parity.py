@@ -142,7 +142,13 @@ MATRIX: dict[str, tuple[str | tuple[str, ...], str]] = {
         ("oauth approve", "oauth refuse"),
         "PATCH /hub/oauth/clients",
     ),
+    "get_audit_status": ("audit", "GET /hub/audit"),
+    "set_audit_enabled": (("audit on", "audit off"), "POST /hub/audit"),
+    "get_audit_entry": ("audit show", "GET /hub/audit/entries/{seq}"),
 }
+
+# (The audit log's operations are the hub's, and a standalone udl serves them too.)
+AUDIT_OPERATIONS = {"get_audit_status", "set_audit_enabled", "get_audit_entry"}
 
 # Interface-only, so exempt: they run the other interfaces, need a browser on the user's
 # machine, or ask the user (the wizard, which runs suggest_chain, test_chain and set_site_chain).
@@ -157,6 +163,7 @@ CLI_ONLY = {
     "hub init",
     "login",
     "logout",
+    "audit verify",
 }
 # A job's events, and the events and runs, as they happen (SSE): streams, not operations.
 API_ONLY = {
@@ -241,13 +248,42 @@ def test_every_operation_has_its_api_route() -> None:
     standalone = create_app(defaults)
     assert (
         _api_operations(standalone)
-        == {api: op for op, (_, api) in MATRIX.items() if op not in hub_operations()} | API_ONLY
+        == {
+            api: op
+            for op, (_, api) in MATRIX.items()
+            if op not in hub_operations() or op in AUDIT_OPERATIONS
+        }
+        | API_ONLY
     )
 
     hub = create_app(
         defaults.model_copy(update={"hub": defaults.hub.model_copy(update={"enabled": True})})
     )
     assert _api_operations(hub) == {api: op for op, (_, api) in MATRIX.items()} | API_ONLY
+
+
+def test_the_hub_app_has_no_route_twice_and_its_schema_answers() -> None:
+    from fastapi.testclient import TestClient
+
+    from udl.interfaces.api.app import create_app
+
+    defaults = Settings()
+    hub = create_app(
+        defaults.model_copy(update={"hub": defaults.hub.model_copy(update={"enabled": True})})
+    )
+    seen: set[tuple[str, str]] = set()
+    for route in hub.routes:
+        methods = getattr(route, "methods", None) or ()
+        path = getattr(route, "path", "")
+        for method in methods:
+            key = (method, path)
+            assert key not in seen, f"{method} {path} is registered twice"
+            seen.add(key)
+    client = TestClient(hub, base_url="http://localhost:8765")
+    try:
+        assert client.get("/openapi.json").status_code == 200
+    finally:
+        client.close()
 
 
 # ---------------------------------------------------------------------------------------------

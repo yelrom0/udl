@@ -14,9 +14,11 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 # Package Imports
 import aiosqlite
@@ -28,7 +30,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from support.threads import aiosqlite_workers, workers_ended
 from udl.config import DBConnectionConfig
 from udl.db.models import DownloadQuery, DownloadRecord, Site, SiteQuery
-from udl.db.records import Lease, Record, RecordQuery, record_kinds
+from udl.db.records import RECORD_KINDS, Lease, Record, RecordQuery, record_kinds
 from udl.errors import ConfigError, DatabaseError
 from udl.plugins.databases.sqlalchemy import SQLAlchemyDatabase
 
@@ -191,6 +193,160 @@ async def test_a_cancelled_connect_leaves_no_aiosqlite_worker(
         await db.close()
 
 
+async def test_a_cancelled_opening_closes_the_opened_sqlite3_connection(
+    make_db: MakeDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancellation while aiosqlite is opening its connection must not lose the sqlite3
+    connection aiosqlite had just opened (its `_connect` sets `_connection = None` on a cancel)."""
+    real = aiosqlite.connect
+    opened = threading.Event()
+    release = threading.Event()
+    made: list[aiosqlite.Connection] = []
+    raw: list[sqlite3.Connection] = []
+
+    def fake_connect(database: str | Path, **kwargs: Any) -> aiosqlite.Connection:
+        connection = real(database, **kwargs)
+        made.append(connection)
+        original = connection._connector  # pyright: ignore[reportPrivateUsage]
+
+        def connector() -> sqlite3.Connection:
+            result = original()
+            raw.append(result)
+            opened.set()
+            release.wait(timeout=10)
+            return result
+
+        connection._connector = connector  # pyright: ignore[reportPrivateUsage]
+        return connection
+
+    monkeypatch.setattr(aiosqlite, "connect", fake_connect)
+    db = make_db("udl.db")
+    task = asyncio.create_task(db.connect())
+    assert await asyncio.to_thread(opened.wait, 10)
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    assert made
+    assert raw
+    await asyncio.to_thread(made[0]._thread.join, 10)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(sqlite3.ProgrammingError):
+        raw[0].execute("select 1")
+
+
+async def test_an_abandoned_opening_that_fails_logs_no_unretrieved_exception(
+    make_db: MakeDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gc
+
+    real = aiosqlite.connect
+    opened = threading.Event()
+    release = threading.Event()
+
+    def fake_connect(database: str | Path, **kwargs: Any) -> aiosqlite.Connection:
+        connection = real(database, **kwargs)
+
+        def connector() -> sqlite3.Connection:
+            opened.set()
+            release.wait(timeout=10)
+            raise OSError("cannot open the test database")
+
+        connection._connector = connector  # pyright: ignore[reportPrivateUsage]
+        return connection
+
+    monkeypatch.setattr(aiosqlite, "connect", fake_connect)
+    db = make_db("udl.db")
+    errors: list[dict[str, object]] = []
+    loop = asyncio.get_running_loop()
+    old_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: errors.append(dict(context)))
+    before = aiosqlite_workers()
+    try:
+        task = asyncio.create_task(db.connect())
+        assert await asyncio.to_thread(opened.wait, 10)
+        task.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 10)
+        await db.close()
+        gc.collect()
+        await asyncio.sleep(0.05)
+        assert errors == []
+        await workers_ended(before)
+    finally:
+        loop.set_exception_handler(old_handler)
+        release.set()
+        await db.close()
+
+
+async def test_an_opening_that_finishes_while_close_runs_is_stopped_and_refused(
+    make_db: MakeDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = aiosqlite.connect
+    opened = threading.Event()
+    release = threading.Event()
+    raw: list[sqlite3.Connection] = []
+
+    def fake_connect(database: str | Path, **kwargs: Any) -> aiosqlite.Connection:
+        connection = real(database, **kwargs)
+        original = connection._connector  # pyright: ignore[reportPrivateUsage]
+
+        def connector() -> sqlite3.Connection:
+            result = original()
+            raw.append(result)
+            opened.set()
+            release.wait(timeout=10)
+            return result
+
+        connection._connector = connector  # pyright: ignore[reportPrivateUsage]
+        return connection
+
+    monkeypatch.setattr(aiosqlite, "connect", fake_connect)
+    db = make_db("udl.db")
+    before = aiosqlite_workers()
+    task = asyncio.create_task(db.connect())
+    try:
+        assert await asyncio.to_thread(opened.wait, 10)
+        closing = asyncio.create_task(db.close())
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(DatabaseError, match="closed"):
+            await asyncio.wait_for(task, 10)
+        await asyncio.wait_for(closing, 10)
+        assert raw
+        await workers_ended(before)
+    finally:
+        release.set()
+        await db.close()
+
+
+async def test_an_opening_that_does_not_end_within_the_limit_is_logged(
+    make_db: MakeDB, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from udl.plugins.databases import sqlalchemy as sqlalchemy_plugin
+
+    async def never_opens() -> aiosqlite.Connection:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    db = make_db("udl.db")
+    pending = asyncio.create_task(never_opens())
+    db._openings.add(pending)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(sqlalchemy_plugin, "CLOSE_OPENING_SECONDS", 0.05)
+    try:
+        with caplog.at_level(logging.WARNING):
+            await db.close()
+        assert "did not end within" in caplog.text
+        assert "'test' database" in caplog.text
+    finally:
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+
+
 async def test_a_worker_that_does_not_end_is_logged(
     make_db: MakeDB, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -306,16 +462,19 @@ async def test_a_records_table_that_cannot_be_made_is_a_database_error(
     def full(conn: Connection) -> None:
         raise SQLAlchemyError("disk full")
 
-    async with make_db("udl.db") as db:
+    try:
+        async with make_db("udl.db") as db:
 
-        class Unmade(Record):  # (a kind the database did not know when it connected)
-            kind = "test_unmade"
+            class Unmade(Record):  # (a kind the database did not know when it connected)
+                kind = "test_unmade"
 
-            @classmethod
-            def example(cls) -> Unmade:
-                return cls()
+                @classmethod
+                def example(cls) -> Unmade:
+                    return cls()
 
-        monkeypatch.setattr(db, "_lock_schema", full)
+            monkeypatch.setattr(db, "_lock_schema", full)
 
-        with pytest.raises(DatabaseError, match="disk full"):
-            await db.list_records(Unmade, RecordQuery())
+            with pytest.raises(DatabaseError, match="disk full"):
+                await db.list_records(Unmade, RecordQuery())
+    finally:
+        RECORD_KINDS.pop("test_unmade", None)

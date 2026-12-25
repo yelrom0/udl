@@ -23,9 +23,9 @@ from pydantic import SecretStr
 from support.api import client_for
 from support.cli import CLI
 from support.interfaces import Harness
+from support.operations import service_operations
 from udl.config import APISettings
 from udl.core.models import ConfigInfo
-from udl.core.operations import operations
 from udl.errors import ErrorCode, ErrorInfo
 from udl.plugins.runners.base import McpEndpoint, SessionSpec
 from udl.plugins.runners.claude_code import _mcp_config  # pyright: ignore[reportPrivateUsage]  (the runner's own)
@@ -64,7 +64,7 @@ def test_udl_mcp_serves_the_tools_on_stdio_on_its_service(
     assert result.exit_code == 0, result.output
     assert result.stdout == ""  # (stdout is the protocol's)
     [(tools, config)] = served
-    assert tools == [name for name, op in operations().items() if op.hints.mcp]
+    assert tools == [name for name, op in service_operations().items() if op.hints.mcp]
     assert config.settings.max_per_site == 5
 
 

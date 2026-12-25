@@ -135,6 +135,7 @@ _CORE_MODULE_AREAS: Final[dict[str, str]] = {
     "udl.hosts.models": "hosts",
     "udl.plugins.ai.models": "ai",
     "udl.plugins.secrets.models": "settings",
+    "udl.audit.models": "hub",
 }
 _EVENT_OPERATIONS: Final = frozenset(
     {"list_event_types", "list_events", "get_event", "emit_event", "replay_event"}

@@ -1474,7 +1474,9 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "get_session",
                 title="A session and its transcript",
-                hints=OperationHints(admin=True, read_only=True, permission="sessions.read"),
+                hints=OperationHints(
+                    admin=True, read_only=True, permission="sessions.read", sensitive=True
+                ),
                 cli=CLISpec(path=(*_AGENTS, "session"), arguments=("session",)),
             ),
             cls.operation(

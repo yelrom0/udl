@@ -155,7 +155,7 @@ def test_orch_offers_the_agents_operations() -> None:
     )
     assert offered["get_session"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(admin=True, read_only=True, permission="sessions.read")
+    ) == OperationHints(admin=True, read_only=True, sensitive=True, permission="sessions.read")
     assert offered["set_agent"].hints.model_copy(update={"resource_async": None}) == OperationHints(
         admin=True, idempotent=True
     )
