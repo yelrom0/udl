@@ -244,6 +244,24 @@ describe("the order of the fields", () => {
 	});
 });
 
+describe("the ways of connecting and filled fields", () => {
+	it("reads methods and filled from x-udl-ui", () => {
+		const found = fieldsOf({
+			type: "object",
+			properties: {
+				app_name: { type: "string", "x-udl-ui": { methods: ["app"] } },
+				app_id: { type: "integer", "x-udl-ui": { filled: true } },
+				repos: { type: "array" },
+			},
+		});
+		expect(found.map((field) => [field.name, field.methods, field.filled])).toEqual([
+			["app_name", ["app"], false],
+			["app_id", undefined, true],
+			["repos", undefined, false],
+		]);
+	});
+});
+
 describe("the advanced section", () => {
 	it("is where x-udl-ui.advanced says", () => {
 		const found = of({

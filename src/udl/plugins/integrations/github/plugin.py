@@ -150,6 +150,7 @@ class GitHubOptions(AccountOptions):
             label="For whom",
             placeholder="organisation name, blank for your own account",
             help="The organisation to create the app in; leave blank for your own GitHub account.",
+            methods=("app",),
         ),
     )
     """For creating a GitHub App: the organisation it is created in (None: the person's own)."""
@@ -162,6 +163,7 @@ class GitHubOptions(AccountOptions):
                 "A name unique on all of GitHub, 34 characters at most; "
                 "blank picks udl-<4 letters>."
             ),
+            methods=("app",),
         ),
     )
     """For creating a GitHub App: its name (default udl-<4 letters>)."""
@@ -170,14 +172,15 @@ class GitHubOptions(AccountOptions):
         json_schema_extra=ui_field(
             label="May change workflow files",
             help="Without this, a push touching .github/workflows/ is refused by GitHub.",
+            methods=("app",),
         ),
     )
     """For creating a GitHub App: whether it may change workflow files."""
-    app_id: int | None = None
+    app_id: int | None = Field(default=None, json_schema_extra=ui_field(filled=True))
     """The created GitHub App's numeric id."""
-    app_slug: str | None = None
+    app_slug: str | None = Field(default=None, json_schema_extra=ui_field(filled=True))
     """The created GitHub App's slug."""
-    client_id: str | None = None
+    client_id: str | None = Field(default=None, json_schema_extra=ui_field(filled=True))
     """The created GitHub App's OAuth client id."""
 
 

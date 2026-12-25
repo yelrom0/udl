@@ -12,11 +12,11 @@ from urllib.parse import parse_qs, urlsplit
 
 # Package Imports
 import pytest
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr
 
 # Local Imports
 from support.clock import FakeClock
-from support.github import BASE, TEST_PEM, FakeGitHub
+from support.github import BASE, TEST_PEM, TOKEN, FakeGitHub
 from support.interfaces import Harness
 from udl.core.service import UDLService
 from udl.db.models import JsonObject
@@ -235,6 +235,81 @@ async def test_app_names_and_owners_are_validated(service: UDLService) -> None:
                 method=ConnectMethod.APP,
                 options={"api_url": BASE, "app_owner": "bad--owner"},
             )
+        )
+
+
+@pytest.mark.parametrize("method", [ConnectMethod.APP, ConnectMethod.TOKENS])
+@pytest.mark.parametrize("option", ["app_id", "app_slug", "client_id"])
+async def test_an_option_udl_fills_is_refused_when_connecting(
+    service: UDLService, method: ConnectMethod, option: str
+) -> None:
+    value: JsonValue = 123 if option == "app_id" else "udl-test"
+    with pytest.raises(ConfigError, match=option):
+        await service.connect_account(
+            ConnectAccountRequest(
+                integration="github",
+                name="work",
+                method=method,
+                options={"api_url": BASE, option: value},
+                tokens={"token": SecretStr(TOKEN)} if method is ConnectMethod.TOKENS else None,
+            )
+        )
+
+
+@pytest.mark.parametrize("option", ["app_id", "app_slug", "client_id"])
+async def test_an_option_udl_fills_is_refused_when_changing(
+    service: UDLService, option: str
+) -> None:
+    await service.connect_account(
+        ConnectAccountRequest(
+            integration="github",
+            name="work",
+            method=ConnectMethod.TOKENS,
+            options={"api_url": BASE, "repos": [REPO]},
+            tokens={"token": SecretStr(TOKEN)},
+        )
+    )
+    value: JsonValue = 123 if option == "app_id" else "udl-test"
+
+    with pytest.raises(ConfigError, match=option):
+        await service.set_account(SetAccountRequest(account="github:work", options={option: value}))
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [("app_owner", "acme"), ("app_name", "udl-test"), ("app_workflows", False)],
+)
+async def test_an_app_option_is_refused_with_a_token(
+    service: UDLService, option: str, value: JsonValue
+) -> None:
+    with pytest.raises(ConfigError, match=option):
+        await service.connect_account(
+            ConnectAccountRequest(
+                integration="github",
+                name="work",
+                method=ConnectMethod.TOKENS,
+                options={"api_url": BASE, option: value},
+                tokens={"token": SecretStr(TOKEN)},
+            )
+        )
+
+
+async def test_an_app_option_is_refused_when_changing_a_token_account(
+    service: UDLService,
+) -> None:
+    await service.connect_account(
+        ConnectAccountRequest(
+            integration="github",
+            name="work",
+            method=ConnectMethod.TOKENS,
+            options={"api_url": BASE, "repos": [REPO]},
+            tokens={"token": SecretStr(TOKEN)},
+        )
+    )
+
+    with pytest.raises(ConfigError, match="app_name"):
+        await service.set_account(
+            SetAccountRequest(account="github:work", options={"app_name": "udl-test"})
         )
 
 

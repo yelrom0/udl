@@ -255,6 +255,21 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 
 /** The form that connects an account: its name, what for, its tokens, and how (when the
  * integration offers more than one way). */
+/** `schema` with the options that are not for `method` or that udl fills itself taken out. */
+function optionsSchemaForMethod(schema: JsonObject, method: string): JsonObject {
+	const properties = jsonObject(schema.properties ?? {});
+	const kept: JsonObject = {};
+	for (const [name, value] of Object.entries(properties)) {
+		const field = jsonObject(value);
+		const hints = jsonObject(field["x-udl-ui"] ?? {});
+		if (hints.filled === true) continue;
+		const methods = Array.isArray(hints.methods) ? hints.methods : undefined;
+		if (methods !== undefined && !methods.some((one) => one === method)) continue;
+		kept[name] = optionsSchemaForMethod(field, method);
+	}
+	return { ...schema, properties: kept };
+}
+
 /** The options a form starts with: the ticked checkboxes its schema defaults to on. */
 function defaultOptions(schema: JsonObject): JsonObject {
 	const fields = jsonObject(schema.properties ?? {});
@@ -283,7 +298,8 @@ function ConnectForm({
 	const [method, setMethod] = useState<string>(accounts.connect[0] ?? "oauth");
 	const [tokens, setTokens] = useState<JsonObject>({});
 	const optionsSchema = jsonObject(accounts.options_schema);
-	const [options, setOptions] = useState<JsonObject>(() => defaultOptions(optionsSchema));
+	const shownSchema = optionsSchemaForMethod(optionsSchema, method);
+	const [options, setOptions] = useState<JsonObject>(() => defaultOptions(shownSchema));
 	const [said, setSaid] = useState<{ message: string; hint: string | null } | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [waiting, setWaiting] = useState<string | null>(null);
@@ -291,13 +307,11 @@ function ConnectForm({
 
 	const tokensWanted = method === "tokens";
 	const appWanted = method === "app";
-	const optionsFields = fieldsOf(optionsSchema).filter((one) => {
-		const name = String(one.name);
-		if (name === "app_id" || name === "app_slug" || name === "client_id") return false;
-		if (["app_owner", "app_name", "app_workflows"].includes(name)) return appWanted;
-		if (name === "repos") return tokensWanted;
-		return true;
-	});
+	const optionsFields = fieldsOf(shownSchema);
+	const visibleNames = new Set(optionsFields.map((one) => one.name));
+	const visibleOptions: JsonObject = Object.fromEntries(
+		Object.entries(options).filter(([name]) => visibleNames.has(name)),
+	);
 
 	const connect = async () => {
 		setBusy(true);
@@ -311,7 +325,7 @@ function ConnectForm({
 				...(access.length > 0 ? { access } : {}),
 				...(accounts.connect.length > 1 && isConnectMethod(method) ? { method } : {}),
 				...(tokensWanted && Object.keys(tokens).length > 0 ? { tokens: strings(tokens) } : {}),
-				...(Object.keys(options).length > 0 ? { options } : {}),
+				...(Object.keys(visibleOptions).length > 0 ? { options: visibleOptions } : {}),
 			});
 			// (OAuth: udl is waiting for the browser to come back, and the page says where to go.
 			// Left out is no OAuth at all, not one without a page.)
@@ -384,7 +398,11 @@ function ConnectForm({
 						<select
 							className="select select-bordered"
 							value={method}
-							onChange={(event) => setMethod(event.target.value)}
+							onChange={(event) => {
+								const next = event.target.value;
+								setMethod(next);
+								setOptions(defaultOptions(optionsSchemaForMethod(optionsSchema, next)));
+							}}
 						>
 							{accounts.connect.map((way) => (
 								<option key={way} value={way}>
@@ -408,7 +426,7 @@ function ConnectForm({
 					</p>
 				)}
 				{optionsFields.length > 0 && (
-					<SchemaForm schema={optionsSchema} value={options} onChange={setOptions} />
+					<SchemaForm schema={shownSchema} value={options} onChange={setOptions} />
 				)}
 				<div className="card-actions items-center">
 					<button type="submit" className="btn btn-primary btn-sm" disabled={busy || name === ""}>
