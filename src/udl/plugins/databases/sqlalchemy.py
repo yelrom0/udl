@@ -336,10 +336,19 @@ class SQLAlchemyDatabase(DatabasePlugin):
         async def connect(database: str | Path, **kwargs: object) -> aiosqlite.Connection:
             connection = create(database, **kwargs)
             connection._thread.daemon = True  # pyright: ignore[reportPrivateUsage] - (SQLAlchemy does the same)
+            opening = asyncio.ensure_future(connection)
             try:
-                await connection
+                await asyncio.shield(opening)
             except BaseException:
-                await self._join_aiosqlite(connection)
+                # (A cancellation inside aiosqlite's own `_connect` loses the opened sqlite3
+                # connection: it sets `_connection = None` after queueing the close. The open
+                # runs in a task of its own, which is never cancelled, and closes the connection
+                # as soon as it has one.)
+
+                def stop_when_opened(_task: object) -> None:
+                    connection.stop()  # pyright: ignore[reportUnknownMemberType]
+
+                opening.add_done_callback(stop_when_opened)
                 raise
             self._aiosqlite_connections = [
                 one
