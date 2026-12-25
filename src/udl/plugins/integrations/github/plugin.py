@@ -740,7 +740,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "installations",
         title="GitHub App installations and repositories",
-        hints=OperationHints(read_only=True, open_world=True),
+        hints=OperationHints(read_only=True, open_world=True, resource=account_resource),
     )
     async def installations(
         self, account: AccountHandle[GitHubOptions], request: _NoRequest
@@ -755,7 +755,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "signing_key",
         title="GitHub account's signing key",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, resource=account_resource),
     )
     async def signing_key(
         self, account: AccountHandle[GitHubOptions], request: _NoRequest
@@ -766,7 +766,9 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "make_signing_key",
         title="Make or replace a signing key",
-        hints=OperationHints(admin=True, browser_only=True, mcp=False, destructive=True),
+        hints=OperationHints(
+            admin=True, browser_only=True, mcp=False, destructive=True, resource=account_resource
+        ),
     )
     async def make_signing_key(
         self, account: AccountHandle[GitHubOptions], request: _MakeSigningKey
@@ -778,7 +780,9 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "remove_signing_key",
         title="Remove a signing key",
-        hints=OperationHints(admin=True, browser_only=True, mcp=False, destructive=True),
+        hints=OperationHints(
+            admin=True, browser_only=True, mcp=False, destructive=True, resource=account_resource
+        ),
     )
     async def remove_signing_key(
         self, account: AccountHandle[GitHubOptions], request: _NoRequest
