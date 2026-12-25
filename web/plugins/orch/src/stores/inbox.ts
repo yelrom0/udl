@@ -48,12 +48,15 @@ const WATCHED: readonly string[] = [
  * The inbox (28.4), read once when the store is made and again when one of the events above
  * moves it: one read at a time, so a burst is one read rather than one per event.
  */
-export function inboxStore(ctx: UIContext, who?: "me" | "all"): Loaded<InboxState> {
+export function inboxStore(ctx: UIContext, who?: "me" | "all", project = ""): Loaded<InboxState> {
 	const store = createStore<InboxState>(() => ({ inbox: null, error: null }));
 	let stopped = false;
 	const reads = coalesced(
 		async () => {
-			const value = await ctx.call("orch_inbox", who === undefined ? {} : { who });
+			const value = await ctx.call("orch_inbox", {
+				...(who === undefined ? {} : { who }),
+				...(project === "" ? {} : { project }),
+			});
 			if (!stopped) {
 				const inbox = inboxOf(value);
 				store.setState({ inbox, error: null });

@@ -170,8 +170,9 @@ function draw(report: ProgressReport, search: Record<string, string> = {}) {
 }
 
 async function read(): Promise<void> {
-	await settle();
-	await settle();
+	for (let turn = 0; turn < 4; turn += 1) {
+		await settle();
+	}
 }
 
 describe("the progress page's empty edges (45.5)", () => {

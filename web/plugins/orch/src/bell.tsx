@@ -8,7 +8,7 @@
 import type { HeaderProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
-import { useInbox } from "./hooks";
+import { useInbox, usePageProject } from "./hooks";
 import { KeyLink } from "./keyLink";
 import type { Inbox } from "./model";
 import { workspaceHref } from "./workspace";
@@ -42,7 +42,13 @@ function count(things: Waiting): number {
 }
 
 export const Bell: Component<HeaderProps> = ({ ctx }) => {
-	const { inbox } = useInbox(ctx);
+	const page = usePageProject(ctx, "bell", {}, false);
+	const { inbox } = useInbox(
+		ctx,
+		undefined,
+		page.project,
+		page.loaded && page.error === null && !page.none,
+	);
 	const [open, setOpen] = useState(false);
 	const things = inbox === null ? null : waiting(inbox);
 	const total = things === null ? 0 : count(things);

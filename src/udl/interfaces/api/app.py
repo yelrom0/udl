@@ -35,7 +35,9 @@ from fastapi import FastAPI, Request, Response, Security
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import iter_route_contexts
 from fastapi.security import APIKeyHeader
+from fastapi.sse import EventSourceResponse
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.datastructures import Headers, MutableHeaders
@@ -283,11 +285,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        # (The MCP sessions end before any database closes: a call that is still running then, and
+        # its audit entry, end on an open one.)
+        if workspace_services is not None and workspace_runtimes is not None:
+            async with service, workspace_services, mcp.session_manager.run(), workspace_runtimes:
+                yield
+            return
         async with service, mcp.session_manager.run():
-            if workspace_services is not None and workspace_runtimes is not None:
-                async with workspace_services, workspace_runtimes:
-                    yield
-                return
             if not settings.automations.enabled:
                 yield
                 return
@@ -393,9 +397,8 @@ def create_app(
         failed = ErrorInfo(code=ErrorCode.UDL_ERROR, message="udl failed; its log says why")
         return JSONResponse(failed.model_dump(mode="json"), 500)
 
-    from fastapi.routing import iter_route_contexts
-    from fastapi.sse import EventSourceResponse
-
+    # (The stream patterns are read once, after every route is there: a route added later is
+    # not a stream the middleware knows.)
     stream_patterns = tuple(
         route.path_regex
         for route in iter_route_contexts(app.routes)

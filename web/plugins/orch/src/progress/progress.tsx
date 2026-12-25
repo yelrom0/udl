@@ -2,7 +2,7 @@ import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useRef, useState } from "react";
 import { pageCrumbs } from "../crumbs";
-import { useProgress } from "../hooks";
+import { usePageProject, useProgress } from "../hooks";
 import { KeyLink } from "../keyLink";
 import {
 	asSize,
@@ -14,6 +14,7 @@ import {
 } from "../model";
 import { Page, Said } from "../page";
 import { SizeChip } from "../sizeChip";
+import { hasProjectChoice } from "../stores/project";
 import { BurnUp, type BurnUpSeries, dayLabel, longDayLabel, numbersAt } from "./burnUp";
 
 /** The page's own route, which its project and day are written onto (`ctx.navigate`'s path of
@@ -82,7 +83,7 @@ function progressPath(
 	const next = { ...current, ...change };
 	const query = new URLSearchParams();
 	for (const [key, value] of Object.entries(next)) {
-		if (value !== "") {
+		if (value !== "" && (key !== "project" || hasProjectChoice())) {
 			query.set(key, value);
 		}
 	}
@@ -220,7 +221,8 @@ function ModelRowView({ row }: { readonly row: ModelRow }) {
  * series. A day's list and the table are read from the same series and opened in place.
  */
 export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
-	const project = search.project ?? "";
+	const page = usePageProject(ctx, "progress", search, true);
+	const project = page.project;
 	const askedRange = search.range ?? "6w";
 	const range = RANGES.some((one) => one.value === askedRange) ? askedRange : "6w";
 	const seriesParam = search.series ?? DEFAULT_SERIES;
@@ -228,7 +230,8 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 		(one) => one.key,
 	);
 	const shownSeries = askedSeries.length > 0 ? askedSeries : SERIES.map((one) => one.key);
-	const { projects, report, loaded, error } = useProgress(ctx, project, range);
+	const ready = page.loaded && page.error === null;
+	const { report, loaded, error } = useProgress(ctx, project, range, ready);
 	const now = new Date();
 	const [asTable, setAsTable] = useState(false);
 	const [day, setDay] = useState<DayProgress | null>(null);
@@ -284,6 +287,8 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 		range,
 		series: shownSeries.join(","),
 	};
+	const shownError = page.error ?? error;
+	const shownLoaded = page.loaded && (page.error !== null || loaded);
 	const merged = report?.merged ?? 0;
 	const scope = report?.points ?? 0;
 	// (What was merged before the series' first day: a window cannot hold it, and the line that
@@ -321,23 +326,6 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 					task really took.
 				</Said>
 				<div className="flex flex-wrap items-end gap-2">
-					<label className="flex flex-col gap-1 text-xs">
-						Project
-						<select
-							aria-label="Project"
-							className="select select-sm select-bordered"
-							onChange={(event) => {
-								ctx.navigate?.(progressPath(shown, { project: event.target.value }));
-							}}
-							value={shown.project}
-						>
-							{projects.map((one) => (
-								<option key={one} value={one}>
-									{`project ${one}`}
-								</option>
-							))}
-						</select>
-					</label>
 					<label className="flex flex-col gap-1 text-xs">
 						Range
 						<select
@@ -392,12 +380,12 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 					</button>
 				</div>
 			</div>
-			{error !== null && <p className="text-error">{error}</p>}
-			{!loaded && <Said>Reading the progress…</Said>}
-			{loaded && error === null && report === null && (
+			{shownError !== null && <p className="text-error">{shownError}</p>}
+			{!shownLoaded && <Said>Reading the progress…</Said>}
+			{shownLoaded && shownError === null && report === null && (
 				<Said>No project yet, so there is nothing to measure.</Said>
 			)}
-			{loaded && error === null && report !== null && forecast !== undefined && (
+			{shownLoaded && shownError === null && report !== null && forecast !== undefined && (
 				<>
 					<div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
 						<Stat

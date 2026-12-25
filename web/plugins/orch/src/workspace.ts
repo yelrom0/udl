@@ -30,6 +30,12 @@ export function agentSessionPath(agent: string, session: string): string {
 	return `/ui/p/orch/agents/${encodeURIComponent(agent)}?session=${encodeURIComponent(session)}`;
 }
 
+/** The page's path without the shell's base (`/ui` or `/ui/w/<name>`), as `ctx.navigate` takes it. */
+export function pagePath(): string {
+	const stripped = window.location.pathname.replace(/^\/ui(?:\/w\/[^/]+)?/, "");
+	return stripped === "" ? "/" : stripped;
+}
+
 /** The page's address for a path under `/ui`, keeping the workspace in the page's address. */
 export function workspaceHref(path: string): string {
 	const workspace = workspaceFromLocation();

@@ -19,6 +19,7 @@ import threading
 import time
 import traceback
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -408,3 +409,51 @@ def mongodb_url(mongodb_server: str) -> Iterator[str]:
     yield urlunsplit(urlsplit(mongodb_server)._replace(path=f"/{name}"))
     with _mongo(mongodb_server) as client:
         client.drop_database(name)
+
+
+@dataclass
+class _MongoKept:
+    """One MongoDB database a worker uses for its tests, and the shape it last had."""
+
+    url: str
+    name: str
+    shape: dict[str, frozenset[str]] | None = None
+
+
+@pytest.fixture(scope="session")
+def _mongodb_kept(mongodb_server: str) -> Iterator[_MongoKept]:
+    """The worker's MongoDB database, dropped when the worker ends."""
+    name = f"udl_test_{uuid4().hex}"
+    url = urlunsplit(urlsplit(mongodb_server)._replace(path=f"/{name}"))
+    yield _MongoKept(url=url, name=name)
+    with _mongo(mongodb_server) as client:
+        client.drop_database(name)
+
+
+def _mongo_shape(
+    client: pymongo.MongoClient[dict[str, object]], name: str
+) -> dict[str, frozenset[str]]:
+    """The collections in the database `name` and their index names."""
+    database = client[name]
+    return {
+        collection: frozenset(database[collection].index_information())
+        for collection in database.list_collection_names()
+    }
+
+
+@pytest.fixture
+def mongodb_emptied_url(_mongodb_kept: _MongoKept, mongodb_server: str) -> Iterator[str]:
+    """The worker's MongoDB database, emptied after each test; a test that changes its shape
+    (adds a collection or drops an index) gets a fresh database for the next test."""
+    yield _mongodb_kept.url
+    with _mongo(mongodb_server) as client:
+        database = client[_mongodb_kept.name]
+        shape = _mongo_shape(client, _mongodb_kept.name)
+        if _mongodb_kept.shape is None:
+            _mongodb_kept.shape = shape
+        elif shape != _mongodb_kept.shape:
+            client.drop_database(_mongodb_kept.name)
+            _mongodb_kept.shape = None
+            return
+        for collection in shape:
+            database[collection].delete_many({})

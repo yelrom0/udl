@@ -4,7 +4,7 @@
  * and a dropdown grouped by kind whose items link to their pages.
  */
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { Bell } from "./bell";
 import { fakeCtx, settle } from "./testing/fake";
@@ -42,9 +42,9 @@ describe("the bell", () => {
 		const fake = fakeCtx(() => INBOX);
 
 		render(<Bell ctx={fake.ctx} />);
-		await settle();
-
-		expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
+		await waitFor(() => {
+			expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
+		});
 		expect(screen.getByText("4").textContent).toBe("4");
 	});
 
@@ -59,15 +59,18 @@ describe("the bell", () => {
 
 		const { container } = render(<Bell ctx={fake.ctx} />);
 		await settle();
-
-		expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
+		await waitFor(() => {
+			expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
+		});
 		expect(container.querySelector(".badge")).toBeNull();
 	});
 
 	it("groups the list by kind, and links each item to its page", async () => {
 		const fake = fakeCtx(() => INBOX);
 		render(<Bell ctx={fake.ctx} />);
-		await settle();
+		await waitFor(() => {
+			expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
+		});
 		fireEvent.click(screen.getByLabelText("4 things wait on you"));
 
 		expect(screen.getByRole("heading", { name: "Questions" })).toBeTruthy();
@@ -88,12 +91,13 @@ describe("the bell", () => {
 		}));
 
 		render(<Bell ctx={fake.ctx} />);
-		await settle();
+		await waitFor(() => {
+			expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
+		});
 
 		// (The inbox store sets the nav's count from the open questions; the bell counts the
 		// same ones — the answered one is not counted by either.)
 		expect(fake.navCounts).toContainEqual({ route: "questions", count: 2 });
-		expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
 	});
 
 	it("counts mention answers and links a task's answer to the task", async () => {
@@ -135,7 +139,9 @@ describe("the bell", () => {
 	it("links a to-action item to its task, and a pull to its page", async () => {
 		const fake = fakeCtx(() => INBOX);
 		render(<Bell ctx={fake.ctx} />);
-		await settle();
+		await waitFor(() => {
+			expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
+		});
 		fireEvent.click(screen.getByLabelText("4 things wait on you"));
 
 		expect(screen.getByRole("link", { name: /29.1/ })).toBeTruthy();

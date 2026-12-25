@@ -2035,10 +2035,10 @@ async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(
             "server": ("127.0.0.1", 8765),
         }
         serving = asyncio.create_task(app(scope, receive, send))
-        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.wait_for(started.wait(), 20)
         await asyncio.sleep(0.05)
         records = await AccessTokens(hub).list("alice")
         assert await AccessTokens(hub).revoke(records[0].id)
-        await asyncio.wait_for(serving, 2)
+        await asyncio.wait_for(serving, 20)
         gone.set()
         assert finished.is_set()

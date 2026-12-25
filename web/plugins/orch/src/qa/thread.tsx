@@ -7,6 +7,7 @@ import { KeyLink } from "../keyLink";
 import { Markdown } from "../markdown";
 import type { QuestionThread } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
+import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
 import { useAnswer } from "./useAnswer";
 
@@ -63,7 +64,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 		<article className="flex flex-col gap-4">
 			<header className="flex flex-col gap-2">
 				<div className="flex flex-wrap items-center gap-2 text-sm">
-					<KeyLink kind="question" label={question.key} />
+					<KeyLink kind="question" label={question.key} project={project} />
 					<span className="badge badge-ghost badge-sm">{question.state}</span>
 					{question.blocking && <span className="badge badge-error badge-sm">BLOCKING</span>}
 					{question.escalated && <span className="badge badge-warning badge-sm">ESCALATED</span>}
@@ -78,7 +79,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 
 			{question.text !== "" && <Markdown text={question.text} />}
 
-			<About features={features} task={question.task} tasks={tasks} />
+			<About features={features} project={project} task={question.task} tasks={tasks} />
 
 			{question.answer !== null && question.answer !== "" && (
 				<section
@@ -281,7 +282,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 			/>
 
 			<footer className="text-xs opacity-60">
-				<a className="link" href={workspaceHref("/ui/p/orch/questions")}>
+				<a className="link" href={workspaceHref(`/ui/p/orch/questions${projectQuery(project)}`)}>
 					All questions
 				</a>
 			</footer>
@@ -295,10 +296,12 @@ function About({
 	tasks,
 	features,
 	task,
+	project,
 }: {
 	readonly tasks: readonly string[];
 	readonly features: readonly string[];
 	readonly task: string | null;
+	readonly project: string;
 }) {
 	if (task === null && tasks.length === 0 && features.length === 0) {
 		return null;
@@ -307,12 +310,12 @@ function About({
 	return (
 		<div className="flex flex-wrap items-center gap-2 text-xs opacity-70">
 			<span>about</span>
-			{task !== null && <KeyLink kind="task" label={task} />}
+			{task !== null && <KeyLink kind="task" label={task} project={project} />}
 			{others.map((one) => (
-				<KeyLink key={`t-${one}`} kind="task" label={one} />
+				<KeyLink key={`t-${one}`} kind="task" label={one} project={project} />
 			))}
 			{features.map((one) => (
-				<KeyLink key={`f-${one}`} kind="feature" label={one} />
+				<KeyLink key={`f-${one}`} kind="feature" label={one} project={project} />
 			))}
 		</div>
 	);

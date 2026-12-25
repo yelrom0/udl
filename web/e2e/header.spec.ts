@@ -281,7 +281,7 @@ test("from 1024 px on the menu begins where the header ends, with udl above it",
 		await board(page, width, 900);
 		const headerBox = await page.locator("header.udl-header").boundingBox();
 		const menuBox = await page.locator(".drawer-side").boundingBox();
-		const brandBox = await page.getByRole("link", { name: "udl" }).boundingBox();
+		const brandBox = await page.getByRole("link", { name: "udl", exact: true }).boundingBox();
 		expect(headerBox).not.toBeNull();
 		expect(menuBox).not.toBeNull();
 		expect(brandBox).not.toBeNull();

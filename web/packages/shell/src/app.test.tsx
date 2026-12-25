@@ -84,6 +84,16 @@ vi.mock("./plugins/load", () => ({
 				return { update: () => {}, unmount: () => {} };
 			},
 		},
+		header: {
+			project: (target: HTMLElement) => {
+				target.innerHTML = '<button type="button">Project menu</button>';
+				return { update: () => {}, unmount: () => {} };
+			},
+			bell: (target: HTMLElement) => {
+				target.innerHTML = '<button type="button">Bell</button>';
+				return { update: () => {}, unmount: () => {} };
+			},
+		},
 	}),
 }));
 
@@ -207,6 +217,46 @@ describe("the shell", () => {
 		expect(within(side).queryByRole("button", { name: "Sign out" })).toBeNull();
 		expect(screen.getAllByRole("combobox", { name: "Theme" })).toHaveLength(1);
 		expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(1);
+	});
+
+	it("draws a start header contribution after the workspace on a wide page and at the top of the menu on a narrow one (45.12)", async () => {
+		viewportIsWide(true);
+		udl();
+		const plugin: UIPluginInfo = {
+			...CHAT,
+			name: "proj",
+			plugin: null,
+			isolation: "none",
+			base_url: "/ui/plugins/proj/",
+			entry_url: "/ui/plugins/proj/index.js",
+			contributes: {
+				header: [
+					{ id: "project", title: "Project", place: "start" },
+					{ id: "bell", title: "Bell" },
+				],
+			},
+		};
+		setPlugins([plugin], []);
+		registerPlugins([plugin]);
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+		const header = document.querySelector<HTMLElement>("header.udl-header");
+		const side = document.querySelector<HTMLElement>(".drawer-side");
+		expect(header).not.toBeNull();
+		expect(side).not.toBeNull();
+		if (header === null || side === null) {
+			return;
+		}
+		expect(within(header).getByRole("button", { name: "Project menu" })).toBeTruthy();
+		expect(within(header).getByRole("button", { name: "Bell" })).toBeTruthy();
+		expect(within(side).queryByRole("button", { name: "Project menu" })).toBeNull();
+
+		act(() => {
+			viewportIsWide(false);
+		});
+		expect(within(header).queryByRole("button", { name: "Project menu" })).toBeNull();
+		expect(within(header).getByRole("button", { name: "Bell" })).toBeTruthy();
+		await within(side).findByRole("button", { name: "Project menu" });
 	});
 
 	it("puts settings pages under Settings, with one Settings entry in the main menu (45.7)", async () => {

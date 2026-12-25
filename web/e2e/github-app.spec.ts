@@ -83,7 +83,7 @@ test("a person creates a GitHub App and chooses its repos (62.1)", async ({ page
 	await expect(page.getByLabel("May change workflow files")).toBeChecked();
 	await page.getByRole("button", { name: "Create an app for udl" }).click();
 	await page.getByRole("button", { name: "Continue to GitHub" }).click();
-	await page.waitForURL(/\/accounts\/callback/);
+	await page.waitForURL(/\/ui\/w\/default\/accounts/);
 
 	const installed = await page.request.post(`${controls}/github/install`, {
 		data: { account: "acme", repos: ["acme/widgets"] },

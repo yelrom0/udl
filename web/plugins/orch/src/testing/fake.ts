@@ -89,7 +89,20 @@ export function fakeCtx(answer: Answer): Fake {
 		call: async (name, request) => {
 			const body = request ?? {};
 			calls.push({ name, request: body });
-			return await answer(name, body);
+			const value = await answer(name, body);
+			if (
+				name === "orch_list_projects" &&
+				(value === undefined ||
+					(typeof value === "object" &&
+						value !== null &&
+						!Array.isArray(value) &&
+						!Array.isArray((value as JsonObject).projects)))
+			) {
+				// (Every page that works in a project asks for the visible ones first: tests that
+				// do not care about the menu get one project, named as the samples are.)
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
+			return value;
 		},
 		events: {
 			subscribe(filter, callback) {

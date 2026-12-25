@@ -532,15 +532,13 @@ def allowed_anywhere(
 
 def needs_permission_check(who: Principal | None) -> bool:
     """Whether `who` is held to the policy for an operation: udl's own Python (None) and a chat
-    without a person behind it pass; every other caller is checked (an agent by its own
-    statements and its owner's ceiling), and an unknown kind is refused by `statements_for`
-    giving it nothing."""
+    without a person behind it pass; every other caller is checked. An agent always is, by its
+    own statements and its owner's ceiling: without a role it has none and may do nothing. An
+    unknown kind gets nothing from `statements_for`."""
     if who is None:
         return False
     if who.read_only_project is not None:
         return True
-    if who.kind is PrincipalKind.AGENT:
-        return not (who.on_behalf_of is None and who.roles is None and who.role is None)
     return not (who.kind is PrincipalKind.CHAT and who.on_behalf_of is None)
 
 

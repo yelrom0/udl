@@ -163,6 +163,8 @@ owner	orch_list_agents	orch.read	project:demo	True
 owner	orch_list_agents	orch.read	project:other	True
 owner	orch_list_features	orch.read	project:demo	True
 owner	orch_list_features	orch.read	project:other	True
+owner	orch_list_guards	orch.read	project:demo	True
+owner	orch_list_guards	orch.read	project:other	True
 owner	orch_list_mentionable	orch.read	project:demo	True
 owner	orch_list_mentionable	orch.read	project:other	True
 owner	orch_list_projects	orch.read	workspace	True
@@ -196,6 +198,8 @@ owner	orch_readiness	orch.read	project:demo	True
 owner	orch_readiness	orch.read	project:other	True
 owner	orch_ready	orch.write	project:demo	True
 owner	orch_ready	orch.write	project:other	True
+owner	orch_remove_guard	orch.admin	project:demo	True
+owner	orch_remove_guard	orch.admin	project:other	True
 owner	orch_remove_link	orch.write	project:demo	True
 owner	orch_remove_link	orch.write	project:other	True
 owner	orch_reorder_queue	decide.assign	project:demo	True
@@ -226,6 +230,8 @@ owner	orch_set_auto_merge	orch.admin	project:demo	True
 owner	orch_set_auto_merge	orch.admin	project:other	True
 owner	orch_set_feature	orch.write	project:demo	True
 owner	orch_set_feature	orch.write	project:other	True
+owner	orch_set_guard	orch.admin	project:demo	True
+owner	orch_set_guard	orch.admin	project:other	True
 owner	orch_set_project	orch.admin	workspace	True
 owner	orch_set_repo	orch.admin	project:demo	True
 owner	orch_set_repo	orch.admin	project:other	True
@@ -453,6 +459,8 @@ admin	orch_list_agents	orch.read	project:demo	True
 admin	orch_list_agents	orch.read	project:other	True
 admin	orch_list_features	orch.read	project:demo	True
 admin	orch_list_features	orch.read	project:other	True
+admin	orch_list_guards	orch.read	project:demo	True
+admin	orch_list_guards	orch.read	project:other	True
 admin	orch_list_mentionable	orch.read	project:demo	True
 admin	orch_list_mentionable	orch.read	project:other	True
 admin	orch_list_projects	orch.read	workspace	True
@@ -486,6 +494,8 @@ admin	orch_readiness	orch.read	project:demo	True
 admin	orch_readiness	orch.read	project:other	True
 admin	orch_ready	orch.write	project:demo	True
 admin	orch_ready	orch.write	project:other	True
+admin	orch_remove_guard	orch.admin	project:demo	True
+admin	orch_remove_guard	orch.admin	project:other	True
 admin	orch_remove_link	orch.write	project:demo	True
 admin	orch_remove_link	orch.write	project:other	True
 admin	orch_reorder_queue	decide.assign	project:demo	True
@@ -516,6 +526,8 @@ admin	orch_set_auto_merge	orch.admin	project:demo	True
 admin	orch_set_auto_merge	orch.admin	project:other	True
 admin	orch_set_feature	orch.write	project:demo	True
 admin	orch_set_feature	orch.write	project:other	True
+admin	orch_set_guard	orch.admin	project:demo	True
+admin	orch_set_guard	orch.admin	project:other	True
 admin	orch_set_project	orch.admin	workspace	True
 admin	orch_set_repo	orch.admin	project:demo	True
 admin	orch_set_repo	orch.admin	project:other	True
@@ -743,6 +755,8 @@ member	orch_list_agents	orch.read	project:demo	True
 member	orch_list_agents	orch.read	project:other	True
 member	orch_list_features	orch.read	project:demo	True
 member	orch_list_features	orch.read	project:other	True
+member	orch_list_guards	orch.read	project:demo	True
+member	orch_list_guards	orch.read	project:other	True
 member	orch_list_mentionable	orch.read	project:demo	True
 member	orch_list_mentionable	orch.read	project:other	True
 member	orch_list_projects	orch.read	workspace	True
@@ -776,6 +790,8 @@ member	orch_readiness	orch.read	project:demo	True
 member	orch_readiness	orch.read	project:other	True
 member	orch_ready	orch.write	project:demo	True
 member	orch_ready	orch.write	project:other	True
+member	orch_remove_guard	orch.admin	project:demo	False
+member	orch_remove_guard	orch.admin	project:other	False
 member	orch_remove_link	orch.write	project:demo	True
 member	orch_remove_link	orch.write	project:other	True
 member	orch_reorder_queue	decide.assign	project:demo	False
@@ -806,6 +822,8 @@ member	orch_set_auto_merge	orch.admin	project:demo	False
 member	orch_set_auto_merge	orch.admin	project:other	False
 member	orch_set_feature	orch.write	project:demo	True
 member	orch_set_feature	orch.write	project:other	True
+member	orch_set_guard	orch.admin	project:demo	False
+member	orch_set_guard	orch.admin	project:other	False
 member	orch_set_project	orch.admin	workspace	False
 member	orch_set_repo	orch.admin	project:demo	False
 member	orch_set_repo	orch.admin	project:other	False
@@ -1033,6 +1051,8 @@ guest	orch_list_agents	orch.read	project:demo	False
 guest	orch_list_agents	orch.read	project:other	False
 guest	orch_list_features	orch.read	project:demo	False
 guest	orch_list_features	orch.read	project:other	False
+guest	orch_list_guards	orch.read	project:demo	False
+guest	orch_list_guards	orch.read	project:other	False
 guest	orch_list_mentionable	orch.read	project:demo	False
 guest	orch_list_mentionable	orch.read	project:other	False
 guest	orch_list_projects	orch.read	workspace	False
@@ -1066,6 +1086,8 @@ guest	orch_readiness	orch.read	project:demo	False
 guest	orch_readiness	orch.read	project:other	False
 guest	orch_ready	orch.write	project:demo	False
 guest	orch_ready	orch.write	project:other	False
+guest	orch_remove_guard	orch.admin	project:demo	False
+guest	orch_remove_guard	orch.admin	project:other	False
 guest	orch_remove_link	orch.write	project:demo	False
 guest	orch_remove_link	orch.write	project:other	False
 guest	orch_reorder_queue	decide.assign	project:demo	False
@@ -1096,6 +1118,8 @@ guest	orch_set_auto_merge	orch.admin	project:demo	False
 guest	orch_set_auto_merge	orch.admin	project:other	False
 guest	orch_set_feature	orch.write	project:demo	False
 guest	orch_set_feature	orch.write	project:other	False
+guest	orch_set_guard	orch.admin	project:demo	False
+guest	orch_set_guard	orch.admin	project:other	False
 guest	orch_set_project	orch.admin	workspace	False
 guest	orch_set_repo	orch.admin	project:demo	False
 guest	orch_set_repo	orch.admin	project:other	False
@@ -1323,6 +1347,8 @@ guest (project demo)	orch_list_agents	orch.read	project:demo	True
 guest (project demo)	orch_list_agents	orch.read	project:other	False
 guest (project demo)	orch_list_features	orch.read	project:demo	True
 guest (project demo)	orch_list_features	orch.read	project:other	False
+guest (project demo)	orch_list_guards	orch.read	project:demo	True
+guest (project demo)	orch_list_guards	orch.read	project:other	False
 guest (project demo)	orch_list_mentionable	orch.read	project:demo	True
 guest (project demo)	orch_list_mentionable	orch.read	project:other	False
 guest (project demo)	orch_list_projects	orch.read	workspace	False
@@ -1356,6 +1382,8 @@ guest (project demo)	orch_readiness	orch.read	project:demo	True
 guest (project demo)	orch_readiness	orch.read	project:other	False
 guest (project demo)	orch_ready	orch.write	project:demo	False
 guest (project demo)	orch_ready	orch.write	project:other	False
+guest (project demo)	orch_remove_guard	orch.admin	project:demo	False
+guest (project demo)	orch_remove_guard	orch.admin	project:other	False
 guest (project demo)	orch_remove_link	orch.write	project:demo	False
 guest (project demo)	orch_remove_link	orch.write	project:other	False
 guest (project demo)	orch_reorder_queue	decide.assign	project:demo	False
@@ -1386,6 +1414,8 @@ guest (project demo)	orch_set_auto_merge	orch.admin	project:demo	False
 guest (project demo)	orch_set_auto_merge	orch.admin	project:other	False
 guest (project demo)	orch_set_feature	orch.write	project:demo	False
 guest (project demo)	orch_set_feature	orch.write	project:other	False
+guest (project demo)	orch_set_guard	orch.admin	project:demo	False
+guest (project demo)	orch_set_guard	orch.admin	project:other	False
 guest (project demo)	orch_set_project	orch.admin	workspace	False
 guest (project demo)	orch_set_repo	orch.admin	project:demo	False
 guest (project demo)	orch_set_repo	orch.admin	project:other	False
@@ -1613,6 +1643,8 @@ maintainer (project demo)	orch_list_agents	orch.read	project:demo	True
 maintainer (project demo)	orch_list_agents	orch.read	project:other	False
 maintainer (project demo)	orch_list_features	orch.read	project:demo	True
 maintainer (project demo)	orch_list_features	orch.read	project:other	False
+maintainer (project demo)	orch_list_guards	orch.read	project:demo	True
+maintainer (project demo)	orch_list_guards	orch.read	project:other	False
 maintainer (project demo)	orch_list_mentionable	orch.read	project:demo	True
 maintainer (project demo)	orch_list_mentionable	orch.read	project:other	False
 maintainer (project demo)	orch_list_projects	orch.read	workspace	False
@@ -1646,6 +1678,8 @@ maintainer (project demo)	orch_readiness	orch.read	project:demo	True
 maintainer (project demo)	orch_readiness	orch.read	project:other	False
 maintainer (project demo)	orch_ready	orch.write	project:demo	True
 maintainer (project demo)	orch_ready	orch.write	project:other	False
+maintainer (project demo)	orch_remove_guard	orch.admin	project:demo	True
+maintainer (project demo)	orch_remove_guard	orch.admin	project:other	False
 maintainer (project demo)	orch_remove_link	orch.write	project:demo	True
 maintainer (project demo)	orch_remove_link	orch.write	project:other	False
 maintainer (project demo)	orch_reorder_queue	decide.assign	project:demo	True
@@ -1676,6 +1710,8 @@ maintainer (project demo)	orch_set_auto_merge	orch.admin	project:demo	True
 maintainer (project demo)	orch_set_auto_merge	orch.admin	project:other	False
 maintainer (project demo)	orch_set_feature	orch.write	project:demo	True
 maintainer (project demo)	orch_set_feature	orch.write	project:other	False
+maintainer (project demo)	orch_set_guard	orch.admin	project:demo	True
+maintainer (project demo)	orch_set_guard	orch.admin	project:other	False
 maintainer (project demo)	orch_set_project	orch.admin	workspace	False
 maintainer (project demo)	orch_set_repo	orch.admin	project:demo	True
 maintainer (project demo)	orch_set_repo	orch.admin	project:other	False
@@ -1903,6 +1939,8 @@ contributor (project demo)	orch_list_agents	orch.read	project:demo	True
 contributor (project demo)	orch_list_agents	orch.read	project:other	False
 contributor (project demo)	orch_list_features	orch.read	project:demo	True
 contributor (project demo)	orch_list_features	orch.read	project:other	False
+contributor (project demo)	orch_list_guards	orch.read	project:demo	True
+contributor (project demo)	orch_list_guards	orch.read	project:other	False
 contributor (project demo)	orch_list_mentionable	orch.read	project:demo	True
 contributor (project demo)	orch_list_mentionable	orch.read	project:other	False
 contributor (project demo)	orch_list_projects	orch.read	workspace	False
@@ -1936,6 +1974,8 @@ contributor (project demo)	orch_readiness	orch.read	project:demo	True
 contributor (project demo)	orch_readiness	orch.read	project:other	False
 contributor (project demo)	orch_ready	orch.write	project:demo	True
 contributor (project demo)	orch_ready	orch.write	project:other	False
+contributor (project demo)	orch_remove_guard	orch.admin	project:demo	False
+contributor (project demo)	orch_remove_guard	orch.admin	project:other	False
 contributor (project demo)	orch_remove_link	orch.write	project:demo	True
 contributor (project demo)	orch_remove_link	orch.write	project:other	False
 contributor (project demo)	orch_reorder_queue	decide.assign	project:demo	False
@@ -1966,6 +2006,8 @@ contributor (project demo)	orch_set_auto_merge	orch.admin	project:demo	False
 contributor (project demo)	orch_set_auto_merge	orch.admin	project:other	False
 contributor (project demo)	orch_set_feature	orch.write	project:demo	True
 contributor (project demo)	orch_set_feature	orch.write	project:other	False
+contributor (project demo)	orch_set_guard	orch.admin	project:demo	False
+contributor (project demo)	orch_set_guard	orch.admin	project:other	False
 contributor (project demo)	orch_set_project	orch.admin	workspace	False
 contributor (project demo)	orch_set_repo	orch.admin	project:demo	False
 contributor (project demo)	orch_set_repo	orch.admin	project:other	False
@@ -2193,6 +2235,8 @@ viewer (project demo)	orch_list_agents	orch.read	project:demo	True
 viewer (project demo)	orch_list_agents	orch.read	project:other	False
 viewer (project demo)	orch_list_features	orch.read	project:demo	True
 viewer (project demo)	orch_list_features	orch.read	project:other	False
+viewer (project demo)	orch_list_guards	orch.read	project:demo	True
+viewer (project demo)	orch_list_guards	orch.read	project:other	False
 viewer (project demo)	orch_list_mentionable	orch.read	project:demo	True
 viewer (project demo)	orch_list_mentionable	orch.read	project:other	False
 viewer (project demo)	orch_list_projects	orch.read	workspace	False
@@ -2226,6 +2270,8 @@ viewer (project demo)	orch_readiness	orch.read	project:demo	True
 viewer (project demo)	orch_readiness	orch.read	project:other	False
 viewer (project demo)	orch_ready	orch.write	project:demo	False
 viewer (project demo)	orch_ready	orch.write	project:other	False
+viewer (project demo)	orch_remove_guard	orch.admin	project:demo	False
+viewer (project demo)	orch_remove_guard	orch.admin	project:other	False
 viewer (project demo)	orch_remove_link	orch.write	project:demo	False
 viewer (project demo)	orch_remove_link	orch.write	project:other	False
 viewer (project demo)	orch_reorder_queue	decide.assign	project:demo	False
@@ -2256,6 +2302,8 @@ viewer (project demo)	orch_set_auto_merge	orch.admin	project:demo	False
 viewer (project demo)	orch_set_auto_merge	orch.admin	project:other	False
 viewer (project demo)	orch_set_feature	orch.write	project:demo	False
 viewer (project demo)	orch_set_feature	orch.write	project:other	False
+viewer (project demo)	orch_set_guard	orch.admin	project:demo	False
+viewer (project demo)	orch_set_guard	orch.admin	project:other	False
 viewer (project demo)	orch_set_project	orch.admin	workspace	False
 viewer (project demo)	orch_set_repo	orch.admin	project:demo	False
 viewer (project demo)	orch_set_repo	orch.admin	project:other	False
