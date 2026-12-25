@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { API_KEY, acceptPasswordInvite, hub, SIGNED_OUT, signOut, unique } from "./helpers";
 
 // 45.11: a hub admin chooses another workspace from the header; the page moves to that
@@ -60,6 +60,27 @@ async function cancelTask(url: string, workspace: string, project: string): Prom
 	expect(answer.ok, await answer.text()).toBe(true);
 }
 
+/** Open the workspace menu and choose `to`; wait for the load it causes, or for the saved choice
+ * when choosing the workspace the page is already in (no reload). */
+async function choose(page: Page, from: string, to: string): Promise<void> {
+	await page.getByLabel(`Workspace: ${from}`).click();
+	if (from === to) {
+		await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.url().includes("/session/preferences/workspace") &&
+					response.request().method() === "PUT",
+			),
+			page.getByRole("button", { name: to, exact: true }).click(),
+		]);
+		return;
+	}
+	await Promise.all([
+		page.waitForEvent("load"),
+		page.getByRole("button", { name: to, exact: true }).click(),
+	]);
+}
+
 test("choosing a workspace in the header opens the same page there, else the start page", async ({
 	page,
 }, testInfo) => {
@@ -77,12 +98,10 @@ test("choosing a workspace in the header opens the same page there, else the sta
 		await page.goto(`${url}/ui/w/udl/p/orch/board?project=${projectName}`);
 		const current = page.getByLabel("Workspace: udl");
 		await expect(current).toBeVisible();
-		await current.click();
-		await page.getByRole("button", { name: "default", exact: true }).click();
+		await choose(page, "udl", "default");
 		await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/board(\?.*)?$/);
 		expect(new URL(page.url()).searchParams.get("project")).not.toBe(projectName);
-		await page.getByLabel("Workspace: default").click();
-		await page.getByRole("button", { name: "udl", exact: true }).click();
+		await choose(page, "default", "udl");
 		await expect(page).toHaveURL(/\/ui\/w\/udl\/p\/orch\/board(\?.*)?$/);
 		const back = new URL(page.url()).searchParams.get("project");
 		expect(back === null || back === projectName).toBe(true);
@@ -92,13 +111,11 @@ test("choosing a workspace in the header opens the same page there, else the sta
 		// A page of one thing belongs to its workspace: changing workspace opens the start page.
 		await page.goto(`${url}/ui/w/udl/p/orch/tasks/1.1?project=${projectName}`);
 		await expect(page.getByLabel("Workspace: udl")).toBeVisible();
-		await page.getByLabel("Workspace: udl").click();
-		await page.getByRole("button", { name: "default", exact: true }).click();
+		await choose(page, "udl", "default");
 		await expect(page).toHaveURL(/\/ui\/w\/default\/$/);
 
 		await page.goto(`${url}/ui/w/udl/`);
-		await page.getByLabel("Workspace: udl").click();
-		await page.getByRole("button", { name: "udl", exact: true }).click();
+		await choose(page, "udl", "udl");
 		await page.setViewportSize({ width: 360, height: 800 });
 		await page.goto(`${url}/ui/w/udl/`);
 		await page.getByRole("button", { name: "Menu" }).click();
@@ -127,14 +144,12 @@ test("signing in at the plain address opens the workspace chosen last, and back 
 	await makeWorkspace(url, "udl");
 	await page.goto(`${url}/ui/w/default/accounts`);
 	await expect(page.getByLabel("Workspace: default")).toBeVisible();
-	await page.getByLabel("Workspace: default").click();
-	await page.getByRole("button", { name: "udl", exact: true }).click();
+	await choose(page, "default", "udl");
 	await expect(page).toHaveURL(/\/ui\/w\/udl\/accounts$/);
 	await page.goBack();
 	await expect(page).toHaveURL(/\/ui\/w\/default\/accounts$/);
 
-	await page.getByLabel("Workspace: default").click();
-	await page.getByRole("button", { name: "udl", exact: true }).click();
+	await choose(page, "default", "udl");
 	await expect(page).toHaveURL(/\/ui\/w\/udl\/accounts$/);
 	await signOut(page);
 	await page.goto(`${url}/ui/`);

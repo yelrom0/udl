@@ -69,6 +69,9 @@ export function WorkspaceMenu({
 		} catch {
 			// (The choice still works when the preference cannot be kept.)
 		}
+		if (name === current) {
+			return;
+		}
 		const here = window.location.pathname;
 		const base = basePath();
 		const withoutBase = here.startsWith(base) ? here.slice(base.length) : here;
