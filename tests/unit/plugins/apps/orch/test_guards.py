@@ -369,3 +369,22 @@ def test_a_repo_or_project_may_set_the_container_and_a_guards_own_value_wins() -
     assert effective_run_in(own, project, repo) == ("host", None)
     plain = RepoRecord(project="p", name="r2", github="o/r2", account="github:o")
     assert effective_run_in(GuardData(command=["make"]), project, plain) == ("container", "proj:1")
+
+
+def test_service_names_are_plain_and_do_not_collide() -> None:
+    from udl.plugins.apps.orch.models import Guard
+
+    service = {
+        "image": "postgres@sha256:" + "a" * 64,
+        "port": 5432,
+        "ready": ["true"],
+    }
+    with pytest.raises(ValidationError, match="service name"):
+        Guard.model_validate(
+            {
+                "command": ["true"],
+                "run_in": "container",
+                "image": "python@sha256:" + "b" * 64,
+                "services": {"Bad_Name": service},
+            }
+        )

@@ -39,10 +39,19 @@ def ours(owner: str) -> list[str]:
     ).splitlines()
 
 
+_VOLUMES_BEFORE: dict[str, set[str]] = {}
+
+
+def volumes() -> set[str]:
+    all_volumes = set(docker("volume", "ls", "-q").split())
+    return {one for one in all_volumes if not one.startswith("udl-cache-")}
+
+
 @pytest.fixture
 async def foreign() -> AsyncIterator[str]:
     """Somebody else's container, which must never be touched; and all of ours gone after."""
     name = f"udl-foreign-{uuid4().hex[:8]}"
+    _VOLUMES_BEFORE[name] = volumes()
     docker("run", "-d", "--name", name, "--label", "udl-tests", IMAGE, "sleep", "600")
     owner = udl_id()
     try:
@@ -50,10 +59,14 @@ async def foreign() -> AsyncIterator[str]:
     finally:
         docker("rm", "-f", name)
         for one in ours(owner):
-            docker("rm", "-f", one.split()[0])
+            docker("rm", "-f", "-v", one.split()[0])
         found = docker("volume", "ls", "-q", "--filter", f"label=udl-owner={owner}")
         for volume in found.split():
             docker("volume", "rm", "-f", volume)
+        nets = docker("network", "ls", "-q", "--filter", f"label=udl-owner={owner}")
+        for net in nets.split():
+            docker("network", "rm", net)
+        _VOLUMES_BEFORE.pop(name, None)
 
 
 async def in_container(service: UDLService, worktree: Path, script: str, **more: object) -> None:
@@ -109,6 +122,9 @@ async def clean(foreign_name: str, *jobs: GateJob) -> None:
     for net in nets:
         docker("network", "rm", net)
     assert docker("network", "ls", "-q", "--filter", f"label=udl-owner={udl_id()}") == ""
+    nets = docker("network", "ls", "-q", "--filter", f"label=udl-owner={udl_id()}")
+    assert nets == ""
+    assert volumes() == _VOLUMES_BEFORE.get(foreign_name, volumes())
     assert docker("inspect", "--format", "{{.State.Running}}", foreign_name) == "true"
 
 

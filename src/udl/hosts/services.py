@@ -31,6 +31,8 @@ class ServiceLike(Protocol):
     def memory(self) -> int: ...
 
 
+_BACKGROUND: set[asyncio.Task[None]] = set()
+
 SERVICE_CAPS: dict[str, tuple[str, ...]] = {
     "postgres": ("CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"),
     "mysql": ("CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"),
@@ -71,17 +73,27 @@ async def _shielded_run(
     *,
     stdin: bytes | None = None,
     cancel: CancelToken | None = None,
+    cleanup: Sequence[Sequence[str]] = (),
 ) -> ProcessResult:
-    """Run `argv` and, if this call is stopped, wait for it to finish anyway (so a made
-    container or network can then be removed instead of appearing after the stop)."""
+    """Run `argv`; if this call is stopped, let it finish in the background and then remove
+    whatever it made, so a stop answers at once and nothing appears after it."""
     future: asyncio.Future[ProcessResult] = asyncio.ensure_future(
         base.run(argv, stdin=stdin, check=False, cancel=cancel)
     )
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:
-        with contextlib.suppress(Exception):
-            await future
+
+        async def later() -> None:
+            with contextlib.suppress(Exception):
+                await future
+            for one in cleanup:
+                with contextlib.suppress(Exception):
+                    await base.run(list(one), check=False)
+
+        task: asyncio.Task[None] = asyncio.create_task(later())
+        _BACKGROUND.add(task)
+        task.add_done_callback(_BACKGROUND.discard)
         raise
 
 
@@ -107,10 +119,8 @@ async def start_services(
     net_labels = [*labels, f"udl-owner={owner_id}", f"udl-guard={job_id}"]
     containers: list[str] = []
     env: dict[str, str] = {}
-    made_net = False
     try:
-        created = await _shielded_run(
-            base,
+        created = await base.run(
             [
                 engine,
                 "network",
@@ -119,12 +129,12 @@ async def start_services(
                 *[arg for label in net_labels for arg in ("--label", label)],
                 net,
             ],
+            check=False,
             cancel=cancel,
         )
         if created.returncode != 0:
             lines = (created.stderr or created.stdout).strip().splitlines()
             raise NotAllowed(f"could not make the job's network: {lines[-1] if lines else ''}")
-        made_net = True
         for name, service in services.items():
             image = await resolve_image(base, engine=engine, image=service.image, cancel=cancel)
             container = f"udl-svc-{job_id[:12]}{suffix}-{name}"
@@ -160,6 +170,10 @@ async def start_services(
                 argv,
                 stdin=env_lines(service.env).encode(),
                 cancel=cancel,
+                cleanup=[
+                    [engine, "rm", "-f", "-v", container],
+                    [engine, "network", "rm", net],
+                ],
             )
             if made.returncode != 0:
                 lines = (made.stderr or made.stdout).strip().splitlines()
@@ -186,7 +200,7 @@ async def start_services(
                 base,
                 engine=engine,
                 containers=containers,
-                network=net if made_net else "",
+                network=net,
             )
         )
         raise
@@ -206,13 +220,21 @@ async def _wait_ready(
     while True:
         if cancel is not None and cancel.cancelled:
             raise NotAllowed(f"service {name} was stopped while waiting for it to be ready")
-        done = await base.run(
-            [engine, "exec", container, *ready],
-            within=timedelta(seconds=10),
-            check=False,
-            cancel=cancel,
-        )
-        if done.returncode == 0:
+        try:
+            done = await base.run(
+                [engine, "exec", container, *ready],
+                within=timedelta(seconds=10),
+                check=False,
+                cancel=cancel,
+            )
+            failed_text = (done.stderr or done.stdout).strip()
+            code = done.returncode
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError as err:
+            failed_text = str(err)
+            code = 1
+        if code == 0:
             return
         alive = await base.run(
             [engine, "inspect", "--format", "{{.State.Running}}", container],
@@ -227,7 +249,7 @@ async def _wait_ready(
             detail = f": {tail}" if tail else ""
             raise NotAllowed(f"service {name} ended before it was ready{detail}")
         if time.monotonic() >= deadline:
-            lines = (done.stderr or done.stdout).strip().splitlines()
+            lines = failed_text.splitlines()
             detail = f": {lines[-1]}" if lines else ""
             raise NotAllowed(f"service {name} was not ready in {int(timeout)} seconds{detail}")
         await asyncio.sleep(0.2)

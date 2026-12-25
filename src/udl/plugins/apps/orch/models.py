@@ -625,6 +625,7 @@ _SECRET_WORDS: Final = (
     "CREDENTIAL",
 )
 _SECRET_WORD_PARTS: Final = {"AUTH", "KEY", "PAT", "PWD", "PASS"}
+_SAFE_ENV_NAMES: Final = {"POSTGRES_HOST_AUTH_METHOD"}
 _LOGIN_IN_URL: Final = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
 
 
@@ -662,7 +663,7 @@ class Service(_Model):
         for name, item in self.env.items():
             if name in {"CI", "HOME", "PATH"}:
                 raise ValueError(f"environment name {name!r} is set by udl itself")
-            if _looks_like_secret(name):
+            if name not in _SAFE_ENV_NAMES and _looks_like_secret(name):
                 raise ValueError(f"environment name {name!r} looks like a secret")
             if mask_secrets(item) != item or _LOGIN_IN_URL.search(item) is not None:
                 raise ValueError(f"the value of environment name {name!r} looks like a secret")
@@ -731,6 +732,17 @@ class Guard(_Model):
             check_image(self.image)
         if self.services and self.run_in == "host":
             raise ValueError("services are only for a guard that runs in a container")
+        seen_env: dict[str, str] = {}
+        for name in self.services:
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
+                raise ValueError(f"service name {name!r} must match [a-z][a-z0-9-]{{0,30}}")
+            env_name = "".join(c if c.isalnum() else "_" for c in name).upper()
+            if env_name in seen_env:
+                raise ValueError(
+                    f"services {seen_env[env_name]!r} and {name!r} give the same "
+                    f"UDL_SERVICE_{env_name}_ name"
+                )
+            seen_env[env_name] = name
         return self
 
     @field_validator("env")
@@ -739,7 +751,7 @@ class Guard(_Model):
         for name, item in value.items():
             if name in {"CI", "HOME", "PATH"}:
                 raise ValueError(f"environment name {name!r} is set by udl itself")
-            if _looks_like_secret(name):
+            if name not in _SAFE_ENV_NAMES and _looks_like_secret(name):
                 raise ValueError(
                     f"environment name {name!r} looks like a secret: guards take plain values, "
                     "not secrets (put a secret in the account's credentials)"
