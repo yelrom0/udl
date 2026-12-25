@@ -24,11 +24,10 @@ from hypothesis import strategies as st
 # Local Imports
 from tests.interface.test_hub_people import Hub
 
-from support.api import BASE_URL
 from udl.core.operations import OperationRegistry
 from udl.db.records import RecordQuery
 from udl.hub.records import Workspace
-from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
+from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE_HTTPS
 from udl.people.grants import statements_for
 from udl.people.permissions import catalogue
 from udl.people.policy import Statement, evaluate
@@ -236,9 +235,9 @@ async def _make_world(directory: Path, *, hypothesis: bool = False) -> World:
         bob_user, signed_in_with="password"
     )
     bob_browser = {
-        "Cookie": f"{SESSION_COOKIE}={session}",
+        "Cookie": f"{SESSION_COOKIE_HTTPS}={session}",
         CSRF_HEADER: CSRF_VALUE,
-        "Origin": BASE_URL,
+        "Origin": "https://hub.example",
         "X-UDL-Workspace": "a",
     }
     world = World(hub, client, bob, bob_browser)

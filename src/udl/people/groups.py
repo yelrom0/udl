@@ -18,6 +18,7 @@ from uuid import uuid4
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import AlreadyExists, ConfigError, DoesNotExist, DuplicateKey, NotAllowed
+from udl.people.access_changes import notify_access_changed
 from udl.people.records import (
     GROUP_MEMBER_PATTERN,
     Group,
@@ -187,6 +188,7 @@ class Groups:
                 return existing
             raise
         await self._changed(group, [member], [])
+        notify_access_changed(handle=member)
         return stored
 
     async def remove(self, name: str, member: str) -> bool:
@@ -199,6 +201,7 @@ class Groups:
         removed = await self._db.delete_record(GroupMember, existing.id)
         if removed:
             await self._changed(group, [], [member])
+            notify_access_changed(handle=member)
         return removed
 
     async def delete(self, name: str) -> bool:
@@ -211,6 +214,8 @@ class Groups:
         deleted = await self._db.delete_record(Group, group.id)
         if deleted:
             await self._changed(group, [], [one.member for one in members])
+            for one in members:
+                notify_access_changed(handle=one.member)
         return deleted
 
     async def remove_member_everywhere(self, member: str) -> int:
@@ -225,6 +230,7 @@ class Groups:
                 group = await self._find(record.group)
                 if group is not None:
                     await self._changed(group, [], [member])
+                    notify_access_changed(handle=member)
         return removed
 
     async def _find(self, name: str) -> Group | None:
