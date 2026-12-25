@@ -33,7 +33,7 @@ export function HeaderPoint({
 }: {
 	readonly registry?: Registry;
 	readonly place?: "start" | "end";
-}): React.ReactElement {
+}): React.ReactElement | null {
 	// (The plugins' manifests, so a contribution appears once udl's list has been read.)
 	const manifests = usePlugins();
 	const viewer = usePeople((people) => people.viewer);
@@ -43,16 +43,19 @@ export function HeaderPoint({
 	const unseenNotices = usePeople((people) => people.unseenNotices);
 	const loadNotices = usePeople((people) => people.loadNotices);
 	useEffect(() => {
-		if (isPerson) {
+		if (place === "end" && isPerson) {
 			void loadNotices();
 		}
-	}, [isPerson, loadNotices]);
+	}, [place, isPerson, loadNotices]);
 	const fillings = fillingsOf(registry, place).filter((filling) =>
 		mayReadPlugin(filling.plugin.name, manifests, reads, hubAdmin, isPerson),
 	);
+	if (place === "start" && fillings.length === 0) {
+		return null;
+	}
 	return (
 		<div className="udl-header-slot">
-			{isPerson && unseenNotices > 0 ? (
+			{place === "end" && isPerson && unseenNotices > 0 ? (
 				<a
 					href={`${basePath()}/account`}
 					className="btn btn-ghost btn-sm gap-1 px-2"

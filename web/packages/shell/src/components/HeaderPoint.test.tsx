@@ -160,6 +160,42 @@ describe("the header point", () => {
 		await screen.findByRole("button", { name: "templar/note" });
 	});
 
+	it("shows the unseen-changes badge only at the end, once, with both places drawn", async () => {
+		let loads = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				loads += 1;
+				return new Response(JSON.stringify({ notices: [], unseen: 2 }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}),
+		);
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 2 });
+		const registry = registryWith([
+			["orch/project", ORCH, "start"],
+			["orch/bell", ORCH],
+		]);
+
+		const { container } = render(
+			<>
+				<HeaderPoint place="start" registry={registry} />
+				<HeaderPoint place="end" registry={registry} />
+			</>,
+		);
+		await screen.findByRole("link", { name: /Changes/ });
+		expect(screen.getAllByRole("link", { name: /Changes/ })).toHaveLength(1);
+		expect(container.querySelectorAll(".badge")).toHaveLength(1);
+		expect(loads).toBe(1);
+	});
+
+	it("draws nothing at an empty start, not even a slot", () => {
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 2 });
+		const { container } = render(<HeaderPoint place="start" registry={registryWith([])} />);
+		expect(container.innerHTML).toBe("");
+	});
+
 	it("draws each contribution at its place: start beside the workspace, end (the default) beside the theme", async () => {
 		const registry = registryWith([
 			["orch/project", ORCH, "start"],

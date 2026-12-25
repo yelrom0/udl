@@ -301,7 +301,7 @@ function Layout() {
 					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
 					{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
 					{!wide ? (
-						<div className="w-full border-b border-base-300 p-2">
+						<div className="w-full border-b border-base-300 p-2 empty:hidden">
 							<HeaderPoint place="start" />
 						</div>
 					) : null}
