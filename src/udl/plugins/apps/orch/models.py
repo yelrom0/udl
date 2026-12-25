@@ -840,6 +840,17 @@ class Project(_Model):
     """Whether a task may start on top of one that is not merged yet (63.4)."""
     guards: dict[Name, Guard] = Field(default_factory=dict)
     """Guards for all its repos; a repo's guard of the same name replaces it."""
+    guard_files: list[str] = Field(default_factory=lambda: list(DEFAULT_GUARD_FILES))
+    """Files whose change means a branch changes its own guards."""
+
+
+DEFAULT_GUARD_FILES: tuple[str, ...] = (
+    "Makefile",
+    "package.json",
+    "pyproject.toml",
+    "Containerfile",
+    ".github/workflows/**",
+)
 
 
 class ProjectChanged(BaseModel):
@@ -2025,6 +2036,8 @@ class MergeRow(_Model):
     """When it reached where it is: ready, or merged."""
     followed: list[Key] = Field(default_factory=list[Key])
     """The tasks that needed it (what followed a merge: they rebase and push again)."""
+    guard_files: list[str] = Field(default_factory=list[str])
+    """The guard files this task's push changed (it changes its own checks)."""
 
 
 class AgentRole(StrEnum):

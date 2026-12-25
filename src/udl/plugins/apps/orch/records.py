@@ -86,6 +86,7 @@ from udl.plugins.apps.orch.guard_runs import GuardResult
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
+    DEFAULT_GUARD_FILES,
     DONE,
     IN_PROGRESS,
     MERGED,
@@ -191,6 +192,8 @@ class Project(Record):
     """Whether a task may start on top of one that is not merged yet (63.4)."""
     guards: dict[Name, Guard] = Field(default_factory=dict)
     """Guards for all its repos; a repo's guard of the same name replaces it."""
+    guard_files: list[str] = Field(default_factory=lambda: list(DEFAULT_GUARD_FILES))
+    """Files whose change means a branch changes its own guards."""
 
     @model_validator(mode="after")
     def _fill_decisions(self) -> Self:
@@ -1007,6 +1010,8 @@ class GateJob(Record):
     """When its waiter last said it was still waiting (63.7)."""
     guards: list[GuardResult] = Field(default_factory=list[GuardResult])
     """The guards a push ran or is running, in plan order (empty: a job from before 62.4)."""
+    guard_files: list[str] = Field(default_factory=list[str])
+    """The project's guard files this push changed."""
 
     @classmethod
     def example(cls) -> Self:

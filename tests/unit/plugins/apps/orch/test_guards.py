@@ -315,3 +315,14 @@ def test_a_refusal_from_inside_never_repeats_the_value(
         kind.model_validate({**fields, "guards": {"check": guard}})
 
     assert "hunter2-value" not in str(caught.value)
+
+
+def test_a_project_names_the_guard_files_and_a_change_matches_them() -> None:
+    from udl.plugins.apps.orch.guard_plan import matches
+    from udl.plugins.apps.orch.models import DEFAULT_GUARD_FILES, Project
+
+    project = Project(name="udl", title="udl")
+    assert project.guard_files == list(DEFAULT_GUARD_FILES)
+    assert matches(project.guard_files, ["Makefile"])
+    assert matches(project.guard_files, [".github/workflows/ci.yml"])
+    assert not matches(project.guard_files, ["src/udl/core.py"])

@@ -5452,7 +5452,15 @@ class Orch(AppPlugin[OrchSettings]):
         asked = reviews[0] if reviews else None
         if asked is not None and link.state.head_sha and asked.head != link.state.head_sha:
             asked = None
+        guard_files: list[str] = []
+        for gate_job in await stored.GateJobRecords(self.records).jobs(
+            project=project.name, task=task.key
+        ):
+            if gate_job.purpose is GatePurpose.PUSH:
+                guard_files = list(gate_job.guard_files)
+                break
         return MergeRow(
+            guard_files=guard_files,
             merger=(
                 MergerState.CHANGES_ASKED
                 if (

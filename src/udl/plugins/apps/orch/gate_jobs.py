@@ -865,6 +865,16 @@ class GateJobs:
             if await self._records.swap(fresh, updated):
                 return
 
+    async def _store_guard_files(self, job_id: UUID, files: Sequence[str]) -> None:
+        """Store which guard files this push changed."""
+        for _ in range(5):
+            fresh = await self._jobs.job(job_id)
+            if fresh is None:
+                return
+            updated = fresh.model_copy(update={"guard_files": list(files)})
+            if await self._records.swap(fresh, updated):
+                return
+
     async def _begin_guard(
         self, job_id: UUID, name: str, run_id: UUID, unit: str, started_at: datetime
     ) -> None:
@@ -943,6 +953,11 @@ class GateJobs:
             )
         else:
             changed = await guard_plan.changed_files(shell, task.worktree or "", job.base)
+            touched = [file for file in changed if guard_plan.matches(project.guard_files, [file])]
+            if persist:
+                await self._store_guard_files(job.id, touched)
+            else:
+                object.__setattr__(job, "guard_files", touched)
             a_plan = guard_plan.plan(placed, changed)
         held_lane = lane
         if held_lane is None:
@@ -958,6 +973,17 @@ class GateJobs:
         async def on_change(results: list[GuardResult]) -> None:
             if persist:
                 await self._store_guards(job.id, results)
+            else:
+                masked = [
+                    one.model_copy(
+                        update={
+                            "output": self._service.mask_secrets(one.output),
+                            "why": None if one.why is None else self._service.mask_secrets(one.why),
+                        }
+                    )
+                    for one in results
+                ]
+                object.__setattr__(job, "guards", masked)
 
         reuse = await self._reused_guards(job) if only is None else {}
 

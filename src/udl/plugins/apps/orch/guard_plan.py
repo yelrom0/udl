@@ -20,6 +20,7 @@ __all__ = [
     "Step",
     "changed_files",
     "guards_of",
+    "matches",
     "plan",
 ]
 
@@ -89,6 +90,11 @@ def guards_of(project: _ProjectGuards, repo: _RepoGuards) -> list[PlacedGuard]:
         else:
             placed[name] = PlacedGuard(name=name, guard=value, source="repo")
     return [one for one in placed.values() if one.guard.enabled]
+
+
+def matches(paths: Sequence[str], changed: Sequence[str]) -> bool:
+    """Whether any changed file is covered by one of `paths` (git-like globs)."""
+    return _matches(paths, changed)
 
 
 def _matches(paths: Sequence[str], changed: Sequence[str]) -> bool:
