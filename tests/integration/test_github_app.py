@@ -347,6 +347,12 @@ def test_every_known_github_call_has_a_permission_and_unknown_ones_are_refused()
     assert _app_permissions("GET", "https://api.github.com/repos/a/b/pulls") == {
         "pull_requests": "read"
     }
+    assert _app_permissions("GET", "https://api.github.com/repos/acme/pulls/pulls") == {
+        "pull_requests": "read"
+    }
+    assert _app_permissions("GET", "https://host/api/v3/repos/acme/pulls/pulls") == {
+        "pull_requests": "read"
+    }
     assert _app_permissions("POST", "https://api.github.com/repos/a/b/pulls") == {
         "pull_requests": "write"
     }

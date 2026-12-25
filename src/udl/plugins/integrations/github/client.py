@@ -613,6 +613,8 @@ class GitHubClient:
         auth_retried = False
         while True:
             try:
+                # (udl.http's own factory also retries a connection twice; that is its business,
+                # and this loop adds a wait between its tries.)
                 async with self._http(tool=TOOL) as client:
                     response = await client.request(
                         method, url, params=query, headers=sent, json=json
@@ -636,6 +638,8 @@ class GitHubClient:
                     return self._read(response, url), response
             if not retryable or tries >= self.retries:
                 if failed is not None:
+                    # (A connection problem, as udl.http raises it: keep what it means, so the
+                    # caller knows trying again later may work.)
                     raise failed
                 if not retryable:
                     raise PluginError(
@@ -650,6 +654,7 @@ class GitHubClient:
                 ) from None
             await self._clock.sleep(self.backoff[tries])
             tries += 1
+        raise PluginError(f"Could not reach GitHub ({url})")  # pragma: no cover
 
     def _read(self, response: httpx.Response, url: str) -> JsonValue:
         """An answer's body, as plain JSON; None for a 204. Raises what an error status means,
