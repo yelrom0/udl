@@ -3,8 +3,9 @@
 import type { UdlApi } from "@udl/api";
 import { useState } from "react";
 import { TimeAgo } from "../components/TimeAgo";
+import { ConfirmationCancelled } from "../stores/confirmation";
 import { ask } from "../stores/confirms";
-import { saidBy } from "./run";
+import { confirming, saidBy } from "./run";
 
 interface Key {
 	readonly public_key: string | null;
@@ -55,10 +56,13 @@ export function SigningKey({ account, api }: SigningKeyProps) {
 		}
 		setBusy(true);
 		try {
-			await api.call("github_make_signing_key", { account, replace });
+			await confirming(() => api.call("github_make_signing_key", { account, replace }));
 			setSaid(null);
 			await read();
 		} catch (error) {
+			if (error instanceof ConfirmationCancelled) {
+				return;
+			}
 			setSaid(saidBy(error));
 		} finally {
 			setBusy(false);
@@ -75,10 +79,13 @@ export function SigningKey({ account, api }: SigningKeyProps) {
 		}
 		setBusy(true);
 		try {
-			await api.call("github_remove_signing_key", { account });
+			await confirming(() => api.call("github_remove_signing_key", { account }));
 			setSaid(null);
 			await read();
 		} catch (error) {
+			if (error instanceof ConfirmationCancelled) {
+				return;
+			}
 			setSaid(saidBy(error));
 		} finally {
 			setBusy(false);

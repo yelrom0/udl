@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { FakeUdl } from "@udl/api/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmHost } from "../components/ConfirmHost";
+import { answerConfirmation, confirmations } from "../stores/confirmation";
 import { confirms } from "../stores/confirms";
 import { SigningKey } from "./SigningKey";
 
@@ -159,5 +160,51 @@ describe("an account's signing key", () => {
 		fireEvent.click(dialog.querySelector("button:last-child") as HTMLButtonElement);
 		await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
 		expect(screen.getByRole("alert").textContent).toContain("Confirm it's you first");
+	});
+
+	it("asks to confirm and makes the key again after a confirmation_required answer", async () => {
+		const fake = new FakeUdl();
+		let current: { public_key: string | null; made_at: string | null; steps: string[] } = NONE;
+		let tries = 0;
+		fake.handle("github_signing_key", () => current);
+		fake.handle("github_make_signing_key", () => {
+			tries += 1;
+			if (tries === 1) {
+				throw Object.assign(new Error("Confirm it's you"), {
+					info: { code: "confirmation_required", message: "Confirm it's you" },
+				});
+			}
+			current = KEY;
+			return KEY;
+		});
+		confirmations.setState({ asked: [] });
+		draw(fake);
+		open();
+		fireEvent.click(await screen.findByRole("button", { name: "Make a signing key" }));
+		await waitFor(() => expect(confirmations.getState().asked).toHaveLength(1));
+		answerConfirmation(true);
+		expect(await screen.findByDisplayValue(KEY.public_key)).toBeDefined();
+		expect(tries).toBe(2);
+	});
+
+	it("shows no error and keeps the key when confirmation is cancelled", async () => {
+		const fake = new FakeUdl();
+		fake.handle("github_signing_key", () => KEY);
+		fake.handle("github_remove_signing_key", () => {
+			throw Object.assign(new Error("Confirm it's you"), {
+				info: { code: "confirmation_required", message: "Confirm it's you" },
+			});
+		});
+		confirmations.setState({ asked: [] });
+		draw(fake);
+		open();
+		fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(dialog.querySelector("button:last-child") as HTMLButtonElement);
+		await waitFor(() => expect(confirmations.getState().asked).toHaveLength(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked).toHaveLength(0));
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.getByDisplayValue(KEY.public_key)).toBeDefined();
 	});
 });
