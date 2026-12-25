@@ -73,7 +73,39 @@ def server(tmp_path: Path, fake: FakeGitHub) -> Iterator[GitServer]:
     _git(seed, "add", "README.md")
     _git(seed, "commit", "-m", "first")
     _git(seed, "push", "--force", str(bare), "main")
-    found = GitServer(root, accepts=lambda token: token in fake.installation_tokens)
+    hook = bare / "hooks" / "pre-receive"
+    hook.write_text(
+        """#!/bin/sh
+while read old new ref; do
+  if [ "$old" = "0000000000000000000000000000000000000000" ]; then
+    files=$(git ls-tree -r --name-only "$new")
+  else
+    files=$(git diff --name-only "$old" "$new")
+  fi
+  if echo "$files" | grep -q '^\\.github/workflows/'; then
+    if [ ! -f workflows-allowed ]; then
+      echo "refusing to allow a GitHub App to create or update workflow '.github/workflows/x.yml' without 'workflows' permission" >&2
+      exit 1
+    fi
+  fi
+done
+exit 0
+"""
+    )
+    hook.chmod(0o755)
+
+    def accepts(token: str) -> bool:
+        ok = token in fake.installation_tokens
+        if ok:
+            perms = fake.installation_tokens[token][2]
+            marker = bare / "workflows-allowed"
+            if perms.get("workflows") == "write":
+                marker.write_text("yes\n")
+            elif marker.exists():
+                marker.unlink()
+        return ok
+
+    found = GitServer(root, accepts=accepts)
     yield found
     found.close()
 
@@ -470,3 +502,103 @@ async def test_an_empty_push_of_a_commit_not_in_udls_copy_is_refused(
             origin_sha=None,
             within=timedelta(minutes=1),
         )
+
+
+def _commit_workflow(path: Path) -> None:
+    (path / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (path / ".github" / "workflows" / "x.yml").write_text("name: x\non: push\n")
+    _git(path, "add", ".github/workflows/x.yml")
+    _git(path, "commit", "-m", "ci: workflow")
+
+
+async def _forget_github_permissions(service: UDLService) -> None:
+    integration = await service.integrations.get("github")
+    assert isinstance(integration, GitHubIntegration)
+    for tokens in integration._app_tokens.values():  # noqa: SLF001
+        tokens.refresh_repo(REPO)
+
+
+def _prepare_commit(path: Path) -> None:
+    for key, value in (("user.name", "A"), ("user.email", "a@b.test"), ("commit.gpgsign", "false")):
+        _git(path, "config", key, value)
+
+
+@pytest.mark.anyio
+async def test_a_push_with_a_workflow_file_is_refused_without_the_permission(
+    service: UDLService, fake: FakeGitHub, as_agent: None
+) -> None:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree
+    path = Path(found.worktree)
+    _prepare_commit(path)
+    app_id = next(iter(fake.apps))
+    fake.apps[app_id]["permissions"]["workflows"] = "read"
+    await _forget_github_permissions(service)
+    _commit_workflow(path)
+    with pytest.raises(NotAllowed) as caught:
+        await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    assert "May change workflow files" in str(caught.value)
+
+
+@pytest.mark.anyio
+async def test_a_push_with_a_workflow_file_arrives_with_the_permission(
+    service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
+) -> None:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree and found.branch
+    path = Path(found.worktree)
+    _prepare_commit(path)
+    app_id = next(iter(fake.apps))
+    fake.apps[app_id]["permissions"]["workflows"] = "write"
+    await _forget_github_permissions(service)
+    _commit_workflow(path)
+    sha = _git(path, "rev-parse", "HEAD")
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-parse", f"refs/heads/{found.branch}") == sha
+
+
+@pytest.mark.anyio
+async def test_permission_switched_on_after_a_refusal_lets_the_next_push_arrive(
+    service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
+) -> None:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree and found.branch
+    path = Path(found.worktree)
+    _prepare_commit(path)
+    app_id = next(iter(fake.apps))
+    fake.apps[app_id]["permissions"]["workflows"] = "read"
+    await _forget_github_permissions(service)
+    _commit_workflow(path)
+    with pytest.raises(NotAllowed):
+        await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    fake.apps[app_id]["permissions"]["workflows"] = "write"
+    await _forget_github_permissions(service)
+    sha = _git(path, "rev-parse", "HEAD")
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-parse", f"refs/heads/{found.branch}") == sha
+
+
+@pytest.mark.anyio
+async def test_permission_taken_away_after_a_push_still_allows_a_push_without_workflows(
+    service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
+) -> None:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree and found.branch
+    path = Path(found.worktree)
+    _prepare_commit(path)
+    app_id = next(iter(fake.apps))
+    fake.apps[app_id]["permissions"]["workflows"] = "write"
+    await _forget_github_permissions(service)
+    _commit_workflow(path)
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    fake.apps[app_id]["permissions"]["workflows"] = "read"
+    await _forget_github_permissions(service)
+    (path / "plain.txt").write_text("plain\n")
+    _git(path, "add", "plain.txt")
+    _git(path, "commit", "-m", "plain")
+    sha = _git(path, "rev-parse", "HEAD")
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-parse", f"refs/heads/{found.branch}") == sha
