@@ -20,11 +20,13 @@ from starlette.types import Message, Receive, Scope, Send
 # Local Imports
 from support.api import client_for
 from support.interfaces import A, Harness
+from udl.audit.context import RequestOrigin, current_origin
 from udl.config import APISettings, AutomationsSettings
 from udl.core.models import DownloadList
 from udl.core.operations import current_caller, operations
 from udl.errors import DuplicateKey, ErrorCode, ErrorInfo, RateLimited
 from udl.interfaces.api.app import CalledThroughTheAPI, LocalHostsOnly, create_app
+from udl.people.principals import Principal, PrincipalKind, current_principal
 
 
 def keyed(tmp_path: Path, key: str = "s3cret") -> Harness:
@@ -273,3 +275,36 @@ async def test_what_is_not_a_request_is_no_api_call() -> None:
     await CalledThroughTheAPI(inner)({"type": "lifespan"}, receive, send)
 
     assert seen == [None]
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["returns", "raises"])
+async def test_a_request_s_caller_and_origin_are_set_once_and_put_back(raises: bool) -> None:
+    """(A request's caller and origin are set in the request and put back afterwards, even when
+    the app inside raises: values already there are not replaced by a second set.)"""
+    mine = Principal(kind=PrincipalKind.USER, name="someone")
+    my_origin = RequestOrigin(address="192.0.2.1", user_agent="test", request_id="mine")
+    principal_token = current_principal.set(mine)
+    origin_token = current_origin.set(my_origin)
+
+    async def inner(scope: Scope, receive: Receive, send: Send) -> None:
+        if raises:
+            raise RuntimeError("the app inside failed")
+
+    async def receive() -> Message:
+        raise AssertionError
+
+    async def send(message: Message) -> None:
+        raise AssertionError
+
+    try:
+        scope: Scope = {"type": "http", "headers": [], "path": "/", "query_string": b""}
+        if raises:
+            with pytest.raises(RuntimeError, match="the app inside failed"):
+                await CalledThroughTheAPI(inner)(scope, receive, send)
+        else:
+            await CalledThroughTheAPI(inner)(scope, receive, send)
+        assert current_principal.get() == mine
+        assert current_origin.get() == my_origin
+    finally:
+        current_origin.reset(origin_token)
+        current_principal.reset(principal_token)
