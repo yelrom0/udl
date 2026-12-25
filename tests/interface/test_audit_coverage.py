@@ -690,7 +690,9 @@ async def test_every_operation_an_ai_calls_records_what_was_asked_and_answered(
                 after = await _entries(service)
                 assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
                 entry = after[-1]
-                assert entry.action == op.name
+                assert entry.action == (
+                    "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+                )
                 if error is None:
                     assert entry.outcome is AuditOutcome.OK
                     assert result is not None
