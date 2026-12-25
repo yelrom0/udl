@@ -459,20 +459,10 @@ class AccountManager:
         """Set some of an account's options (null takes one away), or whether udl uses it."""
         account = await self.get(request.account)
         plugin = self._service.integrations.plugin(account.integration)
-        if account.method is ConnectMethod.APP and any(
-            name in request.options
-            for name in (
-                "app_id",
-                "app_slug",
-                "client_id",
-                "app_owner",
-                "app_name",
-                "app_workflows",
-            )
-        ):
+        refused = [name for name in request.options if name in plugin.fixed_options]
+        if account.method is ConnectMethod.APP and refused:
             raise NotAllowed(
-                "A GitHub App's id, slug, client id, owner, name and workflow choice are fixed "
-                "when it is created",
+                f"These options are fixed when an app account is created: {', '.join(refused)}",
                 hint="Disconnect it and create a new app to change those.",
             )
         merged = {**account.options, **request.options}
