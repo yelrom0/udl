@@ -26,7 +26,6 @@ import annotationlib
 import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -59,6 +58,7 @@ from udl.plugins.settings import FileOnly
 from udl.plugins.ui.base import UIBundle
 
 __all__ = [
+    "JsonObject",
     "APISpec",
     "Account",
     "AccountHandle",
@@ -76,7 +76,6 @@ __all__ = [
     "IntegrationOperation",
     "IntegrationSettings",
     "ItemsPage",
-    "JsonObject",
     "OAuthRequest",
     "OperationHints",
     "StateStore",
@@ -253,23 +252,6 @@ class AccountHandle[A: AccountOptions](ABC):
         """The account's credentials, fresh (OAuth tokens are refreshed when they expire). Raises
         ReauthRequired when they are refused or missing: the account then needs connecting
         again. An integration that finds them refused raises ReauthRequired too."""
-
-    @property
-    def lock(self) -> AbstractAsyncContextManager[None]:
-        """A lock held while changing secrets kept beside the account."""
-        return nullcontext()
-
-    async def secret_get(self, name: str) -> str | None:
-        """A secret kept beside the account's credentials, by name (None: not there)."""
-        raise PluginError(f"{self.ref} cannot keep secrets of its own")
-
-    async def secret_set(self, name: str, value: str) -> None:
-        """Keep a secret beside the account's credentials, by name."""
-        raise PluginError(f"{self.ref} cannot keep secrets of its own")
-
-    async def secret_delete(self, name: str) -> None:
-        """Forget a secret kept beside the account's credentials, by name."""
-        raise PluginError(f"{self.ref} cannot keep secrets of its own")
 
     async def tokens(self) -> Tokens:
         """An OAuth account's tokens, fresh (see credentials()). Raises PluginError for an account
