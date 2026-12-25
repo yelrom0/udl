@@ -57,8 +57,23 @@ class _GitServer:
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                length = int(self.headers.get("Content-Length", "0") or 0)
-                body = self.rfile.read(length) if length else b""
+                if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                    parts: list[bytes] = []
+                    while True:
+                        line = self.rfile.readline().strip()
+                        if not line:
+                            break
+                        size = int(line.split(b";", 1)[0], 16)
+                        if size == 0:
+                            self.rfile.readline()
+                            break
+                        parts.append(self.rfile.read(size))
+                        self.rfile.read(2)
+                    body = b"".join(parts)
+                else:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                    body = self.rfile.read(length) if length else b""
+                encoding = self.headers.get("Content-Encoding", "")
                 env = {
                     **os.environ,
                     "GIT_PROJECT_ROOT": str(server.root),
@@ -70,6 +85,10 @@ class _GitServer:
                     "CONTENT_LENGTH": str(len(body)),
                     "REMOTE_USER": "x-access-token",
                 }
+                if encoding:
+                    env["HTTP_CONTENT_ENCODING"] = encoding
+                if self.headers.get("Git-Protocol"):
+                    env["GIT_PROTOCOL"] = self.headers["Git-Protocol"]
                 done = subprocess.run(
                     ["git", "http-backend"], input=body, env=env, capture_output=True
                 )
@@ -752,3 +771,27 @@ async def test_app_url_comes_from_the_three_forms_of_api_url(
         service = SimpleNamespace(accounts=Accounts(api), integrations=Integrations())
         assert await appgit.app_url(service, _repo()) == expected
 
+
+@pytest.mark.anyio
+async def test_two_thousand_branches_fetch_without_a_large_environment(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    bare = server.root / "acme" / "widgets.git"
+    main = _git(bare, "rev-parse", "main")
+    lines = "".join(f"create refs/heads/b{i} {main}\n" for i in range(2000))
+    subprocess.run(
+        ["git", "-C", str(bare), "update-ref", "--stdin"],
+        input=lines,
+        text=True,
+        check=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"},
+    )
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = tmp_path / "many"
+    _git(tmp_path, "init", "many")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    assert _git(checkout, "rev-parse", "refs/remotes/origin/b1999") == main
