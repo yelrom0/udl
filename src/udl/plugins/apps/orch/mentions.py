@@ -553,19 +553,18 @@ class Mentions:
         """Start waiting runs while their asker has room, and wait for one to finish or a new
         note to arrive."""
         while not self._stopped:
+            self._wake.clear()
             try:
                 await self._dispatch()
             except Exception:
                 log.exception("Could not dispatch mention runs")
             if not self._tasks:
-                self._wake.clear()
                 await self._wake.wait()
                 continue
             waking = asyncio.create_task(self._wake.wait())
             await asyncio.wait({waking, *self._tasks.values()}, return_when=asyncio.FIRST_COMPLETED)
             waking.cancel()
             await asyncio.gather(waking, return_exceptions=True)
-            self._wake.clear()
             for task in list(self._tasks.values()):
                 if task.done():
                     run_id = self._task_runs.pop(task, None)
