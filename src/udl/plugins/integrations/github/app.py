@@ -167,6 +167,7 @@ class AppTokens:
             tuple[int, str, tuple[tuple[str, str], ...]], tuple[SecretStr, datetime]
         ] = {}
         self._installations: dict[str, int] = {}
+        self._workflow_write: dict[str, bool] = {}
         self._lock = asyncio.Lock()
         self.issued = 0
 
@@ -293,6 +294,8 @@ class AppTokens:
         )
         installation_id = int(str(answer["id"]))
         self._installations[repo] = installation_id
+        found = answer.get("permissions")
+        self._workflow_write[repo] = isinstance(found, dict) and found.get("workflows") == "write"
         return installation_id
 
     async def token(
@@ -307,6 +310,14 @@ class AppTokens:
             if repo is None:
                 raise ConfigError("An installation token needs an installation or a repository")
             installation_id = await self._installation_for(repo)
+        if (
+            repo is not None
+            and dict(wanted).get("contents") == "write"
+            and self._workflow_write.get(repo)
+        ):
+            merged = dict(wanted)
+            merged["workflows"] = "write"
+            wanted = tuple(sorted(merged.items()))
         key = (installation_id, repo or "", wanted)
         now = self._clock.now()
         cached = self._cache.get(key)
@@ -369,6 +380,7 @@ class AppTokens:
         """Forget every cached token and installation (when the account is forgotten)."""
         self._cache.clear()
         self._installations.clear()
+        self._workflow_write.clear()
 
 
 async def convert_manifest(

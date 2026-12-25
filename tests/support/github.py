@@ -139,6 +139,7 @@ def review_comment_body(
 def check_run_body(name: str, conclusion: str | None) -> GhCheckRun:
     """A check run of a commit (a conclusion of None: it has not finished)."""
     return GhCheckRun(
+        id=sum(ord(char) for char in name) + 1000,
         name=name,
         status="completed" if conclusion else "in_progress",
         conclusion=conclusion,
@@ -252,6 +253,10 @@ class FakeGitHub:
     """Issued installation tokens: (installation id, repository or None, permissions)."""
     token_requests: list[JsonObject] = field(default_factory=list[JsonObject])
     """The bodies of the installation-token requests made."""
+    check_annotations: dict[int, list[JsonObject]] = field(
+        default_factory=dict[int, list[JsonObject]]
+    )
+    """Annotations of check runs, by run id."""
 
     def __post_init__(self) -> None:
         self.repos.setdefault("acme/widgets", repo_body("acme/widgets"))
@@ -448,6 +453,11 @@ class FakeGitHub:
                     methods=["GET"],
                 ),
                 Route(
+                    "/repos/{owner}/{repo}/check-runs/{run_id:int}/annotations",
+                    self._annotations,
+                    methods=["GET"],
+                ),
+                Route(
                     "/repos/{owner}/{repo}/issues/{number:int}/comments",
                     self._comments,
                     methods=["GET", "POST"],
@@ -557,8 +567,15 @@ class FakeGitHub:
             repos = item["repos"]
             assert isinstance(repos, list)
             if item["app_id"] == app_id and repo in repos:
+                app = self.apps.get(app_id)
+                permissions = app["permissions"] if app is not None else {}
                 return JSONResponse(
-                    {"id": item["id"], "account": {"login": item["account"]}}, status_code=200
+                    {
+                        "id": item["id"],
+                        "account": {"login": item["account"]},
+                        "permissions": permissions,
+                    },
+                    status_code=200,
                 )
         return JSONResponse({"message": "Not Found"}, status_code=404)
 
@@ -745,6 +762,10 @@ class FakeGitHub:
             },
             headers,
         )
+
+    async def _annotations(self, request: Request) -> Response:
+        run_id = int(request.path_params["run_id"])
+        return self._answer(request, 200, list(self.check_annotations.get(run_id, [])))
 
     async def _comments(self, request: Request) -> Response:
         repo = self._name(request)

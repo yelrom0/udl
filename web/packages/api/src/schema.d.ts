@@ -5817,7 +5817,7 @@ export interface components {
             name: string;
             /**
              * Output
-             * @description What the check printed (its output's title and summary), to explain a failure.
+             * @description What the check printed (its output's title and summary) and its annotations.
              * @default
              */
             output: string;

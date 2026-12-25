@@ -370,6 +370,22 @@ class GitHubClient:
             log.warning("%s: %d check runs, %d read", path, total, len(runs))
         return runs
 
+    async def check_annotations(self, repo: str, run_id: int) -> list[str]:
+        """The messages of a check run's annotations."""
+        path = f"/repos/{repo_name(repo)}/check-runs/{run_id}/annotations"
+        answer, _ = await self._ask("GET", f"{self.base_url}{path}")
+        if not isinstance(answer, list):
+            return []
+        found: list[str] = []
+        for item in answer:
+            if not isinstance(item, dict):
+                continue
+            for key in ("title", "message"):
+                value = item.get(key)
+                if isinstance(value, str) and value:
+                    found.append(value)
+        return found
+
     async def checks_if_changed(
         self, repo: str, sha: str, *, etag: str | None = None, paged: bool = False
     ) -> tuple[list[GhCheckRun] | None, str | None, bool]:
@@ -597,6 +613,8 @@ class GitHubClient:
         auth_retried = False
         while True:
             try:
+                # (udl.http's own factory also retries a connection twice; that is its business,
+                # and this loop adds a wait between its tries.)
                 async with self._http(tool=TOOL) as client:
                     response = await client.request(
                         method, url, params=query, headers=sent, json=json
@@ -620,6 +638,8 @@ class GitHubClient:
                     return self._read(response, url), response
             if not retryable or tries >= self.retries:
                 if failed is not None:
+                    # (A connection problem, as udl.http raises it: keep what it means, so the
+                    # caller knows trying again later may work.)
                     raise failed
                 if not retryable:
                     raise PluginError(
@@ -634,6 +654,7 @@ class GitHubClient:
                 ) from None
             await self._clock.sleep(self.backoff[tries])
             tries += 1
+        raise PluginError(f"Could not reach GitHub ({url})")  # pragma: no cover
 
     def _read(self, response: httpx.Response, url: str) -> JsonValue:
         """An answer's body, as plain JSON; None for a 204. Raises what an error status means,
@@ -738,6 +759,8 @@ def _app_permissions(method: str, url: str) -> dict[str, str]:
         if rest.startswith("/pulls") or rest.startswith("/issues/"):
             return {"pull_requests": "read"}
         if rest.startswith("/commits/") and "/check-runs" in rest:
+            return {"checks": "read"}
+        if "/check-runs/" in rest and rest.endswith("/annotations"):
             return {"checks": "read"}
         if rest.startswith("/commits/"):
             return {"contents": "read"}

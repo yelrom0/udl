@@ -98,13 +98,17 @@ A pull may be merged when all of these hold, and `udl orch readiness 12.1` says 
 - every check on its head concluded `success`, `neutral` or `skipped`;
 - a required check that failed because the review bot may not open pull requests says so: add
   `allowed_bots: 'claude[bot]'` (or your bot's login) under `jobs.<job>.steps[].with` in that
-  workflow. The review bot's latest comment is about this head and has nothing open (an "approve" line never
+  workflow;
+- the review bot's latest comment is about this head and has nothing open (an "approve" line never
   overrides an open item);
 - every task it needs is merged or done;
 - its manager's OK, where that manager has the `review` power, is for this head;
 - the task is not on hold.
 
 A held task is ready but not merged: built now, merged later.
+
+When a failed required check says the bot may not create pull requests, readiness names udl's own
+app bot (`<slug>[bot]`) in `allowed_bots`; add that login to the workflow on GitHub.
 
 ### Merging
 

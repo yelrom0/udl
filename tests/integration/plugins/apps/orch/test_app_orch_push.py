@@ -211,6 +211,13 @@ async def test_orch_push_puts_the_branch_on_the_server_and_opens_the_pull_reques
     ]
     assert seen_tokens
     assert all(token in fake.installation_tokens for token in seen_tokens)
+    asked = [body.get("permissions") for body in fake.token_requests]
+    assert any(
+        isinstance(perms, dict)
+        and perms.get("contents") == "write"
+        and perms.get("workflows") == "write"
+        for perms in asked
+    )
 
 
 async def _commit_again(service: UDLService, name: str) -> tuple[Path, str, str]:

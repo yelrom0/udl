@@ -154,6 +154,7 @@ class Pull(BaseModel):
     head_committed_at: AwareDatetime | None = None
     checks: list[Check] = Field(default_factory=list[Check])
     comments: list[Comment] = Field(default_factory=list[Comment])
+    author: str = ""
 
 
 def parse_review(body: str) -> ReviewVerdict:
@@ -284,15 +285,15 @@ def _blockers(
             for check in pull.checks
             if check.name in failed
             and (
-                "allowed_bots" in (getattr(check, "output", "") or "").lower()
-                or "not allowed to create pull requests"
-                in (getattr(check, "output", "") or "").lower()
+                "allowed_bots" in check.output.lower()
+                or "not allowed to create pull requests" in check.output.lower()
             )
         ]
         if bots:
+            who = pull.author or "<slug>[bot]"
             line += (
-                f" (the review bot is not named in allowed_bots in {', '.join(bots)}:"
-                " add it to allowed_bots in the workflow)"
+                f" ({who} is not named in allowed_bots in {', '.join(bots)}:"
+                f" add {who} to allowed_bots in the workflow)"
             )
         found.append(line)
     if bot is not None:
