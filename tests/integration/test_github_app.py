@@ -1,6 +1,9 @@
 """A GitHub App account: manifest flow, installation tokens, and only udl's needed permissions."""
 
 # System Imports
+import asyncio
+import inspect
+import logging
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
@@ -8,16 +11,22 @@ from urllib.parse import parse_qs, urlsplit
 
 # Package Imports
 import pytest
+from pydantic import SecretStr
 
 # Local Imports
 from support.clock import FakeClock
-from support.github import BASE, FakeGitHub, check_run_body
+from support.github import _TEST_PEM, BASE, FakeGitHub, check_run_body, pull_body, repo_body
 from support.interfaces import Harness
 from udl.core.service import UDLService
+from udl.db.records import RECORD_KINDS, RecordQuery
 from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
+from udl.integrations.models import AccountStatus as Status
 from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.integrations.base import AccountStatus, ConnectMethod
 from udl.plugins.integrations.github import app as github_app
+from udl.plugins.integrations.github.app import GitHubAppCredentials, convert_manifest
+from udl.plugins.integrations.github.client import GitHubClient, _app_permissions, new_client
 from udl.plugins.integrations.github.plugin import GitHubIntegration, PullDetail
 from udl.plugins.registry import INTEGRATIONS
 
@@ -134,6 +143,7 @@ async def test_an_expired_manifest_code_is_refused(service: UDLService, fake: Fa
     state = parse_qs(urlsplit(connection.authorization_url or "").query)["state"][0]
     with pytest.raises(NotAllowed):
         await service.accounts.complete({"code": "missing", "state": state})
+    assert await service.secrets.list() == []
 
 
 async def test_tokens_are_reused_until_five_minutes_before_they_expire(
@@ -158,7 +168,6 @@ async def test_tokens_are_reused_until_five_minutes_before_they_expire(
 async def test_only_a_browser_caller_may_start_or_disconnect_an_app(
     service: UDLService, fake: FakeGitHub
 ) -> None:
-    from udl.people.principals import Principal, PrincipalKind, current_principal
 
     token = current_principal.set(Principal(kind=PrincipalKind.AGENT, name="agent"))
     try:
@@ -207,7 +216,6 @@ async def test_the_manifest_code_is_validated_and_never_shown(
 
 
 async def test_app_names_and_owners_are_validated(service: UDLService) -> None:
-    from udl.errors import ConfigError
 
     with pytest.raises(ConfigError):
         await service.connect_account(
@@ -247,10 +255,6 @@ async def test_forgetting_an_app_drops_its_cached_tokens(
 async def test_a_valid_manifest_code_is_masked_in_every_log_line(
     fake: FakeGitHub, caplog: pytest.LogCaptureFixture
 ) -> None:
-    import logging
-
-    from udl.errors import NotAllowed
-    from udl.plugins.integrations.github.app import convert_manifest
 
     caplog.set_level(logging.DEBUG)
     with pytest.raises(NotAllowed):
@@ -278,7 +282,6 @@ async def test_a_valid_manifest_code_is_masked_in_every_log_line(
 async def test_an_app_cannot_be_connected_again_by_an_agent(
     service: UDLService, fake: FakeGitHub
 ) -> None:
-    from udl.people.principals import Principal, PrincipalKind, current_principal
 
     await connect_app(service, fake)
     token = current_principal.set(Principal(kind=PrincipalKind.AGENT, name="agent"))
@@ -342,7 +345,6 @@ async def test_an_app_installed_anew_is_found_after_the_old_id_is_forgotten(
 
 
 def test_every_known_github_call_has_a_permission_and_unknown_ones_are_refused() -> None:
-    from udl.plugins.integrations.github.client import _app_permissions
 
     assert _app_permissions("GET", "https://api.github.com/repos/a/b/pulls") == {
         "pull_requests": "read"
@@ -369,11 +371,6 @@ def test_every_known_github_call_has_a_permission_and_unknown_ones_are_refused()
 async def test_every_public_github_client_call_has_a_permission(
     fake: FakeGitHub,
 ) -> None:
-    import inspect
-
-    from pydantic import SecretStr
-
-    from udl.plugins.integrations.github.client import GitHubClient, new_client
 
     client = new_client(SecretStr("token"), api_url=BASE, http=fake.http())
     assert isinstance(client, GitHubClient)
@@ -412,7 +409,6 @@ async def test_every_public_github_client_call_has_a_permission(
 async def test_reconnecting_an_app_account_over_mcp_is_refused_and_the_old_one_still_works(
     service: UDLService, fake: FakeGitHub
 ) -> None:
-    from udl.people.principals import Principal, PrincipalKind, current_principal
 
     await connect_app(service, fake)
     app_id = next(iter(fake.apps))
@@ -447,7 +443,6 @@ async def test_app_git_token_asks_for_read_on_fetch_and_write_on_push(
     account = await service.accounts.get("github:work")
     credentials = await service.accounts.credentials(account, integration)
     options = integration.account_model.model_validate(account.options)
-    from udl.plugins.integrations.github.app import GitHubAppCredentials
 
     assert isinstance(credentials, GitHubAppCredentials)
     before = len(fake.token_requests)
@@ -481,7 +476,6 @@ async def test_a_pull_request_is_opened_with_the_apps_own_installation_token(
 async def test_bad_or_reused_or_expired_state_and_no_code_leave_no_connected_account(
     service: UDLService, fake: FakeGitHub, clock: FakeClock
 ) -> None:
-    from udl.integrations.models import AccountStatus as Status
 
     with pytest.raises(NotAllowed):
         await service.accounts.complete({"code": "code-x", "state": "unknown"})
@@ -552,32 +546,21 @@ async def test_bad_or_reused_or_expired_state_and_no_code_leave_no_connected_acc
 async def test_two_calls_at_once_for_one_repo_ask_github_once_and_for_two_twice(
     service: UDLService, fake: FakeGitHub
 ) -> None:
-    import asyncio
 
     await connect_app(service, fake)
     app_id = next(iter(fake.apps))
     fake.install_app(app_id, 42, "acme", [REPO, "acme/gadgets"])
-    await service.set_account(
-        __import__("udl.integrations.models", fromlist=["SetAccountRequest"]).SetAccountRequest(
-            account="github:work", options={"repos": [REPO]}
-        )
-    )
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
     before = len(fake.token_requests)
     await asyncio.gather(
         service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}),
         service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 8}),
     )
     assert len(fake.token_requests) == before + 3
-    fake.repos["acme/gadgets"] = __import__("support.github", fromlist=["repo_body"]).repo_body(
-        "acme/gadgets"
-    )
-    fake.pulls["acme/gadgets"] = [
-        __import__("support.github", fromlist=["pull_body"]).pull_body("acme/gadgets", 1)
-    ]
+    fake.repos["acme/gadgets"] = repo_body("acme/gadgets")
+    fake.pulls["acme/gadgets"] = [pull_body("acme/gadgets", 1)]
     await service.set_account(
-        __import__("udl.integrations.models", fromlist=["SetAccountRequest"]).SetAccountRequest(
-            account="github:work", options={"repos": [REPO, "acme/gadgets"]}
-        )
+        SetAccountRequest(account="github:work", options={"repos": [REPO, "acme/gadgets"]})
     )
     before = len(fake.token_requests)
     await asyncio.gather(
@@ -592,20 +575,12 @@ async def test_two_calls_at_once_for_one_repo_ask_github_once_and_for_two_twice(
 async def test_the_private_key_tokens_and_manifest_code_are_in_no_record_log_or_error(
     service: UDLService, fake: FakeGitHub, caplog: pytest.LogCaptureFixture
 ) -> None:
-    import logging
-
-    from support.github import _TEST_PEM
-    from udl.db.records import RECORD_KINDS, RecordQuery
 
     caplog.set_level(logging.DEBUG)
     await connect_app(service, fake)
     app_id = next(iter(fake.apps))
     fake.install_app(app_id, 42, "acme", [REPO])
-    await service.set_account(
-        __import__("udl.integrations.models", fromlist=["SetAccountRequest"]).SetAccountRequest(
-            account="github:work", options={"repos": [REPO]}
-        )
-    )
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
     errors: list[str] = []
     try:
         await service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7})
@@ -615,12 +590,14 @@ async def test_the_private_key_tokens_and_manifest_code_are_in_no_record_log_or_
         await service.call("disconnect_account", {"account": "github:work"})
     except UDLError as error:
         errors.append(str(error))
+    assert await service.secrets.list() == []
     said: list[str] = []
     for kind in RECORD_KINDS.values():
         for one in await service.db.list_records(kind, RecordQuery()):
             said.append(one.model_dump_json())
     said += [caplog.text, "\n".join(errors)]
     everything = "\n".join(said)
+    assert fake.installation_tokens
     secrets = [_TEST_PEM, "code-1", *fake.installation_tokens.keys()]
     for secret in secrets:
         assert secret not in everything, secret[:20]
@@ -629,7 +606,6 @@ async def test_the_private_key_tokens_and_manifest_code_are_in_no_record_log_or_
 async def test_a_personal_token_is_refused_at_every_app_step(
     service: UDLService, fake: FakeGitHub
 ) -> None:
-    from udl.people.principals import Principal, PrincipalKind, current_principal
 
     await connect_app(service, fake)
     token = current_principal.set(
