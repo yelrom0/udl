@@ -184,6 +184,7 @@ CLI_ONLY = {
     "login",
     "logout",
     "audit verify",
+    "setup",
 }
 # A job's events, and the events and runs, as they happen (SSE): streams, not operations.
 API_ONLY = {
