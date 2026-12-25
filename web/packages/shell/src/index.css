@@ -4,3 +4,42 @@
 		light --default,
 		dark --prefersdark;
 }
+
+:root {
+	--header-h: 3rem;
+}
+
+html {
+	scroll-padding-top: var(--header-h);
+}
+
+.udl-header {
+	height: var(--header-h);
+	min-height: var(--header-h);
+}
+
+.drawer-side {
+	top: var(--header-h);
+	height: calc(100dvh - var(--header-h));
+}
+
+.udl-header-slot {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+.udl-header-slot > .udl-plugin-slot {
+	display: inline-flex;
+	align-items: center;
+	width: auto;
+}
+
+@media (min-width: 1024px) {
+	.udl-settings-nav {
+		position: sticky;
+		top: var(--header-h);
+		height: calc(100dvh - var(--header-h));
+		overflow-y: auto;
+	}
+}
