@@ -61,16 +61,17 @@ _HOST_BUNDLE: Final = (
     'rm -f "$f"; exit 0'
 )
 _HOST_FETCH: Final = (
-    _UNSET_GIT
-    + 'f=$(mktemp) || exit 1; r=$(mktemp) || exit 1; trap \'rm -f "$f" "$r"\' EXIT; rc=0; '
-    'IFS= read -r n; head -c "$n" | base64 -d > "$f"; '
-    'tail -c +2 > "$r"; '
+    _UNSET_GIT + "f=$(mktemp) || exit 1; trap 'rm -f \"$f\"' EXIT; rc=0; "
+    'base64 -d > "$f"; '
     'if [ -s "$f" ]; then '
     f'{_SAFE_GIT} -C "$1" fetch "$f" "+refs/heads/*:refs/remotes/origin/*" || rc=$?; fi; '
-    'if [ $rc -eq 0 ] && [ -s "$r" ]; then '
+    'rm -f "$f"; exit $rc'
+)
+_HOST_REFS: Final = (
+    _UNSET_GIT
+    + 'r=$(mktemp) || exit 1; trap \'rm -f "$r"\' EXIT; cat > "$r"; '
     + _SAFE_GIT
-    + ' -C "$1" update-ref --stdin < "$r" || rc=$?; fi; '
-    'rm -f "$f" "$r"; exit $rc'
+    + ' -C "$1" update-ref --stdin < "$r"'
 )
 
 _LOCKS: dict[Path, asyncio.Lock] = {}
@@ -84,10 +85,11 @@ def _lock(path: Path) -> asyncio.Lock:
     return lock
 
 
-def bare_path(workspace: str, project: str, github: str) -> Path:
-    """The bare repository udl keeps for `github` (owner/repo) of `project` in `workspace`."""
-    owner, name = github.split("/", 1)
-    return data_dir() / "orch" / "git" / workspace / project / owner / f"{name}.git"
+def bare_path(service: UDLService, repo: RepoLike) -> Path:
+    """The bare repository udl keeps for `repo` in the service's workspace."""
+    owner, name = repo.github.split("/", 1)
+    workspace = service.workspace or "default"
+    return data_dir() / "orch" / "git" / workspace / repo.project / owner / f"{name}.git"
 
 
 async def app_url(service: UDLService, repo: RepoLike) -> str:
@@ -233,7 +235,7 @@ async def fetch_to_host(
 
     token = await _token(service, repo, write=False)
     local = await service.hosts.shell("local")
-    path = bare_path(getattr(service, "workspace", None) or "default", repo.project, repo.github)
+    path = bare_path(service, repo)
     url = await app_url(service, repo)
     hex_sha = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     async with _lock(path):
@@ -309,13 +311,20 @@ async def fetch_to_host(
             for line in heads.splitlines()
             if " " in line
         )
-        payload = f"{len(data)}\n{data}\n{refs}\n".encode("ascii")
-        await shell.run(
-            ["sh", "-c", _HOST_FETCH, "sh", checkout],
-            env=_bare_env(),
-            stdin=payload,
-            within=within,
-        )
+        if data:
+            await shell.run(
+                ["sh", "-c", _HOST_FETCH, "sh", checkout],
+                env=_bare_env(),
+                stdin=data.encode("ascii"),
+                within=within,
+            )
+        if refs:
+            await shell.run(
+                ["sh", "-c", _HOST_REFS, "sh", checkout],
+                env=_bare_env(),
+                stdin=(refs + "\n").encode("ascii"),
+                within=within,
+            )
 
 
 async def push_from_host(
@@ -335,7 +344,7 @@ async def push_from_host(
     repository and push exactly `sha` to `branch` with the lease `origin_sha`."""
     token = await _token(service, repo, write=True)
     local = await service.hosts.shell("local")
-    path = bare_path(getattr(service, "workspace", None) or "default", repo.project, repo.github)
+    path = bare_path(service, repo)
     url = await app_url(service, repo)
     async with _lock(path):
         await _ensure_bare(local, path, within)
@@ -502,7 +511,7 @@ async def remote_branch_sha(
 ) -> str | None:
     """The commit udl's bare repository last fetched for `branch` on the app's remote (None: it
     does not exist there)."""
-    path = bare_path(getattr(service, "workspace", None) or "default", repo.project, repo.github)
+    path = bare_path(service, repo)
     shell = await service.hosts.shell("local")
     found = await _local(
         shell,

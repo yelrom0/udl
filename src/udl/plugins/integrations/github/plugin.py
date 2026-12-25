@@ -508,6 +508,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     settings_model = GitHubSettings
     account_model = GitHubOptions
     connect = (ConnectMethod.APP, ConnectMethod.TOKENS)
+    fixed_options = ("app_id", "app_slug", "client_id", "app_owner", "app_name", "app_workflows")
     token_model = GitHubToken
     app_model = GitHubAppCredentials
     state_model = GitHubState
