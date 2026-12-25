@@ -10,16 +10,16 @@ the server's owner: an agent's narrow permissions count as reading in the list f
 # System Imports
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
 
 # Package Imports
 import pytest
-from pydantic import JsonValue, SecretStr
+from pydantic import BaseModel, JsonValue, SecretStr
 
 # Local Imports
 from support.engine import settings
 from support.orch import orch_registry
 from udl.config import APISettings
+from udl.core.operations import Operation
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
@@ -103,8 +103,8 @@ def _count(value: JsonValue) -> int:
     return 0
 
 
-def _request(op: Any, name: str) -> Any | None:
-    values: dict[str, Any] = {
+def _request(op: Operation, name: str) -> BaseModel | None:
+    values: dict[str, str] = {
         "project": "udl",
         "key": "F-1" if name == "get_feature" else "F-1.1",
         "task": "F-1.1",
@@ -113,7 +113,7 @@ def _request(op: Any, name: str) -> Any | None:
         "query": "One",
         "url": "http://example.com",
     }
-    kwargs: dict[str, Any] = {}
+    kwargs: dict[str, str] = {}
     for field, info in op.request.model_fields.items():
         if not info.is_required():
             continue
@@ -150,7 +150,7 @@ async def test_every_reading_operation_an_agent_role_may_call_shows_the_owners_c
     owner_token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
     try:
         owner_counts: dict[str, int] = {}
-        requests: dict[str, Any] = {}
+        requests: dict[str, BaseModel] = {}
         for op in Orch.operations():
             if not op.hints.read_only:
                 continue
@@ -158,8 +158,10 @@ async def test_every_reading_operation_an_agent_role_may_call_shows_the_owners_c
             if request is None:
                 continue
             try:
-                result = await service.call(f"orch_{op.name}", request)
+                result: BaseModel | None = await service.call(f"orch_{op.name}", request)
             except Exception:  # noqa: BLE001 - (an operation that needs data the test has not made)
+                result = None
+            if result is None:
                 continue
             requests[op.name] = request
             owner_counts[op.name] = _count(result.model_dump(mode="json"))
