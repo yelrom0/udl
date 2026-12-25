@@ -1,5 +1,4 @@
 import { renderHook, waitFor } from "@testing-library/react";
-import { UdlError } from "@udl/api";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { useBoard } from "./hooks";
@@ -124,7 +123,10 @@ describe("pages kept while the tab is open", () => {
 		expect(second.result.current.tasks.map((one) => one.key)).toEqual(["29.2"]);
 		second.unmount();
 
-		const refused = new UdlError({ code: "not_allowed", message: "any words" }, 403);
+		const refused = Object.assign(new Error("any words"), {
+			status: 403,
+			info: { code: "not_allowed", message: "any words" },
+		});
 		fake.ctx.call = async () => {
 			throw refused;
 		};
@@ -139,7 +141,10 @@ describe("pages kept while the tab is open", () => {
 		for (const holdMerge of [true, false]) {
 			const fake = fakeCtx((name) => {
 				if (name === "orch_merge_list") {
-					throw new UdlError({ code: "not_allowed", message: "no merge list" }, 403);
+					throw Object.assign(new Error("no merge list"), {
+						status: 403,
+						info: { code: "not_allowed", message: "no merge list" },
+					});
 				}
 				return ANSWERS[name] as never;
 			});
@@ -167,7 +172,10 @@ describe("pages kept while the tab is open", () => {
 		let refuse = true;
 		const fake = fakeCtx((name) => {
 			if (name === "orch_list_features" && refuse) {
-				throw new UdlError({ code: "not_allowed", message: "no" }, 403);
+				throw Object.assign(new Error("no"), {
+				status: 403,
+				info: { code: "not_allowed", message: "no" },
+			});
 			}
 			return ANSWERS[name] as never;
 		});
@@ -179,6 +187,25 @@ describe("pages kept while the tab is open", () => {
 		await waitFor(() => expect(view.result.current.features).toHaveLength(1));
 		expect(view.result.current.refused).toBe(false);
 		view.unmount();
+	});
+
+	it("tells a refusal by its status alone, whatever class threw it", async () => {
+		const { isRefusal } = await import("./json");
+		class ForeignError extends Error {
+			status: number;
+			info: { code: string; message: string };
+			constructor(status: number, code: string) {
+				super("words");
+				this.status = status;
+				this.info = { code, message: "words" };
+			}
+		}
+		expect(isRefusal(new ForeignError(403, "not_allowed"))).toBe(true);
+		expect(isRefusal(new ForeignError(404, "does_not_exist"))).toBe(true);
+		expect(isRefusal(new ForeignError(401, "unauthorized"))).toBe(true);
+		expect(isRefusal(new Error("connection refused"))).toBe(false);
+		expect(isRefusal("refused")).toBe(false);
+		expect(isRefusal(null)).toBe(false);
 	});
 
 	it("a workspace change leaves the last workspace's pages behind", async () => {

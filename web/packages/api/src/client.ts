@@ -9,8 +9,6 @@ export type UdlClient = Client<paths>;
 
 /** udl's answer to a request that failed (`ErrorInfo`): what went wrong, and what to do. */
 export type ErrorInfo = components["schemas"]["ErrorInfo"];
-/** The codes udl answers with. */
-export type ErrorCode = components["schemas"]["ErrorCode"];
 
 /** A request udl refused, or could not answer: the `ErrorInfo` it said, and its status. */
 export class UdlError extends Error {
