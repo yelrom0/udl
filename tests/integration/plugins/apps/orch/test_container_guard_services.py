@@ -9,7 +9,6 @@ import sys
 import time
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -30,7 +29,7 @@ from support.servers import MONGODB, POSTGRES
 from udl.core.service import UDLService
 from udl.errors import NotAllowed
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.models import GateState, Service
+from udl.plugins.apps.orch.models import GateRun, GateState, Service
 from udl.plugins.apps.orch.records import RepoRecords, TaskRecords
 from udl.plugins.apps.orch.workspace import run_gate
 from udl.plugins.requirements import Requirement
@@ -41,14 +40,14 @@ pytestmark = pytest.mark.skipif(
     not Requirement.binary("docker").met(), reason="docker is not installed"
 )
 
-POSTGRES_SERVICE: dict[str, Any] = {
+POSTGRES_SERVICE: dict[str, object] = {
     "image": POSTGRES.image,
     "env": {"POSTGRES_HOST_AUTH_METHOD": "trust"},
     "port": 5432,
     "ready": ["pg_isready", "-h", "127.0.0.1"],
     "memory": 512 * 1024 * 1024,
 }
-MONGO_SERVICE: dict[str, Any] = {
+MONGO_SERVICE: dict[str, object] = {
     "image": MONGODB.image,
     "env": {},
     "port": 27017,
@@ -156,8 +155,10 @@ async def test_c_two_service_guards_at_once(
         return_exceptions=True,
     )
     for one in results:
-        assert getattr(one, "exit_code", 1) == 0, one
+        assert isinstance(one, GateRun), one
+        assert one.exit_code == 0, one
     for one in results:
+        assert isinstance(one, GateRun)
         assert "connected both" in one.output
     await clean(foreign)
 
@@ -165,7 +166,7 @@ async def test_c_two_service_guards_at_once(
 async def test_d_a_service_that_ends_at_once_says_so(
     service: UDLService, worktree: Path, as_agent: None, serving: None, foreign: str
 ) -> None:
-    bad = {**POSTGRES_SERVICE, "env": {}}
+    bad: dict[str, object] = {**POSTGRES_SERVICE, "env": {}}
     await in_container(service, worktree, "true", services={"postgres": bad})
     began = time.monotonic()
     with contextlib.suppress(NotAllowed):

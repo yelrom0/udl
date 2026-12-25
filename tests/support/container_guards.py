@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
 import shutil
 import subprocess
@@ -13,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from pydantic import TypeAdapter
 
 from support.git import git
 from udl.core.service import UDLService
@@ -56,15 +56,14 @@ async def _watch_service_volumes(foreign_name: str, owner: str) -> None:
                 continue
             mounts = docker("inspect", "--format", "{{json .Mounts}}", name.strip())
             try:
-                parsed = json.loads(mounts)
+                parsed = TypeAdapter(list[dict[str, object]]).validate_json(mounts)
             except ValueError:
                 continue
-            if isinstance(parsed, list):
-                for mount in parsed:
-                    if isinstance(mount, dict) and mount.get("Type") == "volume":
-                        volume = mount.get("Name")
-                        if isinstance(volume, str) and volume:
-                            seen.add(volume)
+            for mount in parsed:
+                if mount.get("Type") == "volume":
+                    volume = mount.get("Name")
+                    if isinstance(volume, str) and volume:
+                        seen.add(volume)
         await asyncio.sleep(0.05)
 
 
