@@ -8,6 +8,7 @@
 
 # System Imports
 import re
+import subprocess
 from pathlib import Path
 
 # Package Imports
@@ -163,3 +164,26 @@ def test_every_action_is_pinned_by_forty_hex_digits() -> None:
         stripped = line.strip()
         if stripped.startswith("- uses:") or stripped.startswith("uses:"):
             assert pattern.match(f"- uses: {stripped.split('uses:', 1)[1].strip()}"), stripped
+
+
+def _result_script(job: _Job, results: dict[str, str]) -> str:
+    script = job.steps[-1].run
+    for name, value in results.items():
+        script = script.replace(f"${{{{ needs.{name}.result }}}}", value)
+    return script
+
+
+def _run_result(script: str) -> int:
+    done = subprocess.run(["/bin/bash", "-e"], input=script, text=True, capture_output=True)
+    return done.returncode
+
+
+def test_the_gate_steps_fail_on_every_result_but_success() -> None:
+    jobs = _ci().jobs
+    for job_name, needed in (("check", ["lint", "tests"]), ("e2e", ["browser"])):
+        job = jobs[job_name]
+        assert _run_result(_result_script(job, dict.fromkeys(needed, "success"))) == 0
+        for name in needed:
+            for result in ("failure", "cancelled", "skipped"):
+                script = _result_script(job, {**dict.fromkeys(needed, "success"), name: result})
+                assert _run_result(script) == 1, (job_name, name, result)
