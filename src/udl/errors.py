@@ -23,6 +23,7 @@ class ErrorCode(StrEnum):
     PLUGIN_FAILED = "plugin_failed"
     OVER_CAP = "over_cap"
     DATABASE_ERROR = "database_error"
+    AUDIT_ANSWER_WITHHELD = "audit_answer_withheld"
     DUPLICATE_KEY = "duplicate_key"
     CONFLICT = "conflict"
     DOWNLOAD_ERROR = "download_error"
@@ -134,6 +135,8 @@ class DatabaseError(UDLError):
 
 class AuditAnswerWithheld(DatabaseError):
     """An AI's read answer was withheld because its audit entry could not be written."""
+
+    code = ErrorCode.AUDIT_ANSWER_WITHHELD
 
 
 class DuplicateKey(DatabaseError):

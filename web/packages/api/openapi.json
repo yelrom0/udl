@@ -2402,6 +2402,18 @@
             ],
             "description": "Whether checkpoints can be signed: None while the log is off; False when the secret\nstore cannot be used, so no checkpoints are written.",
             "title": "Signed"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is wrong with the signing key, when the store's key is not the published one.",
+            "title": "Warning"
           }
         },
         "required": [
@@ -4538,6 +4550,7 @@
           "plugin_failed",
           "over_cap",
           "database_error",
+          "audit_answer_withheld",
           "duplicate_key",
           "conflict",
           "download_error",
