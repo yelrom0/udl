@@ -96,6 +96,42 @@ describe("the bell", () => {
 		expect(screen.getByLabelText("4 things wait on you")).toBeTruthy();
 	});
 
+	it("counts mention answers and links a task's answer to the task", async () => {
+		const fake = fakeCtx(() => ({
+			...INBOX,
+			answers: [
+				{
+					run: "r1",
+					note: "n1",
+					answer_note: "n2",
+					project: "udl",
+					owner_kind: "task",
+					owner_key: "29.1",
+					name: "Opus",
+					at: "2026-11-30T00:00:00Z",
+				},
+				{
+					run: "r2",
+					note: "n3",
+					answer_note: "n4",
+					project: "udl",
+					owner_kind: "question",
+					owner_key: "Q-1",
+					name: "Sonnet",
+					at: "2026-11-30T00:00:00Z",
+				},
+			],
+		}));
+		render(<Bell ctx={fake.ctx} />);
+		await settle();
+		expect(screen.getByLabelText("6 things wait on you")).toBeTruthy();
+		fireEvent.click(screen.getByLabelText("6 things wait on you"));
+		expect(screen.getByRole("heading", { name: "Answers" })).toBeTruthy();
+		const links = screen.getAllByRole("link", { name: /29\.1/ });
+		expect(links.some((one) => one.getAttribute("href") === "/ui/p/orch/tasks/29.1")).toBe(true);
+		expect(screen.getByText("Sonnet answered on Q-1")).toBeTruthy();
+	});
+
 	it("links a to-action item to its task, and a pull to its page", async () => {
 		const fake = fakeCtx(() => INBOX);
 		render(<Bell ctx={fake.ctx} />);

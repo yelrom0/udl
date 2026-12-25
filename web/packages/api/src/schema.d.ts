@@ -1869,6 +1869,9 @@ export interface paths {
          * Write a note on a feature or a task (appended: a correction is another note), as
          * @description Write a note on a feature or a task (appended: a correction is another note), as
          *     whoever is calling: an agent's note is the agent's, and a system note is udl's own.
+         *     `reply_to` is another note of the same owner, and `mentions` are model names from
+         *     `list_mentionable` (a mention this person cannot use is refused before the note is
+         *     written).
          */
         post: operations["orch_add_note"];
         delete?: never;
@@ -1963,6 +1966,27 @@ export interface paths {
          * @description Say that only a person can do this (28.1): `orch_ask`, blocking.
          */
         post: operations["orch_block"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/chat_about": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Attach a chat to an item (a task, feature or question), or detach it with an empty
+         * @description Attach a chat to an item (a task, feature or question), or detach it with an empty
+         *     item. What it is about is then given to every turn.
+         */
+        post: operations["orch_chat_about"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2696,6 +2720,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/list_mentionable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The models this person can use here, from the installed harnesses and AI providers:
+         * @description The models this person can use here, from the installed harnesses and AI providers:
+         *     each with a short name, where it runs and whether it costs money per use. A name that
+         *     two hosts or providers share is told apart by the host (or provider) in it.
+         */
+        post: operations["orch_list_mentionable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/list_projects": {
         parameters: {
             query?: never;
@@ -3160,6 +3206,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/retry_mention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Put a failed or stopped mention run back in the queue.
+         * @description Put a failed or stopped mention run back in the queue.
+         */
+        post: operations["orch_retry_mention"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/review_task": {
         parameters: {
             query?: never;
@@ -3601,6 +3667,26 @@ export interface paths {
          * @description Stop a waiting or running gate job (63.1).
          */
         post: operations["orch_stop_gate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/stop_mention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a mention's answer: it is marked stopped and its token stops working.
+         * @description Stop a mention's answer: it is marked stopped and its token stops working.
+         */
+        post: operations["orch_stop_mention"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4468,6 +4554,11 @@ export interface components {
              * @description The features it names (each one the answer is written on).
              */
             features?: string[];
+            /**
+             * Notes
+             * @description What was said on it, oldest first (66.1).
+             */
+            notes?: components["schemas"]["NoteInfo"][];
             /** @description The question itself. */
             question: components["schemas"]["Question"];
             /**
@@ -4770,6 +4861,11 @@ export interface components {
              * @description Its key within the project (`A-<n>`).
              */
             key: string;
+            /**
+             * Notes
+             * @description What was said on it, oldest first (66.1).
+             */
+            notes?: components["schemas"]["NoteInfo"][];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
             /**
@@ -4960,6 +5056,11 @@ export interface components {
          */
         AddNoteRequest: {
             /**
+             * Mentions
+             * @description The model names this note asks with `@` (from list_mentionable).
+             */
+            mentions?: string[];
+            /**
              * @description What kind of note it is (not `system`: that is udl's own).
              * @default progress
              */
@@ -4973,6 +5074,11 @@ export interface components {
             owner_kind: components["schemas"]["OwnerKind"];
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+            /**
+             * Reply To
+             * @description The note this one replies to (same task or feature; one level deep).
+             */
+            reply_to?: string | null;
             /**
              * Text
              * @description The note, as markdown.
@@ -6309,6 +6415,29 @@ export interface components {
             challenges: components["schemas"]["WaitingChallenge"][];
         };
         /**
+         * ChatAbout
+         * @description What a chat belongs to (66.3): the item, the note in its thread and a quoted line.
+         */
+        ChatAbout: {
+            /**
+             * Item
+             * @description The item it is about, as `task:<project>:<key>` (empty: no item).
+             * @default
+             */
+            item: string;
+            /**
+             * Note
+             * @description The note in the thread it was opened from, when one was.
+             */
+            note?: string | null;
+            /**
+             * Quote
+             * @description The quoted text, when the chat was opened from a selection.
+             * @default
+             */
+            quote: string;
+        };
+        /**
          * ChatDecision
          * @description What a person decided about what a chat's harness asked.
          * @enum {string}
@@ -6320,6 +6449,8 @@ export interface components {
          *     last said, and what its harness is waiting on.
          */
         ChatInfo: {
+            /** @description What the chat belongs to: its item, note and quoted text. */
+            about?: components["schemas"]["ChatAbout"] | null;
             /**
              * Cost
              * @description What its turns cost, when its harness says.
@@ -6391,6 +6522,12 @@ export interface components {
              * @default manual
              */
             permission_mode: string;
+            /**
+             * Provider
+             * @description The AI provider it uses instead of a harness (empty for a harness).
+             * @default
+             */
+            provider: string;
             /** @description The harness it is in. */
             runner: components["schemas"]["Name"];
             /** @description Where it is: starting, running, idle, failed or ended. */
@@ -9442,6 +9579,11 @@ export interface components {
              */
             agents?: components["schemas"]["AgentLine"][];
             /**
+             * Answers
+             * @description Mention answers this person has not seen yet, newest first (66.2).
+             */
+            answers?: components["schemas"]["MentionAnswer"][];
+            /**
              * Auto Merge
              * @description Whether a merger merges the ready ones by itself (28.7).
              * @default false
@@ -9946,6 +10088,13 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
         };
         /**
+         * ListMentionableRequest
+         * @description Which models this person can ask with `@`.
+         */
+        ListMentionableRequest: {
+            project?: components["schemas"]["Name"] | null;
+        };
+        /**
          * ListQuestionsRequest
          * @description Asking which questions are waiting, and of whom (28.1).
          */
@@ -10265,6 +10414,197 @@ export interface components {
             updated_at?: string;
             user: components["schemas"]["UserHandle"];
             workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
+         * Mention
+         * @description A model asked in a comment (66.1): a runner's model on its host, or an AI provider's.
+         */
+        Mention: {
+            /** Host */
+            host?: string | null;
+            /** @default model */
+            kind: components["schemas"]["MentionKind"];
+            /** Model */
+            model: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Provider */
+            provider?: string | null;
+            /** Runner */
+            runner?: string | null;
+        };
+        /**
+         * MentionAnswer
+         * @description An answer to a mention, for the inbox (66.2): one per answered run, newest first.
+         */
+        MentionAnswer: {
+            /**
+             * Answer Note
+             * @description The reply it wrote.
+             */
+            answer_note?: string | null;
+            /**
+             * At
+             * Format: date-time
+             * @description When it was answered.
+             */
+            at: string;
+            /**
+             * Name
+             * @description The model's short name.
+             */
+            name: string;
+            /**
+             * Note
+             * Format: uuid
+             * @description The note that asked.
+             */
+            note: string;
+            /**
+             * Owner Key
+             * @description The key of the item the note is on.
+             */
+            owner_key: string;
+            /** @description What the note is about. */
+            owner_kind: components["schemas"]["OwnerKind"];
+            /** @description The project the note is on. */
+            project: components["schemas"]["Name"];
+            /**
+             * Run
+             * Format: uuid
+             * @description The run.
+             */
+            run: string;
+        };
+        /**
+         * MentionKind
+         * @description What a mention asks: a model (66.1).
+         * @enum {string}
+         */
+        MentionKind: "model";
+        /**
+         * MentionRunInfo
+         * @description One model asked by a note, and where its answer is (66.2).
+         */
+        MentionRunInfo: {
+            /**
+             * Answer Note
+             * @description The reply it wrote.
+             */
+            answer_note?: string | null;
+            /**
+             * Answered At
+             * @description When it answered.
+             */
+            answered_at?: string | null;
+            /**
+             * Asked By
+             * @description Who wrote the note.
+             * @default
+             */
+            asked_by: string;
+            /**
+             * Cost Usd
+             * @description What it cost, when the provider says.
+             */
+            cost_usd?: string | null;
+            /**
+             * Ended At
+             * @description When it ended, however it ended.
+             */
+            ended_at?: string | null;
+            /**
+             * Error
+             * @description Why it failed, when it did.
+             * @default
+             */
+            error: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description This run's id (what stopping or trying again names).
+             */
+            id: string;
+            /** @description The model asked. */
+            model: components["schemas"]["Mention"];
+            /**
+             * Name
+             * @description The model's short name (`@name`).
+             */
+            name: string;
+            /**
+             * Note
+             * Format: uuid
+             * @description The note that asked.
+             */
+            note: string;
+            /**
+             * Owner Key
+             * @description The key of the item the note is on.
+             */
+            owner_key: string;
+            /** @description What the note is about. */
+            owner_kind: components["schemas"]["OwnerKind"];
+            /** @description The project the note is on. */
+            project: components["schemas"]["Name"];
+            /**
+             * Started At
+             * Format: date-time
+             * @description When it was first queued.
+             */
+            started_at: string;
+            /** @description Where its answer is. */
+            state: components["schemas"]["MentionState"];
+            /**
+             * Tokens In
+             * @description Tokens given to the model, when it says.
+             */
+            tokens_in?: number | null;
+            /**
+             * Tokens Out
+             * @description Tokens the model wrote, when it says.
+             */
+            tokens_out?: number | null;
+        };
+        /**
+         * MentionState
+         * @description Where a mention's answer is (66.2): waiting its turn, being answered, answered, failed or
+         *     stopped.
+         * @enum {string}
+         */
+        MentionState: "waiting" | "answering" | "answered" | "failed" | "stopped";
+        /**
+         * Mentionable
+         * @description A model this person can use here, as `@` offers it (66.1).
+         */
+        Mentionable: {
+            /** Costs Money */
+            costs_money?: boolean | null;
+            /** Host */
+            host?: string | null;
+            /** @default model */
+            kind: components["schemas"]["MentionKind"];
+            /** Model */
+            model: string;
+            /** Name */
+            name: string;
+            /** Provider */
+            provider?: string | null;
+            /** Runner */
+            runner?: string | null;
+        };
+        /**
+         * MentionableList
+         * @description The models this person can use here, each with its short name and where it runs.
+         */
+        MentionableList: {
+            /** Models */
+            models?: components["schemas"]["Mentionable"][];
+            /** Not Offered */
+            not_offered?: string[];
         };
         /**
          * MergeList
@@ -10706,6 +11046,12 @@ export interface components {
          */
         NoteInfo: {
             /**
+             * Asked By
+             * @description Who asked the mentions, when there are any.
+             * @default
+             */
+            asked_by: string;
+            /**
              * At
              * Format: date-time
              * @description When it was written.
@@ -10717,8 +11063,28 @@ export interface components {
              * @default udl
              */
             author: string;
+            /**
+             * Id
+             * @description The note's id (what a reply names).
+             */
+            id?: string | null;
+            /**
+             * Mentions
+             * @description The models this note asked with `@` (a choice, never searched from the text).
+             */
+            mentions?: components["schemas"]["Mention"][];
             /** @description What kind of note it is. */
             note_kind: components["schemas"]["NoteKind"];
+            /**
+             * Reply To
+             * @description The note this one replies to, when it is a reply (one level deep).
+             */
+            reply_to?: string | null;
+            /**
+             * Runs
+             * @description The answer runs for this note's mentions (66.2).
+             */
+            runs?: components["schemas"]["MentionRunInfo"][];
             /**
              * Text
              * @description What it says, as markdown.
@@ -12394,6 +12760,18 @@ export interface components {
             via?: components["schemas"]["Via"] | null;
         };
         /**
+         * RetryMentionRequest
+         * @description Trying a failed or stopped mention again (66.2).
+         */
+        RetryMentionRequest: {
+            /**
+             * Run
+             * Format: uuid
+             * @description The run to try again.
+             */
+            run: string;
+        };
+        /**
          * ReviewCommentInfo
          * @description A comment on a line of a pull request's diff.
          */
@@ -13525,6 +13903,12 @@ export interface components {
              */
             chat: string;
             /**
+             * Draft
+             * @description The comment draft as it is now (66.3).
+             * @default
+             */
+            draft: string;
+            /**
              * Text
              * @description What to say (the turn's prompt).
              */
@@ -14156,6 +14540,35 @@ export interface components {
             on: boolean;
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+        };
+        /**
+         * SetChatAboutRequest
+         * @description Attaching a chat to an item (66.4): what it is about, as `task:<project>:<key>`.
+         */
+        SetChatAboutRequest: {
+            /**
+             * Chat
+             * Format: uuid
+             * @description The chat.
+             */
+            chat: string;
+            /**
+             * Item
+             * @description The item it is about (empty: detach it).
+             * @default
+             */
+            item: string;
+            /**
+             * Note
+             * @description The note in the thread it was opened from, when one was.
+             */
+            note?: string | null;
+            /**
+             * Quote
+             * @description The quoted text, when it was opened from a selection.
+             * @default
+             */
+            quote: string;
         };
         /**
          * SetFeatureRequest
@@ -14884,12 +15297,20 @@ export interface components {
          *     model — and `manual` permissions, so the harness may ask before it acts.
          */
         StartChatRequest: {
+            /** @description What the chat belongs to (66.3): its item, note and quoted text. */
+            about?: components["schemas"]["ChatAbout"] | null;
             /**
              * Directory
-             * @description The folder it works in (empty: the folder udl runs in).
+             * @description The folder it works in (empty: a harness gets an empty folder of its own).
              * @default
              */
             directory: string;
+            /**
+             * Draft
+             * @description The comment draft this turn is given (66.3).
+             * @default
+             */
+            draft: string;
             /**
              * Host
              * @description The host it runs on.
@@ -14902,8 +15323,14 @@ export interface components {
              * @default
              */
             model: string;
-            /** @description The harness (`claude-code`). */
-            runner: components["schemas"]["Name"];
+            /**
+             * Provider
+             * @description The AI provider to use instead of a harness (66.3).
+             * @default
+             */
+            provider: string;
+            /** @description The harness (`claude-code`); none when a provider is named. */
+            runner?: components["schemas"]["Name"] | null;
             /**
              * Text
              * @description What to say first (empty: the chat waits for its first message).
@@ -15013,6 +15440,18 @@ export interface components {
              * @default
              */
             reason: string;
+        };
+        /**
+         * StopMentionRequest
+         * @description Stopping a mention's answer (66.2).
+         */
+        StopMentionRequest: {
+            /**
+             * Run
+             * Format: uuid
+             * @description The run to stop.
+             */
+            run: string;
         };
         /**
          * StopSessionRequest
@@ -24312,6 +24751,84 @@ export interface operations {
             };
         };
     };
+    orch_chat_about: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetChatAboutRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_chat_ask_permission: {
         parameters: {
             query?: never;
@@ -26964,6 +27481,84 @@ export interface operations {
             };
         };
     };
+    orch_list_mentionable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListMentionableRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionableList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_list_projects: {
         parameters: {
             query?: never;
@@ -28589,6 +29184,84 @@ export interface operations {
             };
         };
     };
+    orch_retry_mention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryMentionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionRunInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_review_task: {
         parameters: {
             query?: never;
@@ -30091,6 +30764,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GateInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_stop_mention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopMentionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionRunInfo"];
                 };
             };
             /** @description Bad Request */

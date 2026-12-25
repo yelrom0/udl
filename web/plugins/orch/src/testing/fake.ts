@@ -23,6 +23,9 @@ export interface Fake {
 	navCounts: { route: string; count: number | null }[];
 	/** What `confirm` answers from now on. */
 	yes: boolean;
+	/** The panels opened and closed through the context (66.4). */
+	openedPanels: string[];
+	closedPanels: string[];
 	emit(type: string, data?: JsonObject): void;
 	listeners(): number;
 }
@@ -69,6 +72,8 @@ export function fakeCtx(answer: Answer): Fake {
 		asked: [],
 		navCounts: [],
 		yes: true,
+		openedPanels: [],
+		closedPanels: [],
 		emit(type, data) {
 			const event: JsonObject = { type, data: data ?? {} };
 			for (const listener of [...kept]) {
@@ -109,6 +114,12 @@ export function fakeCtx(answer: Answer): Fake {
 		confirm: async (question) => {
 			fake.asked.push(question);
 			return fake.yes;
+		},
+		openPanel: (key) => {
+			fake.openedPanels.push(key);
+		},
+		closePanel: (key) => {
+			fake.closedPanels.push(key);
 		},
 		plugin: { name: "orch", version: "0.1.0", baseUrl: "/ui/plugins/orch/" },
 	};

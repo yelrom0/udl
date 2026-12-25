@@ -41,7 +41,8 @@
       "agent": null,
       "assignee": null,
       "state": "open",
-      "result": null
+      "result": null,
+      "notes": []
     }
   ],
   "agents": [
@@ -61,5 +62,6 @@
     }
   ],
   "hosts": [],
+  "answers": [],
   "updated_at": "2026-01-02T03:04:05Z"
 }

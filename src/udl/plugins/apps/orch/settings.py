@@ -108,6 +108,13 @@ class OrchSettings(AppSettings):
     """How long a chat's harness waits for a person to answer its permission prompt, in minutes:
     past it, udl does not allow what it asked (a harness is never left waiting forever)."""
 
+    mention_minutes: PositiveInt = 5
+    """How long one mention's answer may take, in minutes (66.2): past it, the run fails."""
+
+    mentions_per_person: PositiveInt = 3
+    """How many mention answers one person may have running at once (66.2): the rest wait their
+    turn."""
+
     gates_per_host: PositiveInt = 1
     """How many gate runs a host runs at once (27.12): a lane per slot, `orch-gate:<host>:<n>`.
     One by default, as 27.5 built it: a bigger host raises it."""

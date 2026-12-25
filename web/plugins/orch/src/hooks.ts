@@ -257,7 +257,7 @@ export type ChatView = ChatState & {
 	pick(chat: string): Promise<void>;
 	draft(): Promise<void>;
 	start(request: StartChat): Promise<void>;
-	send(text: string): Promise<void>;
+	send(text: string, draft?: string): Promise<void>;
 	answer(request: string, decision: Decision, message?: string): Promise<void>;
 	end(): Promise<void>;
 };
@@ -296,8 +296,8 @@ export function useChat(ctx: UIContext): ChatView {
 		start: async (request) => {
 			await made.current?.start(request);
 		},
-		send: async (text) => {
-			await made.current?.send(text);
+		send: async (text, draft) => {
+			await made.current?.send(text, draft);
 		},
 		answer: async (request, decision, message) => {
 			await made.current?.answer(request, decision, message);

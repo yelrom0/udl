@@ -49,3 +49,12 @@ export function asFlag(value: JsonValue | undefined): boolean {
 export function messageOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
+
+/** udl's error code on a failed call (when it has one), so a page can tell a gone thing from a
+ * passing fault without reading the wording. */
+export function codeOf(error: unknown): string | null {
+	if (typeof error !== "object" || error === null || !("code" in error)) {
+		return null;
+	}
+	return typeof error.code === "string" ? error.code : null;
+}

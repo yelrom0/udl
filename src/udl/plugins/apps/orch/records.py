@@ -65,6 +65,7 @@ from udl.errors import (
     NotAllowed,
 )
 from udl.people.access_changes import notify_access_changed
+from udl.people.principals import Principal as PeoplePrincipal
 from udl.people.records import ProjectRole, UserHandle
 from udl.plugins.apps.base import AppRecords, watch_records
 from udl.plugins.apps.orch import names
@@ -93,6 +94,7 @@ from udl.plugins.apps.orch.models import (
     ActionState,
     ActionWhen,
     BranchName,
+    ChatAbout,
     ChatPermissionState,
     CheckedBranchPattern,
     FeatureStatus,
@@ -105,6 +107,8 @@ from udl.plugins.apps.orch.models import (
     Key,
     LinkKind,
     ManagerVerdict,
+    Mention,
+    MentionState,
     MergePolicy,
     NoteKind,
     OwnerKind,
@@ -384,6 +388,12 @@ class Note(Record):
     """Who wrote it: an agent's name, `user:<handle>`, or `udl`."""
     at: AwareDatetime = Field(default_factory=utcnow)
     """When it was written."""
+    reply_to: UUID | None = None
+    """The note this one replies to (same owner; one level deep, 66.1)."""
+    mentions: list[Mention] = Field(default_factory=list[Mention])
+    """The models this note asks with `@` (a choice, never searched from the text)."""
+    asked_by: str = ""
+    """Who asked the mentions, when there are any."""
 
     @classmethod
     def example(cls) -> Self:
@@ -1091,6 +1101,98 @@ class AgentToken(Record):
         )
 
 
+class MentionRun(Record):
+    """One model asked by a note, and where its answer is (66.2): queued, answering, answered,
+    failed or stopped. Its token is its own, read-only on the project."""
+
+    kind = "orch_mention_run"
+    indexed = ("note", "asked_by", "owner", "state", "project", "owner_kind")
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+
+    project: Name
+    """The project the note is on."""
+    note: UUID
+    """The note that asked."""
+    owner_kind: OwnerKind
+    """What the note is about."""
+    owner: UUID
+    """The id of the item the note is on."""
+    owner_key: str
+    """The key of the item the note is on."""
+    model: Mention
+    """The model asked."""
+    name: str = ""
+    """The short name `@` used."""
+    state: MentionState = MentionState.WAITING
+    """Where its answer is."""
+    asked_by: str = ""
+    """Who wrote the note."""
+    asker: PeoplePrincipal | None = None
+    """Who asked, as a principal for checking access and reading tools."""
+    started_at: AwareDatetime = Field(default_factory=utcnow)
+    """When it was first queued."""
+    answered_at: AwareDatetime | None = None
+    """When it answered."""
+    ended_at: AwareDatetime | None = None
+    """When it ended, however it ended."""
+    error: str = ""
+    """Why it failed, when it did."""
+    answer_note: UUID | None = None
+    """The reply it wrote."""
+    seen_at: AwareDatetime | None = None
+    """When the person it answered saw it in their inbox."""
+    tokens_in: int | None = None
+    """Tokens given to the model, when it says."""
+    tokens_out: int | None = None
+    """Tokens the model wrote, when it says."""
+    cost_usd: Decimal | None = None
+    """What it cost, when the provider says."""
+    reply_to: UUID | None = None
+    """The note this answer replies to (the asking note, or its thread's root)."""
+    workspace: str | None = None
+    """The workspace it runs in, for its token's principal."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            project="udl",
+            note=UUID("6f1c2f0e-9d4a-4a37-8c1e-0d2b7a5c9e11"),
+            owner_kind=OwnerKind.TASK,
+            owner=UUID("6f1c2f0e-9d4a-4a37-8c1e-0d2b7a5c9e12"),
+            owner_key="66.2",
+            model=Mention(provider="openrouter", host="openrouter", model="sonnet"),
+            name="sonnet",
+            asked_by="user:claude",
+        )
+
+
+class MentionToken(Record):
+    """A mention run's own token (66.2): its SHA-256, never the token itself, read-only on the
+    project for as long as the run answers."""
+
+    kind = "orch_mention_token"
+    indexed = ("run", "hash")
+    unique = (("hash",),)
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+
+    run: UUID
+    """The run it is for."""
+    owner: str
+    """Who asked, so the token says whose it is."""
+    hash: str
+    """The SHA-256 of the token (hex)."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            run=UUID("6f1c2f0e-9d4a-4a37-8c1e-0d2b7a5c9e11"),
+            owner="user:claude",
+            hash=hashlib.sha256(b"udl_mention_example").hexdigest(),
+        )
+
+
 class Chat(Record):
     """A chat a person has with their own harness (27.11), as it is stored: their harness, in
     their folder, with the options they chose — not an agent's session, and not a task's.
@@ -1109,6 +1211,10 @@ class Chat(Record):
     """Who it is: `user:<handle>` (a person, as questions and actions name them)."""
     runner: Name
     """The harness it is in (`claude-code`)."""
+    provider: str = ""
+    """The AI provider it uses instead of a harness (66.3; empty for a harness)."""
+    about: ChatAbout | None = None
+    """What the chat belongs to (66.3): its item, note and quoted text."""
     model: str = ""
     """The model it was asked for (the harness's own default when empty)."""
     permission_mode: str = "manual"
@@ -1117,6 +1223,8 @@ class Chat(Record):
     """The host its harness runs on."""
     directory: str = ""
     """The folder it works in."""
+    temporary: bool = False
+    """Whether `directory` is an empty folder udl made for this chat, removed with it (66.3)."""
     ref: SessionRef | None = None
     """Its harness's session, once it has started one."""
     state: SessionState = SessionState.STARTING
@@ -1135,6 +1243,8 @@ class Chat(Record):
     pending: list[str] = Field(default_factory=list[str])
     """What the person said while a turn was running: each one is the next turn, in order
     (27.11: a chat takes one turn at a time)."""
+    pending_drafts: list[str] = Field(default_factory=list[str])
+    """The draft each queued turn was sent with, in the same order (66.3)."""
 
     @classmethod
     def example(cls) -> Self:
@@ -2640,6 +2750,112 @@ class ChatTokenRecords:
         found = await self.for_chat(chat)
         for token in found:
             await self._records.delete(ChatToken, token.id)
+            notify_access_changed(credential=str(token.id))
+        return bool(found)
+
+
+class MentionRunRecords:
+    """Where orch keeps the answer runs of its notes' mentions (66.2)."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def add(self, run: MentionRun) -> MentionRun:
+        """Store a new run."""
+        return await self._records.save(run)
+
+    async def get(self, run: UUID) -> MentionRun | None:
+        """The run with that id, or None."""
+        return await self._records.get(MentionRun, run)
+
+    async def save(self, run: MentionRun) -> MentionRun:
+        """Store a changed run."""
+        return await self._records.save(run)
+
+    async def for_note(self, note: UUID) -> list[MentionRun]:
+        """Every run of `note`, oldest first."""
+        found = await self._records.list(MentionRun, RecordQuery(where={"note": note}))
+        return sorted(found, key=lambda one: (one.started_at, str(one.id)))
+
+    async def for_notes(self, notes: Collection[UUID]) -> dict[UUID, list[MentionRun]]:
+        """Every run of the given notes, in one query, oldest first per note."""
+        if not notes:
+            return {}
+        wanted = set(notes)
+        found = await self._records.list(MentionRun, RecordQuery())
+        grouped: dict[UUID, list[MentionRun]] = {note: [] for note in wanted}
+        for one in found:
+            if one.note in wanted:
+                grouped[one.note].append(one)
+        return {
+            note: sorted(runs, key=lambda one: (one.started_at, str(one.id)))
+            for note, runs in grouped.items()
+        }
+
+    async def for_owner(self, project: str, owner_kind: OwnerKind, owner: UUID) -> list[MentionRun]:
+        """Every run of an item, newest first."""
+        found = await self._records.list(
+            MentionRun,
+            RecordQuery(where={"project": project, "owner_kind": owner_kind, "owner": owner}),
+        )
+        return sorted(found, key=lambda one: one.started_at, reverse=True)
+
+    async def active(self) -> list[MentionRun]:
+        """Every run that is waiting or answering, oldest first."""
+        found = await self._records.list(MentionRun, RecordQuery())
+        return sorted(
+            (one for one in found if one.state in (MentionState.WAITING, MentionState.ANSWERING)),
+            key=lambda one: (one.started_at, str(one.id)),
+        )
+
+    async def for_asker(self, asked_by: str) -> list[MentionRun]:
+        """Every run asked by `asked_by`, newest first."""
+        found = await self._records.list(MentionRun, RecordQuery(where={"asked_by": asked_by}))
+        return sorted(found, key=lambda one: one.started_at, reverse=True)
+
+    async def answered_for(self, asked_by: str, limit: int = 50) -> list[MentionRun]:
+        """Answered runs asked by `asked_by`, newest first."""
+        found = await self._records.list(MentionRun, RecordQuery(where={"asked_by": asked_by}))
+        answered = [one for one in found if one.state is MentionState.ANSWERED]
+        return sorted(answered, key=lambda one: one.answered_at or one.started_at, reverse=True)[
+            :limit
+        ]
+
+
+class MentionTokenRecords:
+    """Where orch keeps the tokens its mention runs call udl with (66.2): only their hashes."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def issue(self, run: MentionRun, token: str) -> MentionToken:
+        """Keep the hash of `token` for `run`, replacing any it had."""
+        for old in await self.for_run(run.id):
+            await self._records.delete(MentionToken, old.id)
+            notify_access_changed(credential=str(old.id))
+        return await self._records.save(
+            MentionToken(
+                run=run.id,
+                owner=run.asked_by,
+                hash=hash_token(token),
+                created_at=utcnow(),
+            )
+        )
+
+    async def for_run(self, run: UUID) -> list[MentionToken]:
+        """The tokens of `run`."""
+        return await self._records.list(MentionToken, RecordQuery(where={"run": run}))
+
+    async def by_hash(self, digest: str) -> MentionToken | None:
+        """The token with that hash, or None."""
+        found = await self._records.list(MentionToken, RecordQuery(where={"hash": digest}))
+        return found[0] if found else None
+
+    async def delete_for(self, run: UUID) -> bool:
+        """Forget every token of `run`."""
+        found = await self.for_run(run)
+        for token in found:
+            await self._records.delete(MentionToken, token.id)
             notify_access_changed(credential=str(token.id))
         return bool(found)
 

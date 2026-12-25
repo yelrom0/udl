@@ -957,7 +957,7 @@ _ACCESS_WAY_KINDS: Final = (
     "CustomRole",
 )
 # Named like access records but not credentials or memberships: an agent's run and its log.
-_ACCESS_KINDS: Final = (*_ACCESS_WAY_KINDS, "AgentSession", "SessionEvent")
+_ACCESS_KINDS: Final = (*_ACCESS_WAY_KINDS, "AgentSession", "SessionEvent", "MentionToken")
 _RECORD_CALLS: Final = {"delete_record", "delete", "swap_record", "swap", "upsert_record", "save"}
 # Functions that name an access record and call one of the six but do not end access.
 _NO_SIGNAL_NEEDED: Final[dict[tuple[str, str], str]] = {
