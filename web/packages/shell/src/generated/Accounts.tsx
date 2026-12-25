@@ -255,6 +255,17 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 
 /** The form that connects an account: its name, what for, its tokens, and how (when the
  * integration offers more than one way). */
+/** The options a form starts with: the ticked checkboxes its schema defaults to on. */
+function defaultOptions(schema: JsonObject): JsonObject {
+	const fields = jsonObject(schema.properties ?? {});
+	const chosen: JsonObject = {};
+	for (const [name, field] of Object.entries(fields)) {
+		const one = jsonObject(field);
+		if (one.default === true) chosen[name] = true;
+	}
+	return chosen;
+}
+
 function ConnectForm({
 	plugin,
 	accounts,
@@ -271,7 +282,8 @@ function ConnectForm({
 	const [access, setAccess] = useState<string[]>(accounts.access_levels.slice(0, 1));
 	const [method, setMethod] = useState<string>(accounts.connect[0] ?? "oauth");
 	const [tokens, setTokens] = useState<JsonObject>({});
-	const [options, setOptions] = useState<JsonObject>({});
+	const optionsSchema = jsonObject(accounts.options_schema);
+	const [options, setOptions] = useState<JsonObject>(() => defaultOptions(optionsSchema));
 	const [said, setSaid] = useState<{ message: string; hint: string | null } | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [waiting, setWaiting] = useState<string | null>(null);
@@ -279,7 +291,6 @@ function ConnectForm({
 
 	const tokensWanted = method === "tokens";
 	const appWanted = method === "app";
-	const optionsSchema = jsonObject(accounts.options_schema);
 	const optionsFields = fieldsOf(optionsSchema);
 
 	const connect = async () => {

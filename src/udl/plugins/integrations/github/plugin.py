@@ -138,11 +138,34 @@ class GitHubOptions(AccountOptions):
     watcher only ever touch these."""
     api_url: Annotated[str, FileOnly()] = DEFAULT_API_URL
     """Where GitHub's API is (set in the config file only: it is not an agent's to change)."""
-    app_owner: str | None = None
+    app_owner: str | None = Field(
+        default=None,
+        json_schema_extra=ui_field(
+            label="For whom",
+            placeholder="organisation name, blank for your own account",
+            help="The organisation to create the app in; leave blank for your own GitHub account.",
+        ),
+    )
     """For creating a GitHub App: the organisation it is created in (None: the person's own)."""
-    app_name: str | None = None
+    app_name: str | None = Field(
+        default=None,
+        json_schema_extra=ui_field(
+            label="App name",
+            placeholder="udl-abcd",
+            help=(
+                "A name unique on all of GitHub, 34 characters at most; "
+                "blank picks udl-<4 letters>."
+            ),
+        ),
+    )
     """For creating a GitHub App: its name (default udl-<4 letters>)."""
-    app_workflows: bool = True
+    app_workflows: bool = Field(
+        default=True,
+        json_schema_extra=ui_field(
+            label="May change workflow files",
+            help="Without this, a push touching .github/workflows/ is refused by GitHub.",
+        ),
+    )
     """For creating a GitHub App: whether it may change workflow files."""
     app_id: int | None = None
     """The created GitHub App's numeric id."""

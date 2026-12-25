@@ -529,6 +529,25 @@ def handler_for(control: Control) -> type[BaseHTTPRequestHandler]:
                     control.comment(
                         repo=said.repo, number=said.number, text=said.text, login=said.login
                     )
+                elif path == "/github/install":
+                    if control.fake_github is None:
+                        raise ValueError("this control has no fake GitHub")
+                    asked_install = body if isinstance(body, dict) else {}
+                    if not control.fake_github.apps:
+                        raise ValueError("no app was created from a manifest yet")
+                    app_id = max(control.fake_github.apps)
+                    account_name = str(asked_install.get("account") or "acme")
+                    repos = asked_install.get("repos")
+                    control.fake_github.install_app(
+                        app_id,
+                        42,
+                        account_name,
+                        [str(one) for one in repos]
+                        if isinstance(repos, list)
+                        else ["acme/widgets"],
+                    )
+                    self.answer(200, {"app_id": app_id, "installation_id": 42})
+                    return
                 elif path == "/github/manifest":
                     if control.fake_github is None:
                         raise ValueError("this control has no fake GitHub")
