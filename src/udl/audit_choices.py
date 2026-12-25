@@ -24,7 +24,6 @@ DETAILS: Final = (
     "program",
     "credential",
     "links",
-    "changed",
 )
 
 
@@ -49,7 +48,17 @@ class AuditChoices(BaseModel):
     program: bool = True
     credential: bool = True
     links: bool = True
-    changed: bool = True
+
+    def needs_secrets(self) -> bool:
+        """Whether any detail written as text is on, so the secret-store values are needed."""
+        return (
+            self.request
+            or self.ai_contents
+            or self.address
+            or self.program
+            or self.credential
+            or self.links
+        )
 
     @classmethod
     def standard(cls) -> Self:
@@ -75,7 +84,6 @@ class AuditChoices(BaseModel):
             program=False,
             credential=False,
             links=False,
-            changed=False,
         )
 
     @classmethod
@@ -115,7 +123,6 @@ class AuditDetailSettings(BaseModel):
     program: bool | None = None
     credential: bool | None = None
     links: bool | None = None
-    changed: bool | None = None
 
 
 def effective_choices(
@@ -134,7 +141,7 @@ def effective_choices(
         value = getattr(details, name)
         if value is not None:
             updates[name] = value
-    if reads:
+    if reads and record.reads is None:
         updates["reads"] = True
     return stored.model_copy(update=updates)
 
@@ -150,6 +157,6 @@ def configured_choice_names(
     for name in DETAILS:
         if getattr(details, name) is not None:
             names.append(name)
-    if reads and "reads" not in names:
+    if reads and record.reads is None:
         names.append("reads")
     return names
