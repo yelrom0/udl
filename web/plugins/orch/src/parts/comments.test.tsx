@@ -89,14 +89,15 @@ describe("<Comments>", () => {
 		const add = vi.fn(async () => {});
 		render(<Comments notes={[]} onAdd={add} item="task:4" source={sourceOf()} />);
 		const box = screen.getByRole("textbox", { name: "Comment" });
-		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 8 } });
+		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 7 } });
 		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
-		expect(screen.getByText("@sonnet")).toBeTruthy();
-		fireEvent.change(box, { target: { value: "Ask  please", selectionStart: 11 } });
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+		expect(box).toHaveProperty("value", "Ask @sonnet ");
+		fireEvent.change(box, { target: { value: "Ask @sonnet please", selectionStart: 17 } });
 		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
 		expect(add).toHaveBeenCalledWith({
 			note_kind: "progress",
-			text: "Ask  please",
+			text: "Ask @sonnet please",
 			mentions: ["sonnet"],
 		});
 	});
@@ -105,15 +106,79 @@ describe("<Comments>", () => {
 		const add = vi.fn(async () => {});
 		render(<Comments notes={[]} onAdd={add} item="task:5" source={sourceOf()} />);
 		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 7 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
+		expect(box).toHaveProperty("value", "Ask @sonnet ");
+		fireEvent.change(box, { target: { value: "Ask @sonnet please", selectionStart: 17 } });
+		fireEvent.click(screen.getByRole("button", { name: "Remove @sonnet" }));
+		expect(screen.queryByRole("button", { name: "Remove @sonnet" })).toBeNull();
+		expect(box).toHaveProperty("value", "Ask please");
+		fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+		expect(box).toHaveProperty("value", "Ask @sonnet please");
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		expect(add).toHaveBeenCalledWith({
+			note_kind: "progress",
+			text: "Ask @sonnet please",
+			mentions: ["sonnet"],
+		});
+	});
+
+	it("takes the name out of the text when the chip is removed, with one of the two spaces", async () => {
+		render(<Comments notes={[]} onAdd={async () => {}} item="remove-space" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Look at @so", selectionStart: 11 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
+		expect(box).toHaveProperty("value", "Look at @sonnet ");
+		fireEvent.change(box, { target: { value: "Look at @sonnet please", selectionStart: 22 } });
+		fireEvent.click(screen.getByRole("button", { name: "Remove @sonnet" }));
+		expect(box).toHaveProperty("value", "Look at please");
+		fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+		expect(box).toHaveProperty("value", "Look at @sonnet please");
+	});
+
+	it("removes the chip when the last @name leaves the text, but not while one remains", async () => {
+		render(<Comments notes={[]} onAdd={async () => {}} item="gone" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
 		fireEvent.change(box, { target: { value: "@so", selectionStart: 3 } });
 		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
-		fireEvent.click(screen.getByRole("button", { name: "Remove @sonnet" }));
-		expect(screen.queryByText("@sonnet")).toBeNull();
-		fireEvent.change(box, { target: { value: "hello", selectionStart: 5 } });
-		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
-		expect(add).toHaveBeenCalledWith({ note_kind: "progress", text: "hello" });
-		fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-		expect(screen.getByText("@sonnet")).toBeTruthy();
+		expect(box).toHaveProperty("value", "@sonnet ");
+		fireEvent.change(box, { target: { value: "@sonnet @so", selectionStart: 11 } });
+		const models = await screen.findByRole("region", { name: "Models" });
+		fireEvent.click(within(models).getByRole("button", { name: /sonnet/ }));
+		expect(box).toHaveProperty("value", "@sonnet @sonnet ");
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+		fireEvent.change(box, { target: { value: "@sonnet @sonne", selectionStart: 15 } });
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+		fireEvent.change(box, { target: { value: "@sonne @sonne", selectionStart: 14 } });
+		expect(screen.queryByRole("button", { name: "Remove @sonnet" })).toBeNull();
+	});
+
+	it("tells sonnet from sonnet-5 when one name is a prefix of another", async () => {
+		const longer: Mentionable = { ...MODEL, name: "sonnet-5" };
+		render(
+			<Comments
+				notes={[]}
+				onAdd={async () => {}}
+				item="prefix"
+				source={sourceOf([MODEL, longer], [])}
+			/>,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@so", selectionStart: 3 } });
+		const models = await screen.findByRole("region", { name: "Models" });
+		fireEvent.click(within(models).getByRole("button", { name: /^sonnet local/ }));
+		expect(box).toHaveProperty("value", "@sonnet ");
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+		fireEvent.change(box, { target: { value: "@sonnet-5 ", selectionStart: 10 } });
+		expect(screen.queryByRole("button", { name: "Remove @sonnet" })).toBeNull();
+		fireEvent.change(box, { target: { value: "@so", selectionStart: 3 } });
+		const again = await screen.findByRole("region", { name: "Models" });
+		fireEvent.click(within(again).getByRole("button", { name: /^sonnet-5 local/ }));
+		expect(box).toHaveProperty("value", "@sonnet-5 ");
+		expect(screen.getByRole("button", { name: "Remove @sonnet-5" })).toBeTruthy();
+		fireEvent.change(box, { target: { value: "@sonnet ", selectionStart: 8 } });
+		expect(screen.queryByRole("button", { name: "Remove @sonnet-5" })).toBeNull();
 	});
 
 	it("@name typed or pasted without picking is plain text and gives no mention", async () => {
@@ -188,7 +253,8 @@ describe("<Comments>", () => {
 		const box = screen.getByRole("textbox", { name: "Comment" });
 		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 7 } });
 		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
-		fireEvent.change(box, { target: { value: "Ask  please", selectionStart: 11 } });
+		expect(box).toHaveProperty("value", "Ask @sonnet ");
+		fireEvent.change(box, { target: { value: "Ask @sonnet please", selectionStart: 17 } });
 		fireEvent.click(screen.getByRole("button", { name: "Reply to claude: Reviewed." }));
 		first.unmount();
 
@@ -200,13 +266,16 @@ describe("<Comments>", () => {
 		second.unmount();
 
 		render(<Comments notes={NOTES} onAdd={add} item="task:d1" source={sourceOf()} />);
-		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "Ask  please");
-		expect(screen.getByText("@sonnet")).toBeTruthy();
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty(
+			"value",
+			"Ask @sonnet please",
+		);
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
 		expect(screen.getByText(/Replying to claude/)).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
 		expect(add).toHaveBeenCalledWith({
 			note_kind: "progress",
-			text: "Ask  please",
+			text: "Ask @sonnet please",
 			reply_to: "n1",
 			mentions: ["sonnet"],
 		});
@@ -397,16 +466,16 @@ describe("<Comments>", () => {
 		localStorage.setItem(
 			"udl-comments-draft:wrong",
 			JSON.stringify({
-				text: 5,
+				text: "@sonnet",
 				kind: "unknown",
 				reply_to: 7,
 				mentions: [3, "sonnet"],
 			}),
 		);
 		const third = render(<Comments notes={[]} onAdd={async () => {}} item="wrong" />);
-		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "");
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "@sonnet");
 		expect(screen.getByRole("combobox", { name: "Kind" })).toHaveProperty("value", "progress");
-		expect(screen.getByText("@sonnet")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
 		expect(screen.queryByText(/Replying to/)).toBeNull();
 		third.unmount();
 
@@ -423,7 +492,12 @@ describe("<Comments>", () => {
 		localStorage.clear();
 		localStorage.setItem(
 			"udl-comments-draft:b",
-			JSON.stringify({ text: "second", kind: "review", reply_to: "n1", mentions: ["sonnet"] }),
+			JSON.stringify({
+				text: "@sonnet second",
+				kind: "review",
+				reply_to: "n1",
+				mentions: ["sonnet"],
+			}),
 		);
 		const add = vi.fn(async () => {});
 		const { rerender } = render(
@@ -432,9 +506,12 @@ describe("<Comments>", () => {
 		const box = screen.getByRole("textbox", { name: "Comment" });
 		fireEvent.change(box, { target: { value: "first" } });
 		rerender(<Comments notes={NOTES} onAdd={add} item="b" source={sourceOf()} />);
-		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "second");
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty(
+			"value",
+			"@sonnet second",
+		);
 		expect(screen.getByRole("combobox", { name: "Kind" })).toHaveProperty("value", "review");
-		expect(screen.getByText("@sonnet")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
 		expect(screen.getByText(/Replying to claude/)).toBeTruthy();
 	});
 
@@ -533,14 +610,16 @@ describe("<Comments>", () => {
 		expect(box).toHaveProperty("value", "@26.1 ");
 		fireEvent.change(box, { target: { value: "@26.1 @so", selectionStart: 10 } });
 		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
-		fireEvent.change(box, { target: { value: "@26.1 @so", selectionStart: 10 } });
+		expect(box).toHaveProperty("value", "@26.1 @sonnet ");
+		fireEvent.change(box, { target: { value: "@26.1 @sonnet @so", selectionStart: 17 } });
 		const models = await screen.findByRole("region", { name: "Models" });
 		fireEvent.click(within(models).getByRole("button", { name: /sonnet/ }));
-		expect(screen.getAllByText("@sonnet")).toHaveLength(1);
+		expect(screen.getAllByRole("button", { name: "Remove @sonnet" })).toHaveLength(1);
+		expect(box).toHaveProperty("value", "@26.1 @sonnet @sonnet ");
 		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
 		expect(add).toHaveBeenCalledWith({
 			note_kind: "progress",
-			text: "@26.1 ",
+			text: "@26.1 @sonnet @sonnet ",
 			mentions: ["sonnet"],
 		});
 	});
@@ -588,16 +667,24 @@ describe("<Comments>", () => {
 		localStorage.clear();
 		localStorage.setItem(
 			"udl-comments-draft:has",
-			JSON.stringify({ text: "draft", kind: "review", reply_to: "n1", mentions: ["sonnet"] }),
+			JSON.stringify({
+				text: "@sonnet draft",
+				kind: "review",
+				reply_to: "n1",
+				mentions: ["sonnet"],
+			}),
 		);
 		const { rerender } = render(
 			<Comments notes={NOTES} onAdd={async () => {}} item="has" source={sourceOf()} />,
 		);
-		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "draft");
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty(
+			"value",
+			"@sonnet draft",
+		);
 		rerender(<Comments notes={NOTES} onAdd={async () => {}} item="none" source={sourceOf()} />);
 		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "");
 		expect(screen.getByRole("combobox", { name: "Kind" })).toHaveProperty("value", "progress");
-		expect(screen.queryByText("@sonnet")).toBeNull();
+		expect(screen.queryByRole("button", { name: "Remove @sonnet" })).toBeNull();
 		expect(screen.queryByText(/Replying to/)).toBeNull();
 	});
 

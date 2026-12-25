@@ -48,37 +48,35 @@ test("a comment is written by keyboard alone, wide and on a phone (66.1)", async
 		title: "A task with comments",
 	});
 
+	// (The local host is made on first ask, and the runner list reads the stored hosts.)
+	await call(page, "host_health", {});
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.goto(`/ui/p/orch/tasks/${key}`);
 	const box = page.locator('.udl-plugin-slot textarea[aria-label="Comment"]');
 	await expect(box).toBeVisible();
 
-	const mentionable = (await call(page, "list_mentionable", { project: "udl" })) as {
-		models?: readonly { name: string; model: string }[];
-	};
-	const first = mentionable.models?.[0];
-	expect(first).toBeTruthy();
-	if (first === undefined) throw new Error("no model is mentionable");
 	await tabTo(page, "TEXTAREA Comment");
 	await page.keyboard.type("Look at @");
 	await expect(page.locator('.udl-plugin-slot [aria-label="Models"]')).toBeVisible();
 	await page.keyboard.press("Tab");
 	await page.keyboard.press("Enter");
+	const remove = page.getByRole("button", { name: /^Remove @/ });
+	await expect(remove).toBeVisible();
+	const picked = ((await remove.getAttribute("aria-label")) ?? "").replace(/^Remove @/, "");
+	expect(picked).not.toBe("");
 	await expect(
-		page.locator(".udl-plugin-slot .badge").filter({ hasText: `@${first.name}` }),
+		page.locator(".udl-plugin-slot .badge").filter({ hasText: `@${picked}` }),
 	).toBeVisible();
-	await expect(
-		page.getByRole("button", { name: `Remove @${first.name}`, exact: true }),
-	).toBeVisible();
-	await expect(box).toHaveValue("Look at ");
-	await page.keyboard.type(" please");
+	await expect(box).toHaveValue(`Look at @${picked} `);
+	await page.keyboard.type("please");
+	await expect(box).toHaveValue(`Look at @${picked} please`);
 	await tabTo(page, "BUTTON ");
 	// (The next stop after the box is "Add comment": the picker closed on the pick.)
 	const add = page.locator(".udl-plugin-slot button", { hasText: "Add comment" });
 	await add.focus();
 	await page.keyboard.press("Enter");
 	const list = page.locator('.udl-plugin-slot [aria-label="Comments"]');
-	await expect(list.getByText("Look at  please", { exact: false })).toBeVisible();
+	await expect(list.getByText(`Look at @${picked} please`, { exact: false })).toBeVisible();
 	const found = (await call(page, "get_task", { key })) as {
 		notes?: readonly {
 			text?: string;
@@ -88,8 +86,8 @@ test("a comment is written by keyboard alone, wide and on a phone (66.1)", async
 	expect(
 		found.notes?.some(
 			(one) =>
-				(one.text ?? "").includes("Look at  please") &&
-				(one.mentions ?? []).some((mention) => mention.model === first.model),
+				(one.text ?? "").includes(`Look at @${picked} please`) &&
+				(one.mentions ?? []).some((mention) => (mention.model ?? "").includes(picked)),
 		),
 	).toBe(true);
 	const wideFits = await page.evaluate(

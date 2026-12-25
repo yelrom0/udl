@@ -86,6 +86,64 @@ function mentionFromName(name: string): Mentionable {
 	};
 }
 
+/** Where `@name` is written in the text, with a boundary so `sonnet` is not found in `sonnet-5`. */
+function mentionSpans(
+	text: string,
+	name: string,
+): Array<{ readonly start: number; readonly end: number }> {
+	const needle = `@${name}`;
+	const spans: Array<{ readonly start: number; readonly end: number }> = [];
+	let from = 0;
+	while (from <= text.length) {
+		const at = text.indexOf(needle, from);
+		if (at < 0) break;
+		const before = at === 0 ? "" : (text[at - 1] ?? "");
+		const after = text[at + needle.length] ?? "";
+		const boundary = /[A-Za-z0-9_.@-]/;
+		if ((at === 0 || !boundary.test(before)) && (after === "" || !boundary.test(after))) {
+			spans.push({ start: at, end: at + needle.length });
+		}
+		from = at + 1;
+	}
+	return spans;
+}
+
+function hasMention(text: string, name: string): boolean {
+	return mentionSpans(text, name).length > 0;
+}
+
+interface RemovedMention {
+	readonly one: Mentionable;
+	readonly chunks: readonly { readonly at: number; readonly text: string }[];
+}
+
+/** Take every `@name` out of the text, each with one of the spaces beside it. */
+function withoutMention(
+	text: string,
+	name: string,
+): {
+	readonly text: string;
+	readonly chunks: readonly { readonly at: number; readonly text: string }[];
+} {
+	const spans = mentionSpans(text, name);
+	if (spans.length === 0) return { text, chunks: [] };
+	let result = "";
+	let cursor = 0;
+	const chunks: Array<{ readonly at: number; readonly text: string }> = [];
+	for (const span of spans) {
+		if (span.start < cursor) continue;
+		let start = span.start;
+		let end = span.end;
+		if (text[end] === " ") end += 1;
+		else if (start > 0 && text[start - 1] === " ") start -= 1;
+		result += text.slice(cursor, start);
+		chunks.push({ at: result.length, text: text.slice(start, end) });
+		cursor = end;
+	}
+	result += text.slice(cursor);
+	return { text: result, chunks };
+}
+
 interface LoadedDraft {
 	readonly text: string;
 	readonly kind: string;
@@ -136,7 +194,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 	const [replyTo, setReplyTo] = useState<string | null>(initial?.replyTo ?? null);
 	const [mentions, setMentions] = useState<readonly Mentionable[]>(initial?.mentions ?? []);
 	const [loadedItem, setLoadedItem] = useState(item);
-	const [removed, setRemoved] = useState<Mentionable | null>(null);
+	const [removed, setRemoved] = useState<RemovedMention | null>(null);
 	const [offered, setOffered] = useState<MentionSource | null>(null);
 	const [picking, setPicking] = useState(false);
 	const [busy, setBusy] = useState(false);
@@ -178,6 +236,13 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 			}),
 		);
 	}, [loadedItem, item, text, kind, replyTo, mentions]);
+
+	useEffect(() => {
+		setMentions((old) => {
+			const kept = old.filter((one) => hasMention(text, one.name));
+			return kept.length === old.length ? old : kept;
+		});
+	}, [text]);
 
 	const rootOf = useCallback(
 		(note: Note): Note => {
@@ -235,17 +300,26 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 		setText(value);
 		setCaret(next);
 		setPicking(true);
+		setMentions((old) => {
+			const kept = old.filter((one) => hasMention(value, one.name));
+			return kept.length === old.length ? old : kept;
+		});
 	};
 
 	const pickModel = (one: Mentionable): void => {
 		if (asking === null) return;
 		setMentions((old) => (old.some((m) => m.name === one.name) ? old : [...old, one]));
+		const before = text.slice(0, asking.at);
 		const after = text.slice(caret);
-		setText(`${text.slice(0, asking.at)}${after}`);
-		setCaret(asking.at);
+		const space = after.startsWith(" ") ? "" : " ";
+		const inserted = `@${one.name}${space}`;
+		const next = `${before}${inserted}${after}`;
+		const at = before.length + inserted.length + (after.startsWith(" ") ? 1 : 0);
+		setText(next);
+		setCaret(at);
 		setPicking(false);
 		setRemoved(null);
-		back(asking.at);
+		back(at);
 	};
 
 	const pickKey = (key: string): void => {
@@ -257,8 +331,32 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 	};
 
 	const dropMention = (one: Mentionable): void => {
+		const cut = withoutMention(text, one.name);
+		const chunks =
+			cut.chunks.length > 0
+				? cut.chunks
+				: [{ at: Math.min(caret, text.length), text: `@${one.name} ` }];
 		setMentions((old) => old.filter((m) => m.name !== one.name));
-		setRemoved(one);
+		setText(cut.text);
+		setCaret((at) => Math.min(at, cut.text.length));
+		setRemoved({ one, chunks });
+	};
+
+	const undoMention = (): void => {
+		if (removed === null) return;
+		const restoredMention = removed.one;
+		setMentions((old) =>
+			old.some((m) => m.name === restoredMention.name) ? old : [...old, restoredMention],
+		);
+		let restored = text;
+		for (const chunk of [...removed.chunks].sort((a, b) => b.at - a.at)) {
+			const at = Math.max(0, Math.min(chunk.at, restored.length));
+			restored = `${restored.slice(0, at)}${chunk.text}${restored.slice(at)}`;
+		}
+		setText(restored);
+		setCaret(restored.length);
+		setPicking(false);
+		setRemoved(null);
 	};
 
 	const add = async (): Promise<void> => {
@@ -379,14 +477,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 							</div>
 						)}
 						{removed !== null && (
-							<button
-								className="btn btn-ghost btn-xs"
-								onClick={() => {
-									setMentions((old) => [...old, removed]);
-									setRemoved(null);
-								}}
-								type="button"
-							>
+							<button className="btn btn-ghost btn-xs" onClick={undoMention} type="button">
 								Undo
 							</button>
 						)}
