@@ -18,9 +18,9 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, TypeAda
 
 # Local Imports
 from udl.clock import Clock
-from udl.db.models import JsonObject
 from udl.errors import ConfigError, NotAllowed, PluginError, ReauthRequired
 from udl.http import HttpClientFactory
+from udl.plugins.integrations.base import JsonObject
 from udl.plugins.integrations.github.client import (
     ACCEPT,
     API_VERSION,
@@ -167,6 +167,7 @@ class AppTokens:
             tuple[int, str, tuple[tuple[str, str], ...]], tuple[SecretStr, datetime]
         ] = {}
         self._installations: dict[str, int] = {}
+        self._workflow_write: dict[str, bool] = {}
         self._lock = asyncio.Lock()
         self.issued = 0
 
@@ -293,6 +294,8 @@ class AppTokens:
         )
         installation_id = int(str(answer["id"]))
         self._installations[repo] = installation_id
+        found = answer.get("permissions")
+        self._workflow_write[repo] = isinstance(found, dict) and found.get("workflows") == "write"
         return installation_id
 
     async def token(
@@ -307,6 +310,14 @@ class AppTokens:
             if repo is None:
                 raise ConfigError("An installation token needs an installation or a repository")
             installation_id = await self._installation_for(repo)
+        if (
+            repo is not None
+            and dict(wanted).get("contents") == "write"
+            and self._workflow_write.get(repo)
+        ):
+            merged = dict(wanted)
+            merged["workflows"] = "write"
+            wanted = tuple(sorted(merged.items()))
         key = (installation_id, repo or "", wanted)
         now = self._clock.now()
         cached = self._cache.get(key)
@@ -332,10 +343,18 @@ class AppTokens:
             except ReauthRequired, NotAllowed:
                 if repo is None:
                     raise
+                asked_workflows = dict(wanted).get("workflows") == "write"
+                if asked_workflows:
+                    self._workflow_write[repo] = False
+                    merged = dict(wanted)
+                    merged.pop("workflows", None)
+                    wanted = tuple(sorted(merged.items()))
+                    body["permissions"] = dict(wanted)
+                    key = (installation_id, repo or "", wanted)
                 self._installations.pop(repo, None)
                 self.invalidate(installation_id, repo)
                 fresh = await self._installation_for(repo)
-                if fresh == installation_id:
+                if fresh == installation_id and not asked_workflows:
                     raise
                 installation_id = fresh
                 answer = _OBJECT.validate_python(
@@ -351,6 +370,14 @@ class AppTokens:
             expires = datetime.fromisoformat(str(answer["expires_at"]).replace("Z", "+00:00"))
             self._cache[key] = (token, expires)
             return token
+
+    def refresh_repo(self, repo: str) -> None:
+        """Forget what was read of a repository's installation, to ask again."""
+        self._workflow_write.pop(repo, None)
+        self._installations.pop(repo, None)
+        for key in list(self._cache):
+            if key[1] == repo:
+                del self._cache[key]
 
     def invalidate(self, installation_id: int, repo: str | None) -> None:
         """Forget the cached tokens for one installation and repository (after a 401)."""
@@ -369,6 +396,7 @@ class AppTokens:
         """Forget every cached token and installation (when the account is forgotten)."""
         self._cache.clear()
         self._installations.clear()
+        self._workflow_write.clear()
 
 
 async def convert_manifest(

@@ -44,6 +44,7 @@ owner	get_user	hub.admin	hub	False
 owner	get_workspace	hub.admin	hub	False
 owner	github_comment	github.write	workspace	True
 owner	github_get_pull	github.read	workspace	True
+owner	github_installations	github.read	workspace	True
 owner	github_list_pulls	github.read	workspace	True
 owner	github_merge_pull	github.admin	workspace	True
 owner	github_open_pull	github.write	workspace	True
@@ -299,6 +300,7 @@ admin	get_user	hub.admin	hub	False
 admin	get_workspace	hub.admin	hub	False
 admin	github_comment	github.write	workspace	True
 admin	github_get_pull	github.read	workspace	True
+admin	github_installations	github.read	workspace	True
 admin	github_list_pulls	github.read	workspace	True
 admin	github_merge_pull	github.admin	workspace	True
 admin	github_open_pull	github.write	workspace	True
@@ -554,6 +556,7 @@ member	get_user	hub.admin	hub	False
 member	get_workspace	hub.admin	hub	False
 member	github_comment	github.write	workspace	True
 member	github_get_pull	github.read	workspace	True
+member	github_installations	github.read	workspace	True
 member	github_list_pulls	github.read	workspace	True
 member	github_merge_pull	github.admin	workspace	False
 member	github_open_pull	github.write	workspace	True
@@ -809,6 +812,7 @@ guest	get_user	hub.admin	hub	False
 guest	get_workspace	hub.admin	hub	False
 guest	github_comment	github.write	workspace	False
 guest	github_get_pull	github.read	workspace	False
+guest	github_installations	github.read	workspace	False
 guest	github_list_pulls	github.read	workspace	False
 guest	github_merge_pull	github.admin	workspace	False
 guest	github_open_pull	github.write	workspace	False
@@ -1064,6 +1068,7 @@ guest (project demo)	get_user	hub.admin	hub	False
 guest (project demo)	get_workspace	hub.admin	hub	False
 guest (project demo)	github_comment	github.write	workspace	False
 guest (project demo)	github_get_pull	github.read	workspace	False
+guest (project demo)	github_installations	github.read	workspace	False
 guest (project demo)	github_list_pulls	github.read	workspace	False
 guest (project demo)	github_merge_pull	github.admin	workspace	False
 guest (project demo)	github_open_pull	github.write	workspace	False
@@ -1319,6 +1324,7 @@ maintainer (project demo)	get_user	hub.admin	hub	False
 maintainer (project demo)	get_workspace	hub.admin	hub	False
 maintainer (project demo)	github_comment	github.write	workspace	False
 maintainer (project demo)	github_get_pull	github.read	workspace	False
+maintainer (project demo)	github_installations	github.read	workspace	False
 maintainer (project demo)	github_list_pulls	github.read	workspace	False
 maintainer (project demo)	github_merge_pull	github.admin	workspace	False
 maintainer (project demo)	github_open_pull	github.write	workspace	False
@@ -1574,6 +1580,7 @@ contributor (project demo)	get_user	hub.admin	hub	False
 contributor (project demo)	get_workspace	hub.admin	hub	False
 contributor (project demo)	github_comment	github.write	workspace	False
 contributor (project demo)	github_get_pull	github.read	workspace	False
+contributor (project demo)	github_installations	github.read	workspace	False
 contributor (project demo)	github_list_pulls	github.read	workspace	False
 contributor (project demo)	github_merge_pull	github.admin	workspace	False
 contributor (project demo)	github_open_pull	github.write	workspace	False
@@ -1829,6 +1836,7 @@ viewer (project demo)	get_user	hub.admin	hub	False
 viewer (project demo)	get_workspace	hub.admin	hub	False
 viewer (project demo)	github_comment	github.write	workspace	False
 viewer (project demo)	github_get_pull	github.read	workspace	False
+viewer (project demo)	github_installations	github.read	workspace	False
 viewer (project demo)	github_list_pulls	github.read	workspace	False
 viewer (project demo)	github_merge_pull	github.admin	workspace	False
 viewer (project demo)	github_open_pull	github.write	workspace	False
