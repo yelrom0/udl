@@ -415,7 +415,7 @@ async def test_a_personal_token_is_its_user_with_role_and_scopes(tmp_path: Path)
             "on_behalf_of": None,
         }
         assert (await client.get("/status", headers=headers)).status_code == 200
-        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 200
+        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 403
         assert (
             await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **headers})
         ).status_code == 200
@@ -434,7 +434,7 @@ async def test_a_member_token_reaches_their_workspace_routes_and_mcp(tmp_path: P
         who = await client.get("/_whoami", headers=headers)
         assert who.status_code == 200, who.text
         assert who.json()["role"] == "member"
-        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 200
+        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 403
         assert (
             await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **headers})
         ).status_code == 200
@@ -450,7 +450,7 @@ async def test_a_read_only_member_token_reaches_their_workspace_routes_and_mcp(
         who = await client.get("/_whoami", headers=headers)
         assert who.status_code == 200, who.text
         assert who.json()["role"] == "member"
-        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 200
+        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 403
         assert (
             await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **headers})
         ).status_code == 200
@@ -588,7 +588,7 @@ async def test_an_agent_token_is_its_own_caller(
         assert who.json()["via"] == "api"
         assert who.json()["credential"] == str(stored.id)
         assert (await client.get("/status", headers=headers)).status_code == 200
-        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 200
+        assert (await client.get("/ui/generated.json", headers=headers)).status_code == 403
         assert (
             await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **headers})
         ).status_code == 200
@@ -892,18 +892,21 @@ async def test_each_role_reaches_what_its_permissions_allow_over_http(tmp_path: 
             assert refused.status_code == 403, (refused.status_code, refused.text)
 
         cookie, token = await both(guest_none)
+        assert (await client.get("/ui/generated.json", headers=cookie)).status_code == 200
+        assert (await client.get("/ui/generated.json", headers=token)).status_code == 403
         for headers in (cookie, token):
-            assert (await client.get("/ui/generated.json", headers=headers)).status_code == 200
             refused = await client.post("/plugins/orch/list_projects", json={}, headers=headers)
             assert refused.status_code == 403, (refused.status_code, refused.text)
 
         # (A person without a membership may use their account page and read the shell's
-        # metadata, never an operation: the workspace they ask for does not exist for them.)
+        # metadata with the browser's session, never an operation: the workspace they ask for
+        # does not exist for them. A token does not reach the shell's pages at all.)
         cookie, token = await both(nomem)
         assert (await client.get("/auth/account", headers=cookie)).status_code == 200
         refused = await client.post("/plugins/orch/list_projects", json={}, headers=cookie)
         assert refused.status_code == 404, (refused.status_code, refused.text)
-        assert (await client.get("/ui/generated.json", headers=token)).status_code == 200
+        assert (await client.get("/ui/generated.json", headers=cookie)).status_code == 200
+        assert (await client.get("/ui/generated.json", headers=token)).status_code == 403
         refused = await client.post("/plugins/orch/list_projects", json={}, headers=token)
         assert refused.status_code == 404, (refused.status_code, refused.text)
 
