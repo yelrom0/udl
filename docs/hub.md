@@ -64,6 +64,10 @@ udl login https://hub.example.com
 udl asks the hub for a device code, prints the address (`/ui/device`) and the code, opens the
 browser, and waits until a person allows the program for a workspace. `udl login <url> --token`
 asks for a personal access token instead (hidden, or one line from stdin), for scripts.
+`udl login` keeps the workspace that was chosen in the browser (or `--workspace <name>` /
+`$UDL_WORKSPACE` when given); a personal token with `--token` keeps `default` unless
+`--workspace` is given. Later `udl --hub <name>` commands and `udl mcp --hub <name>` use that
+workspace, and `-W <name>` (or `--workspace <name>`) overrides it for one command.
 
 The hub's remote MCP authorization server is on by default (`[hub.oauth] enabled = true`) and
 needs `[hub] public_url`. A program asking to connect is sent to `/ui/authorize`, where a signed-in

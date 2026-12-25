@@ -1698,6 +1698,7 @@ class OAuthServer:
             "access_token": issued.token,
             "token_type": "Bearer",
             "scope": " ".join(pending.granted_scopes),
+            "workspace": pending.workspace,
         }
 
 

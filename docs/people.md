@@ -68,7 +68,10 @@ signed in. If you were signed out by removing that passkey, the sign-in page say
 to sign in another way.
 
 `udl login https://hub.example.com` signs a client in through the browser; `udl --hub <name> me`
-shows who you are on this hub.
+shows who you are on this hub. The login keeps the workspace chosen in the browser (or
+`--workspace <name>` / `$UDL_WORKSPACE`); `udl login --token` keeps `default` unless
+`--workspace` is given. Later `udl --hub <name>` commands use that workspace, and `-W <name>`
+overrides it for one command.
 
 ## When somebody cannot get in
 
