@@ -602,11 +602,11 @@ async def test_the_private_key_tokens_and_manifest_code_are_in_no_record_log_or_
     errors: list[str] = []
     try:
         await service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7})
-    except Exception as error:
+    except UDLError as error:
         errors.append(str(error))
     try:
         await service.call("disconnect_account", {"account": "github:work"})
-    except Exception as error:
+    except UDLError as error:
         errors.append(str(error))
     said: list[str] = []
     for kind in RECORD_KINDS.values():
