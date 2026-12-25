@@ -8158,6 +8158,7 @@ export interface components {
             account?: string | null;
             /**
              * Replace
+             * @description Whether to replace the key the account has.
              * @default false
              */
             replace: boolean;
