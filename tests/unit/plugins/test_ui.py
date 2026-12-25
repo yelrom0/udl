@@ -220,6 +220,19 @@ def test_a_manifest_without_guidance_has_none(tmp_path: Path) -> None:
     assert of(bundle(tmp_path)).manifest.generated is None
 
 
+def test_guidance_says_a_generated_page_is_a_settings_page(tmp_path: Path) -> None:
+    found = of(bundle(tmp_path, generated={"nav": {"title": "Mail", "section": "settings"}}))
+
+    assert found.manifest.generated is not None
+    assert isinstance(found.manifest.generated.nav, GeneratedNav)
+    assert found.manifest.generated.nav.section == "settings"
+
+
+def test_a_section_the_shell_does_not_have_is_a_problem(tmp_path: Path) -> None:
+    with pytest.raises(PluginError, match="section"):
+        of(bundle(tmp_path, generated={"nav": {"title": "Mail", "section": "sidebar"}}))
+
+
 def test_guidance_can_turn_the_drawer_s_entry_off(tmp_path: Path) -> None:
     # (A UI plugin that brings no nav of its own, and whose page should not be in the drawer.)
     found = of(bundle(tmp_path, generated={"nav": False}))

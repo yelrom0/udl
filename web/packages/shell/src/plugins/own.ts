@@ -15,6 +15,7 @@ export const OWN_NAV: readonly {
 	readonly title: string;
 	readonly to: string;
 	readonly area: string;
+	readonly section?: "main" | "settings";
 }[] = [
 	{ to: "/", title: "Dashboard", area: "downloads" },
 	{ to: "/downloads", title: "Downloads", area: "downloads" },
@@ -26,10 +27,10 @@ export const OWN_NAV: readonly {
 	{ to: "/runs", title: "Runs", area: "automations" },
 	{ to: "/schedules", title: "Schedules", area: "automations" },
 	{ to: "/ai", title: "AI", area: "ai" },
-	{ to: "/accounts", title: "Accounts", area: "accounts" },
-	{ to: "/plugins", title: "Plugins", area: "settings" },
-	{ to: "/databases", title: "Databases", area: "settings" },
-	{ to: "/settings", title: "Settings", area: "settings" },
+	{ to: "/accounts", title: "Accounts", area: "accounts", section: "settings" },
+	{ to: "/plugins", title: "Plugins", area: "settings", section: "settings" },
+	{ to: "/databases", title: "Databases", area: "settings", section: "settings" },
+	{ to: "/settings", title: "Settings", area: "settings", section: "settings" },
 ];
 
 /** The shell's own pages, as the navigation's entries (what a page has before the list is read). */
@@ -39,5 +40,6 @@ export function ownNav(): NavEntry[] {
 		title: item.title,
 		to: item.to,
 		area: item.area,
+		...(item.section === undefined ? {} : { section: item.section }),
 	}));
 }

@@ -181,6 +181,37 @@ describe("a generated page's area and needs (32.10)", () => {
 		expect(entry?.needs).toBeUndefined();
 	});
 
+	it("marks a plugin whose page is only settings as a settings entry", () => {
+		const entries = generatedNav(
+			ui(
+				plugin({
+					name: "hub-tokens",
+					title: "Tokens",
+					operations: [operation()],
+					area: null,
+					section: "settings",
+				}),
+				plugin({ name: "gmail", title: "Gmail", operations: [operation()] }),
+			),
+			[],
+		);
+		expect(entries[0]).toMatchObject({ to: "/p/hub-tokens/", section: "settings" });
+		expect(entries[1]?.section).toBeUndefined();
+	});
+
+	it("lets a plugin's guidance say its page is a settings page", () => {
+		const gmail = plugin({ operations: [operation()], section: "settings" });
+		expect(
+			generatedNav(ui(gmail), [guiding("gmail", { nav: { title: "Mail", section: "main" } })])[0]
+				?.section,
+		).toBeUndefined();
+		expect(
+			generatedNav(ui(plugin({ operations: [operation()] })), [
+				guiding("gmail", { nav: { title: "Mail", section: "settings" } }),
+			])[0]?.section,
+		).toBe("settings");
+	});
+
 	it("keeps a null area open to everybody, and marks an admin page", () => {
 		const entries = generatedNav(
 			ui(

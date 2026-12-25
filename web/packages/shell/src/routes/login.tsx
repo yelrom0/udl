@@ -6,14 +6,11 @@
 
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { loadGeneratedAfterSignIn } from "../generated/load";
 import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
-import { landingPath } from "../people/nav";
+import { landing } from "../people/landing";
 import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
-import { loadPluginsOnce } from "../plugins/list";
 import { navigate as goTo } from "../plugins/navigation";
-import { plugins } from "../stores/plugins";
 import { SignInError, session, signIn } from "../stores/session";
 
 /** A `next` path the login page may return to: only inside `/ui/` on this same origin. */
@@ -34,20 +31,6 @@ export function safeNext(next: string | undefined): string | null {
 	} catch {
 		return null;
 	}
-}
-
-/** Where this person's navigation says to go now: the dashboard if readable, else the first
- * page they may read, else Account. Waits for the one plugin-list request and the one
- * generated-pages request the page started, so a plugin's page is in the navigation; a list
- * that cannot be read leaves the shell's own pages. */
-async function landing(): Promise<string> {
-	await Promise.all([
-		loadPluginsOnce().catch(() => {}),
-		loadGeneratedAfterSignIn().catch(() => {}),
-	]);
-	const { viewer, reads, manages, hubAdmin } = usePeople.getState();
-	const { nav, manifests } = plugins.getState();
-	return landingPath(nav, manifests, reads, hubAdmin, viewer === "person", manages);
 }
 
 export const Route = createFileRoute("/login")({
@@ -78,7 +61,7 @@ function PairingHelp() {
 	);
 }
 
-function ApiKeyForm({ onDone }: { onDone: () => void }) {
+function ApiKeyForm({ onDone }: { onDone: () => void | Promise<void> }) {
 	const [key, setKey] = useState("");
 	const [refused, setRefused] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -93,7 +76,7 @@ function ApiKeyForm({ onDone }: { onDone: () => void }) {
 				void signIn(key)
 					.then(async () => {
 						await usePeople.getState().identify();
-						onDone();
+						await onDone();
 					})
 					.catch((error: unknown) => {
 						setRefused(error instanceof SignInError ? error.message : String(error));
@@ -134,13 +117,18 @@ function nextPath(next: string | undefined): string | null {
 	return path.startsWith("/") ? path : `/${path}`;
 }
 
-function goOnAfter(navigate: ReturnType<typeof useNavigate>, next: string | undefined): void {
+async function goOnAfter(
+	navigate: ReturnType<typeof useNavigate>,
+	next: string | undefined,
+): Promise<void> {
 	const target = nextPath(next);
+	await usePeople.getState().identify();
+	const destination = await landing(target);
 	if (target !== null) {
-		goTo(target);
+		goTo(destination);
 		return;
 	}
-	void navigate({ to: "/" });
+	void navigate({ to: destination });
 }
 
 function StandaloneLogin({ next }: { next: string | undefined }) {
@@ -180,12 +168,13 @@ function HubLogin({ next, notice }: { next: string | undefined; notice: string |
 
 	const goOn = async () => {
 		const target = nextPath(next);
+		await usePeople.getState().identify();
+		const destination = await landing(target);
 		if (target !== null) {
-			goTo(target);
+			goTo(destination);
 			return;
 		}
-		await usePeople.getState().identify();
-		void navigate({ to: await landing() });
+		void navigate({ to: destination });
 	};
 
 	const signInWithPassword = () => {
