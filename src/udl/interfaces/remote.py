@@ -73,6 +73,7 @@ from udl.db.manager import DBManager
 from udl.db.models import DownloadQuery, SiteQuery, Strategy
 from udl.db.records import Name, Record, RecordQuery, RecordScope, SyncRule
 from udl.errors import (
+    WORKSPACE_NOT_ALLOWED_HINT,
     ConfigError,
     DoesNotExist,
     ErrorInfo,
@@ -152,6 +153,8 @@ class RemoteHub(Record):
 
     name: Name
     url: str
+    workspace: Name | None = None
+    """The workspace `udl login` chose for this hub (None for a hub logged in to before 32.32)."""
 
     @classmethod
     def example(cls) -> RemoteHub:
@@ -247,7 +250,7 @@ def default_hub_name(url: str) -> str:
     return cleaned[:100]
 
 
-def _validation_problems(error: ValidationError, *, field: str = "answer") -> str:
+def validation_problems(error: ValidationError, *, field: str = "answer") -> str:
     """A ValidationError's fields and messages, never the values that were sent."""
     return "; ".join(
         f"{'.'.join(map(str, problem['loc'])) or field}: {problem['msg']}"
@@ -320,6 +323,11 @@ class RemoteHubOperations:
     def __init__(self, remote: RemoteService) -> None:
         self.remote = remote
 
+    @property
+    def workspace(self) -> str | None:
+        """The workspace this remote call uses (explicit, else the one login stored)."""
+        return self.remote.workspace
+
     async def call(self, name: str, request: BaseModel) -> BaseModel:
         return await self.remote.call(name, request)
 
@@ -348,7 +356,7 @@ class RemoteService:
         self.name = hub.name
         self.url = validate_hub_url(hub.url)
         self.token = token if isinstance(token, SecretStr) else SecretStr(token)
-        self.workspace = workspace
+        self.workspace = workspace if workspace is not None else hub.workspace
         self._operations = operations
         self._client = client
         self._owns_client = client is None
@@ -603,6 +611,8 @@ class RemoteService:
         if response.status_code >= 400:
             error = _error_from_response(response, self.name)
             if isinstance(error, Unauthorized):
+                if error.hint == WORKSPACE_NOT_ALLOWED_HINT:
+                    raise error
                 raise Unauthorized(
                     error.message,
                     hint=(f"Run `udl login {self.url} --name {self.name}` to store a valid token."),
@@ -624,7 +634,7 @@ class RemoteService:
         except ValidationError as e:
             raise UDLError(
                 f"Hub {self.name!r} answered {name!r} with something udl did not expect: "
-                f"{_validation_problems(e)}",
+                f"{validation_problems(e)}",
                 hint="Check that the hub and udl are the same version.",
             ) from e
 

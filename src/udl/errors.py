@@ -13,6 +13,10 @@ from typing import ClassVar
 # Package Imports
 from pydantic import BaseModel, ConfigDict
 
+WORKSPACE_NOT_ALLOWED_HINT = (
+    "Send `X-UDL-Workspace` (CLI: `--workspace NAME`) with a workspace this token is for."
+)
+
 
 class ErrorCode(StrEnum):
     """A stable, machine-readable code for each error type."""

@@ -12,6 +12,7 @@ import json
 import logging
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from pathlib import Path
 
 # Package Imports
 import pytest
@@ -429,8 +430,10 @@ class Store:
 
 
 @pytest.fixture
-async def store(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[Store]:
-    config = settings(tmp_path_factory.mktemp("cookies"))
+async def store(tmp_path: Path) -> AsyncGenerator[Store]:
+    folder = tmp_path / "cookies"
+    folder.mkdir()
+    config = settings(folder)
     async with databases(config, registry()) as db:
         yield Store(db, [cookie("from-firefox", "1", ".example.com")])
 
