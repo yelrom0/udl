@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { Entry } from "../contents";
 import { trail } from "../crumbs";
 import { useInbox, usePageProject } from "../hooks";
+import { inboxOf } from "../model";
 import { Page, Said } from "../page";
 import { useAnswer } from "../qa/useAnswer";
 import { Contents, entryOf, Section } from "../sections";
@@ -32,6 +33,9 @@ function entriesOf(blocking: boolean, agents: boolean): readonly Entry[] {
 /** What the inbox is for, in a line (29.1's screen). */
 const WHAT = "What needs you: questions, PRs ready to merge, and things only a person can do.";
 
+/** The inbox with nothing in it (when there is no project yet). */
+const EMPTY_INBOX = inboxOf({});
+
 /**
  * The inbox (29.3): the home route, and the one page a person reads first.
  *
@@ -44,13 +48,14 @@ const WHAT = "What needs you: questions, PRs ready to merge, and things only a p
 export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 	const [who, setWho] = useState<"me" | "all" | undefined>(undefined);
 	const page = usePageProject(ctx, "inbox", search, true);
-	const ready = page.loaded && page.error === null;
+	const ready = page.loaded && page.error === null && !page.none;
 	useEffect(() => {
 		void page.project;
 		setWho(undefined);
 	}, [page.project]);
 
-	const { inbox, error, refresh } = useInbox(ctx, who, page.project, ready);
+	const { inbox: readInbox, error, refresh } = useInbox(ctx, who, page.project, ready);
+	const inbox = page.none ? EMPTY_INBOX : readInbox;
 	const now = useNow();
 	// (29.3's handler, shared with 29.7's page: one place decides what answering does. It is
 	// called before the early returns below — a hook is called every draw or none.)
@@ -59,7 +64,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 		page.project !== "" ? page.project : (inbox?.project ?? ""),
 		refresh,
 	);
-	const shownError = page.error ?? error;
+	const shownError = page.none ? null : (page.error ?? error);
 
 	if (shownError !== null) {
 		return (
