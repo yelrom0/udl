@@ -356,3 +356,160 @@ async def test_hostile_worktree_config_does_not_run_or_see_the_token(
                 assert TOKEN not in path.read_text(errors="ignore")
             except OSError:
                 pass
+
+
+async def _branch_in_checkout(tmp_path: Path, server: _GitServer, name: str) -> Path:
+    checkout = tmp_path / name
+    _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(checkout))
+    _git(checkout, "config", "user.email", "a@b.test")
+    _git(checkout, "config", "user.name", "A")
+    return checkout
+
+
+def _commit(checkout: Path, name: str, branch: str | None = None) -> str:
+    if branch is not None:
+        _git(checkout, "checkout", "-b", branch)
+    (checkout / name).write_text(name + "\n")
+    _git(checkout, "add", name)
+    _git(checkout, "commit", "-m", name)
+    return _git(checkout, "rev-parse", "HEAD")
+
+
+@pytest.mark.anyio
+async def test_a_stacked_branch_is_pushed_on_top_of_the_other_jobs_branch(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = await _branch_in_checkout(tmp_path, server, "stack")
+    first = _commit(checkout, "one.txt", "feat/base")
+    base_main = _git(checkout, "rev-parse", "origin/main")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    await appgit.push_from_host(
+        _service(shell),
+        _repo(),
+        shell,
+        worktree=str(checkout),
+        branch="feat/base",
+        sha=first,
+        base=base_main,
+        origin_sha=None,
+        within=timedelta(minutes=1),
+    )
+    _git(checkout, "checkout", "-b", "feat/stacked")
+    second = _commit(checkout, "two.txt")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    await appgit.push_from_host(
+        _service(shell),
+        _repo(),
+        shell,
+        worktree=str(checkout),
+        branch="feat/stacked",
+        sha=second,
+        base=first,
+        origin_sha=None,
+        within=timedelta(minutes=1),
+    )
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-parse", "refs/heads/feat/stacked") == second
+
+
+@pytest.mark.anyio
+async def test_a_push_larger_than_the_limit_is_refused_on_the_host_before_it_is_sent(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = await _branch_in_checkout(tmp_path, server, "big")
+    sha = _commit(checkout, "big.txt", "feat/big")
+    base = _git(checkout, "rev-parse", "origin/main")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    with pytest.raises(NotAllowed):
+        await appgit.push_from_host(
+            _service(shell),
+            _repo(),
+            shell,
+            worktree=str(checkout),
+            branch="feat/big",
+            sha=sha,
+            base=base,
+            origin_sha=None,
+            within=timedelta(minutes=1),
+            max_mib=0,
+        )
+    bare = server.root / "acme" / "widgets.git"
+    assert (
+        subprocess.run(
+            ["git", "-C", str(bare), "rev-parse", "--verify", "refs/heads/feat/big"],
+            capture_output=True,
+        ).returncode
+        != 0
+    )
+
+
+@pytest.mark.anyio
+async def test_a_broken_bundle_is_refused(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = await _branch_in_checkout(tmp_path, server, "broken")
+    sha = _commit(checkout, "x.txt", "feat/broken")
+    base = _git(checkout, "rev-parse", "origin/main")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    monkeypatch.setattr(appgit, "_HOST_BUNDLE", "echo bm90IGEgYnVuZGxl")
+    with pytest.raises(NotAllowed):
+        await appgit.push_from_host(
+            _service(shell),
+            _repo(),
+            shell,
+            worktree=str(checkout),
+            branch="feat/broken",
+            sha=sha,
+            base=base,
+            origin_sha=None,
+            within=timedelta(minutes=1),
+        )
+
+
+@pytest.mark.anyio
+async def test_a_bundle_naming_more_than_one_ref_is_refused(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = await _branch_in_checkout(tmp_path, server, "tworefs")
+    sha = _commit(checkout, "x.txt", "feat/two")
+    base = _git(checkout, "rev-parse", "origin/main")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    script = (
+        'f=$(mktemp); git -C "$1" bundle create "$f" refs/heads/feat/two refs/heads/main '
+        '>/dev/null 2>&1 && base64 -w0 "$f"; rc=$?; rm -f "$f"; exit $rc'
+    )
+    monkeypatch.setattr(appgit, "_HOST_BUNDLE", script)
+    with pytest.raises(NotAllowed):
+        await appgit.push_from_host(
+            _service(shell),
+            _repo(),
+            shell,
+            worktree=str(checkout),
+            branch="feat/two",
+            sha=sha,
+            base=base,
+            origin_sha=None,
+            within=timedelta(minutes=1),
+        )

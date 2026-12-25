@@ -54,7 +54,8 @@ _SAFE_GIT: Final = (
 _HOST_BUNDLE: Final = (
     _UNSET_GIT + "f=$(mktemp) || exit 1; "
     f'out=$({_SAFE_GIT} -C "$1" bundle create "$f" "$2" "^$3" 2>&1); rc=$?; '
-    'if [ $rc -eq 0 ]; then base64 -w0 "$f"; '
+    'if [ $rc -eq 0 ]; then size=$(wc -c < "$f"); '
+    'if [ "$size" -gt "$4" ]; then rm -f "$f"; exit 9; fi; base64 -w0 "$f"; '
     'elif echo "$out" | grep -q "Refusing to create empty bundle"; then exit 0; '
     'else echo "$out" >&2; rm -f "$f"; exit $rc; fi; '
     'rm -f "$f"; exit 0'
@@ -292,11 +293,28 @@ async def push_from_host(
     url = await app_url(service, repo)
     async with _lock(path):
         await _ensure_bare(local, path, within)
-    made = await shell.run(
-        ["sh", "-c", _HOST_BUNDLE, "sh", worktree, f"refs/heads/{branch}", base],
-        env=_bare_env(),
-        within=within,
-    )
+    try:
+        made = await shell.run(
+            [
+                "sh",
+                "-c",
+                _HOST_BUNDLE,
+                "sh",
+                worktree,
+                f"refs/heads/{branch}",
+                base,
+                str(max_mib * 1024 * 1024),
+            ],
+            env=_bare_env(),
+            within=within,
+        )
+    except PluginFailed as failed:
+        if "exit code 9" in failed.message:
+            raise NotAllowed(
+                f"The push is larger than {max_mib} MiB",
+                hint="Push fewer commits at once, or raise [apps.orch] push_max_mib.",
+            ) from failed
+        raise
     try:
         raw = base64.b64decode(made.stdout.strip(), validate=True)
     except (binascii.Error, ValueError) as error:
@@ -316,7 +334,15 @@ async def push_from_host(
         try:
             await _local(
                 local,
-                ["-C", str(path), "bundle", "verify", str(bundle)],
+                [
+                    "-C",
+                    str(path),
+                    "-c",
+                    "transfer.fsckObjects=true",
+                    "bundle",
+                    "verify",
+                    str(bundle),
+                ],
                 token="",
                 within=within,
             )
