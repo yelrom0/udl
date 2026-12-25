@@ -1,3 +1,5 @@
+import json
+
 """62.2 Done when: with an app account and no key, `orch_push` puts the branch on the server and opens the pull request."""  # noqa: E501
 
 from __future__ import annotations
@@ -627,3 +629,97 @@ async def test_permission_taken_away_after_a_push_still_allows_a_push_without_wo
     await service.call("orch_push", {"key": "F-1.1", "title": "It"})
     bare = server.root / "acme" / "widgets.git"
     assert _git(bare, "rev-parse", f"refs/heads/{found.branch}") == sha
+
+
+async def _with_key(service: UDLService) -> bytes:
+    """Give the repo's account a signing key (as the server's own key does); its private half."""
+    token = current_principal.set(None)
+    try:
+        await service.call("github_make_signing_key", {"account": "github:work"})
+        account = await service.accounts.get("github:work")
+        kept = await service.accounts.kept_secret(account, "signing-key")
+    finally:
+        current_principal.reset(token)
+    assert kept is not None
+    return str(json.loads(kept)["private_key"]).encode()
+
+
+def _raw(repo: Path, sha: str) -> bytes:
+    return subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "commit", sha],  # noqa: S607
+        check=True,
+        capture_output=True,
+    ).stdout
+
+
+def _facts(repo: Path, sha: str) -> str:
+    """What signing must leave as it is: the tree, who wrote it and when, and the message."""
+    return _git(repo, "show", "-s", "--format=%T%n%an <%ae> %ad%n%cn <%ce> %cd%n%B", sha)
+
+
+async def _two_commits(service: UDLService) -> tuple[Path, str, list[str]]:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None
+    assert found.worktree
+    _prepare_commit(Path(found.worktree))
+    _, _, first = await _commit_again(service, "one.txt")
+    path, branch, second = await _commit_again(service, "two.txt")
+    return path, branch, [first, second]
+
+
+async def test_a_push_signs_every_commit_of_the_task(
+    service: UDLService, server: GitServer, as_agent: None
+) -> None:
+    private = await _with_key(service)
+    path, branch, mine = await _two_commits(service)
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+
+    bare = server.root / "acme" / "widgets.git"
+    pushed = _git(bare, "rev-list", "--reverse", f"main..refs/heads/{branch}").split()
+    assert len(pushed) == 2
+    assert not set(pushed) & set(mine)
+    assert all(verify_commit(_raw(bare, sha), private) for sha in pushed)
+    assert [_facts(bare, sha) for sha in pushed] == [_facts(path, sha) for sha in mine]
+    assert _git(path, "rev-parse", "HEAD") == pushed[-1]
+    assert _git(path, "status", "--porcelain") == ""
+
+
+async def test_a_second_push_leaves_the_signed_commits_as_they_are(
+    service: UDLService, server: GitServer, as_agent: None
+) -> None:
+    private = await _with_key(service)
+    _, branch, _mine = await _two_commits(service)
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    before = _git(bare, "rev-list", "--reverse", f"main..refs/heads/{branch}").split()
+
+    await _commit_again(service, "three.txt")
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+
+    after = _git(bare, "rev-list", "--reverse", f"main..refs/heads/{branch}").split()
+    assert after[:2] == before
+    assert len(after) == 3
+    assert verify_commit(_raw(bare, after[-1]), private)
+
+
+async def test_without_a_key_the_commits_arrive_as_they_are(
+    service: UDLService, server: GitServer, as_agent: None
+) -> None:
+    _, branch, mine = await _two_commits(service)
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-list", "--reverse", f"main..refs/heads/{branch}").split() == mine
+
+
+async def test_a_repo_that_signs_nothing_gets_the_commits_as_they_are(
+    service: UDLService, server: GitServer, as_agent: None
+) -> None:
+    await _with_key(service)
+    repos = RepoRecords(AppRecords(service.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    await repos.save_repo(repo.model_copy(update={"sign_commits": False}))
+    _, branch, mine = await _two_commits(service)
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-list", "--reverse", f"main..refs/heads/{branch}").split() == mine
