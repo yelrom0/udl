@@ -18,9 +18,9 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, TypeAda
 
 # Local Imports
 from udl.clock import Clock
-from udl.db.models import JsonObject
 from udl.errors import ConfigError, NotAllowed, PluginError, ReauthRequired
 from udl.http import HttpClientFactory
+from udl.plugins.integrations.base import JsonObject
 from udl.plugins.integrations.github.client import (
     ACCEPT,
     API_VERSION,

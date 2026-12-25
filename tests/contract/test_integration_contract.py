@@ -118,7 +118,13 @@ def github_case(way: ConnectMethod | None = None) -> Case:
             "hook_attributes": {"url": "https://example.test/hook"},
             "redirect_url": "https://example.test/callback",
             "public": False,
-            "default_permissions": {"contents": "read"},
+            "default_permissions": {
+                "contents": "write",
+                "pull_requests": "write",
+                "checks": "read",
+                "metadata": "read",
+                "issues": "write",
+            },
             "default_events": [],
         }
         fake.manifest("code-app", manifest)

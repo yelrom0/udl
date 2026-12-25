@@ -59,6 +59,7 @@ from udl.plugins.settings import FileOnly
 from udl.plugins.ui.base import UIBundle
 
 __all__ = [
+    "JsonObject",
     "APISpec",
     "Account",
     "AccountHandle",

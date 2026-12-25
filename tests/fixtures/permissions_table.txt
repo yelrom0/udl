@@ -44,10 +44,14 @@ owner	get_user	hub.admin	hub	False
 owner	get_workspace	hub.admin	hub	False
 owner	github_comment	github.write	workspace	True
 owner	github_get_pull	github.read	workspace	True
+owner	github_installations	github.read	workspace	True
 owner	github_list_pulls	github.read	workspace	True
+owner	github_make_signing_key	github.admin	workspace	True
 owner	github_merge_pull	github.admin	workspace	True
 owner	github_open_pull	github.write	workspace	True
+owner	github_remove_signing_key	github.admin	workspace	True
 owner	github_rerun_checks	github.write	workspace	True
+owner	github_signing_key	github.read	workspace	True
 owner	import_chains	downloads.write	workspace	True
 owner	import_cookies	downloads.admin	workspace	True
 owner	import_workspace	hub.admin	hub	False
@@ -299,10 +303,14 @@ admin	get_user	hub.admin	hub	False
 admin	get_workspace	hub.admin	hub	False
 admin	github_comment	github.write	workspace	True
 admin	github_get_pull	github.read	workspace	True
+admin	github_installations	github.read	workspace	True
 admin	github_list_pulls	github.read	workspace	True
+admin	github_make_signing_key	github.admin	workspace	True
 admin	github_merge_pull	github.admin	workspace	True
 admin	github_open_pull	github.write	workspace	True
+admin	github_remove_signing_key	github.admin	workspace	True
 admin	github_rerun_checks	github.write	workspace	True
+admin	github_signing_key	github.read	workspace	True
 admin	import_chains	downloads.write	workspace	True
 admin	import_cookies	downloads.admin	workspace	True
 admin	import_workspace	hub.admin	hub	False
@@ -554,10 +562,14 @@ member	get_user	hub.admin	hub	False
 member	get_workspace	hub.admin	hub	False
 member	github_comment	github.write	workspace	True
 member	github_get_pull	github.read	workspace	True
+member	github_installations	github.read	workspace	True
 member	github_list_pulls	github.read	workspace	True
+member	github_make_signing_key	github.admin	workspace	False
 member	github_merge_pull	github.admin	workspace	False
 member	github_open_pull	github.write	workspace	True
+member	github_remove_signing_key	github.admin	workspace	False
 member	github_rerun_checks	github.write	workspace	True
+member	github_signing_key	github.read	workspace	True
 member	import_chains	downloads.write	workspace	True
 member	import_cookies	downloads.admin	workspace	False
 member	import_workspace	hub.admin	hub	False
@@ -809,10 +821,14 @@ guest	get_user	hub.admin	hub	False
 guest	get_workspace	hub.admin	hub	False
 guest	github_comment	github.write	workspace	False
 guest	github_get_pull	github.read	workspace	False
+guest	github_installations	github.read	workspace	False
 guest	github_list_pulls	github.read	workspace	False
+guest	github_make_signing_key	github.admin	workspace	False
 guest	github_merge_pull	github.admin	workspace	False
 guest	github_open_pull	github.write	workspace	False
+guest	github_remove_signing_key	github.admin	workspace	False
 guest	github_rerun_checks	github.write	workspace	False
+guest	github_signing_key	github.read	workspace	False
 guest	import_chains	downloads.write	workspace	False
 guest	import_cookies	downloads.admin	workspace	False
 guest	import_workspace	hub.admin	hub	False
@@ -1064,10 +1080,14 @@ guest (project demo)	get_user	hub.admin	hub	False
 guest (project demo)	get_workspace	hub.admin	hub	False
 guest (project demo)	github_comment	github.write	workspace	False
 guest (project demo)	github_get_pull	github.read	workspace	False
+guest (project demo)	github_installations	github.read	workspace	False
 guest (project demo)	github_list_pulls	github.read	workspace	False
+guest (project demo)	github_make_signing_key	github.admin	workspace	False
 guest (project demo)	github_merge_pull	github.admin	workspace	False
 guest (project demo)	github_open_pull	github.write	workspace	False
+guest (project demo)	github_remove_signing_key	github.admin	workspace	False
 guest (project demo)	github_rerun_checks	github.write	workspace	False
+guest (project demo)	github_signing_key	github.read	workspace	False
 guest (project demo)	import_chains	downloads.write	workspace	False
 guest (project demo)	import_cookies	downloads.admin	workspace	False
 guest (project demo)	import_workspace	hub.admin	hub	False
@@ -1319,10 +1339,14 @@ maintainer (project demo)	get_user	hub.admin	hub	False
 maintainer (project demo)	get_workspace	hub.admin	hub	False
 maintainer (project demo)	github_comment	github.write	workspace	False
 maintainer (project demo)	github_get_pull	github.read	workspace	False
+maintainer (project demo)	github_installations	github.read	workspace	False
 maintainer (project demo)	github_list_pulls	github.read	workspace	False
+maintainer (project demo)	github_make_signing_key	github.admin	workspace	False
 maintainer (project demo)	github_merge_pull	github.admin	workspace	False
 maintainer (project demo)	github_open_pull	github.write	workspace	False
+maintainer (project demo)	github_remove_signing_key	github.admin	workspace	False
 maintainer (project demo)	github_rerun_checks	github.write	workspace	False
+maintainer (project demo)	github_signing_key	github.read	workspace	False
 maintainer (project demo)	import_chains	downloads.write	workspace	False
 maintainer (project demo)	import_cookies	downloads.admin	workspace	False
 maintainer (project demo)	import_workspace	hub.admin	hub	False
@@ -1574,10 +1598,14 @@ contributor (project demo)	get_user	hub.admin	hub	False
 contributor (project demo)	get_workspace	hub.admin	hub	False
 contributor (project demo)	github_comment	github.write	workspace	False
 contributor (project demo)	github_get_pull	github.read	workspace	False
+contributor (project demo)	github_installations	github.read	workspace	False
 contributor (project demo)	github_list_pulls	github.read	workspace	False
+contributor (project demo)	github_make_signing_key	github.admin	workspace	False
 contributor (project demo)	github_merge_pull	github.admin	workspace	False
 contributor (project demo)	github_open_pull	github.write	workspace	False
+contributor (project demo)	github_remove_signing_key	github.admin	workspace	False
 contributor (project demo)	github_rerun_checks	github.write	workspace	False
+contributor (project demo)	github_signing_key	github.read	workspace	False
 contributor (project demo)	import_chains	downloads.write	workspace	False
 contributor (project demo)	import_cookies	downloads.admin	workspace	False
 contributor (project demo)	import_workspace	hub.admin	hub	False
@@ -1829,10 +1857,14 @@ viewer (project demo)	get_user	hub.admin	hub	False
 viewer (project demo)	get_workspace	hub.admin	hub	False
 viewer (project demo)	github_comment	github.write	workspace	False
 viewer (project demo)	github_get_pull	github.read	workspace	False
+viewer (project demo)	github_installations	github.read	workspace	False
 viewer (project demo)	github_list_pulls	github.read	workspace	False
+viewer (project demo)	github_make_signing_key	github.admin	workspace	False
 viewer (project demo)	github_merge_pull	github.admin	workspace	False
 viewer (project demo)	github_open_pull	github.write	workspace	False
+viewer (project demo)	github_remove_signing_key	github.admin	workspace	False
 viewer (project demo)	github_rerun_checks	github.write	workspace	False
+viewer (project demo)	github_signing_key	github.read	workspace	False
 viewer (project demo)	import_chains	downloads.write	workspace	False
 viewer (project demo)	import_cookies	downloads.admin	workspace	False
 viewer (project demo)	import_workspace	hub.admin	hub	False

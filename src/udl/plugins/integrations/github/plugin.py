@@ -37,7 +37,6 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, Sec
 # Local Imports
 from udl.automations.events import EventType
 from udl.clock import Clock, pause
-from udl.db.models import JsonObject
 from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
 from udl.http import HttpClientFactory
 from udl.plugins.integrations.base import (
@@ -54,13 +53,13 @@ from udl.plugins.integrations.base import (
     Integration,
     IntegrationSettings,
     ItemsPage,
+    JsonObject,
     OperationHints,
     StateStore,
     UISpec,
     integration_operation,
     ui_field,
 )
-from udl.plugins.integrations.github import signing
 from udl.plugins.integrations.github.app import (
     AppTokens,
     GitHubAppCredentials,
@@ -93,6 +92,8 @@ from udl.plugins.integrations.github.models import (
     GhRepo,
     GhReviewComment,
 )
+
+from . import signing
 
 log = logging.getLogger(__name__)
 
@@ -548,7 +549,7 @@ class MergePullRequest(_Model):
 
 
 class _MakeSigningKey(BaseModel):
-    replace: bool = False
+    replace: bool = Field(default=False, description="Whether to replace the key the account has.")
 
 
 class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
