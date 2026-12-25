@@ -181,7 +181,7 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
             except ValidationError:
                 return JSONResponse({"detail": "scopes must be a list of strings"}, 400)
         try:
-            redirect_to = await server.answer_request(
+            answered = await server.answer_request(
                 request_id,
                 user,
                 allow=allow,
@@ -195,7 +195,10 @@ def add_oauth_routes(app: FastAPI, settings: Settings) -> None:
             return _oauth_error(error)
         except UDLError as error:
             return JSONResponse(error.to_info().model_dump(mode="json"), 400, headers=_NO_STORE)
-        return JSONResponse({"redirect_to": redirect_to}, headers=_NO_STORE)
+        return JSONResponse(
+            {"redirect_to": answered.redirect_to, "expires_in": answered.expires_in},
+            headers=_NO_STORE,
+        )
 
     async def token(request: Request) -> Response:
         form = await request.form()
