@@ -903,6 +903,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/audit/choices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Choose what the audit log records
+         * @description Choose which kinds of calls get an entry and what an entry holds, recording the change in the log.
+         */
+        post: operations["set_audit_choices"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/audit/entries/{seq}": {
         parameters: {
             query?: never;
@@ -5336,6 +5356,124 @@ export interface components {
         };
         AttrName: string;
         /**
+         * AuditChoices
+         * @description One bool for every kind and every detail the audit log can record.
+         */
+        AuditChoices: {
+            /**
+             * Address
+             * @default true
+             */
+            address: boolean;
+            /**
+             * Ai Changes
+             * @default true
+             */
+            ai_changes: boolean;
+            /**
+             * Ai Contents
+             * @default true
+             */
+            ai_contents: boolean;
+            /**
+             * Ai Reads
+             * @default true
+             */
+            ai_reads: boolean;
+            /**
+             * Automations
+             * @default true
+             */
+            automations: boolean;
+            /**
+             * Changed
+             * @default true
+             */
+            changed: boolean;
+            /**
+             * Changes
+             * @default true
+             */
+            changes: boolean;
+            /**
+             * Credential
+             * @default true
+             */
+            credential: boolean;
+            /**
+             * Links
+             * @default true
+             */
+            links: boolean;
+            /**
+             * Program
+             * @default true
+             */
+            program: boolean;
+            /**
+             * Reads
+             * @default false
+             */
+            reads: boolean;
+            /**
+             * Refused
+             * @default true
+             */
+            refused: boolean;
+            /**
+             * Request
+             * @default true
+             */
+            request: boolean;
+            /**
+             * Sensitive Reads
+             * @default true
+             */
+            sensitive_reads: boolean;
+            /**
+             * Sign Ins
+             * @default true
+             */
+            sign_ins: boolean;
+            /**
+             * Streams
+             * @default true
+             */
+            streams: boolean;
+        };
+        /**
+         * AuditChoicesChanged
+         * @description The choices in force now, and whether the change was recorded in the log.
+         */
+        AuditChoicesChanged: {
+            choices: components["schemas"]["AuditChoices"];
+            /**
+             * Recorded
+             * @default true
+             */
+            recorded: boolean;
+        };
+        /**
+         * AuditDetailSettings
+         * @description The [audit.details] table: detail choices set in the config file.
+         */
+        AuditDetailSettings: {
+            /** Address */
+            address?: boolean | null;
+            /** Ai Contents */
+            ai_contents?: boolean | null;
+            /** Changed */
+            changed?: boolean | null;
+            /** Credential */
+            credential?: boolean | null;
+            /** Links */
+            links?: boolean | null;
+            /** Program */
+            program?: boolean | null;
+            /** Request */
+            request?: boolean | null;
+        };
+        /**
          * AuditEnabledChanged
          * @description The audit log's new state, and whether the change was recorded in it.
          */
@@ -5379,6 +5517,13 @@ export interface components {
             /** Credential */
             credential?: string | null;
             error?: components["schemas"]["ErrorCode"] | null;
+            /** Left Out */
+            left_out?: string[];
+            /**
+             * Left Out Text
+             * @description What was left out by choice, in words.
+             */
+            readonly left_out_text: string;
             /** Log */
             log: string;
             /** On Behalf Of */
@@ -5415,10 +5560,35 @@ export interface components {
          */
         AuditOutcome: "ok" | "refused" | "failed";
         /**
+         * AuditRecordSettings
+         * @description The [audit.record] table: choices set in the config file, beating the stored ones.
+         */
+        AuditRecordSettings: {
+            /** Ai Changes */
+            ai_changes?: boolean | null;
+            /** Ai Reads */
+            ai_reads?: boolean | null;
+            /** Automations */
+            automations?: boolean | null;
+            /** Changes */
+            changes?: boolean | null;
+            /** Reads */
+            reads?: boolean | null;
+            /** Refused */
+            refused?: boolean | null;
+            /** Sensitive Reads */
+            sensitive_reads?: boolean | null;
+            /** Sign Ins */
+            sign_ins?: boolean | null;
+            /** Streams */
+            streams?: boolean | null;
+        };
+        /**
          * AuditSettings
          * @description The [audit] table: what the audit log records and how long it keeps entries.
          */
         AuditSettings: {
+            details?: components["schemas"]["AuditDetailSettings"];
             /** Enabled */
             enabled?: boolean | null;
             /**
@@ -5431,6 +5601,7 @@ export interface components {
              * @default false
              */
             reads: boolean;
+            record?: components["schemas"]["AuditRecordSettings"];
             /** @default P5Y */
             retention: components["schemas"]["Duration-Output"] | null;
         };
@@ -5440,8 +5611,15 @@ export interface components {
          *     checkpoints can be signed.
          */
         AuditStatus: {
+            /** @description What is recorded now: every kind and every detail. */
+            choices?: components["schemas"]["AuditChoices"];
             /** Configured */
             configured?: boolean | null;
+            /**
+             * Configured Choices
+             * @description The choices the config file sets (they cannot be changed from the page).
+             */
+            configured_choices?: string[];
             /** Enabled */
             enabled: boolean;
             /**
@@ -13250,6 +13428,46 @@ export interface components {
             title?: string | null;
         };
         /**
+         * SetAuditChoicesRequest
+         * @description Change what the audit log records: a set to start from, and/or single choices.
+         */
+        SetAuditChoicesRequest: {
+            /** Address */
+            address?: boolean | null;
+            /** Ai Changes */
+            ai_changes?: boolean | null;
+            /** Ai Contents */
+            ai_contents?: boolean | null;
+            /** Ai Reads */
+            ai_reads?: boolean | null;
+            /** Automations */
+            automations?: boolean | null;
+            /** Changed */
+            changed?: boolean | null;
+            /** Changes */
+            changes?: boolean | null;
+            /** Credential */
+            credential?: boolean | null;
+            /** Links */
+            links?: boolean | null;
+            /** Program */
+            program?: boolean | null;
+            /** Reads */
+            reads?: boolean | null;
+            /** Refused */
+            refused?: boolean | null;
+            /** Request */
+            request?: boolean | null;
+            /** Sensitive Reads */
+            sensitive_reads?: boolean | null;
+            /** Set */
+            set?: ("least" | "standard" | "everything") | null;
+            /** Sign Ins */
+            sign_ins?: boolean | null;
+            /** Streams */
+            streams?: boolean | null;
+        };
+        /**
          * SetAuditEnabledRequest
          * @description Turn the audit log on or off.
          */
@@ -18799,6 +19017,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuditEnabledChanged"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_audit_choices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAuditChoicesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditChoicesChanged"];
                 };
             };
             /** @description Bad Request */

@@ -196,6 +196,7 @@ export const operations = {
 	set_account: { method: "patch", path: "/accounts/{account}" },
 	set_action: { method: "put", path: "/actions/{name}" },
 	set_ai_provider: { method: "put", path: "/ai/providers" },
+	set_audit_choices: { method: "post", path: "/hub/audit/choices" },
 	set_audit_enabled: { method: "post", path: "/hub/audit" },
 	set_host: { method: "put", path: "/hosts" },
 	set_hub_admin: { method: "put", path: "/hub/users/{user}/hub-admin" },
