@@ -9,6 +9,17 @@ import { SIGNED_IN } from "./helpers";
 
 test.use({ storageState: SIGNED_IN });
 
+/** The tasks each page opened: cancelled after its test so nothing stays open for the next one. */
+const opened = new WeakMap<Page, string[]>();
+
+test.afterEach(async ({ page }) => {
+	const tasks = opened.get(page) ?? [];
+	opened.delete(page);
+	for (const key of tasks) {
+		await call(page, "move_task", { project: "udl", key, to: "cancelled" });
+	}
+});
+
 async function call(page: Page, name: string, body: unknown): Promise<unknown> {
 	const answer = await page.request.post(`/plugins/orch/${name}`, {
 		data: body,
@@ -47,6 +58,7 @@ test("a comment is written by keyboard alone, wide and on a phone (66.1)", async
 		feature,
 		title: "A task with comments",
 	});
+	opened.set(page, [...(opened.get(page) ?? []), key]);
 
 	// (The local host is made on first ask, and the runner list reads the stored hosts.)
 	await call(page, "host_health", {});
@@ -118,6 +130,7 @@ test("a mention deleted by hand comes back with Ctrl+Z (66.1)", async ({ page },
 	await call(page, "set_project", { name: "udl", title: "udl" });
 	await call(page, "set_feature", { project: "udl", key: feature, title: "Comments undo" });
 	await call(page, "set_task", { project: "udl", key, feature, title: "Undo a mention" });
+	opened.set(page, [...(opened.get(page) ?? []), key]);
 	await call(page, "host_health", {});
 	await page.goto(`/ui/p/orch/tasks/${key}`);
 	const box = page.locator('.udl-plugin-slot textarea[aria-label="Comment"]');

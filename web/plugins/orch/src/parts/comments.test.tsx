@@ -779,6 +779,84 @@ describe("<Comments>", () => {
 		expect(screen.getByRole("region", { name: "Models" })).toBeTruthy();
 	});
 
+	it("empties the box at once and keeps what was typed while sending (66.1)", async () => {
+		let finish: (() => void) | undefined;
+		const add = vi.fn(
+			() =>
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				}),
+		);
+		const first = render(<Comments notes={[]} onAdd={add} item="held-success" />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "First", selectionStart: 5 } });
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		expect(box).toHaveProperty("value", "");
+		fireEvent.change(box, { target: { value: "Second", selectionStart: 6 } });
+		finish?.();
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Add comment" })).toHaveProperty("disabled", false);
+		});
+		expect(box).toHaveProperty("value", "Second");
+		first.unmount();
+		render(<Comments notes={[]} onAdd={add} item="held-success" />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "Second");
+	});
+
+	it("brings a failed comment back in front of what was typed since, with its mentions and reply", async () => {
+		let fail: ((error: Error) => void) | undefined;
+		const add = vi.fn(
+			() =>
+				new Promise<void>((_resolve, reject) => {
+					fail = reject;
+				}),
+		);
+		render(<Comments notes={NOTES} onAdd={add} item="held-failure" source={sourceOf()} />);
+		const reply = screen.getAllByRole("button", { name: /^Reply to / })[0];
+		if (reply === undefined) throw new Error("no Reply button");
+		fireEvent.click(reply);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 7 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
+		expect(box).toHaveProperty("value", "Ask @sonnet ");
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		expect(box).toHaveProperty("value", "");
+		fireEvent.change(box, { target: { value: "again", selectionStart: 5 } });
+		fail?.(new Error("boom"));
+		await waitFor(() => {
+			expect(screen.getByText("boom")).toBeTruthy();
+		});
+		expect(box).toHaveProperty("value", "Ask @sonnet again");
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+		expect(screen.getByText(/Replying to claude/)).toBeTruthy();
+	});
+
+	it("keeps a failed comment for its own item when another item was opened meanwhile", async () => {
+		let fail: ((error: Error) => void) | undefined;
+		const add = vi.fn(
+			() =>
+				new Promise<void>((_resolve, reject) => {
+					fail = reject;
+				}),
+		);
+		const view = render(<Comments notes={[]} onAdd={add} item="held-first" />);
+		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
+			target: { value: "First text", selectionStart: 10 },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		view.rerender(<Comments notes={[]} onAdd={add} item="held-second" />);
+		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
+			target: { value: "Second text", selectionStart: 11 },
+		});
+		fail?.(new Error("boom"));
+		await waitFor(() => {
+			expect(screen.getByText("boom")).toBeTruthy();
+		});
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "Second text");
+		view.rerender(<Comments notes={[]} onAdd={add} item="held-first" />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "First text");
+	});
+
 	it("names where each model runs and says when it is paid", async () => {
 		render(
 			<Comments

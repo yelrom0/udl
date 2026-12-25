@@ -210,6 +210,8 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const box = useRef<HTMLTextAreaElement>(null);
+	const currentItem = useRef(item);
+	currentItem.current = item;
 	const back = (at: number): void => {
 		requestAnimationFrame(() => {
 			box.current?.focus();
@@ -359,22 +361,52 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 
 	const add = async (): Promise<void> => {
 		if (onAdd === undefined || busy || text.trim() === "") return;
+		const sent = {
+			item,
+			kind,
+			text,
+			replyTo,
+			picked,
+			mentions: mentions.map((one) => one.name),
+		};
 		setBusy(true);
+		setText("");
+		setReplyTo(null);
+		setPicked([]);
+		setRemoved(null);
+		setError(null);
+		if (typeof localStorage !== "undefined") localStorage.removeItem(draftKey(sent.item));
 		try {
 			await onAdd({
-				note_kind: kind,
-				text,
-				...(replyTo === null ? {} : { reply_to: replyTo }),
-				...(mentions.length === 0 ? {} : { mentions: mentions.map((one) => one.name) }),
+				note_kind: sent.kind,
+				text: sent.text,
+				...(sent.replyTo === null ? {} : { reply_to: sent.replyTo }),
+				...(sent.mentions.length === 0 ? {} : { mentions: sent.mentions }),
 			});
-			setText("");
-			setReplyTo(null);
-			setPicked([]);
-			setRemoved(null);
-			setError(null);
-			if (typeof localStorage !== "undefined") localStorage.removeItem(draftKey(item));
 		} catch (failure) {
 			setError(messageOf(failure));
+			if (sent.item === currentItem.current) {
+				setText((now) => `${sent.text}${now}`);
+				setReplyTo((now) => sent.replyTo ?? now);
+				setPicked((now) => [
+					...sent.picked,
+					...now.filter((one) => !sent.picked.some((m) => m.name === one.name)),
+				]);
+				setCaret((at) => at + sent.text.length);
+			} else if (typeof localStorage !== "undefined") {
+				const existing = loadDraft(sent.item);
+				localStorage.setItem(
+					draftKey(sent.item),
+					JSON.stringify({
+						text: `${sent.text}${existing?.text ?? ""}`,
+						kind: sent.kind,
+						reply_to: sent.replyTo,
+						mentions: [
+							...new Set([...sent.picked.map((one) => one.name), ...(existing?.mentions ?? [])]),
+						],
+					}),
+				);
+			}
 		} finally {
 			setBusy(false);
 		}
