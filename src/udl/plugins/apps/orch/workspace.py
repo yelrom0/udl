@@ -388,19 +388,18 @@ async def check_push(
     # refused rather than overwritten, and the lease pinned to origin's tip means the same holds
     # for a push to the branch while the gate runs, 27.5.)
     seen = await _sha_of(shell, path, _pushed(branch))
-    if service is not None and await appgit.is_app_repo(service, repo):
+    app_repo = service is not None and await appgit.is_app_repo(service, repo)
+    if app_repo:
         await appgit.fetch_to_host(service, repo, shell, path, within=GIT)
         moved = await appgit.remote_branch_sha(service, repo, branch, within=GIT) or ""
     else:
         await _git(shell, ["-C", path, "fetch", "origin"])
         moved = await _sha_of(shell, path, f"origin/{branch}")
     if moved and moved != seen and not await _contains(shell, path, moved):
+        rebase = f"git rebase origin/{branch}" if app_repo else f"git pull --rebase origin {branch}"
         raise NotAllowed(
             f"{branch!r} has commits this worktree does not",
-            hint=(
-                f"Someone else pushed to it: `git pull --rebase origin {branch}` in the worktree,"
-                " then push again."
-            ),
+            hint=f"Someone else pushed to it: `{rebase}` in the worktree, then push again.",
         )
     if task.stacked_on:
         base = await _rebase_stacked(task, repo=repo, shell=shell, path=path, records=records)
