@@ -242,13 +242,13 @@ class _Handle[A: AccountOptions](AccountHandle[A]):
 
     @property
     def lock(self) -> asyncio.Lock:
-        return self._manager._locks[self.account.id]  # noqa: SLF001
+        return self._manager._locks[self.account.id]
 
     async def secret_get(self, name: str) -> str | None:
         if name == CREDENTIALS:
             raise ConfigError("An integration reads its credentials through credentials()")
         ref = SecretRef.of("accounts", self.account.id, name)
-        value = await self._manager._service.secrets.get(ref)  # noqa: SLF001
+        value = await self._manager._service.secrets.get(ref)
         return None if value is None else value.get_secret_value()
 
     async def secret_set(self, name: str, value: str) -> None:
@@ -257,13 +257,13 @@ class _Handle[A: AccountOptions](AccountHandle[A]):
         if name == CREDENTIALS:
             raise ConfigError("An integration reads its credentials through credentials()")
         ref = SecretRef.of("accounts", self.account.id, name)
-        await self._manager._service.secrets.set(ref, SecretStr(value))  # noqa: SLF001
+        await self._manager._service.secrets.set(ref, SecretStr(value))
 
     async def secret_delete(self, name: str) -> None:
         if name == CREDENTIALS:
             raise ConfigError("An integration reads its credentials through credentials()")
         ref = SecretRef.of("accounts", self.account.id, name)
-        await self._manager._service.secrets.delete(ref)  # noqa: SLF001
+        await self._manager._service.secrets.delete(ref)
 
 
 class AccountManager:

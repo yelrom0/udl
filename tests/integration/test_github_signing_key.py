@@ -117,3 +117,21 @@ async def test_two_makes_at_once_leave_one_key_and_refuse_the_other(service: UDL
     assert len(failed) == 1
     shown = await service.call("github_signing_key", {"account": "github:one"})
     assert shown.model_dump()["public_key"] == found[0].model_dump()["public_key"]
+
+
+async def test_an_unreadable_stored_key_is_an_error_without_its_content(
+    service: UDLService,
+) -> None:
+    from pydantic import SecretStr
+
+    from udl.errors import PluginFailed
+    from udl.plugins.secrets.base import SecretRef
+
+    account = await service.accounts.get("github:one")
+    assert account is not None
+    await service.secrets.set(
+        SecretRef.of("accounts", account.id, "signing-key"), SecretStr("not json secret-text")
+    )
+    with pytest.raises(PluginFailed) as caught:
+        await service.call("github_signing_key", {"account": "github:one"})
+    assert "secret-text" not in str(caught.value)

@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Final
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from udl.plugins.integrations.github.signing import generate_key
 
 if TYPE_CHECKING:
     from udl.hosts.shell import HostShell
@@ -22,8 +21,6 @@ HASH_ALGORITHM: Final = b"sha512"
 
 def _string(data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + data
-
-
 
 
 def _public_blob(public: bytes) -> bytes:

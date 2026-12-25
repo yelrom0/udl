@@ -40,7 +40,6 @@ from udl.clock import Clock, pause
 from udl.db.models import JsonObject
 from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
 from udl.http import HttpClientFactory
-from udl.people.principals import browser_caller, current_principal
 from udl.plugins.integrations.base import (
     Account,
     AccountHandle,
@@ -61,13 +60,13 @@ from udl.plugins.integrations.base import (
     integration_operation,
     ui_field,
 )
+from udl.plugins.integrations.github import signing
 from udl.plugins.integrations.github.app import (
     AppTokens,
     GitHubAppCredentials,
     GitHubInstallations,
     convert_manifest,
 )
-from udl.plugins.integrations.github import signing
 from udl.plugins.integrations.github.client import (
     DEFAULT_API_URL,
     GitHubClient,
