@@ -698,7 +698,10 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
                 else f"https://github.com/settings/apps/{credentials.slug}"
             )
             return f"udl forgot this app's key. Delete the app itself on GitHub: {page}"
-        return None
+        return (
+            "udl forgot this account's token. If you added udl's signing key on GitHub, "
+            "delete it too: https://github.com/settings/ssh"
+        )
 
     @integration_operation(
         "installations",

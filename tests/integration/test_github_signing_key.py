@@ -76,3 +76,28 @@ async def test_an_agent_makes_and_removes_no_key(service: UDLService, name: str)
             await service.call(name, {"account": "github:one"})
     finally:
         current_principal.reset(token)
+
+
+async def test_two_accounts_have_two_different_keys(service: UDLService) -> None:
+    one = await service.call("github_make_signing_key", {"account": "github:one"})
+    two = await service.call("github_make_signing_key", {"account": "github:two"})
+    assert one.model_dump()["public_key"] != two.model_dump()["public_key"]
+
+
+async def test_removing_leaves_no_key_and_removing_twice_is_no_error(service: UDLService) -> None:
+    await service.call("github_make_signing_key", {"account": "github:one"})
+    await service.call("github_remove_signing_key", {"account": "github:one"})
+    found = await service.call("github_signing_key", {"account": "github:one"})
+    assert found.model_dump()["public_key"] is None
+    await service.call("github_remove_signing_key", {"account": "github:one"})
+    assert not [ref for ref in await service.secrets.list() if "signing-key" in str(ref)]
+
+
+async def test_disconnecting_deletes_the_key_and_says_to_delete_it_on_github(
+    service: UDLService,
+) -> None:
+    await service.call("github_make_signing_key", {"account": "github:one"})
+    done = await service.call("disconnect_account", {"account": "github:one"})
+    note = str(done.model_dump().get("note") or "").lower()
+    assert "github" in note and "delete" in note
+    assert not [ref for ref in await service.secrets.list() if "signing-key" in str(ref)]
