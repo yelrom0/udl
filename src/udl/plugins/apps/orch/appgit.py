@@ -233,7 +233,7 @@ async def fetch_to_host(
 
     token = await _token(service, repo, write=False)
     local = await service.hosts.shell("local")
-    path = bare_path(service.workspace, repo.project, repo.github)
+    path = bare_path(getattr(service, "workspace", None) or "default", repo.project, repo.github)
     url = await app_url(service, repo)
     hex_sha = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     async with _lock(path):
@@ -335,7 +335,7 @@ async def push_from_host(
     repository and push exactly `sha` to `branch` with the lease `origin_sha`."""
     token = await _token(service, repo, write=True)
     local = await service.hosts.shell("local")
-    path = bare_path(service.workspace, repo.project, repo.github)
+    path = bare_path(getattr(service, "workspace", None) or "default", repo.project, repo.github)
     url = await app_url(service, repo)
     async with _lock(path):
         await _ensure_bare(local, path, within)
@@ -502,7 +502,7 @@ async def remote_branch_sha(
 ) -> str | None:
     """The commit udl's bare repository last fetched for `branch` on the app's remote (None: it
     does not exist there)."""
-    path = bare_path(service.workspace, repo.project, repo.github)
+    path = bare_path(getattr(service, "workspace", None) or "default", repo.project, repo.github)
     shell = await service.hosts.shell("local")
     found = await _local(
         shell,
