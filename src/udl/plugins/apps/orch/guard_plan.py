@@ -5,11 +5,12 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from glob import translate
 from typing import Final, Literal, Protocol
 
-from udl.plugins.apps.orch.models import Guard
-
 # Local Imports
+from udl.errors import UDLError
+from udl.plugins.apps.orch.models import Guard
 from udl.process import ProcessResult
 
 __all__ = [
@@ -90,54 +91,23 @@ def guards_of(project: _ProjectGuards, repo: _RepoGuards) -> list[PlacedGuard]:
     return [one for one in placed.values() if one.guard.enabled]
 
 
-def _glob_regex(pattern: str) -> re.Pattern[str]:
-    """A git-like glob as a full-match regex (`**` crosses folders, `*` does not, a folder's
-    trailing `/` means everything under it; a pattern with no `/` matches a file's name)."""
-    pattern = pattern.removeprefix("./")
-    if pattern.endswith("/"):
-        pattern += "**"
-    anywhere = "/" not in pattern
-    if pattern.startswith("/"):
-        pattern = pattern[1:]
-    out: list[str] = []
-    at = 0
-    while at < len(pattern):
-        char = pattern[at]
-        if char == "*":
-            if pattern.startswith("**", at):
-                at += 2
-                if at < len(pattern) and pattern[at] == "/":
-                    at += 1
-                    out.append("(?:.*/)?")
-                else:
-                    out.append(".*")
-                continue
-            out.append("[^/]*")
-        elif char == "?":
-            out.append("[^/]")
-        elif char == "[":
-            end = pattern.find("]", at + 1)
-            if end == -1:
-                out.append(re.escape(char))
-            else:
-                body = pattern[at + 1 : end]
-                if body.startswith("!"):
-                    body = "^" + body[1:]
-                out.append(f"[{body}]")
-                at = end + 1
-                continue
-        else:
-            out.append(re.escape(char))
-        at += 1
-    prefix = "(?:.*/)?" if anywhere else ""
-    return re.compile(f"{prefix}{''.join(out)}$")
-
-
 def _matches(paths: Sequence[str], changed: Sequence[str]) -> bool:
-    if not paths:
-        return True
-    patterns = [_glob_regex(pattern) for pattern in paths]
-    return any(pattern.match(file) for pattern in patterns for file in changed)
+    """Whether a changed file is one of `paths` or lies in a folder that is (as in a .gitignore:
+    a pattern without a slash matches at any depth). No paths: always."""
+    return not paths or any(_covers(pattern, file) for pattern in paths for file in changed)
+
+
+def _covers(pattern: str, file: str) -> bool:
+    folder_only = pattern.endswith("/")
+    wanted = pattern.removeprefix("./").rstrip("/")
+    if "/" not in wanted:
+        wanted = f"**/{wanted}"
+    regex = re.compile(
+        translate(wanted.removeprefix("/"), recursive=True, include_hidden=True, seps="/")
+    )
+    parts = file.split("/")
+    ends = range(1, len(parts) + (0 if folder_only else 1))
+    return any(regex.match("/".join(parts[:end])) for end in ends)
 
 
 def plan(guards: Iterable[PlacedGuard], changed: Iterable[str]) -> GuardPlan:
@@ -167,9 +137,21 @@ async def changed_files(shell: GitShell, worktree: str, base: str) -> list[str]:
     """The files changed between `base`'s merge base with HEAD and HEAD, in a worktree: both
     names of a renamed file, and deleted files too."""
     done = await shell.run(
-        ["git", "-C", worktree, "diff", "--name-status", "-z", f"{base}...HEAD"],
+        [
+            "git",
+            "-C",
+            worktree,
+            "diff",
+            "--name-status",
+            "-z",
+            "--end-of-options",
+            f"{base}...HEAD",
+            "--",
+        ],
         within=_GIT,
     )
+    if done.returncode != 0:
+        raise UDLError(f"What changed since {base!r} could not be read")
     tokens = done.stdout.split("\0")
     found: list[str] = []
     seen: set[str] = set()

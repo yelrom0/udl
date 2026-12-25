@@ -9,6 +9,7 @@ from typing import Literal
 import pytest
 
 # Local Imports
+from udl.errors import UDLError
 from udl.plugins.apps.orch.guard_plan import (
     PlacedGuard,
     changed_files,
@@ -115,14 +116,15 @@ def test_plan_keeps_request_guards_out() -> None:
 
 
 class FakeShell:
-    def __init__(self, stdout: str) -> None:
+    def __init__(self, stdout: str, returncode: int = 0) -> None:
         self.stdout = stdout
+        self.returncode = returncode
         self.calls: list[list[str]] = []
 
     async def run(self, argv: Sequence[str], *, within: timedelta | None = None) -> ProcessResult:
         del within
         self.calls.append(list(argv))
-        return ProcessResult(returncode=0, stdout=self.stdout, stderr="")
+        return ProcessResult(returncode=self.returncode, stdout=self.stdout, stderr="")
 
 
 async def test_changed_files_takes_both_names_of_a_rename_and_a_deleted_file() -> None:
@@ -130,4 +132,47 @@ async def test_changed_files_takes_both_names_of_a_rename_and_a_deleted_file() -
     found = await changed_files(shell, "/work/t", "origin/other")
     assert found == ["src/a.py", "old.py", "new.py", "gone.txt"]
     assert shell.calls[0][:5] == ["git", "-C", "/work/t", "diff", "--name-status"]
-    assert shell.calls[0][-1] == "origin/other...HEAD"
+    assert shell.calls[0][-2] == "origin/other...HEAD"
+
+
+@pytest.mark.parametrize(
+    ("paths", "changed", "runs"),
+    [
+        pytest.param(["src"], ["src/a.py"], True, id="a folder without a slash"),
+        pytest.param(["web/src"], ["web/src/x/a.ts"], True, id="a deeper folder"),
+        pytest.param(["docs/"], ["web/docs/a.md"], True, id="a folder anywhere"),
+        pytest.param(["docs/"], ["docs"], False, id="a file is no folder"),
+        pytest.param(["/docs/"], ["web/docs/a.md"], False, id="only from the root"),
+        pytest.param(["/docs/"], ["docs/a.md"], True, id="from the root"),
+        pytest.param(["./src/*.py"], ["src/a.py"], True, id="dot slash"),
+        pytest.param(["src/**"], ["src/.hidden/a"], True, id="hidden files count"),
+        pytest.param(["**/x.py"], ["x.py"], True, id="any depth, also none"),
+        pytest.param(["src/*.py"], ["src/sub/a.py"], False, id="a star stays in its folder"),
+        pytest.param(["[ab].py"], ["a.py"], True, id="a set"),
+        pytest.param(["[!ab].py"], ["a.py"], False, id="not in a set"),
+        pytest.param(["[z-a].py"], ["a.py"], False, id="a range the wrong way round"),
+        pytest.param(["a[]b"], ["a[]b"], True, id="an open bracket"),
+        pytest.param(["*.py"], ["a.py\n"], False, id="a new line in a name"),
+        pytest.param(["*.py"], ["A.PY"], False, id="upper case is another name"),
+        pytest.param(["*.md", "src"], ["src/a.py"], True, id="one of several"),
+        pytest.param(["src"], [], False, id="nothing changed"),
+    ],
+)
+def test_paths_match_as_in_a_gitignore(paths: list[str], changed: list[str], runs: bool) -> None:
+    guard = PlacedGuard("g", Guard(command=["true"], paths=paths), "repo")
+    assert bool(plan([guard], changed).steps) is runs
+
+
+async def test_a_diff_that_fails_is_an_error_and_never_nothing_changed() -> None:
+    # (FakeShell takes a `returncode` from now on.)
+    shell = FakeShell("", returncode=128)
+    with pytest.raises(UDLError, match="changed"):
+        await changed_files(shell, "/work/t", "origin/gone")
+
+
+async def test_the_base_is_never_read_as_an_option() -> None:
+    shell = FakeShell("")
+    await changed_files(shell, "/work/t", "--output=x")
+    argv = shell.calls[0]
+    assert argv.index("--end-of-options") < argv.index("--output=x...HEAD")
+    assert argv[-1] == "--"
