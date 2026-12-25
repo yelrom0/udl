@@ -27,6 +27,16 @@ from uuid import UUID
 from pydantic import BaseModel, JsonValue, SecretStr, TypeAdapter
 
 # Local Imports
+from udl.audit.models import AuditEntry, AuditEntryView, GetAuditEntryRequest
+from udl.audit.operations import StreamAuditRequest
+from udl.audit.writer import (
+    AUDIT_WRITE_SECONDS,
+    AuditState,
+    audit_enabled,
+    check_audit,
+    sync_audit_config,
+    write_or_keep_small,
+)
 from udl.automations.apps import AppSupervisor
 from udl.automations.bus import EventBus, NewEvent
 from udl.automations.events import DownloadEventData, EventTypeList, EventTypes
@@ -150,6 +160,7 @@ from udl.core.tools import Toolbox
 from udl.core.urls import URL
 from udl.db.manager import DBManager
 from udl.db.models import DownloadQuery, JobStatus, Site, SiteQuery, Strategy, StrategySource
+from udl.db.records import RecordQuery
 from udl.db.sync import sync
 from udl.errors import (
     AuthRequired,
@@ -205,6 +216,12 @@ from udl.integrations.models import (
 )
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
+from udl.people.operations import (
+    AuditEnabledChanged,
+    AuditStatus,
+    GetAuditStatusRequest,
+    SetAuditEnabledRequest,
+)
 from udl.people.policy import Statement
 from udl.people.principals import Principal, current_principal
 from udl.plugins.ai.models import (
@@ -238,7 +255,7 @@ from udl.plugins.registry import (
     PluginRegistry,
 )
 from udl.plugins.requirements import unmet
-from udl.plugins.secrets.base import SecretStore
+from udl.plugins.secrets.base import LazySecretStore, SecretStore
 from udl.plugins.secrets.models import (
     GetSecretsStatusRequest,
     ResolverStatus,
@@ -297,14 +314,27 @@ class UDLService:
         progress_interval: float = 0.25,
         person: Person | None = None,
         workspace: str | None = None,
+        workspace_id: str | None = None,
         workspace_lock: bool = True,
         hub_db: DBManager | None = None,
+        audit_key_store: SecretStore | None = None,
+        audit_keys_db: DBManager | None = None,
     ) -> None:
         self.settings = settings
         self.workspace = workspace
         """The workspace this service belongs to on a hub, or None on a standalone udl."""
+        self.workspace_id = workspace_id
+        """The workspace's own id on a hub, so a new workspace of the same name starts its own
+        audit log."""
         self.hub_db = hub_db
         """The hub's database when this service belongs to a hub's workspace (None standalone)."""
+        self.audit_key_store = audit_key_store
+        """The hub's secret store where the audit signing key is kept (None: this service's)."""
+        self.audit_keys_db = audit_keys_db
+        """The hub's database where the audit signing keys record is kept (None: this one's)."""
+        self._audit_hub_key_text: str | None = None
+        self._checkpoint_stop = asyncio.Event()
+        self._checkpoint_task: asyncio.Task[None] | None = None
         self.clock: Clock = clock or SystemClock()
         if registry is None:
             registry = PluginRegistry.discover(settings.plugin_dirs)
@@ -331,6 +361,15 @@ class UDLService:
         )
         # (Known as soon as the service is made, so the interfaces can offer them before it starts.)
         self.operations = OperationRegistry.discover(registry)
+        if not settings.hub.enabled:
+            from udl.audit.operations import audit_operations
+
+            for op in audit_operations(
+                UDLService.audit_status,
+                UDLService.set_audit_enabled,
+                UDLService.get_audit_entry,
+            ):
+                self.operations.add(op)
         self.permissions = self.operations.permissions
         self.event_types = EventTypes.discover(registry)
         self.http: HttpClientFactory = http or api_client
@@ -387,9 +426,51 @@ class UDLService:
         else:
             self._lock = InstanceLock(data_dir() / "udl.lock")
         self._secrets = secrets
+        self._lazy_secrets = LazySecretStore(lambda: self.secrets, settings.secrets)
+        self._audit_state = AuditState()
+        self._audit_state.switch_db = hub_db or self.db
         self._plugin_settings = PluginSettingsManager(
             settings, registry, self.db, lambda: self.secrets
         )
+
+    async def _start_checkpoint_loop(self) -> None:
+        """Start the hourly checkpoint task, when the audit log is on and this service owns its
+        log's checkpoints (so nothing runs while the log is off)."""
+        from udl.audit.writer import checkpoint_loop
+
+        if self._checkpoint_task is not None:
+            return
+        if not (
+            (self.hub_db is None and self.workspace is None and not self.settings.hub.enabled)
+            or (self.hub_db is not None and self.workspace is not None)
+        ):
+            return
+        if not self._audit_state.last_enabled:
+            return
+        self._checkpoint_stop.clear()
+        self._checkpoint_task = asyncio.create_task(
+            checkpoint_loop(
+                self.db,
+                self.audit_log,
+                self.audit_key_store or self._lazy_secrets,
+                self.clock,
+                self._checkpoint_stop,
+                state=self.audit_state,
+                audit=self.settings.audit,
+                keys_db=self.audit_keys_db or self.db,
+            )
+        )
+
+    @property
+    def audit_log(self) -> str:
+        """The name of this service's audit log: the workspace's id on a hub, its name
+        standalone, or `hub`."""
+        return self.workspace_id or self.workspace or "hub"
+
+    @property
+    def audit_state(self) -> AuditState:
+        """What this service remembers while its audit log cannot be written."""
+        return self._audit_state
 
     def use_workspace_lock(self, workspace: str) -> None:
         """Hold this workspace's own instance lock (a service a hub made for it)."""
@@ -423,6 +504,17 @@ class UDLService:
         fetches that a udl which stopped left unfinished are marked as interrupted (and fetches
         older than [fetch] keep go)."""
         await self.db.connect()
+        if self.hub_db is None and self.workspace is None:
+            await sync_audit_config(
+                self.db,
+                self.audit_log,
+                clock=self.clock,
+                audit=self.settings.audit,
+                state=self._audit_state,
+                key_store=self._lazy_secrets,
+                keys_db=self.db,
+            )
+        await self._start_checkpoint_loop()
         try:
             alone = await asyncio.to_thread(self._lock.acquire)
         except OSError as e:
@@ -440,6 +532,121 @@ class UDLService:
             finally:
                 self._lock.share()
 
+    async def _audit_hub_key(self) -> str:
+        """The hub's audit signing key text, for a workspace log's genesis."""
+        if self.hub_db is None:
+            return ""
+        if self._audit_hub_key_text is not None:
+            return self._audit_hub_key_text
+        from udl.audit.keys import AuditSigningKeys
+
+        keys = await (self.audit_keys_db or self.hub_db).list_records(
+            AuditSigningKeys, RecordQuery(limit=1)
+        )
+        if not keys:
+            return ""
+        self._audit_hub_key_text = keys[0].current
+        return self._audit_hub_key_text
+
+    async def audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
+        from udl.audit.switch import audit_status as status
+
+        enabled, configured, signed, warning = await status(
+            self._audit_state,
+            self.settings,
+            key_store=self.audit_key_store or self._lazy_secrets,
+            keys_db=self.audit_keys_db or self.db,
+        )
+        from udl.audit.keys import AuditAcceptedKey
+
+        accepted = await (self.audit_keys_db or self.db).list_records(
+            AuditAcceptedKey, RecordQuery()
+        )
+        return AuditStatus(
+            enabled=enabled,
+            configured=configured,
+            signed=signed,
+            warning=warning,
+            accepted=accepted,
+        )
+
+    async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
+        from udl.audit.switch import switch_audit
+
+        recorded = await switch_audit(
+            self._audit_state.switch_db or self.db,
+            self.audit_log,
+            state=self._audit_state,
+            who=current_principal.get(),
+            clock=self.clock,
+            audit=self.settings.audit,
+            enabled=request.enabled,
+            key_store=self.audit_key_store or self._lazy_secrets,
+            keys_db=self.db,
+            hub_key=self._audit_hub_key,
+        )
+        if request.enabled:
+            await self._start_checkpoint_loop()
+        return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
+
+    async def stream_audit_enabled(self) -> bool:
+        """Whether a stream should be audited, asked before anything of it is read or kept."""
+        from udl.audit.writer import audit_enabled
+
+        return await audit_enabled(self._audit_state, self.settings.audit)
+
+    async def audit_stream(self, opened: bool, request: StreamAuditRequest) -> bool:
+        """Write the entry for a stream opening or closing, when the audit log is on.
+        Returns whether the log is on."""
+        from udl.audit.operations import STREAM_CLOSED, STREAM_OPENED
+        from udl.audit.writer import audit_enabled
+
+        state = self._audit_state
+        audit = self.settings.audit
+        if not await audit_enabled(state, audit):
+            return False
+        await write_or_keep_small(
+            state=state,
+            db=self.db,
+            log_name=self.audit_log,
+            audit=audit,
+            enabled=True,
+            clock=self.clock,
+            op=STREAM_OPENED if opened else STREAM_CLOSED,
+            who=current_principal.get(),
+            request=request,
+            result=None,
+            error=None,
+            workspace=self.workspace or "default",
+            key_store=self.audit_key_store or self._lazy_secrets,
+            keys_db=self.audit_keys_db or self.db,
+            hub_key_reader=self._audit_hub_key,
+            secret_store=self._lazy_secrets,
+            seconds=AUDIT_WRITE_SECONDS * 4,
+        )
+        return True
+
+    async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
+        from udl.audit.contents import entry_view, may_see_entry_contents
+
+        async def may_see(entry: AuditEntry) -> bool:
+            return await may_see_entry_contents(
+                self,
+                entry,
+                workspace=self.workspace,
+                hub=self.hub_db,
+                db=self.db,
+                registry=self.registry,
+            )
+
+        found = await entry_view(self.db, self.audit_log, request.seq, may_see=may_see)
+        if found is None:
+            raise DoesNotExist(
+                f"There is no audit entry {request.seq}",
+                hint="The audit log's entries are numbered from 1.",
+            )
+        return found
+
     async def _recover_runs(self) -> None:
         try:
             await self.runner.recover_direct()
@@ -455,14 +662,30 @@ class UDLService:
 
     async def close(self) -> None:
         """Cancel the downloads and runs still running (the fetches are left interrupted),
-        then close the databases."""
-        await self.jobs.shutdown()
-        await self.runner.shutdown()
-        await self.fetches.close(closing=True)
-        await self.accounts.close()
-        await close_default_pool()  # (the AI providers udl started)
-        await self.db.close()
-        self._lock.release()
+        then close the databases. Whatever the checkpoint loop ends with (it may have been
+        cancelled), the databases and the lock are closed; a cancel of `close` itself still
+        closes them and is then passed on."""
+        self._checkpoint_stop.set()
+        task = self._checkpoint_task
+        self._checkpoint_task = None
+        try:
+            if task is not None:
+                # (`asyncio.wait` never raises what the task ended with, a cancel it was given
+                # included; a cancel of close itself comes out of it, and the finally still
+                # closes everything before it is passed on.)
+                await asyncio.wait({task})
+        finally:
+            try:
+                await self.jobs.shutdown()
+                await self.runner.shutdown()
+                await self.fetches.close(closing=True)
+                await self.accounts.close()
+                await close_default_pool()  # (the AI providers udl started)
+            finally:
+                try:
+                    await self.db.close()
+                finally:
+                    self._lock.release()
 
     def mask_secrets(self, text: str) -> str:
         """`text` with every secret value udl knows replaced by `***` (63.1): its settings'
@@ -533,32 +756,74 @@ class UDLService:
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
-        who = principal()
-        if who is not None and self.workspace is not None:
-            if who.workspace is not None and who.workspace != self.workspace:
-                raise NotAllowed(
-                    f"This service is for workspace {self.workspace!r}, not {who.workspace!r}",
-                    hint="Use the service for the workspace you are working in.",
-                )
-            if who.workspaces is not None and self.workspace not in who.workspaces:
-                raise NotAllowed(
-                    f"This principal is not allowed for workspace {self.workspace!r}",
-                    hint="Use a token or session that includes this workspace.",
-                )
-        await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
-        statements = await _call_statements(self, who)
-        if isinstance(request, Mapping):
-            await _check_permission(self, op, statements, None)
-            request = op.request.model_validate(request)
-        elif not isinstance(request, op.request):
-            raise TypeError(
-                f"The {name} operation takes a {op.request.__name__}, "
-                f"not a {type(request).__name__}"
+        enabled = await audit_enabled(self._audit_state, self.settings.audit)
+        if enabled and self._checkpoint_task is None:
+            await self._start_checkpoint_loop()
+        if name != "set_audit_enabled":
+            await check_audit(
+                self._audit_state,
+                self.db,
+                self.audit_log,
+                read_only=op.hints.read_only,
+                enabled=enabled,
+                hub_key=self._audit_hub_key,
             )
-        await _check_permission(self, op, statements, request)
-        if on_event is not None:
-            return await op.method(self, request, on_event=on_event)
-        return await op.method(self, request)
+        who = principal()
+        outcome_error: BaseException | None = None
+        result: BaseModel | None = None
+        try:
+            if who is not None and self.workspace is not None:
+                if who.workspace is not None and who.workspace != self.workspace:
+                    raise NotAllowed(
+                        f"This service is for workspace {self.workspace!r}, not {who.workspace!r}",
+                        hint="Use the service for the workspace you are working in.",
+                    )
+                if who.workspaces is not None and self.workspace not in who.workspaces:
+                    raise NotAllowed(
+                        f"This principal is not allowed for workspace {self.workspace!r}",
+                        hint="Use a token or session that includes this workspace.",
+                    )
+            await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
+            statements = await _call_statements(self, who)
+            if isinstance(request, Mapping):
+                await _check_permission(self, op, statements, None)
+                request = op.request.model_validate(request)
+            elif not isinstance(request, op.request):
+                raise TypeError(
+                    f"The {name} operation takes a {op.request.__name__}, "
+                    f"not a {type(request).__name__}"
+                )
+            await _check_permission(self, op, statements, request)
+            if on_event is not None:
+                result = await op.method(self, request, on_event=on_event)
+            else:
+                result = await op.method(self, request)
+            return result
+        except BaseException as error:
+            outcome_error = error
+            raise
+        finally:
+            if enabled:
+                await write_or_keep_small(
+                    state=self._audit_state,
+                    db=self.db,
+                    log_name=self.audit_log,
+                    audit=self.settings.audit,
+                    enabled=True,
+                    clock=self.clock,
+                    op=op,
+                    who=who,
+                    request=request,
+                    result=result,
+                    error=outcome_error,
+                    service=self,
+                    workspace=self.workspace or "default",
+                    key_store=self.audit_key_store or self._lazy_secrets,
+                    keys_db=self.audit_keys_db or self.db,
+                    hub_key_reader=self._audit_hub_key,
+                    secret_store=self._lazy_secrets,
+                    seconds=AUDIT_WRITE_SECONDS * 4,
+                )
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""
@@ -976,7 +1241,7 @@ class UDLService:
     @operation(
         "export_chain",
         title="Export a site's tag chains",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, sensitive=True),
     )
     async def export_chain(self, request: SiteRequest) -> ChainFile:
         """Give a site's tag chains as a chain file (YAML), which import_chains (and `udl chain

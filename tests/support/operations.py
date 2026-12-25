@@ -91,6 +91,25 @@ class Echoed(_Model):
     either: int | str | None
 
 
+def service_operations() -> dict[str, Operation]:
+    """udl's own operations and the audit log's, as a service without a hub has them."""
+    from udl.audit.operations import audit_operations
+    from udl.core.operations import operations
+    from udl.core.service import UDLService
+
+    return {
+        **operations(),
+        **{
+            op.name: op
+            for op in audit_operations(
+                UDLService.audit_status,
+                UDLService.set_audit_enabled,
+                UDLService.get_audit_entry,
+            )
+        },
+    }
+
+
 def echoed(request: EchoRequest) -> Echoed:
     """What echo answers to `request`."""
     fields: dict[str, Any] = request.model_dump(exclude={"token"})

@@ -114,6 +114,7 @@ class Memberships:
                 updated = await self._hub.upsert_record(changed)
             if demoting:
                 await self._ensure_owner(workspace, existing, also=also)
+
             await self._notify_user(user)
             return updated
 

@@ -27,11 +27,12 @@ import asyncio
 import enum
 import logging
 import re
+import sqlite3
 from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 from uuid import UUID, uuid4
 
 # Package Imports
@@ -86,6 +87,9 @@ from udl.errors import ConfigError, DatabaseError, DuplicateKey, ErrorInfo
 from .base import DatabasePlugin
 
 log = logging.getLogger(__name__)
+
+CLOSE_OPENING_SECONDS: Final = 5.0
+"""How long close() waits for a connection opening that was abandoned to finish."""
 
 type Migration = Callable[[Connection], None]
 """A step that upgrades the schema by one version, e.g. `conn.exec_driver_sql("ALTER TABLE …")`."""
@@ -294,6 +298,29 @@ def _record[R: Record](kind: type[R], row: Row[Any]) -> R:
     )
 
 
+class _StoppableConnection(aiosqlite.Connection):
+    """An aiosqlite connection that may be closed after it was stopped.
+
+    aiosqlite's own `close()` then drops the sqlite3 connection without closing it, and waits for
+    a second stop that its ended thread never answers. Here there is one stop, and closing waits
+    for it: the thread closes the sqlite3 connection before it ends."""
+
+    def __init__(self, connector: Callable[[], sqlite3.Connection]) -> None:
+        super().__init__(connector, iter_chunk_size=64)
+        self._stopped: asyncio.Future[object] | None = None
+
+    def stop(self) -> asyncio.Future[object] | None:
+        if self._stopped is None:
+            self._stopped = super().stop()  # pyright: ignore[reportUnknownMemberType] - (untyped aiosqlite)
+        return self._stopped
+
+    async def close(self) -> None:
+        if self._stopped is None:
+            await super().close()
+        elif self._thread.is_alive():
+            await asyncio.shield(self._stopped)
+
+
 # ---------------------------------------------------------------------------------------------
 # The plugin
 # ---------------------------------------------------------------------------------------------
@@ -318,6 +345,8 @@ class SQLAlchemyDatabase(DatabasePlugin):
             ) from e
         self._engine: AsyncEngine | None = None
         self._aiosqlite_connections: list[aiosqlite.Connection] = []
+        self._openings: set[asyncio.Task[aiosqlite.Connection]] = set()
+        self._closing: bool = False
         self._record_tables: set[str] = set()  # the kinds whose tables are known to be made
 
     @property
@@ -331,22 +360,45 @@ class SQLAlchemyDatabase(DatabasePlugin):
         if self.url.get_backend_name() != "sqlite":
             return {}
 
-        create: Callable[..., aiosqlite.Connection] = aiosqlite.connect
+        open_database: Callable[..., sqlite3.Connection] = sqlite3.connect
 
         async def connect(database: str | Path, **kwargs: object) -> aiosqlite.Connection:
-            connection = create(database, **kwargs)
+            connection = _StoppableConnection(lambda: open_database(database, **kwargs))
             connection._thread.daemon = True  # pyright: ignore[reportPrivateUsage] - (SQLAlchemy does the same)
+            self._aiosqlite_connections.append(connection)
+            opening = asyncio.ensure_future(connection)
+            self._openings.add(opening)
+            abandoned = False
+
+            def opened(task: asyncio.Task[aiosqlite.Connection]) -> None:
+                self._openings.discard(task)
+                error = task.exception() if not task.cancelled() else None
+                if abandoned or error is not None:
+                    # (A cancellation inside aiosqlite's own `_connect` loses the opened sqlite3
+                    # connection: it sets `_connection = None` after queueing the close. The
+                    # open runs in a task of its own, which is never cancelled, and closes the
+                    # connection as soon as it has one. Reading the error keeps an abandoned
+                    # opening that failed from logging "Task exception was never retrieved".)
+                    connection.stop()
+
+            opening.add_done_callback(opened)
             try:
-                await connection
+                await asyncio.shield(opening)
             except BaseException:
-                await self._join_aiosqlite(connection)
+                abandoned = True
+                if opening.done():
+                    connection.stop()
                 raise
+            if self._closing:
+                connection.stop()
+                raise DatabaseError(f"The {self.connection.name!r} database is closed")
             self._aiosqlite_connections = [
                 one
                 for one in self._aiosqlite_connections
-                if one._thread.is_alive()  # pyright: ignore[reportPrivateUsage] - (no public check)
+                if one is connection or one._thread.is_alive()  # pyright: ignore[reportPrivateUsage] - (no public check)
             ]
-            self._aiosqlite_connections.append(connection)
+            if connection not in self._aiosqlite_connections:
+                self._aiosqlite_connections.append(connection)
             return connection
 
         return {"async_creator_fn": connect}
@@ -384,14 +436,26 @@ class SQLAlchemyDatabase(DatabasePlugin):
             raise
 
     async def close(self) -> None:
+        self._closing = True
         try:
-            if self._engine is not None:
-                await self._engine.dispose()
-                self._engine = None
+            if self._openings:
+                _, pending = await asyncio.wait(set(self._openings), timeout=CLOSE_OPENING_SECONDS)
+                if pending:
+                    log.warning(
+                        "A connection opening of the %r database did not end within %s seconds",
+                        self.connection.name,
+                        CLOSE_OPENING_SECONDS,
+                    )
+            try:
+                if self._engine is not None:
+                    await self._engine.dispose()
+                    self._engine = None
+            finally:
+                connections, self._aiosqlite_connections = self._aiosqlite_connections, []
+                for connection in connections:
+                    await self._join_aiosqlite(connection)
         finally:
-            connections, self._aiosqlite_connections = self._aiosqlite_connections, []
-            for connection in connections:
-                await self._join_aiosqlite(connection)
+            self._closing = False
 
     async def migrate(self) -> None:
         try:
@@ -438,6 +502,8 @@ class SQLAlchemyDatabase(DatabasePlugin):
             if present is None or any(column.name not in present for column in table.columns):
                 return False
             if not self._indexes_current(conn, table, existing.get(table.name, _Existing())):
+                return False
+            if kind.append_only and not self._append_only_triggers_current(conn, table):
                 return False
         return True
 
@@ -489,6 +555,8 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 self._update_record_table(
                     conn, kind, table, present, existing.get(table.name, _Existing())
                 )
+            if kind.append_only:
+                self._ensure_append_only_triggers(conn, table)
         self._record_tables.update(kind.kind for kind in kinds)
 
     def _update_record_table(
@@ -619,7 +687,9 @@ class SQLAlchemyDatabase(DatabasePlugin):
         present = columns.get(table.name)
         if present is None or any(column.name not in present for column in table.columns):
             return False
-        return self._indexes_current(conn, table, existing.get(table.name, _Existing()))
+        if not self._indexes_current(conn, table, existing.get(table.name, _Existing())):
+            return False
+        return not kind.append_only or self._append_only_triggers_current(conn, table)
 
     def _indexes_current(self, conn: Connection, table: Table, existing: _Existing) -> bool:
         for index in table.indexes:
@@ -645,6 +715,105 @@ class SQLAlchemyDatabase(DatabasePlugin):
             ):
                 return False
         return True
+
+    def _append_only_triggers_current(self, conn: Connection, table: Table) -> bool:
+        """Whether `table` has the triggers that refuse an update or an early delete on
+        PostgreSQL and SQLite."""
+        name = conn.dialect.name
+        schema = _current_schema(conn)
+        trigger = _trigger_name(table)
+        has_keep_until = "keep_until" in table.columns
+        if name == "postgresql":
+            found = conn.execute(
+                sa.text(
+                    "SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE c.relname = :table AND n.nspname = :schema AND t.tgname = :trigger "
+                    "AND NOT t.tgisinternal"
+                ),
+                {"table": table.name, "schema": schema, "trigger": trigger},
+            ).first()
+            if found is None:
+                return False
+            source = conn.execute(
+                sa.text(
+                    "SELECT p.prosrc FROM pg_proc p "
+                    "JOIN pg_namespace n ON n.oid = p.pronamespace "
+                    "WHERE p.proname = 'udl_append_only_guard' AND n.nspname = :schema"
+                ),
+                {"schema": schema},
+            ).scalar_one_or_none()
+            return isinstance(source, str) and "to_jsonb" in source
+        if name == "sqlite":
+            rows = conn.execute(
+                sa.text(
+                    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' "
+                    "AND name IN (:update_name, :delete_name)"
+                ),
+                {"update_name": trigger, "delete_name": f"{trigger}_delete"},
+            ).all()
+            found = {row[0]: (row[1] or "") for row in rows}
+            if set(found) != {trigger, f"{trigger}_delete"}:
+                return False
+            return ("keep_until" in found[f"{trigger}_delete"]) == has_keep_until
+        return True
+
+    def _ensure_append_only_triggers(self, conn: Connection, table: Table) -> None:
+        """Install (or replace) the triggers that refuse an update or an early delete on
+        PostgreSQL and SQLite."""
+        name = conn.dialect.name
+        if name not in ("postgresql", "sqlite"):
+            return
+        preparer = conn.dialect.identifier_preparer
+        table_sql = preparer.quote(table.name)
+        trigger = _trigger_name(table)
+        trigger_sql = preparer.quote(trigger)
+        delete_trigger_sql = preparer.quote(f"{trigger}_delete")
+        if name == "postgresql":
+            conn.exec_driver_sql(
+                """
+                CREATE OR REPLACE FUNCTION udl_append_only_guard() RETURNS trigger
+                LANGUAGE plpgsql AS $$
+                DECLARE
+                    kept text;
+                BEGIN
+                    IF TG_OP = 'UPDATE' THEN
+                        RAISE EXCEPTION 'audit records are append-only'
+                            USING ERRCODE = 'check_violation';
+                    END IF;
+                    -- (A table without keep_until, such as contents or checkpoints: kept always.)
+                    kept := to_jsonb(OLD) ->> 'keep_until';
+                    IF kept IS NULL OR kept::timestamptz > now() THEN
+                        RAISE EXCEPTION 'audit record is kept'
+                            USING ERRCODE = 'check_violation';
+                    END IF;
+                    RETURN OLD;
+                END;
+                $$
+                """
+            )
+            conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger_sql} ON {table_sql}")
+            conn.exec_driver_sql(
+                f"CREATE TRIGGER {trigger_sql} BEFORE UPDATE OR DELETE ON {table_sql} "
+                "FOR EACH ROW EXECUTE FUNCTION udl_append_only_guard()"
+            )
+            return
+        conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger_sql}")
+        conn.exec_driver_sql(
+            f"CREATE TRIGGER {trigger_sql} BEFORE UPDATE ON {table_sql} FOR EACH ROW "
+            "BEGIN SELECT RAISE(ABORT, 'audit records are append-only'); END"
+        )
+        conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {delete_trigger_sql}")
+        has_keep_until = "keep_until" in table.columns
+        when = (
+            "WHEN OLD.keep_until IS NULL OR julianday(OLD.keep_until) > julianday('now') "
+            if has_keep_until
+            else ""
+        )
+        conn.exec_driver_sql(
+            f"CREATE TRIGGER {delete_trigger_sql} BEFORE DELETE ON {table_sql} FOR EACH ROW "
+            f"{when}BEGIN SELECT RAISE(ABORT, 'audit record is kept'); END"
+        )
 
     def _index_present(
         self,
@@ -836,7 +1005,12 @@ class SQLAlchemyDatabase(DatabasePlugin):
         where = kind.where(query.where)
         before = kind.before(query.before)
         table = await self._records_of(kind)
-        statement = sa.select(table).order_by(table.c.created_at.desc(), table.c.id.desc())
+        field = query.order_field(kind)
+        if field is None:
+            ordering = [table.c.created_at.desc(), table.c.id.desc()]
+        else:
+            ordering = [sa.desc(table.c[field]).nulls_last(), table.c.id.desc()]
+        statement = sa.select(table).order_by(*ordering)
         for name, value in where.items():
             statement = statement.where(table.c[name] == _column_value(value))
         for name, value in before.items():
@@ -1096,6 +1270,11 @@ def _sqlite_existing(
             if re.search(rf"\b{re.escape(name)}\b", sql):
                 existing[table.name].names.add(name)
     return existing
+
+
+def _trigger_name(table: Table) -> str:
+    """The name of the append-only trigger of `table` (short enough for PostgreSQL and SQLite)."""
+    return f"udl_{table.name}_append_only"
 
 
 def _unique(kind: type[Record]) -> str:

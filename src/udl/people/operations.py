@@ -16,6 +16,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 # Local Imports
+from udl.audit.keys import AuditAcceptedKey
 from udl.auth.addresses import locked_address
 from udl.core.operations import ui_field
 from udl.hub.records import WorkspaceName
@@ -616,3 +617,35 @@ class SetOAuthClientRequest(_Frozen):
             help="Allow the program; turning it off refuses it and deletes its grants.",
         ),
     )
+
+
+class GetAuditStatusRequest(_Frozen):
+    """Ask whether the audit log is on."""
+
+
+class AuditStatus(_Frozen):
+    """Whether the audit log is on, whether the config file decides it, and whether its
+    checkpoints can be signed."""
+
+    enabled: bool
+    configured: bool | None = None
+    signed: bool | None = None
+    """Whether checkpoints can be signed: None while the log is off; False when the secret
+    store cannot be used, so no checkpoints are written."""
+    warning: str | None = None
+    """What is wrong with the signing key, when the store's key is not the published one."""
+    accepted: list[AuditAcceptedKey] = Field(default_factory=list[AuditAcceptedKey])
+    """Public keys accepted for imported logs, with the log, when and by whom."""
+
+
+class SetAuditEnabledRequest(_Frozen):
+    """Turn the audit log on or off."""
+
+    enabled: bool
+
+
+class AuditEnabledChanged(_Frozen):
+    """The audit log's new state, and whether the change was recorded in it."""
+
+    enabled: bool
+    recorded: bool = True

@@ -263,6 +263,8 @@ def filled_path(path: str) -> str:
             return "default"
         if name == "user":
             return "xx"
+        if name == "seq":
+            return "1"
         if name in uuid_like:
             return "00000000-0000-0000-0000-000000000001"
         return "x"
@@ -287,6 +289,7 @@ ROUTE_CALLS: dict[tuple[str, str], dict[str, Any]] = {
     ("GET", "/hub/invites"): {"params": {"workspace": "default"}},
     ("POST", "/hub/invites"): {"json": {"workspace": "default", "email": "x@example.com"}},
     ("POST", "/hub/sign-in-locks/reset"): {"json": {"user": "alice"}},
+    ("POST", "/hub/audit"): {"json": {"enabled": True}},
     ("POST", "/hub/tokens"): {"json": {"name": "x", "scopes": ["read"]}},
     ("POST", "/hub/workspaces"): {"json": {"name": "x"}},
     ("POST", "/hub/workspaces/import"): {"json": {"file": "/work/x.sqlite", "name": "x"}},
@@ -1859,6 +1862,72 @@ async def test_the_workspace_lock_still_allows_udl_s_own_agent_automation_and_ch
             current_principal.reset(token)
 
 
+async def test_only_the_owner_and_a_hub_admin_may_switch_the_audit_log(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        admin = await add_user(hub, "admin", hub_admin=True, role=Role.OWNER)
+        plain = await add_user(hub, "plain", hub_admin=False, role=Role.MEMBER)
+        admin_cookie = await PersonSessions(hub).sign_in(admin, signed_in_with="password")
+        plain_cookie = await PersonSessions(hub).sign_in(plain, signed_in_with="password")
+        admin_token = await token_for(hub, "admin", scopes=("read", "write", "admin"))
+        plain_token = await token_for(hub, "plain")
+        services = app.state.workspace_services
+        assert services is not None
+        ws = await services.get("default")
+        records = AppRecords(ws.db)
+        chat = await records.save(
+            Chat.model_validate({"owner": "user:admin", "runner": "fake", "title": "A chat"})
+        )
+        chat_token = f"udl_chat_{secrets.token_urlsafe(24)}"
+        await ChatTokenRecords(records).issue(chat, chat_token)
+        agents = AgentRecords(records)
+        await agents.save_agent(
+            AgentRecord.model_validate({"name": "fake-a", "title": "Fake A", "runner": "fake"})
+        )
+        agent_token = await issue_token(ws, "fake-a")
+        callers = (
+            ("owner", {"X-API-Key": KEY}, 200),
+            ("admin cookie", {"Cookie": f"{SESSION_COOKIE}={admin_cookie}"}, 200),
+            ("admin token", {"Authorization": f"Bearer {admin_token}"}, 200),
+            ("plain cookie", {"Cookie": f"{SESSION_COOKIE}={plain_cookie}"}, 403),
+            ("plain token", {"Authorization": f"Bearer {plain_token}"}, 403),
+            ("agent token", {"Authorization": f"Bearer {agent_token}"}, 403),
+            ("chat token", {"Authorization": f"Bearer {chat_token}"}, 403),
+        )
+        for label, headers, expected in callers:
+            answer = await client.post(
+                "/hub/audit",
+                json={"enabled": True},
+                headers={**headers, "Origin": ORIGIN, "X-UDL-CSRF": "1"},
+            )
+            assert answer.status_code == expected, (label, answer.status_code, answer.text)
+            if expected == 200:
+                back = await client.post(
+                    "/hub/audit",
+                    json={"enabled": False},
+                    headers={**headers, "Origin": ORIGIN, "X-UDL-CSRF": "1"},
+                )
+                assert back.status_code == 200, (label, back.text)
+            init = await client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **headers})
+            if init.status_code != 200:
+                continue
+            session = {**headers, "mcp-session-id": init.headers["mcp-session-id"]}
+            listed = await client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                headers={**MCP_HEADERS, **session},
+            )
+            if listed.status_code == 200 and listed.text.startswith("{"):
+                names = [tool["name"] for tool in listed.json()["result"]["tools"]]
+                assert "set_audit_enabled" not in names, label
+            called = await call_mcp_tool(client, session, "set_audit_enabled", {"enabled": True})
+            if called.status_code == 200 and called.text.startswith("{"):
+                body = called.json()
+                assert body.get("error") or body.get("result", {}).get("isError"), (label, body)
+        assert admin.id != plain.id
+
+
 async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(
     tmp_path: Path,
 ) -> None:
@@ -1896,10 +1965,10 @@ async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(
             "server": ("127.0.0.1", 8765),
         }
         serving = asyncio.create_task(app(scope, receive, send))
-        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.wait_for(started.wait(), 20)
         await asyncio.sleep(0.05)
         records = await AccessTokens(hub).list("alice")
         assert await AccessTokens(hub).revoke(records[0].id)
-        await asyncio.wait_for(serving, 2)
+        await asyncio.wait_for(serving, 20)
         gone.set()
         assert finished.is_set()

@@ -9,6 +9,7 @@ model. The CLI, the API and the MCP server only call these (Phase 4).
 
 # System Imports
 import asyncio
+import contextlib
 import json
 import re
 import shutil
@@ -122,7 +123,7 @@ async def make(tmp_path: Path) -> AsyncIterator[Make]:
         secrets: SecretStore | None = None,
         workspace: str | None = None,
     ) -> UDLService:
-        config = config or settings(tmp_path)
+        config = config or settings(tmp_path, audit={"enabled": True})
         service = UDLService(
             config,
             registry=plugins or registry(),
@@ -1469,6 +1470,45 @@ async def test_closing_cancels_the_running_downloads(tmp_path: Path) -> None:
     lock.release()
 
 
+async def test_a_cancelled_checkpoint_task_does_not_stop_close_from_closing(
+    tmp_path: Path,
+) -> None:
+    """(A checkpoint loop that ended cancelled is not a reason to leave the database and the
+    lock open; close does not raise its CancelledError.)"""
+    config = settings(tmp_path, audit={"enabled": True})
+    lock = InstanceLock(tmp_path / "udl.lock")
+    service = UDLService(config, registry=registry(), cookies=StaticCookies(), lock=lock)
+    await service.start()
+    task = asyncio.create_task(asyncio.sleep(60))
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    service._checkpoint_task = task  # pyright: ignore[reportPrivateUsage]
+    await service.close()
+    assert lock.acquire() is True
+    lock.release()
+
+
+async def test_a_cancel_of_close_still_closes_everything_and_comes_out(tmp_path: Path) -> None:
+    """(A cancel of close itself is not swallowed by the checkpoint task it was passed to:
+    it closes the database, lets the lock go, and is then raised.)"""
+    config = settings(tmp_path, audit={"enabled": True})
+    lock = InstanceLock(tmp_path / "udl.lock")
+    service = UDLService(config, registry=registry(), cookies=StaticCookies(), lock=lock)
+    await service.start()
+    service._checkpoint_task = asyncio.create_task(  # pyright: ignore[reportPrivateUsage]
+        asyncio.sleep(60)
+    )
+    closing = asyncio.create_task(service.close())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert lock.acquire() is True
+    lock.release()
+
+
 async def test_a_service_made_from_the_settings_alone_uses_udl_s_own_plugins() -> None:
     # The default settings: the user's SQLite database (in the isolated data dir).
     async with UDLService(Settings()) as service:
@@ -1563,6 +1603,375 @@ async def test_the_config_says_when_its_secret_store_cannot_be_used(
     shown = await service.get_config(GetConfigRequest())
 
     assert shown.secret_store is None
+
+
+async def test_the_caller_waits_for_the_audit_entry_to_be_stored(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
+
+    service = await make()
+    original = AuditLog.append
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        started.set()
+        await release.wait()
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", hold)
+    task = asyncio.create_task(service.call("download", DownloadRequest(urls=[A])))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    assert not task.done()
+
+    release.set()
+    await asyncio.wait_for(task, timeout=5)
+    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == [
+        "audit.turned_on",
+        "download",
+    ]
+
+
+@pytest.mark.parametrize("times", [1, 2])
+async def test_a_plain_task_cancellation_still_writes_the_audit_entry(
+    make: Make, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
+
+    service = await make()
+    original = AuditLog.append
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        started.set()
+        await release.wait()
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", hold)
+    task = asyncio.create_task(service.call("download", DownloadRequest(urls=[A])))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    for _ in range(times):
+        task.cancel()
+        await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=5)
+    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == [
+        "audit.turned_on",
+        "download",
+    ]
+
+
+async def test_a_transient_audit_failure_is_retried(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
+
+    service = await make()
+    original = AuditLog.append
+    calls = 0
+
+    async def fail_once(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise DatabaseError("audit storage blinked")
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", fail_once)
+    await service.call("download", DownloadRequest(urls=[A]))
+
+    assert calls == 2
+    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == [
+        "audit.turned_on",
+        "download",
+    ]
+
+
+async def test_a_workspace_call_writes_to_the_workspace_log(make: Make) -> None:
+    from udl.audit.log import AuditLog
+
+    service = await make(workspace="acme")
+    await service.call("download", DownloadRequest(urls=[A]))
+
+    assert [entry.action for entry in await AuditLog(service.db, "acme").entries()] == [
+        "download",
+    ]
+    assert await AuditLog(service.db, "hub").entries() == []
+
+
+async def test_the_entry_names_the_principal_and_interface(make: Make) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditOutcome, AuditVia, DecidedBy
+    from udl.core.operations import Caller, current_caller
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    service = await make()
+    who = Principal(kind=PrincipalKind.OWNER, name="owner", via=Caller.MCP)
+    principal_token = current_principal.set(who)
+    caller_token = current_caller.set(Caller.MCP)
+    try:
+        await service.call("download", DownloadRequest(urls=[A]))
+    finally:
+        current_principal.reset(principal_token)
+        current_caller.reset(caller_token)
+
+    entry = (await AuditLog(service.db, "hub").entries())[-1]
+    assert entry.actor == "owner:owner"
+    assert entry.via is AuditVia.MCP
+    assert entry.by is DecidedBy.AI
+    assert entry.outcome is AuditOutcome.OK
+
+
+async def test_a_write_call_writes_an_audit_entry_before_it_returns(make: Make) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditOutcome, DecidedBy
+
+    service = await make()
+    await service.call("download", DownloadRequest(urls=[A]))
+
+    entries = await AuditLog(service.db, "hub").entries()
+    assert [entry.action for entry in entries] == ["audit.turned_on", "download"]
+    assert entries[0].outcome is AuditOutcome.OK
+    assert entries[0].by is DecidedBy.RULE
+    assert entries[0].keep_until is not None
+
+
+async def test_a_refused_call_is_recorded_with_its_code(make: Make) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditOutcome
+
+    service = await make()
+    with pytest.raises(ValidationError):
+        await service.call("download", {"urls": []})
+
+    entries = await AuditLog(service.db, "hub").entries()
+    assert len(entries) == 2
+    assert entries[-1].outcome is AuditOutcome.REFUSED
+    assert entries[-1].error is ErrorCode.UDL_ERROR
+
+
+async def test_a_read_is_recorded_only_when_asked(make: Make, tmp_path: Path) -> None:
+    from udl.audit.log import AuditLog
+
+    service = await make()
+    await service.call("get_config", GetConfigRequest())
+    assert [entry.action for entry in await AuditLog(service.db, "hub").entries()] == [
+        "audit.turned_on"
+    ]
+
+    reading = await make(settings(tmp_path, audit={"enabled": True, "reads": True}))
+    await reading.call("get_config", GetConfigRequest())
+    assert [entry.action for entry in await AuditLog(reading.db, "hub").entries()] == [
+        "audit.turned_on",
+        "get_config",
+    ]
+
+
+async def test_two_failed_audit_writes_are_kept_in_order(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.writer import audit_call
+
+    service = await make()
+    original = AuditLog.append
+
+    async def fail(self: AuditLog, entry: object) -> object:
+        raise DatabaseError("audit storage is down")
+
+    monkeypatch.setattr(AuditLog, "append", fail)
+    state = service.audit_state
+    changing = [op for op in service.operations if not op.hints.read_only]
+    first, second = changing[0], changing[1]
+    await asyncio.gather(
+        audit_call(
+            state=state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            op=first,
+            who=None,
+            request=None,
+            result=None,
+            error=None,
+        ),
+        audit_call(
+            state=state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            op=second,
+            who=None,
+            request=None,
+            result=None,
+            error=None,
+        ),
+    )
+
+    assert [entry.action for entry in state.pending] == [first.name, second.name]
+    assert state.blocked is not None
+
+    monkeypatch.setattr(AuditLog, "append", original)
+    await service.call("download", DownloadRequest(urls=[A]))
+    entries = await AuditLog(service.db, "hub").entries()
+    assert [entry.action for entry in entries] == [
+        "audit.turned_on",
+        first.name,
+        second.name,
+        first.name,
+    ]
+    assert state.pending == []
+    assert state.blocked is None
+
+
+async def test_an_audit_write_that_takes_too_long_blocks_the_log(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit import writer
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
+
+    service = await make()
+    original = AuditLog.append
+
+    async def slow(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        await asyncio.sleep(1)
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", slow)
+    monkeypatch.setattr(writer, "AUDIT_WRITE_SECONDS", 0.05)
+    started = asyncio.get_running_loop().time()
+    await service.call("download", DownloadRequest(urls=[A]))
+    assert asyncio.get_running_loop().time() - started < 0.8
+    assert [entry.action for entry in service.audit_state.pending] == ["download"]
+    assert service.audit_state.blocked is not None
+
+
+async def test_two_calls_at_once_when_the_log_can_be_written_again_both_go_through(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
+
+    service = await make()
+    original = AuditLog.append
+
+    async def fail(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        raise DatabaseError("audit storage is down")
+
+    monkeypatch.setattr(AuditLog, "append", fail)
+    await service.call("download", DownloadRequest(urls=[A]))
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def slow(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+        return await original(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", slow)
+    first = asyncio.create_task(service.call("download", DownloadRequest(urls=[A])))
+    second = asyncio.create_task(service.call("download", DownloadRequest(urls=[B])))
+    await started.wait()
+    await asyncio.sleep(0.05)
+    release.set()
+    await asyncio.gather(first, second)
+    entries = await AuditLog(service.db, "hub").entries()
+    assert len(entries) == 4
+    assert len({entry.id for entry in entries}) == 4
+    assert service.audit_state.pending == []
+    assert service.audit_state.blocked is None
+
+
+async def test_a_successful_read_keeps_an_unwritten_change(
+    make: Make, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from udl.audit.log import AuditLog
+
+    service = await make(settings(tmp_path, audit={"enabled": True, "reads": True}))
+    original = AuditLog.append
+
+    async def fail(self: AuditLog, entry: object) -> object:
+        raise DatabaseError("audit storage is down")
+
+    monkeypatch.setattr(AuditLog, "append", fail)
+    await service.call("download", DownloadRequest(urls=[A]))
+    assert [entry.action for entry in service.audit_state.pending] == ["download"]
+    assert service.audit_state.blocked is not None
+
+    monkeypatch.setattr(AuditLog, "append", original)
+    await service.call("get_config", GetConfigRequest())
+
+    assert [entry.action for entry in service.audit_state.pending] == ["download"]
+    assert service.audit_state.blocked is not None
+    await service.call("download", DownloadRequest(urls=[B]))
+    entries = await AuditLog(service.db, "hub").entries()
+    assert [entry.action for entry in entries] == [
+        "audit.turned_on",
+        "get_config",
+        "download",
+        "download",
+    ]
+    assert service.audit_state.pending == []
+    assert service.audit_state.blocked is None
+
+
+async def test_a_failed_audit_write_names_the_actor_action_time_and_outcome(
+    make: Make, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from udl.audit.log import AuditLog
+
+    service = await make()
+    original = AuditLog.append
+
+    async def fail(self: AuditLog, entry: object) -> object:
+        raise DatabaseError("audit storage is down")
+
+    monkeypatch.setattr(AuditLog, "append", fail)
+    with caplog.at_level("ERROR", logger="udl.audit.writer"):
+        await service.call("download", DownloadRequest(urls=[A]))
+    monkeypatch.setattr(AuditLog, "append", original)
+    message = caplog.text
+    assert "download" in message
+    assert "system:udl" in message
+    assert "2026" in message or "T" in message
+    assert "ok" in message
+
+
+async def test_an_unwritten_entry_refuses_changes_until_the_log_can_be_written(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.log import AuditLog
+
+    service = await make()
+    original = AuditLog.append
+
+    async def fail(self: AuditLog, entry: object) -> object:
+        raise DatabaseError("audit storage is down")
+
+    monkeypatch.setattr(AuditLog, "append", fail)
+    await service.call("download", DownloadRequest(urls=[A]))
+
+    with pytest.raises(DatabaseError, match="audit log cannot be written"):
+        await service.call("download", DownloadRequest(urls=[B]))
+    await service.call("get_config", GetConfigRequest())
+
+    monkeypatch.setattr(AuditLog, "append", original)
+    await service.call("download", DownloadRequest(urls=[B]))
 
 
 def test_mask_secrets_walks_nested_dicts_lists_sets_and_models() -> None:

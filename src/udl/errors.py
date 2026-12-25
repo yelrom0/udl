@@ -27,7 +27,9 @@ class ErrorCode(StrEnum):
     PLUGIN_FAILED = "plugin_failed"
     OVER_CAP = "over_cap"
     DATABASE_ERROR = "database_error"
+    AUDIT_ANSWER_WITHHELD = "audit_answer_withheld"
     DUPLICATE_KEY = "duplicate_key"
+    CONFLICT = "conflict"
     DOWNLOAD_ERROR = "download_error"
     UNSUPPORTED_URL = "unsupported_url"
     EXTRACTION_FAILED = "extraction_failed"
@@ -135,10 +137,23 @@ class DatabaseError(UDLError):
     code = ErrorCode.DATABASE_ERROR
 
 
+class AuditAnswerWithheld(DatabaseError):
+    """An AI's read answer was withheld because its audit entry could not be written."""
+
+    code = ErrorCode.AUDIT_ANSWER_WITHHELD
+
+
 class DuplicateKey(DatabaseError):
     """A record has a unique key (e.g. a name) that another record of its kind already has."""
 
     code = ErrorCode.DUPLICATE_KEY
+
+
+class Conflict(DatabaseError):
+    """A write would overwrite a record that may not be overwritten (an append-only audit
+    entry), or would reuse one of its keys."""
+
+    code = ErrorCode.CONFLICT
 
 
 class DownloadError(UDLError):

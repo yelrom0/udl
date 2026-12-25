@@ -18,6 +18,7 @@ KeptSecret (`{"secret": "<ref>"}`) in its place, and load_secrets() brings them 
 # System Imports
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Self
 
 # Package Imports
@@ -66,6 +67,8 @@ class SecretStore(ABC):
     """Where secrets are kept, by reference."""
 
     name: str  # what [secrets] store names it by, e.g. "keyring"
+    audit_secret_values: tuple[float, list[str]] | None = None
+    """The values kept for audit redaction and when they were read, if any."""
     # What it needs installed (`udl plugins list` says what is missing).
     requires: ClassVar[tuple[Requirement, ...]] = ()
     ui: ClassVar[UIBundle | None] = None  # its UI plugin, if it has one (18.7)
@@ -75,6 +78,13 @@ class SecretStore(ABC):
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__}>"
+
+    def forget_audit_values(self) -> None:
+        """Forget the values the audit writer kept for redaction: called when a secret changes."""
+        self.audit_secret_values = None
+        wrapped = getattr(self, "wrapped", None)
+        if isinstance(wrapped, SecretStore):
+            wrapped.forget_audit_values()
 
     def unavailable(self) -> str | None:
         """Why the store cannot keep secrets on this machine (e.g. there is no keyring), or None
@@ -115,6 +125,67 @@ class SecretStore(ABC):
 
 
 _AUTO: Final = "auto"
+
+
+class LazySecretStore(SecretStore):
+    """A secret store opened only when something really needs it: a key or a secret's value.
+    Starting udl, and calling an operation while the audit log is off, must not open the store
+    (it may need a keyring that is not there)."""
+
+    def __init__(self, factory: Callable[[], SecretStore], settings: SecretsSettings) -> None:
+        super().__init__(settings)
+        self._factory = factory
+        self._store: SecretStore | None = None
+        self._audit_values: tuple[float, list[str]] | None = None
+
+    def _get(self) -> SecretStore:
+        if self._store is None:
+            self._store = self._factory()
+        return self._store
+
+    @property
+    def name(self) -> str:  # pyright: ignore[reportIncompatibleVariableOverride] - (lazy)
+        return self._get().name
+
+    @property
+    def audit_secret_values(self) -> tuple[float, list[str]] | None:
+        if self._store is None:
+            return self._audit_values
+        return self._store.audit_secret_values
+
+    @audit_secret_values.setter
+    def audit_secret_values(  # pyright: ignore[reportIncompatibleVariableOverride] - (lazy)
+        self, value: tuple[float, list[str]] | None
+    ) -> None:
+        self._audit_values = value
+        if self._store is not None:
+            self._store.audit_secret_values = value
+
+    def forget_audit_values(self) -> None:
+        self._audit_values = None
+        if self._store is not None:
+            self._store.forget_audit_values()
+
+    def unavailable(self) -> str | None:
+        return self._get().unavailable()
+
+    async def resolved(self, value: SecretStr, *, fresh: bool = False) -> SecretStr:
+        return await self._get().resolved(value, fresh=fresh)
+
+    async def get(self, ref: SecretRef) -> SecretStr | None:
+        return await self._get().get(ref)
+
+    async def set(self, ref: SecretRef, value: SecretStr) -> None:
+        await self._get().set(ref, value)
+
+    async def delete(self, ref: SecretRef) -> bool:
+        return await self._get().delete(ref)
+
+    async def delete_prefix(self, prefix: SecretRef) -> int:
+        return await self._get().delete_prefix(prefix)
+
+    async def list(self) -> list[SecretRef]:
+        return await self._get().list()
 
 
 def open_secret_store(settings: SecretsSettings, plugins: PluginRegistry) -> SecretStore:
