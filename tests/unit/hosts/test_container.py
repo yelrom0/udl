@@ -2,7 +2,10 @@
 
 # System Imports
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 # Package Imports
 # Local Imports
@@ -155,3 +158,64 @@ async def test_container_shell_passes_stdin_and_checks_a_failure(tmp_path: Path)
     called = last_call(log)
     assert "-i" in called
     assert called[-2:] == ["img", "cat"]
+
+
+def engine_script(tmp_path: Path, name: str, body: str) -> Path:
+    script = tmp_path / name
+    script.write_text("#!/bin/sh\n" + body + "\n")
+    script.chmod(0o755)
+    return script
+
+
+async def test_engine_choice_prefers_rootless_podman_then_docker(tmp_path: Path) -> None:
+    from udl.hosts.container import choose_engine
+    from udl.hosts.shell import Host
+
+    engine_script(tmp_path, "podman", "echo true")
+    engine_script(tmp_path, "docker", "echo 24.0")
+    host = Host.local(str(tmp_path))
+    host = host.model_copy(update={"env": {"PATH": f"{tmp_path}:{os.environ['PATH']}"}})
+    chosen = await choose_engine(LocalShell(host), "auto")
+    assert chosen.name == "podman"
+    assert chosen.rootless is True
+
+
+async def test_a_chosen_engine_that_is_missing_is_named_and_the_other_is_not_taken(
+    tmp_path: Path,
+) -> None:
+    from udl.errors import NotAllowed
+    from udl.hosts.container import choose_engine
+    from udl.hosts.shell import Host
+
+    engine_script(tmp_path, "docker", "echo 24.0")
+    host = Host.local(str(tmp_path))
+    host = host.model_copy(update={"env": {"PATH": f"{tmp_path}:{os.environ['PATH']}"}})
+    with pytest.raises(NotAllowed, match="podman"):
+        await choose_engine(LocalShell(host), "podman")
+
+
+async def test_no_engine_is_a_clear_refusal(tmp_path: Path) -> None:
+    from udl.errors import NotAllowed
+    from udl.hosts.container import choose_engine
+    from udl.hosts.shell import Host
+
+    host = Host.local(str(tmp_path))
+    host = host.model_copy(update={"env": {"PATH": str(tmp_path)}})
+    with pytest.raises(NotAllowed, match="container engine"):
+        await choose_engine(LocalShell(host), "auto")
+
+
+async def test_hosts_check_names_podman_rootless_and_dockers_socket(tmp_path: Path) -> None:
+    from udl.hosts.manager import Hosts
+    from udl.hosts.shell import Host
+
+    engine_script(tmp_path, "podman", "echo true")
+    engine_script(tmp_path, "docker", "echo 24.0")
+    host = Host.local(str(tmp_path))
+    host = host.model_copy(update={"env": {"PATH": f"{tmp_path}:{os.environ['PATH']}"}})
+    engines = await Hosts.containers(LocalShell(host))
+    by_name = {one.name: one for one in engines}
+    assert by_name["podman"].found is True
+    assert by_name["podman"].rootless is True
+    assert by_name["docker"].found is True
+    assert by_name["docker"].socket == "/var/run/docker.sock"

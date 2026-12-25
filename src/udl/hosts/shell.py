@@ -159,6 +159,8 @@ class Host(Record):
     """Where worktrees go on it."""
     env: dict[str, str] = Field(default_factory=dict)
     """The environment programs get on it (not secrets: those are given to each shell)."""
+    container_engine: Literal["auto", "podman", "docker"] = "auto"
+    """The container engine for guards: auto (rootless podman, else docker), or a name."""
     enabled: bool = True
 
     @model_validator(mode="after")

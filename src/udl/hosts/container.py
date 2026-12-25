@@ -13,12 +13,68 @@ from typing import Literal
 from uuid import uuid4
 
 # Local Imports
-from udl.errors import OverCap, PluginFailed, ToolUnavailable
+from udl.errors import NotAllowed, OverCap, PluginFailed, ToolUnavailable
 from udl.hosts.shell import Host, HostShell, Interaction, ResourceLimits, size_words
 from udl.process import CancelToken, ProcessResult
 
 # The environment names udl itself gives a container; a guard may not set them.
 RESERVED_ENV = frozenset({"CI", "HOME", "PATH"})
+
+
+@dataclass(frozen=True)
+class Engine:
+    """A container engine on a host."""
+
+    name: Literal["podman", "docker"]
+    binary: str
+    rootless: bool
+    socket: str | None = None
+
+
+async def choose_engine(
+    shell: HostShell, chosen: Literal["auto", "podman", "docker"] = "auto"
+) -> Engine:
+    """The container engine to use on `shell`'s host: rootless Podman, else Docker, unless the
+    host names one. A chosen engine that is not there fails saying which one."""
+    if chosen in ("auto", "podman"):
+        try:
+            found = await shell.run(
+                ["podman", "info", "--format", "{{.Host.Security.Rootless}}"],
+                check=False,
+            )
+            podman_ok = found.returncode == 0 and found.stdout.strip() == "true"
+        except ToolUnavailable:
+            podman_ok = False
+        if podman_ok:
+            return Engine(name="podman", binary="podman", rootless=True)
+        if chosen == "podman":
+            raise NotAllowed(
+                "The container engine 'podman' is not installed or not rootless on "
+                f"{shell.host.name}",
+                hint="Install rootless podman there, or choose docker for this host.",
+            )
+    if chosen in ("auto", "docker"):
+        try:
+            found = await shell.run(
+                ["docker", "version", "--format", "{{.ServerVersion}}"],
+                check=False,
+            )
+            docker_ok = found.returncode == 0
+        except ToolUnavailable:
+            docker_ok = False
+        if docker_ok:
+            return Engine(
+                name="docker", binary="docker", rootless=False, socket="/var/run/docker.sock"
+            )
+        if chosen == "docker":
+            raise NotAllowed(
+                f"The container engine 'docker' is not there on {shell.host.name}",
+                hint="Install docker there, or choose podman for this host.",
+            )
+    raise NotAllowed(
+        f"No container engine on {shell.host.name}: neither rootless podman nor docker is there",
+        hint="Install rootless podman or docker, or choose the engine on the host.",
+    )
 
 
 @dataclass(frozen=True)

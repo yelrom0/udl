@@ -1010,6 +1010,7 @@ class GateJobs:
 
         async def run_one(chosen: guard_plan.PlacedGuard) -> GuardResult:
             guard = chosen.guard
+            run_in, image = guard_plan.effective_run_in(guard, project, repo)
             fingerprint = guard_fingerprint(guard)
             if only is None and fingerprint in reuse:
                 old = reuse[fingerprint]
@@ -1111,8 +1112,8 @@ class GateJobs:
                     on_invocation=remember,
                     tmp_dir=tmp_dir,
                     env=guard.env,
-                    run_in=guard.run_in,
-                    image=guard.image,
+                    run_in=run_in,
+                    image=image,
                 )
             except NotAllowed as failed:
                 if isinstance(failed, workspace.GateCapped):

@@ -6981,6 +6981,33 @@ export interface components {
             manifest?: components["schemas"]["JsonObject"] | null;
         };
         /**
+         * ContainerEngineInfo
+         * @description A container engine on a host.
+         */
+        ContainerEngineInfo: {
+            /**
+             * Found
+             * @description Whether the engine answers there.
+             */
+            found: boolean;
+            /**
+             * Name
+             * @description podman or docker.
+             */
+            name: string;
+            /**
+             * Rootless
+             * @description Whether it is rootless.
+             * @default false
+             */
+            rootless: boolean;
+            /**
+             * Socket
+             * @description The socket it uses (Docker's rootful socket is /var/run/docker.sock).
+             */
+            socket?: string | null;
+        };
+        /**
          * Cookie
          * @description A browser cookie. Its value is a secret: it is hidden when the cookie is printed or
          *     serialised (e.g. in an API response).
@@ -9417,11 +9444,9 @@ export interface components {
             required: boolean;
             /**
              * Run In
-             * @description Where it runs: the host, or a container (62.5).
-             * @default host
-             * @enum {string}
+             * @description Where it runs: the host, or a container (None: the project's or repo's default).
              */
-            run_in: "host" | "container";
+            run_in?: ("host" | "container") | null;
             /**
              * Step
              * @description Its step: starts when the step before has passed; guards of one step run side by side.
@@ -9581,6 +9606,12 @@ export interface components {
          */
         Host: {
             /**
+             * Container Engine
+             * @default auto
+             * @enum {string}
+             */
+            container_engine: "auto" | "podman" | "docker";
+            /**
              * Created At
              * Format: date-time
              */
@@ -9616,6 +9647,16 @@ export interface components {
          * @description What checking a host found: it answered, and what it has.
          */
         HostCheck: {
+            /**
+             * Container Engine
+             * @description The engine udl would choose there.
+             */
+            container_engine?: string | null;
+            /**
+             * Containers
+             * @description The container engines found there.
+             */
+            containers?: components["schemas"]["ContainerEngineInfo"][];
             /**
              * Host
              * @description The host that was checked.
@@ -9728,6 +9769,12 @@ export interface components {
          * @description A host, as it is kept.
          */
         HostInfo: {
+            /**
+             * Container Engine
+             * @description The container engine for guards: auto, podman or docker.
+             * @default auto
+             */
+            container_engine: string;
             /**
              * Enabled
              * @description Whether udl uses it.
@@ -12311,6 +12358,11 @@ export interface components {
                 [key: string]: components["schemas"]["Guard"];
             };
             /**
+             * Image
+             * @description The container image for its guards that run in a container.
+             */
+            image?: string | null;
+            /**
              * @description Who merges a ready PR (O-D3).
              * @default human
              */
@@ -12338,6 +12390,11 @@ export interface components {
              * @default
              */
             rules: string;
+            /**
+             * Run In
+             * @description Where its guards run by default: the host or a container (None: the host).
+             */
+            run_in?: ("host" | "container") | null;
             /**
              * Stack
              * @description Whether a task may start on top of one that is not merged yet (63.4).
@@ -13235,10 +13292,20 @@ export interface components {
             guards?: {
                 [key: string]: components["schemas"]["Guard"] | "off";
             };
+            /**
+             * Image
+             * @description The container image for its guards that run in a container.
+             */
+            image?: string | null;
             /** @description What the repo is called within the project (unique with its project). */
             name: components["schemas"]["Name"];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
+            /**
+             * Run In
+             * @description Where its guards run by default: the host or a container (None: the project's, else host).
+             */
+            run_in?: ("host" | "container") | null;
             /**
              * Sign Commits
              * @description Whether udl signs the commits it pushes (None: as soon as its account has a signing key).

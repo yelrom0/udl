@@ -189,6 +189,7 @@ export const fixtures = {
 	list_hosts: {
 		"hosts": [
 			{
+				"container_engine": "auto",
 				"enabled": true,
 				"id": "text",
 				"name": "text",

@@ -662,8 +662,8 @@ class Guard(_Model):
     """Its memory limit in bytes (None: the host's gate limit)."""
     env: dict[str, str] = Field(default_factory=dict)
     """Plain environment values for it; a name or value that looks like a secret is refused."""
-    run_in: Literal["host", "container"] = "host"
-    """Where it runs: the host, or a container (62.5)."""
+    run_in: Literal["host", "container"] | None = None
+    """Where it runs: the host, or a container (None: the project's or repo's default)."""
     image: str | None = None
     """The container image, for a guard that runs in a container."""
 
@@ -855,6 +855,18 @@ class Project(_Model):
     """Guards for all its repos; a repo's guard of the same name replaces it."""
     guard_files: list[str] = Field(default_factory=lambda: list(DEFAULT_GUARD_FILES))
     """Files whose change means a branch changes its own guards."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Project:
+        if self.run_in == "container" and (self.image is None or self.image.strip() == ""):
+            raise ValueError("a project whose guards run in a container needs an image")
+        if self.run_in != "container" and self.image is not None:
+            raise ValueError("an image is only for guards that run in a container")
+        return self
 
 
 DEFAULT_GUARD_FILES: tuple[str, ...] = (
@@ -920,6 +932,18 @@ class Repo(_Model):
     """Host name → the main checkout's path there (empty: udl does not know where it is yet)."""
     branch_pattern: CheckedBranchPattern = DEFAULT_BRANCH_PATTERN
     """How its task branches are named: {type}/{key}-{slug} (23.1)."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the project's, else host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Repo:
+        if self.run_in == "container" and (self.image is None or self.image.strip() == ""):
+            raise ValueError("a repo whose guards run in a container needs an image")
+        if self.run_in != "container" and self.image is not None:
+            raise ValueError("an image is only for guards that run in a container")
+        return self
 
     def branch(self, *, type: str, key: str, slug: str) -> str:  # noqa: A002 - (as its pattern names it)
         """The branch for a task of this repo: its pattern with `type`, `key` and `slug` in it.

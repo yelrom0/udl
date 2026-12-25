@@ -194,6 +194,18 @@ class Project(Record):
     """Guards for all its repos; a repo's guard of the same name replaces it."""
     guard_files: list[str] = Field(default_factory=lambda: list(DEFAULT_GUARD_FILES))
     """Files whose change means a branch changes its own guards."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Self:
+        if self.run_in == "container" and (self.image is None or self.image.strip() == ""):
+            raise ValueError("a project whose guards run in a container needs an image")
+        if self.run_in != "container" and self.image is not None:
+            raise ValueError("an image is only for guards that run in a container")
+        return self
 
     @model_validator(mode="after")
     def _fill_decisions(self) -> Self:
@@ -267,6 +279,18 @@ class Repo(Record):
     """Host name → the main checkout's path there."""
     branch_pattern: CheckedBranchPattern = "{type}/{key}-{slug}"
     """How its task branches are named (23.1)."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the project's, else host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Self:
+        if self.run_in == "container" and (self.image is None or self.image.strip() == ""):
+            raise ValueError("a repo whose guards run in a container needs an image")
+        if self.run_in != "container" and self.image is not None:
+            raise ValueError("an image is only for guards that run in a container")
+        return self
 
     @model_validator(mode="before")
     @classmethod
