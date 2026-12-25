@@ -2608,6 +2608,46 @@ async def test_import_refuses_a_stranger_key_for_this_hub_s_own_logs(tmp_path: P
             assert not await services.hub.list_records(
                 Workspace, RecordQuery(where={"name": "badclash"})
             )
+
+            from udl.audit.chain import AuditGenesis
+
+            victim = await services.hub.upsert_record(Workspace(name="victim"))
+            victim_service = await services.get("victim")
+            await AuditLog(victim_service.db, str(victim.id)).append(
+                AuditEntry(
+                    log=str(victim.id),
+                    actor="user:owner",
+                    via=AuditVia.API,
+                    action="set_config",
+                    outcome=AuditOutcome.OK,
+                    by=DecidedBy.RULE,
+                )
+            )
+            await other_services.hub.upsert_record(Workspace(id=victim.id, name="y"))
+            y_service = await other_services.get("y")
+            await AuditLog(y_service.db, str(victim.id)).append(
+                AuditEntry(
+                    log=str(victim.id),
+                    actor="user:owner",
+                    via=AuditVia.API,
+                    action="set_config",
+                    outcome=AuditOutcome.OK,
+                    by=DecidedBy.RULE,
+                )
+            )
+            deleted_file = tmp_path / "deleted-workspace.db"
+            await other_ops.export_workspace(ExportWorkspaceRequest(name="y", file=deleted_file))
+            await ops.delete_workspace(DeleteWorkspaceRequest(name="victim", confirm="victim"))
+            assert await services.hub.list_records(
+                AuditGenesis, RecordQuery(where={"log": str(victim.id)})
+            )
+            with pytest.raises(NotAllowed, match=str(victim.id)):
+                await ops.import_workspace(
+                    ImportWorkspaceRequest(file=deleted_file, name="reimported")
+                )
+            assert not await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "reimported"})
+            )
             assert await services.hub.list_records(AuditAcceptedKey, RecordQuery()) == []
             assert other_a.id != main_a.id
 
@@ -2652,6 +2692,10 @@ async def test_an_import_before_the_first_checkpoint_keeps_both_keys(tmp_path: P
             assert keys.current
             assert await main_services.hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
             assert await main_services.hub.list_records(AuditAcceptedKey, RecordQuery()) == accepted
+            await main_ops.delete_workspace(DeleteWorkspaceRequest(name="copy", confirm="copy"))
+            await main_ops.import_workspace(ImportWorkspaceRequest(file=export, name="copy"))
+            again = await main_services.hub.list_records(AuditAcceptedKey, RecordQuery())
+            assert len(again) == len(accepted)
 
 
 async def test_export_and_import_verify_and_move_a_workspace_audit_log_on_postgres(

@@ -2021,7 +2021,8 @@ async def _check_imported_keys_allowed(
     logs: list[str],
 ) -> None:
     """Refuse an import that brings a stranger's key for a log this hub owns."""
-    from udl.audit.keys import AuditSigningKeys
+    from udl.audit.chain import AuditGenesis
+    from udl.audit.keys import AuditAcceptedKey, AuditSigningKeys
     from udl.db.records import RecordQuery
 
     own_found = await hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
@@ -2029,9 +2030,13 @@ async def _check_imported_keys_allowed(
     workspaces = await hub.list_records(Workspace, RecordQuery())
     own_logs = {"hub", *(workspace.name for workspace in workspaces)}
     own_logs.update(str(workspace.id) for workspace in workspaces)
+    geneses = await hub.list_records(AuditGenesis, RecordQuery())
+    own_logs.update(genesis.log for genesis in geneses)
+    accepted = await hub.list_records(AuditAcceptedKey, RecordQuery())
+    accepted_pairs = {(one.log, one.key) for one in accepted}
     for log in logs:
         for key in await _source_log_keys(source, log):
-            if key.key in own_texts:
+            if key.key in own_texts or (log, key.key) in accepted_pairs:
                 continue
             if log in own_logs:
                 raise NotAllowed(
