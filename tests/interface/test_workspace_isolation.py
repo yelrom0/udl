@@ -363,6 +363,10 @@ def _record_examples() -> list[Record]:
     for kind in record_kinds():
         if kind.scope is RecordScope.HUB:
             continue
+        if not (
+            kind.__module__.startswith("udl.") or kind.__module__.startswith("tests.support")
+        ):
+            continue
         if hasattr(kind, "example"):
             records[kind.kind] = _mark(kind.example())
     if "orch_session_event" in records and "orch_agent_session" in records:
