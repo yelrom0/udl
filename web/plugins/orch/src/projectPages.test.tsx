@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
 import { beforeEach, describe, expect, it } from "vitest";
+import { asError } from "../../../packages/shell/src/api";
 import { BoardPage } from "./board/board";
 import { InboxPage } from "./inbox/inbox";
 import { ActionsPageView, MergePageView } from "./merge/page";
@@ -211,7 +212,10 @@ describe("the bell, the question page and their links (45.12)", () => {
 			}
 			if (name === "orch_get_question") {
 				const said = `There is no question called 'Q-1' in '${String(request.project)}'`;
-				throw new Error(said);
+				throw asError(
+					{ code: "does_not_exist", message: said },
+					new Response(null, { status: 404 }),
+				);
 			}
 			return {};
 		});
@@ -268,18 +272,18 @@ describe("the bell, the question page and their links (45.12)", () => {
 	});
 
 	it("shows a timeout or a refusal on a question page, and a missing key opened from a link", async () => {
-		for (const [said, changed] of [
-			["udl did not answer in time", false],
-			["not allowed to read it", false],
-			["There is no question called 'Q-1' in 'two'", false],
-			["udl did not answer in time", true],
+		for (const [said, code, status, changed] of [
+			["udl did not answer in time", "timeout", 504, false],
+			["not allowed to read it", "not_allowed", 403, false],
+			["There is no question called 'Q-1' in 'two'", "does_not_exist", 404, false],
+			["udl did not answer in time", "timeout", 504, true],
 		] as const) {
 			const fake = fakeCtx((name) => {
 				if (name === "orch_list_projects") {
 					return PROJECTS;
 				}
 				if (name === "orch_get_question") {
-					throw new Error(said);
+					throw asError({ code, message: said }, new Response(null, { status }));
 				}
 				return {};
 			});
@@ -296,6 +300,44 @@ describe("the bell, the question page and their links (45.12)", () => {
 				expect(screen.getByRole("alert").textContent).toContain(said);
 			});
 			expect(fake.navigations).toEqual([]);
+			unmount();
+		}
+	});
+
+	it("knows a missing question by udl's code and status, not its words", async () => {
+		for (const [said, code, status, goes] of [
+			["No such question here", "does_not_exist", 404, true],
+			["There is no question called 'Q-1' in 'two'", "not_allowed", 403, false],
+			["There is no question called 'Q-1' in 'two'", "does_not_exist", 400, false],
+		] as const) {
+			const fake = fakeCtx((name) => {
+				if (name === "orch_list_projects") {
+					return PROJECTS;
+				}
+				if (name === "orch_get_question") {
+					throw asError({ code, message: said }, new Response(null, { status }));
+				}
+				return {};
+			});
+			const { QuestionPageView } = await import("./qa/page");
+			const view = (project: string) => (
+				<QuestionPageView ctx={fake.ctx} questionKey="Q-1" search={{ project }} />
+			);
+			const { rerender, unmount } = render(view("one"));
+			await waitFor(() => {
+				expect(screen.getByRole("alert").textContent).toContain(said);
+			});
+			rerender(view("two"));
+			if (goes) {
+				await waitFor(() => {
+					expect(fake.navigations).toContain("/p/orch/questions?project=two");
+				});
+			} else {
+				await waitFor(() => {
+					expect(screen.getByRole("alert").textContent).toContain(said);
+				});
+				expect(fake.navigations).toEqual([]);
+			}
 			unmount();
 		}
 	});
