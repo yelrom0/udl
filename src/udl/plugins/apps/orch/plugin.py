@@ -3268,39 +3268,40 @@ class Orch(AppPlugin[OrchSettings]):
     async def set_project(self, request: SetProjectRequest) -> Project:
         """Create or edit a project, by its name: what is not given is kept (and a new one needs
         a title)."""
-        projects = stored.ProjectRecords(self.records)
-        found = await projects.project(request.name)
-        given = request.model_dump(exclude={"name"}, exclude_none=True)
-        # (Auto merge and its merger have one writer, `orch_set_auto_merge`: otherwise a chat's
-        # owner-level token could turn it on through here, 28.7.)
-        for field, unset in (("auto_merge", False), ("merger", None)):
-            if field not in given:
-                continue
-            if found is None:
-                # (A new project starts with auto merge off: making one on is the switch's, too.)
-                if given[field] != unset:
+        async with _project_guard_lock(request.name):
+            projects = stored.ProjectRecords(self.records)
+            found = await projects.project(request.name)
+            given = request.model_dump(exclude={"name"}, exclude_none=True)
+            # (Auto merge and its merger have one writer, `orch_set_auto_merge`: otherwise a
+            # chat's owner-level token could turn it on through here, 28.7.)
+            for field, unset in (("auto_merge", False), ("merger", None)):
+                if field not in given:
+                    continue
+                if found is None:
+                    # (A new project starts with auto merge off: making one on is the switch's.)
+                    if given[field] != unset:
+                        raise NotAllowed(
+                            f"{request.name!r} is a new project, and {field} is "
+                            "`orch_set_auto_merge`'s to set",
+                            hint="Make it, then turn auto merge on there: it is the owner's alone.",
+                        )
+                    given.pop(field)
+                elif given[field] != getattr(found, field):
                     raise NotAllowed(
-                        f"{request.name!r} is a new project, and {field} is "
-                        "`orch_set_auto_merge`'s to set",
-                        hint="Make it, then turn auto merge on there: it is the owner's alone.",
+                        f"{request.name!r}'s {field} is `orch_set_auto_merge`'s to change",
+                        hint="Turn auto merge on or off, and name its merger, there: it is the "
+                        "owner's alone.",
                     )
-                given.pop(field)
-            elif given[field] != getattr(found, field):
-                raise NotAllowed(
-                    f"{request.name!r}'s {field} is `orch_set_auto_merge`'s to change",
-                    hint="Turn auto merge on or off, and name its merger, there: it is the "
-                    "owner's alone.",
-                )
-        if found is None:
-            if request.title is None:
-                raise NotAllowed(
-                    f"{request.name!r} is a new project, so it needs a title",
-                    hint="Set one: it is how the project is shown.",
-                )
-            found = stored.Project(name=request.name, **given)
-        else:
-            found = found.model_copy(update=given)
-        return as_shape(Project, await projects.save_project(found))
+            if found is None:
+                if request.title is None:
+                    raise NotAllowed(
+                        f"{request.name!r} is a new project, so it needs a title",
+                        hint="Set one: it is how the project is shown.",
+                    )
+                found = stored.Project(name=request.name, **given)
+            else:
+                found = found.model_copy(update=given)
+            return as_shape(Project, await projects.save_project(found))
 
     async def set_auto_merge(self, request: SetAutoMergeRequest) -> Project:
         """Turn auto merge on or off, with its merger (28.7): the owner's alone, since a model
@@ -3318,36 +3319,37 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="A merger merges what it reviewed; who the merger is, is the owner's call.",
             )
         project = await self._project(request.project)
-        projects = stored.ProjectRecords(self.records)
-        found = await projects.project(project)
-        if found is None:
-            raise DoesNotExist(f"There is no project called {project!r}")
-        merger = request.merger or found.merger
-        if request.on:
-            if not merger:
-                raise NotAllowed(
-                    "auto merge needs a merger",
-                    hint="Name the agent that merges: a reviewer or a manager of this project.",
-                )
-            agent = await stored.AgentRecords(self.records).agent(merger)
-            if agent is None:
-                raise DoesNotExist(f"There is no agent called {merger!r}")
-            if agent.role not in (AgentRole.REVIEWER, AgentRole.MANAGER):
-                raise NotAllowed(
-                    f"{merger!r} is a merger only if it is a reviewer or a manager",
-                    hint=(
-                        "A merger reviews what it merges; an implementer merges only its own, "
-                        "which is `merge = agent`'s."
-                    ),
-                )
-            if agent.projects and project not in agent.projects:
-                raise NotAllowed(
-                    f"{merger!r} does not work on {project!r}",
-                    hint=f"Its projects are {', '.join(agent.projects)}: it cannot merge here.",
-                )
-        saved = await projects.save_project(
-            found.model_copy(update={"auto_merge": request.on, "merger": merger})
-        )
+        async with _project_guard_lock(project):
+            projects = stored.ProjectRecords(self.records)
+            found = await projects.project(project)
+            if found is None:
+                raise DoesNotExist(f"There is no project called {project!r}")
+            merger = request.merger or found.merger
+            if request.on:
+                if not merger:
+                    raise NotAllowed(
+                        "auto merge needs a merger",
+                        hint="Name the agent that merges: a reviewer or a manager of this project.",
+                    )
+                agent = await stored.AgentRecords(self.records).agent(merger)
+                if agent is None:
+                    raise DoesNotExist(f"There is no agent called {merger!r}")
+                if agent.role not in (AgentRole.REVIEWER, AgentRole.MANAGER):
+                    raise NotAllowed(
+                        f"{merger!r} is a merger only if it is a reviewer or a manager",
+                        hint=(
+                            "A merger reviews what it merges; an implementer merges only its "
+                            "own, which is `merge = agent`'s."
+                        ),
+                    )
+                if agent.projects and project not in agent.projects:
+                    raise NotAllowed(
+                        f"{merger!r} does not work on {project!r}",
+                        hint=f"Its projects are {', '.join(agent.projects)}: it cannot merge here.",
+                    )
+            saved = await projects.save_project(
+                found.model_copy(update={"auto_merge": request.on, "merger": merger})
+            )
         service = self.service
         if service is None:
             raise PluginError("The orch app is not running on a service")

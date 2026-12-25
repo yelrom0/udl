@@ -18,6 +18,7 @@ from udl.plugins.apps.orch.models import (
     Guard,
     Guards,
     ListGuardsRequest,
+    ProjectInfo,
     RemoveGuardRequest,
     SetGuardRequest,
 )
@@ -292,3 +293,52 @@ async def test_an_existing_repo_never_changes_by_itself(
     listed = await service.call("orch_list_guards", {"project": "udl", "repo": "udl"})
     assert isinstance(listed, Guards)
     assert set(listed.guards) == {"gate"}
+
+
+async def test_a_project_edit_and_a_guard_change_at_once_keep_both(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = AppRecords.list
+
+    async def slow(self: AppRecords, kind: Any, query: Any = None) -> Any:
+        found = await original(self, kind, query)
+        await asyncio.sleep(0)
+        return found
+
+    monkeypatch.setattr(AppRecords, "list", slow)
+    await asyncio.gather(
+        service.call("orch_set_project", {"name": "udl", "title": "Edited"}),
+        service.call(
+            "orch_set_guard",
+            {"project": "udl", "name": "format", "guard": {"command": ["true"]}},
+        ),
+    )
+    listed = await service.call("orch_list_guards", {"project": "udl"})
+    assert isinstance(listed, Guards)
+    assert "format" in listed.guards
+    project = await service.call("orch_get_project", {"name": "udl"})
+    assert isinstance(project, ProjectInfo)
+    assert project.project.title == "Edited"
+
+
+async def test_auto_merge_and_a_guard_change_at_once_keep_both(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = AppRecords.list
+
+    async def slow(self: AppRecords, kind: Any, query: Any = None) -> Any:
+        found = await original(self, kind, query)
+        await asyncio.sleep(0)
+        return found
+
+    monkeypatch.setattr(AppRecords, "list", slow)
+    await asyncio.gather(
+        service.call("orch_set_auto_merge", {"project": "udl", "on": False}),
+        service.call(
+            "orch_set_guard",
+            {"project": "udl", "name": "format", "guard": {"command": ["true"]}},
+        ),
+    )
+    listed = await service.call("orch_list_guards", {"project": "udl"})
+    assert isinstance(listed, Guards)
+    assert "format" in listed.guards
