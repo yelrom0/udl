@@ -242,7 +242,9 @@ test("the account page shows the AI setup, copies it, and lists a new connection
 	await expect(prompt).toContainText(`${url}/w/default/mcp`);
 	await expect(prompt).toContainText("`get_me`");
 	await expect(prompt).toContainText(`claude mcp add --transport http udl ${url}/w/default/mcp`);
-	await expect(page.getByText(/appears under Connected programs here/)).toBeVisible();
+	await expect(
+		page.getByText(/appears under Connected programs on your Account page/),
+	).toBeVisible();
 	await expect(page.getByRole("tab", { name: "Claude Code" })).toBeVisible();
 	await page.getByRole("tab", { name: "Codex" }).click();
 	await expect(
