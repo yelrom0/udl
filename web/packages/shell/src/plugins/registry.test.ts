@@ -7,11 +7,17 @@ import type {
 	AccountSetupProps,
 	ActionEditorProps,
 	EventViewProps,
+	FieldSpec,
+	FieldWidgetProps,
 	FilterEditorProps,
+	HeaderProps,
 	Mount,
+	OperationViewProps,
 	PanelProps,
 	PluginIdentity,
+	ResultViewProps,
 	RouteProps,
+	RowActionsProps,
 	SettingsProps,
 	WidgetProps,
 } from "@udl/ui-sdk";
@@ -152,6 +158,84 @@ describe("the contribution registry", () => {
 
 		expect(keyOf("panels", props, "gmail/chat")).toEqual({ key: "gmail/chat" });
 		expect(registry.point("panels").at("gmail/chat")).toEqual([chat]);
+	});
+
+	it("looks a route up without a plugin, and an action editor without a key", () => {
+		const action: ActionEditorProps = { options: {}, onChange: () => {}, schema: {} };
+
+		expect(keyOf("routes", { path: "inbox", params: {}, search: {} })).toEqual({ key: "inbox" });
+		expect(keyOf("actionEditors", action)).toEqual({ key: "" });
+		expect(keyOf("panels", { open: true, close: () => {}, popOut: () => {} })).toEqual({ key: "" });
+	});
+
+	it("looks operation views, result views, row actions and header contributions up by key", () => {
+		const operation: OperationViewProps["operation"] = {
+			name: "list_sites",
+			title: "Sites",
+			summary: "",
+			view: "list",
+			hints: {},
+		};
+		const operationView: OperationViewProps = {
+			operation,
+			schema: {},
+			run: async () => null,
+		};
+		expect(keyOf("operationViews", operationView, "list_sites")).toEqual({ key: "list_sites" });
+		expect(keyOf("operationViews", operationView)).toEqual({ key: "" });
+
+		const resultView: ResultViewProps = { operation, value: null };
+		expect(keyOf("resultViews", resultView, "list_sites")).toEqual({ key: "list_sites" });
+		expect(keyOf("resultViews", resultView)).toEqual({ key: "" });
+
+		const row: RowActionsProps = { operation, row: {} };
+		expect(keyOf("rowActions", row, "list_users")).toEqual({ key: "list_users" });
+		expect(keyOf("rowActions", row)).toEqual({ key: "" });
+
+		const header: HeaderProps = {};
+		expect(keyOf("header", header, "bell")).toEqual({ key: "bell" });
+		expect(keyOf("header", header)).toEqual({ key: "" });
+	});
+
+	it("looks a field widget up by the name it asks for, else by its widget", () => {
+		const field: FieldSpec = {
+			name: "colour",
+			path: ["colour"],
+			label: "Colour",
+			widget: "text",
+			required: false,
+			advanced: false,
+			order: 0,
+			writeOnly: false,
+		};
+		const props: FieldWidgetProps = {
+			field,
+			value: undefined,
+			onChange: () => {},
+			onClear: () => {},
+			disabled: false,
+			invalid: false,
+		};
+
+		expect(keyOf("fieldWidgets", props)).toEqual({ key: "text" });
+		expect(keyOf("fieldWidgets", { ...props, field: { ...field, asked: "colour" } })).toEqual({
+			key: "colour",
+		});
+	});
+
+	it("finds contributions by a prefix a plugin ended with a star", () => {
+		const registry = new Registry();
+		const result = registry.point("resultViews");
+		const prefix = contribution<ResultViewProps>(GMAIL, "gmail_*");
+		const exact = contribution<ResultViewProps>(GMAIL, "gmail_sent");
+		const other = contribution<ResultViewProps>(WEATHER, "weather_*");
+		result.add("gmail_*", prefix);
+		result.add("gmail_sent", exact);
+		result.add("weather_*", other);
+
+		expect(result.prefixed("gmail_sent")).toEqual([exact, prefix]);
+		expect(result.prefixed("gmail_draft")).toEqual([prefix]);
+		expect(result.prefixed("other")).toEqual([]);
 	});
 
 	it("forgets everything when it is cleared", () => {
