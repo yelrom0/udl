@@ -6,6 +6,7 @@ import { KeyLink } from "../keyLink";
 import { asSize, type FeatureProgress, type ModelRow, type RecentTask } from "../model";
 import { Page, Said } from "../page";
 import { SizeChip } from "../sizeChip";
+import { hasProjectChoice } from "../stores/project";
 import { BurnUp, dayLabel, longDayLabel } from "./burnUp";
 
 /** The page's own route, which its project and day are written onto (`ctx.navigate`'s path of
@@ -59,7 +60,7 @@ function progressPath(
 	const next = { ...current, ...change };
 	const query = new URLSearchParams();
 	for (const [key, value] of Object.entries(next)) {
-		if (value !== "") {
+		if (value !== "" && (key !== "project" || hasProjectChoice())) {
 			query.set(key, value);
 		}
 	}

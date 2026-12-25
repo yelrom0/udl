@@ -50,8 +50,21 @@ export function HeaderPoint({
 	const fillings = fillingsOf(registry, place).filter((filling) =>
 		mayReadPlugin(filling.plugin.name, manifests, reads, hubAdmin, isPerson),
 	);
-	if (place === "start" && fillings.length === 0) {
-		return null;
+	if (place === "start") {
+		return (
+			<>
+				{fillings.map((filling) => (
+					<PluginSlot
+						key={filling.key}
+						point="header"
+						props={{}}
+						registry={registry}
+						lookup={filling.key}
+						replace
+					/>
+				))}
+			</>
+		);
 	}
 	return (
 		<div className="udl-header-slot">

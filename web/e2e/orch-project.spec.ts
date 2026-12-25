@@ -41,6 +41,53 @@ test.afterEach(async ({ page }) => {
 	}
 });
 
+test("the header fits with two projects and two workspaces at every width (45.12)", async ({
+	page,
+}) => {
+	await page.route("**/session/workspaces", (route) =>
+		route.fulfill({ json: { workspaces: ["default", "udl"] } }),
+	);
+	await seed(page);
+	for (const width of [320, 360, 390, 768, 1024, 1280, 1600]) {
+		await page.setViewportSize({ width, height: 844 });
+		await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
+		if (width < 1024) {
+			await page.locator("header.udl-header").getByRole("button", { name: "Menu" }).click();
+		}
+		await expect(page.getByRole("button", { name: "udl", exact: true })).toBeVisible();
+		const measured = await page.evaluate(() => {
+			const header = document.querySelector("header.udl-header");
+			if (header === null) {
+				return null;
+			}
+			const box = header.getBoundingClientRect();
+			const items = [...header.querySelectorAll("a, button, select")].filter((element) => {
+				const rect = element.getBoundingClientRect();
+				return rect.width > 0 && rect.height > 0;
+			});
+			return {
+				box: { x: box.x, width: box.width, height: box.height },
+				outside: items.filter((element) => {
+					const rect = element.getBoundingClientRect();
+					return rect.x < box.x - 0.5 || rect.x + rect.width > box.x + box.width + 0.5;
+				}).length,
+				scroll: document.documentElement.scrollWidth <= window.innerWidth,
+			};
+		});
+		expect(measured).not.toBeNull();
+		if (measured === null) {
+			continue;
+		}
+		expect(measured.box.width).toBeCloseTo(width, 0);
+		expect(measured.box.height).toBeLessThanOrEqual(48.5);
+		expect(measured.outside, `outside at ${width}`).toBe(0);
+		expect(measured.scroll, `scroll at ${width}`).toBe(true);
+		if (width < 1024) {
+			await page.locator("header.udl-header").getByRole("button", { name: "Menu" }).click();
+		}
+	}
+});
+
 test("a project chosen on a page that needs none stays there, and the next board opens in it (45.12)", async ({
 	page,
 }) => {

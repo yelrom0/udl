@@ -5,6 +5,7 @@ import { messageOf } from "../json";
 import { KeyLink } from "../keyLink";
 import { Markdown } from "../markdown";
 import type { QuestionThread } from "../model";
+import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
 import { useAnswer } from "./useAnswer";
 
@@ -246,10 +247,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 			)}
 
 			<footer className="text-xs opacity-60">
-				<a
-					className="link"
-					href={workspaceHref(`/ui/p/orch/questions?project=${encodeURIComponent(project)}`)}
-				>
+				<a className="link" href={workspaceHref(`/ui/p/orch/questions${projectQuery(project)}`)}>
 					All questions
 				</a>
 			</footer>

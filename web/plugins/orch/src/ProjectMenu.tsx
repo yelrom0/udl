@@ -12,8 +12,10 @@ import {
 	chooseProject,
 	needsProject,
 	type ProjectOption,
+	projectQuery,
 	projectsOf,
 	routeOfPath,
+	setProjectCount,
 	useSelectedProject,
 } from "./stores/project";
 import { pagePath } from "./workspace";
@@ -55,7 +57,9 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 			try {
 				const answer = await ctx.call("orch_list_projects", {});
 				if (live) {
-					setProjects(projectsOf(answer));
+					const listed = projectsOf(answer);
+					setProjects(listed);
+					setProjectCount(listed.length);
 					setFailed(false);
 					loaded.current = true;
 				}
@@ -79,7 +83,9 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 			try {
 				const answer = await ctx.call("orch_list_projects", {});
 				if (live) {
-					setProjects(projectsOf(answer));
+					const listed = projectsOf(answer);
+					setProjects(listed);
+					setProjectCount(listed.length);
 					setFailed(false);
 					loaded.current = true;
 				}
@@ -141,7 +147,7 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 		const path = pagePath();
 		const route = routeOfPath(path);
 		if (route !== "" && needsProject(route)) {
-			ctx.navigate?.(`${path}?project=${encodeURIComponent(name)}`);
+			ctx.navigate?.(`${path}${projectQuery(name)}`);
 		}
 	};
 
@@ -154,7 +160,7 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 			<button
 				ref={button}
 				type="button"
-				className="btn btn-sm btn-ghost max-w-44 gap-1"
+				className="btn btn-sm btn-ghost max-w-32 gap-0.5 px-2 sm:max-w-44"
 				aria-haspopup="listbox"
 				aria-expanded={open}
 				title={label}

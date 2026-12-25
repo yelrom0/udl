@@ -127,13 +127,13 @@ describe("usePageProject (45.12)", () => {
 		expect(window.location.search).toBe("?project=alpha");
 	});
 
-	it("uses the only project when none was chosen, and writes it into the address", async () => {
+	it("uses the only project when none was chosen, and leaves the address without it", async () => {
 		const fake = fakeCtx(() => ({ projects: [{ name: "only", title: "Only" }] }));
 		const { result } = renderHook(() => usePageProject(fake.ctx, "inbox", {}));
 		await waitFor(() => {
 			expect(result.current.project).toBe("only");
 		});
-		expect(window.location.search).toBe("?project=only");
+		expect(window.location.search).toBe("");
 	});
 
 	it("uses the first project by name when there are several and none was chosen", async () => {

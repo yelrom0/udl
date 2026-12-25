@@ -1,3 +1,4 @@
+import { projectQuery } from "./stores/project";
 import { workspaceHref } from "./workspace";
 
 /** What `<KeyLink>` is given: what kind of key it is, and the key. */
@@ -29,10 +30,7 @@ export function KeyLink({ kind, label, title, project }: KeyLinkProps) {
 	// (Its title as text, when the page knows one; a key alone is the key alone, as it was.)
 	const titled = title !== undefined && title !== "" ? title : null;
 	const path = workspaceHref(`/ui/p/orch/${PAGES[kind]}/${encodeURIComponent(label)}`);
-	const href =
-		project !== undefined && project !== ""
-			? `${path}?project=${encodeURIComponent(project)}`
-			: path;
+	const href = `${path}${project !== undefined ? projectQuery(project) : ""}`;
 	return (
 		<a className="link link-hover" href={href}>
 			<span className="font-mono">{label}</span>

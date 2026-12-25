@@ -5,6 +5,7 @@ import { usePageProject } from "../hooks";
 import { messageOf } from "../json";
 import { type QuestionThread, questionThreadOf } from "../model";
 import { Page, Said } from "../page";
+import { projectQuery } from "../stores/project";
 import { QuestionThreadView } from "./thread";
 
 /**
@@ -44,7 +45,7 @@ export function QuestionPageView({
 		} catch (failure) {
 			if (liveProject.current === asked) {
 				if (asked !== "" && search.project === asked) {
-					ctx.navigate?.(`/p/orch/questions?project=${encodeURIComponent(asked)}`);
+					ctx.navigate?.(`/p/orch/questions${projectQuery(asked)}`);
 					return;
 				}
 				setError(messageOf(failure));

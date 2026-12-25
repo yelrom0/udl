@@ -275,9 +275,9 @@ function Layout() {
 					</Link>
 					{wide && <WorkspaceMenu />}
 				</div>
-				<div className="flex h-full min-w-0 flex-1 items-center gap-1 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
+				<div className="flex h-full min-w-0 flex-1 items-center gap-0.5 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
 					{wide ? <HeaderPoint place="start" /> : null}
-					<div className="ml-auto flex h-full min-w-0 items-center gap-1 sm:gap-2">
+					<div className="ml-auto flex h-full min-w-0 items-center gap-0.5 sm:gap-2">
 						<span
 							data-testid="live-dot"
 							className="inline-flex items-center gap-1"
@@ -301,9 +301,9 @@ function Layout() {
 					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
 					{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
 					{!wide ? (
-						<div className="w-full border-b border-base-300 p-2 empty:hidden">
+						<aside className="udl-header-start w-full border-b border-base-300 p-2">
 							<HeaderPoint place="start" />
-						</div>
+						</aside>
 					) : null}
 					<Menu
 						pages={shownPages}

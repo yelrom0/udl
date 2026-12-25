@@ -21,6 +21,8 @@ import {
 	type ProjectOption,
 	projectsOf,
 	putProjectInAddress,
+	setProjectCount,
+	useProjectCount,
 	useSelectedProject,
 } from "./stores/project";
 import { type QuestionsState, questionsStore } from "./stores/questions";
@@ -263,6 +265,7 @@ export function usePageProject(
 	const needed = needsProject(path);
 	const requested = needed ? (search.project ?? "").trim() : "";
 	const selected = useSelectedProject();
+	const choices = useProjectCount();
 	const [projects, setProjects] = useState<readonly ProjectOption[]>([]);
 	const [loaded, setLoaded] = useState(false);
 	const [listError, setListError] = useState<string | null>(null);
@@ -279,13 +282,16 @@ export function usePageProject(
 				if (!active) {
 					return;
 				}
-				setProjects(projectsOf(answer));
+				const listed = projectsOf(answer);
+				setProjects(listed);
+				setProjectCount(listed.length);
 				setLoaded(true);
 			} catch (error) {
 				if (!active) {
 					return;
 				}
 				setProjects([]);
+				setProjectCount(0);
 				setListError(messageOf(error));
 				setLoaded(true);
 			}
@@ -322,11 +328,11 @@ export function usePageProject(
 			}
 			return;
 		}
-		if (requested !== "" || project === "") {
+		if (requested !== "" || project === "" || choices <= 1) {
 			return;
 		}
 		putProjectInAddress(project);
-	}, [write, needed, loaded, listError, requested, project, projects, selected]);
+	}, [write, needed, loaded, listError, requested, project, projects, selected, choices]);
 	if (!needed) {
 		return NO_PAGE_PROJECT;
 	}

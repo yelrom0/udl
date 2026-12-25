@@ -1,5 +1,6 @@
 import { KeyLink } from "../keyLink";
 import type { Question } from "../model";
+import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
 import { Card } from "./cards";
 
@@ -15,7 +16,7 @@ export interface QuestionProps {
 /** Where a question's own thread is. */
 export function threadOf(key: string, project = ""): string {
 	const path = workspaceHref(`/ui/p/orch/questions/${encodeURIComponent(key)}`);
-	return project === "" ? path : `${path}?project=${encodeURIComponent(project)}`;
+	return `${path}${projectQuery(project)}`;
 }
 
 /** What a question is, in its own line: its key, and whether it blocks. */

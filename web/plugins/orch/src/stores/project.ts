@@ -52,6 +52,44 @@ export function useSelectedProject(): string {
 	return useSyncExternalStore(subscribeProject, selectedProject, selectedProject);
 }
 
+let projectCount = 0;
+const countListeners = new Set<() => void>();
+
+/** Remember how many projects the person may see, so links and addresses leave out `?project=` with one. */
+export function setProjectCount(count: number): void {
+	if (projectCount === count) {
+		return;
+	}
+	projectCount = count;
+	for (const listener of countListeners) {
+		listener();
+	}
+}
+
+/** How many projects the person may see, followed by React. */
+export function useProjectCount(): number {
+	return useSyncExternalStore(
+		(listener) => {
+			countListeners.add(listener);
+			return () => {
+				countListeners.delete(listener);
+			};
+		},
+		() => projectCount,
+		() => projectCount,
+	);
+}
+
+/** Whether there is more than one project to choose from. */
+export function hasProjectChoice(): boolean {
+	return projectCount > 1;
+}
+
+/** The `?project=<name>` part of a link, when there is a project to choose from. */
+export function projectQuery(project: string): string {
+	return project !== "" && hasProjectChoice() ? `?project=${encodeURIComponent(project)}` : "";
+}
+
 /** A project as the pages and the menu need it: its name and how it is shown. */
 export interface ProjectOption {
 	readonly name: string;
