@@ -45,6 +45,7 @@ from udl.errors import (
     DatabaseError,
     DoesNotExist,
     Interrupted,
+    NotAllowed,
     RateLimited,
     UDLError,
     is_retryable,
@@ -375,7 +376,9 @@ class ActionRunner:
             subscription=run.subscription,
             depth=run.depth,
         )
-        who = await self.principal_for(await self._saved_by_for(run, action), action.access)
+        who = await self.principal_for(
+            await self._saved_by_for(run, action), action.access, action=action.name
+        )
         running = current_run.set(
             CurrentRun(
                 id=run.id, depth=run.depth, action=action.name, subscription=run.subscription
@@ -393,6 +396,14 @@ class ActionRunner:
                     f"It took longer than its timeout ({format_duration(action.timeout)})",
                     retryable=action.retry_timeouts,
                 ) from e
+            except NotAllowed as e:
+                if who.on_behalf_of is not None and "owner may not" in str(e):
+                    await self._ask_admins(action.name)
+                raise
+            except ActionFailed as e:
+                if who.on_behalf_of is not None and "owner may not" in e.message:
+                    await self._ask_admins(action.name)
+                raise
         finally:
             current_caller.reset(called)
             current_principal.reset(principal)
@@ -417,11 +428,16 @@ class ActionRunner:
             )
         return subscription.saved_by
 
-    async def principal_for(self, saved_by: UUID | None, access: list[str]) -> Principal:
+    async def principal_for(
+        self, saved_by: UUID | None, access: list[str], *, action: str = ""
+    ) -> Principal:
         """The principal an automation runs as: the owner for one saved by the server's key (or
         before there were people); otherwise a system caller acting for the person who last
         saved it, whose account must still be active and in this workspace. Either way its
-        `access` roles (57.4) decide what it may do, beside the person's own rights."""
+        `access` roles (57.4) decide what it may do, beside the person's own rights.
+
+        When the owner is gone or no longer a member, one To action asks the workspace's admins
+        to take the automation over (57.4)."""
         if saved_by is None:
             return Principal(
                 kind=OWNER.kind,
@@ -433,15 +449,18 @@ class ActionRunner:
 
         service = self.service
         if service.hub_db is None or service.workspace is None:
+            await self._ask_admins(action)
             raise ActionFailed("The person who saved this automation is no longer available here")
         user = await service.hub_db.get_record(User, saved_by)
         if user is None or user.status is not UserStatus.ACTIVE:
+            await self._ask_admins(action)
             raise ActionFailed("The person who saved this automation is no longer active")
         memberships = await service.hub_db.list_records(
             Membership,
             RecordQuery(where={"user": user.handle, "workspace": service.workspace}, limit=1),
         )
         if not user.hub_admin and not memberships:
+            await self._ask_admins(action)
             raise ActionFailed(
                 f"The person who saved this automation ({user.handle}) is no longer a member of "
                 f"{service.workspace}"
@@ -460,6 +479,39 @@ class ActionRunner:
             via=Caller.AUTOMATION,
             roles=tuple(access),
             on_behalf_of=person,
+        )
+
+    async def _ask_admins(self, action: str) -> None:
+        """One To action in the workspace's first orch project asking its admins to take over
+        an automation whose owner can no longer run it (57.4). Once per action while it stays
+        open."""
+        from udl.plugins.apps.base import AppRecords
+        from udl.plugins.apps.orch import actions as orch_actions
+        from udl.plugins.apps.orch import records as orch_records
+        from udl.plugins.apps.orch.models import ActionState, ActionWhen
+
+        records = AppRecords(self.service.db)
+        projects = await records.list(orch_records.Project, RecordQuery(limit=1))
+        if not projects:
+            return
+        title = f"Take over automation {action!r}"
+        open_actions = await records.list(
+            orch_records.HumanAction, RecordQuery(where={"state": ActionState.OPEN})
+        )
+        if any(one.title == title for one in open_actions):
+            return
+        await orch_actions.set_action(
+            orch_actions.ActionRecords(records),
+            project=projects[0].name,
+            title=title,
+            text=(
+                f"The person who saved the automation {action!r} can no longer run it. "
+                "Give it a new owner, or change what it runs as."
+            ),
+            when=ActionWhen.NOW,
+            after=None,
+            task=None,
+            assignee=None,
         )
 
     def _plugin(self, name: str) -> ActionPlugin[Any]:
