@@ -2,10 +2,12 @@
 
 # System Imports
 import asyncio
+import contextlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # Package Imports
+import anyio
 import pytest
 
 # Local Imports
@@ -517,3 +519,39 @@ async def test_the_checkpoint_job_does_nothing_while_the_log_is_off(
             stop.set()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+
+async def test_finished_inside_a_cancelled_scope_ends_and_is_cancelled_a_few_times() -> None:
+    from udl.audit.writer import finished
+
+    started = anyio.Event()
+    release = anyio.Event()
+    ended = False
+
+    async def work() -> str:
+        nonlocal ended
+        started.set()
+        await release.wait()
+        ended = True
+        return "done"
+
+    async def canceller(scope: anyio.CancelScope) -> None:
+        await started.wait()
+        scope.cancel()
+        with anyio.CancelScope(shield=True):
+            await anyio.sleep(0.02)
+        release.set()
+
+    current = asyncio.current_task()
+    assert current is not None
+    result: str | None = None
+    cancels = 0
+    with anyio.CancelScope() as scope:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(canceller, scope)
+            with contextlib.suppress(asyncio.CancelledError):
+                result = await finished(work())
+            cancels = current.cancelling()
+    assert ended
+    assert result == "done"
+    assert cancels <= 10
