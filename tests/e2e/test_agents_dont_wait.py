@@ -636,8 +636,10 @@ def test_three_pulls_wait_on_checks_then_a_failed_check_is_fixed_before_the_four
     served.wait_for("the fix pushed", fixed_head)
     new_head = heads()["1.1"]
     fake.push(new_head, repo="yelrom0/udl", number=first_pull.number)
-    fake.comments[f"yelrom0/udl#{first_pull.number}"] = [comment_body(1, CLEAN_REVIEW, login=BOT)]
+    # (The checks start before the bot answers: an answer written first is older than the push,
+    # and the wait rightly ignores it.)
     fake.set_checks(new_head, check_run_body("ci", "success"), repo="yelrom0/udl")
+    fake.comments[f"yelrom0/udl#{first_pull.number}"] = [comment_body(1, CLEAN_REVIEW, login=BOT)]
 
     served.wait_for("the first task ready", lambda: _tasks(served)["1.1"]["state"] == "ready")
     served.wait_for(
