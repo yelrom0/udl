@@ -18347,6 +18347,50 @@
         "title": "SetAutoMergeRequest",
         "type": "object"
       },
+      "SetChatAboutRequest": {
+        "additionalProperties": false,
+        "description": "Attaching a chat to an item (66.4): what it is about, as `task:<project>:<key>`.",
+        "properties": {
+          "chat": {
+            "description": "The chat.",
+            "format": "uuid",
+            "title": "Chat",
+            "type": "string"
+          },
+          "item": {
+            "default": "",
+            "description": "The item it is about (empty: detach it).",
+            "maxLength": 2000,
+            "title": "Item",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note in the thread it was opened from, when one was.",
+            "title": "Note"
+          },
+          "quote": {
+            "default": "",
+            "description": "The quoted text, when it was opened from a selection.",
+            "maxLength": 2000,
+            "title": "Quote",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chat"
+        ],
+        "title": "SetChatAboutRequest",
+        "type": "object"
+      },
       "SetFeatureRequest": {
         "additionalProperties": false,
         "description": "Creating or editing a feature, by its key: what is not given is kept.\n\nA new feature needs a title.",
@@ -33274,6 +33318,103 @@
           }
         ],
         "summary": "Say that only a person can do this (28.1): `orch_ask`, blocking.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/chat_about": {
+      "post": {
+        "description": "Attach a chat to an item (a task, feature or question), or detach it with an empty\nitem. What it is about is then given to every turn.",
+        "operationId": "orch_chat_about",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetChatAboutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Attach a chat to an item (a task, feature or question), or detach it with an empty",
         "tags": [
           "orch"
         ]

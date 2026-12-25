@@ -105,6 +105,7 @@ export const operations = {
 	orch_ask: { method: "post", path: "/plugins/orch/ask" },
 	orch_assign: { method: "post", path: "/plugins/orch/assign" },
 	orch_block: { method: "post", path: "/plugins/orch/block" },
+	orch_chat_about: { method: "post", path: "/plugins/orch/chat_about" },
 	orch_chat_ask_permission: { method: "post", path: "/plugins/orch/chat_ask_permission" },
 	orch_chat_delete: { method: "post", path: "/plugins/orch/chat_delete" },
 	orch_chat_get: { method: "post", path: "/plugins/orch/chat_get" },

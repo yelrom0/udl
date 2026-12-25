@@ -1972,6 +1972,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/chat_about": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Attach a chat to an item (a task, feature or question), or detach it with an empty
+         * @description Attach a chat to an item (a task, feature or question), or detach it with an empty
+         *     item. What it is about is then given to every turn.
+         */
+        post: operations["orch_chat_about"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/chat_ask_permission": {
         parameters: {
             query?: never;
@@ -14595,6 +14616,35 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
         };
         /**
+         * SetChatAboutRequest
+         * @description Attaching a chat to an item (66.4): what it is about, as `task:<project>:<key>`.
+         */
+        SetChatAboutRequest: {
+            /**
+             * Chat
+             * Format: uuid
+             * @description The chat.
+             */
+            chat: string;
+            /**
+             * Item
+             * @description The item it is about (empty: detach it).
+             * @default
+             */
+            item: string;
+            /**
+             * Note
+             * @description The note in the thread it was opened from, when one was.
+             */
+            note?: string | null;
+            /**
+             * Quote
+             * @description The quoted text, when it was opened from a selection.
+             * @default
+             */
+            quote: string;
+        };
+        /**
          * SetFeatureRequest
          * @description Creating or editing a feature, by its key: what is not given is kept.
          *
@@ -24717,6 +24767,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Question"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_chat_about: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetChatAboutRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatInfo"];
                 };
             };
             /** @description Bad Request */
