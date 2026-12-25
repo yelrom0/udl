@@ -42,8 +42,8 @@ test("a person makes, copies, replaces and removes a signing key (62.3)", async 
 }, testInfo) => {
 	const name = `sign-${testInfo.project.name}`;
 	await page.goto("/ui/p/github/");
+	await expect(page.getByRole("tab", { name: "Accounts" })).toBeVisible();
 	await connected(page, name);
-	await page.reload();
 	await page.getByRole("tab", { name: "Accounts" }).click();
 	const row = page.locator("tr", { hasText: `github:${name}` });
 	await expect(row).toBeVisible();
