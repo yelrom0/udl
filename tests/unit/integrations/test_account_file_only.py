@@ -53,6 +53,18 @@ class FileOnlyIntegration(FakeIntegration):
     account_model = FileOnlyAccountOptions
 
 
+class RequiredAccountOptions(FakeAccountOptions):
+    tenant: str
+    endpoint: Annotated[str, FileOnly(), Field(pattern=r"^https://")] = "https://api.example.test"
+    """Where the fake service's API is."""
+
+
+class RequiredIntegration(FakeIntegration):
+    name = "required"
+    title = "Required"
+    account_model = RequiredAccountOptions
+
+
 def _file_only_fields(plugin: type[Integration[Any, Any]]) -> list[str]:
     model = getattr(plugin, "account_model", None)
     if not (isinstance(model, type) and issubclass(model, BaseModel)):
@@ -299,6 +311,33 @@ async def test_changing_a_file_only_option_without_credentials_keeps_the_account
 
         assert changed.status is AccountStatus.CONNECTED
         assert changed.last_error is None
+
+
+async def test_a_file_only_change_works_for_an_account_model_with_a_required_field(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_plugin(RequiredIntegration, monkeypatch)
+    harness.registry.register(INTEGRATIONS, RequiredIntegration)
+    async with harness.service() as service:
+        await connected(
+            service,
+            name="work",
+            integration=RequiredIntegration.name,
+            method=ConnectMethod.NONE,
+            options={"tenant": "t1", "endpoint": "https://old.example.test"},
+        )
+        async with _as(
+            Principal(kind=PrincipalKind.OWNER, name="owner", via=Caller.CLI), Caller.CLI
+        ):
+            changed = await service.accounts.change(
+                SetAccountRequest(
+                    account=f"{RequiredIntegration.name}:work",
+                    options={"endpoint": "https://new.example.test"},
+                )
+            )
+
+        assert changed.options["endpoint"] == "https://new.example.test"
+        assert changed.options["tenant"] == "t1"
 
 
 async def test_stored_options_that_are_not_valid_can_be_set_right_by_the_server_key(
