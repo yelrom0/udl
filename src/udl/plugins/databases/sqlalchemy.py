@@ -31,7 +31,7 @@ from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 from uuid import UUID, uuid4
 
 # Package Imports
@@ -86,6 +86,9 @@ from udl.errors import ConfigError, DatabaseError, DuplicateKey, ErrorInfo
 from .base import DatabasePlugin
 
 log = logging.getLogger(__name__)
+
+CLOSE_OPENING_SECONDS: Final = 5.0
+"""How long close() waits for a connection opening that was abandoned to finish."""
 
 type Migration = Callable[[Connection], None]
 """A step that upgrades the schema by one version, e.g. `conn.exec_driver_sql("ALTER TABLE …")`."""
@@ -318,6 +321,8 @@ class SQLAlchemyDatabase(DatabasePlugin):
             ) from e
         self._engine: AsyncEngine | None = None
         self._aiosqlite_connections: list[aiosqlite.Connection] = []
+        self._openings: set[asyncio.Task[aiosqlite.Connection]] = set()
+        self._closing: bool = False
         self._record_tables: set[str] = set()  # the kinds whose tables are known to be made
 
     @property
@@ -336,26 +341,40 @@ class SQLAlchemyDatabase(DatabasePlugin):
         async def connect(database: str | Path, **kwargs: object) -> aiosqlite.Connection:
             connection = create(database, **kwargs)
             connection._thread.daemon = True  # pyright: ignore[reportPrivateUsage] - (SQLAlchemy does the same)
+            self._aiosqlite_connections.append(connection)
             opening = asyncio.ensure_future(connection)
+            self._openings.add(opening)
+            abandoned = False
+
+            def opened(task: asyncio.Task[aiosqlite.Connection]) -> None:
+                self._openings.discard(task)
+                error = task.exception() if not task.cancelled() else None
+                if abandoned or error is not None:
+                    # (A cancellation inside aiosqlite's own `_connect` loses the opened sqlite3
+                    # connection: it sets `_connection = None` after queueing the close. The
+                    # open runs in a task of its own, which is never cancelled, and closes the
+                    # connection as soon as it has one. Reading the error keeps an abandoned
+                    # opening that failed from logging "Task exception was never retrieved".)
+                    connection.stop()  # pyright: ignore[reportUnknownMemberType]
+
+            opening.add_done_callback(opened)
             try:
                 await asyncio.shield(opening)
             except BaseException:
-                # (A cancellation inside aiosqlite's own `_connect` loses the opened sqlite3
-                # connection: it sets `_connection = None` after queueing the close. The open
-                # runs in a task of its own, which is never cancelled, and closes the connection
-                # as soon as it has one.)
-
-                def stop_when_opened(_task: object) -> None:
+                abandoned = True
+                if opening.done():
                     connection.stop()  # pyright: ignore[reportUnknownMemberType]
-
-                opening.add_done_callback(stop_when_opened)
                 raise
+            if self._closing:
+                connection.stop()  # pyright: ignore[reportUnknownMemberType]
+                raise DatabaseError(f"The {self.connection.name!r} database is closed")
             self._aiosqlite_connections = [
                 one
                 for one in self._aiosqlite_connections
-                if one._thread.is_alive()  # pyright: ignore[reportPrivateUsage] - (no public check)
+                if one is connection or one._thread.is_alive()  # pyright: ignore[reportPrivateUsage] - (no public check)
             ]
-            self._aiosqlite_connections.append(connection)
+            if connection not in self._aiosqlite_connections:
+                self._aiosqlite_connections.append(connection)
             return connection
 
         return {"async_creator_fn": connect}
@@ -393,14 +412,26 @@ class SQLAlchemyDatabase(DatabasePlugin):
             raise
 
     async def close(self) -> None:
+        self._closing = True
         try:
-            if self._engine is not None:
-                await self._engine.dispose()
-                self._engine = None
+            if self._openings:
+                _, pending = await asyncio.wait(set(self._openings), timeout=CLOSE_OPENING_SECONDS)
+                if pending:
+                    log.warning(
+                        "A connection opening of the %r database did not end within %s seconds",
+                        self.connection.name,
+                        CLOSE_OPENING_SECONDS,
+                    )
+            try:
+                if self._engine is not None:
+                    await self._engine.dispose()
+                    self._engine = None
+            finally:
+                connections, self._aiosqlite_connections = self._aiosqlite_connections, []
+                for connection in connections:
+                    await self._join_aiosqlite(connection)
         finally:
-            connections, self._aiosqlite_connections = self._aiosqlite_connections, []
-            for connection in connections:
-                await self._join_aiosqlite(connection)
+            self._closing = False
 
     async def migrate(self) -> None:
         try:

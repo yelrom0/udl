@@ -49,15 +49,19 @@ def test_a_base_for_kinds_is_not_a_kind() -> None:
     class Base(Record):
         shared: str = ""
 
-    class Kind(Base):
-        kind = "test_based"
+    try:
 
-        @classmethod
-        def example(cls) -> Kind:
-            return cls()
+        class Kind(Base):
+            kind = "test_based"
 
-    assert Kind in record_kinds()
-    assert Base not in record_kinds()
+            @classmethod
+            def example(cls) -> Kind:
+                return cls()
+
+        assert Kind in record_kinds()
+        assert Base not in record_kinds()
+    finally:
+        RECORD_KINDS.pop("test_based", None)
 
 
 @pytest.mark.parametrize(
@@ -107,19 +111,23 @@ def test_a_kind_s_indexed_fields_are_ones_every_database_can_compare(
 
 
 def test_an_indexed_field_may_be_typed_with_an_alias() -> None:
-    class Named(Record):
-        kind = "test_named"
-        indexed = ("name", "other")
+    try:
 
-        name: Name
-        other: Name | None = None
+        class Named(Record):
+            kind = "test_named"
+            indexed = ("name", "other")
 
-        @classmethod
-        def example(cls) -> Named:
-            return cls(name="x")
+            name: Name
+            other: Name | None = None
 
-    assert indexed_type(Named, "name") == (str, False)
-    assert indexed_type(Named, "other") == (str, True)
+            @classmethod
+            def example(cls) -> Named:
+                return cls(name="x")
+
+        assert indexed_type(Named, "name") == (str, False)
+        assert indexed_type(Named, "other") == (str, True)
+    finally:
+        RECORD_KINDS.pop("test_named", None)
 
 
 def test_another_class_cannot_be_a_kind_that_is_taken() -> None:

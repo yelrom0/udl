@@ -8,7 +8,6 @@ workspace, and a call is held to the person's role and the workspace they chose.
 """
 
 # System Imports
-import gc
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -529,9 +528,3 @@ async def test_an_mcp_client_connecting_with_awkward_words_is_recorded_cleanly(
         head = request["long"]["head"]
         assert isinstance(head, str)
         assert head.startswith("x" * 10)
-
-
-@pytest.fixture(autouse=True)
-def _collect_after() -> object:
-    yield
-    gc.collect()
