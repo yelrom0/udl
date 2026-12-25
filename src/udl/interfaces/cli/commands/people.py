@@ -29,6 +29,7 @@ from udl.interfaces.cli.common import (
     show,
     usage_error,
 )
+from udl.interfaces.remote import RemoteHubOperations
 from udl.people.records import Role
 
 users = typer.Typer(
@@ -73,16 +74,20 @@ WorkspaceOption = Annotated[
 ]
 
 
-def _workspace(ctx: typer.Context, workspace: str | None) -> str:
+def _workspace(ctx: typer.Context, workspace: str | None) -> str | None:
     if workspace is not None:
         return workspace
-    runtime = Runtime.of(ctx)
-    return runtime.workspace or "default"
+    return Runtime.of(ctx).workspace
 
 
 def _call(ctx: typer.Context, name: str, fields: dict[str, object], as_json: bool) -> None:
     async def work(ops: HubOperations) -> None:
-        request = parse(hub_operations()[name].request, **fields)
+        resolved = dict(fields)
+        if "workspace" in resolved and resolved["workspace"] is None:
+            resolved["workspace"] = (
+                ops.workspace or "default" if isinstance(ops, RemoteHubOperations) else "default"
+            )
+        request = parse(hub_operations()[name].request, **resolved)
         response = await ops.call(name, request)
         show(response, as_json, render.model)
 
@@ -131,8 +136,10 @@ def list_users(
     if ctx.invoked_subcommand is None:
         if all_workspaces and workspace is not None:
             usage_error("--all and --workspace cannot be used together")
-        target = None if all_workspaces else _workspace(ctx, workspace)
-        _call(ctx, "list_users", {"workspace": target}, as_json)
+        fields: dict[str, object] = (
+            {} if all_workspaces else {"workspace": _workspace(ctx, workspace)}
+        )
+        _call(ctx, "list_users", fields, as_json)
 
 
 mark(list_users, "list_users")

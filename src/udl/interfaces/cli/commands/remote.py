@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, Valid
 
 # Local Imports
 from udl.clock import Clock
+from udl.db.records import Name
 from udl.errors import ConfigError, DoesNotExist, NotAllowed, UDLError, Unauthorized
 from udl.interfaces.cli.common import Runtime, fail, run_async, usage_error
 from udl.interfaces.remote import (
@@ -37,6 +38,7 @@ from udl.interfaces.remote import (
     save_hub,
     token_ref,
     validate_hub_url,
+    validation_problems,
 )
 
 _DEVICE_CLIENT = "udl-cli"
@@ -58,6 +60,7 @@ class _DeviceToken(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     access_token: str = Field(min_length=1)
+    workspace: Name | None = None
 
 
 def _default_port(parts: SplitResult) -> int | None:
@@ -127,8 +130,10 @@ def _oauth_error(response: httpx.Response) -> str | None:
     return None
 
 
-async def _device_login(hub: RemoteHub, url: str, clock: Clock) -> str:
-    """Ask the hub for a device code, open the browser, and wait for the person's answer."""
+async def _device_login(hub: RemoteHub, url: str, clock: Clock) -> tuple[str, str | None]:
+    """Ask the hub for a device code, open the browser, and wait for the person's answer.
+
+    Returns the access token and the workspace the person approved it for, when the hub says."""
     machine = (socket.gethostname() or "udl CLI").strip()[:80] or "udl CLI"
     client = hub_client(url)
     try:
@@ -205,7 +210,8 @@ async def _device_login(hub: RemoteHub, url: str, clock: Clock) -> str:
                 )
             if answer.status_code == 200:
                 try:
-                    return _DeviceToken.model_validate_json(answer.text).access_token
+                    granted = _DeviceToken.model_validate_json(answer.text)
+                    return granted.access_token, granted.workspace
                 except ValidationError as e:
                     raise UDLError(
                         f"Hub {hub.name!r} gave an unreadable sign-in answer",
@@ -286,21 +292,33 @@ def login(
     try:
         hub = RemoteHub(name=hub_name, url=url)
     except ValidationError as e:
-        problems = "; ".join(
-            f"{'.'.join(map(str, problem['loc'])) or 'name'}: {problem['msg']}"
-            for problem in e.errors()
-        )
-        usage_error(f"The hub's name is not valid: {problems}")
+        usage_error(f"The hub's name is not valid: {validation_problems(e, field='name')}")
+    if runtime.workspace is not None:
+        try:
+            RemoteHub(name=hub.name, url=hub.url, workspace=runtime.workspace)
+        except ValidationError as e:
+            usage_error(
+                f"The workspace's name is not valid: {validation_problems(e, field='workspace')}"
+            )
     settings = runtime.settings
 
     async def work() -> None:
         local = runtime.make_service(settings)
         await local.db.connect()
         try:
-            token = (
-                _read_token() if token_from_stdin else await _device_login(hub, url, local.clock)
+            if token_from_stdin:
+                token = _read_token()
+                browser_workspace: str | None = None
+            else:
+                token, browser_workspace = await _device_login(hub, url, local.clock)
+            workspace = runtime.workspace or browser_workspace or "default"
+            stored_hub = RemoteHub(name=hub.name, url=hub.url, workspace=workspace)
+            remote = RemoteService(
+                stored_hub,
+                SecretStr(token),
+                workspace=workspace,
+                operations=local.operations,
             )
-            remote = RemoteService(hub, SecretStr(token), operations=local.operations)
             async with remote:
                 try:
                     await remote.call("get_status", {})
@@ -313,7 +331,7 @@ def login(
             existing = await find_hub(local.db, hub.name)
             if existing is not None and existing.url != hub.url:
                 await local.secrets.delete(token_ref(hub.name))
-            await save_hub(local.db, hub)
+            await save_hub(local.db, stored_hub)
             await local.secrets.set(token_ref(hub.name), SecretStr(token))
         finally:
             await local.db.close()
