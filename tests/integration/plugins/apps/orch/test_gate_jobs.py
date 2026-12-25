@@ -1576,9 +1576,10 @@ async def test_a_folder_removed_a_moment_after_the_state_is_waited_for(
     script.write_text(f'printf "%s\\n" "$TMPDIR" > {seen}\nexit 0\n')
     await set_gate(service, ["sh", str(script)])
     original = job_tmp.remove
+    release = asyncio.Event()
 
     async def slow(shell: HostShell, path: str, job_id: UUID | None = None) -> bool:
-        await asyncio.sleep(0.2)
+        await release.wait()
         return await original(shell, path, job_id)
 
     monkeypatch.setattr(job_tmp, "remove", slow)
@@ -1587,6 +1588,7 @@ async def test_a_folder_removed_a_moment_after_the_state_is_waited_for(
     await _ended(service, result.job, (GateState.PASSED,))
     path = Path(seen.read_text().strip())
     assert path.exists()  # noqa: ASYNC240
+    release.set()
     await _gone(path)
 
 
