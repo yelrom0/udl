@@ -49,9 +49,19 @@ export function waitWords(task: OpenTask, now: number): string {
 	}
 }
 
+/** Keeps the workspace in the page's address (`/ui/w/<name>/...`) when linking within it. */
+function workspaceHref(path: string): string {
+	const match = /^\/ui\/w\/([^/]+)(?:\/|$)/.exec(window.location.pathname);
+	const name = match?.[1];
+	if (name === undefined) {
+		return path;
+	}
+	return path.replace(/^\/ui(?=\/)/, "/" + `ui/w/${name}`);
+}
+
 /** Where a gate job's output is read: its task's Tests section (63.5). */
 export function gateHref(taskKey: string): string {
-	return `/ui/p/orch/tasks/${encodeURIComponent(taskKey)}#tests`;
+	return workspaceHref(`/ui/p/orch/tasks/${encodeURIComponent(taskKey)}#tests`);
 }
 
 /** One open task's line: its key, what it waits for in words, and its job and pull (63.5). */
@@ -60,7 +70,7 @@ export function OpenTaskLine({ task, now }: { readonly task: OpenTask; readonly 
 		<li className="flex flex-wrap items-center gap-2 text-xs">
 			<a
 				className="link link-hover font-mono"
-				href={`/ui/p/orch/tasks/${encodeURIComponent(task.key)}`}
+				href={workspaceHref(`/ui/p/orch/tasks/${encodeURIComponent(task.key)}`)}
 			>
 				{task.key}
 			</a>
