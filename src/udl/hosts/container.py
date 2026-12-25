@@ -225,7 +225,7 @@ class ContainerShell:
         env: Mapping[str, str] | None = None,
         network: str = "open",
         memory: int | None = None,
-        pids_limit: int = 512,
+        pids_limit: int = 4096,
         user: str | None = None,
         labels: Sequence[str] = (),
         workdir: str = "/work",

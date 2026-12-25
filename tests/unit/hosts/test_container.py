@@ -149,7 +149,7 @@ async def test_container_argv_has_every_flag_the_guard_gets(tmp_path: Path) -> N
         env={"CI": "1", "A": "two words"},
         network="none",
         memory=2 * 1024**3,
-        pids_limit=512,
+        pids_limit=4096,
         user="1000:1000",
         labels=["udl-guard=job-1"],
         workdir="/work",
@@ -161,7 +161,7 @@ async def test_container_argv_has_every_flag_the_guard_gets(tmp_path: Path) -> N
     assert "--read-only" in argv
     assert argv[argv.index("--tmpfs") + 1] == "/tmp:rw,exec"  # noqa: S108
     assert argv[argv.index("--user") + 1] == "1000:1000"
-    assert argv[argv.index("--pids-limit") + 1] == "512"
+    assert argv[argv.index("--pids-limit") + 1] == "4096"
     assert argv[argv.index("--memory") + 1] == str(2 * 1024**3)
     assert argv[argv.index("--memory-swap") + 1] == str(2 * 1024**3)
     assert argv[argv.index("--network") + 1] == "none"
