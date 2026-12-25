@@ -557,6 +557,93 @@ describe("the machines view (29.9)", () => {
 		expect(run).toHaveBeenCalledTimes(2);
 	});
 
+	it("keeps waiting when a status answer names no attempt yet", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			let asked = 0;
+			const fake = fakeCtx((name) => {
+				if (name === "orch_runner_login") {
+					return {
+						id: "login-6",
+						host: "local",
+						runner: "opencode",
+						prompt: "Sign in in your browser",
+						expects: "none",
+						done: false,
+						ok: null,
+					};
+				}
+				if (name === "orch_runner_login_status") {
+					asked += 1;
+					return {};
+				}
+				return answer;
+			});
+			render(
+				<Machines ctx={fake.ctx} operation={operation} schema={{}} run={async () => answer} />,
+			);
+
+			fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+			expect(await screen.findByText("Sign in in your browser")).toBeTruthy();
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(2_100);
+			});
+			await waitFor(() => expect(asked).toBeGreaterThanOrEqual(1));
+			expect(fake.toasts).toEqual([]);
+			expect(screen.getByText("Sign in in your browser")).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("says nothing when a status check fails after the page is gone", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			const rejectors: ((reason?: unknown) => void)[] = [];
+			let asked = 0;
+			const fake = fakeCtx((name) => {
+				if (name === "orch_runner_login") {
+					return {
+						id: "login-7",
+						host: "local",
+						runner: "opencode",
+						prompt: "Sign in in your browser",
+						expects: "none",
+						done: false,
+						ok: null,
+					};
+				}
+				if (name === "orch_runner_login_status") {
+					asked += 1;
+					return new Promise((_resolve, reject) => {
+						rejectors.push(reject);
+					});
+				}
+				return answer;
+			});
+			const { unmount } = render(
+				<Machines ctx={fake.ctx} operation={operation} schema={{}} run={async () => answer} />,
+			);
+
+			fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+			expect(await screen.findByText("Sign in in your browser")).toBeTruthy();
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(2_100);
+			});
+			await waitFor(() => expect(asked).toBeGreaterThanOrEqual(1));
+			unmount();
+			await act(async () => {
+				for (const reject of rejectors) {
+					reject(new Error("the host went away"));
+				}
+				await Promise.resolve();
+			});
+			expect(fake.toasts).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("reads the list again when a checked sign-in is done", async () => {
 		const fake = fakeCtx((name) => {
 			if (name === "orch_runner_login") {
