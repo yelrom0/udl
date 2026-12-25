@@ -13,6 +13,7 @@ import { Bell } from "./bell";
 import { ChatPanel } from "./chat/chat";
 import { ImportReportView } from "./import/report";
 import { Machines } from "./machines/machines";
+import { ProjectMenu } from "./ProjectMenu";
 import { pages } from "./pages";
 import { Widget } from "./widget";
 
@@ -28,7 +29,7 @@ export default defineUIPlugin({
 	routes,
 	widgets: { orch: react(Widget) },
 	panels: { chat: react(ChatPanel) },
-	header: { bell: react(Bell) },
+	header: { bell: react(Bell), project: react(ProjectMenu) },
 	operationViews: { orch_list_runners: react<OperationViewProps>(Machines) },
 	resultViews: { orch_import_plan: react<ResultViewProps>(ImportReportView) },
 });

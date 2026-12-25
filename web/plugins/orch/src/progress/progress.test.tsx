@@ -118,10 +118,11 @@ function drawn(search: Record<string, string> = {}) {
 	return fake;
 }
 
-/** The page, read once. */
+/** The page, read once (the project first, then its progress). */
 async function read(): Promise<void> {
-	await settle();
-	await settle();
+	for (let turn = 0; turn < 4; turn += 1) {
+		await settle();
+	}
 }
 
 describe("the progress page (29.11)", () => {
@@ -212,7 +213,7 @@ describe("the progress page (29.11)", () => {
 		expect(merged.getByText("1.26×").className).toContain("warning");
 	});
 
-	it("keeps the project and the day in the URL, and reads again when either changes", async () => {
+	it("keeps the day in the URL, and reads again when it changes", async () => {
 		const fake = fakeCtx((name, request) =>
 			name === "orch_progress"
 				? ({ ...(ANSWERS.orch_progress as object), project: request.project } as never)
@@ -221,17 +222,9 @@ describe("the progress page (29.11)", () => {
 		const view = (search: Record<string, string>) => (
 			<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={search} />
 		);
-		// (The shell navigates by drawing the page again with the new URL, which is what the
-		// second change is made from.)
-		const { rerender } = render(view({}));
+		const { rerender } = render(view({ project: "other" }));
 		await read();
 
-		fireEvent.change(screen.getByLabelText("Project"), { target: { value: "other" } });
-		await read();
-		expect(fake.navigations.at(-1)).toBe("/p/orch/progress?project=other");
-
-		rerender(view({ project: "other" }));
-		await read();
 		fireEvent.change(screen.getByLabelText("Since"), { target: { value: "2026-11-13" } });
 		await read();
 		expect(fake.navigations.at(-1)).toBe("/p/orch/progress?project=other&since=2026-11-13");
@@ -243,7 +236,7 @@ describe("the progress page (29.11)", () => {
 		});
 	});
 
-	it("reads the project the URL names, and the day it names", async () => {
+	it("reads the project the URL names, and the day it names, with no project menu of its own", async () => {
 		const fake = drawn({ project: "other", since: "2026-11-13" });
 		await read();
 
@@ -251,7 +244,7 @@ describe("the progress page (29.11)", () => {
 			project: "other",
 			since: "2026-11-13T00:00:00Z",
 		});
-		expect((screen.getByLabelText("Project") as HTMLSelectElement).value).toBe("other");
+		expect(screen.queryByLabelText("Project")).toBeNull();
 		expect((screen.getByLabelText("Since") as HTMLSelectElement).value).toBe("2026-11-13");
 	});
 
@@ -267,10 +260,17 @@ describe("the progress page (29.11)", () => {
 	});
 
 	it("says there is nothing to show when udl has no project", async () => {
-		const fake = fakeCtx(() => ({ projects: [] }) as never);
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [] } as never;
+			}
+			throw new Error(`should not be asked: ${name}`);
+		});
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
 		await read();
 
 		expect(screen.getByText("No project yet, so there is nothing to measure.")).toBeTruthy();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByText("There is no project to work in yet.")).toBeNull();
 	});
 });

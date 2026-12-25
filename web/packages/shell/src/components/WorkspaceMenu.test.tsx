@@ -43,6 +43,19 @@ describe("the workspace menu", () => {
 		expect(assign.mock.calls[0]?.[0]).toContain("/ui/w/other/");
 	});
 
+	it("only remembers the workspace the page is already in, without reloading", async () => {
+		vi.stubGlobal("fetch", listing({ workspaces: ["acme", "other"] }));
+		setCurrentWorkspace("acme");
+		const assign = vi.fn();
+		render(<WorkspaceMenu navigate={assign} />);
+		fireEvent.click(await screen.findByLabelText("Workspace: acme"));
+		fireEvent.click(await screen.findByRole("button", { name: "acme" }));
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(assign).not.toHaveBeenCalled();
+	});
+
 	it("draws nothing when the list cannot be read", async () => {
 		vi.stubGlobal("fetch", listing({}, false));
 		setCurrentWorkspace("acme");

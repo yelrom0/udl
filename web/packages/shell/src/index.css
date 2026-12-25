@@ -35,6 +35,14 @@ html {
 	width: auto;
 }
 
+.udl-plugin-slot[hidden] {
+	display: none;
+}
+
+.udl-header-start:not(:has(> .udl-plugin-slot:not([hidden]))) {
+	display: none;
+}
+
 @media (min-width: 1024px) {
 	.udl-settings-nav {
 		position: sticky;
