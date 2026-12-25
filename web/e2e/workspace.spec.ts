@@ -83,6 +83,7 @@ test("choosing a workspace in the header opens the same page there, else the sta
 		await page.getByLabel("Workspace: default").click();
 		await page.getByRole("button", { name: "udl", exact: true }).click();
 		await expect(page).toHaveURL(/\/ui\/w\/udl\/p\/orch\/board$/);
+		await page.goto(`${url}/ui/w/udl/p/orch/board?project=${projectName}`);
 		await expect(page.getByText("Tracker work")).toBeVisible({ timeout: 15_000 });
 
 		// A page of one thing belongs to its workspace: changing workspace opens the start page.

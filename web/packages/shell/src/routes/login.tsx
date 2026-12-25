@@ -7,23 +7,23 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
-import { goOnAfter, nextPath, safeNext } from "../people/goOn";
-import { landing } from "../people/landing";
+import { goOnAfter, goOnDestination } from "../people/goOn";
 import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
 import { SignInError, session, signIn } from "../stores/session";
-
-export { goOnAfter, nextPath, safeNext };
 
 export const Route = createFileRoute("/login")({
 	validateSearch: (search: Record<string, unknown>): { next?: string; notice?: string } => ({
 		...(typeof search.next === "string" ? { next: search.next } : {}),
 		...(search.notice === "passkey-removed" ? { notice: "passkey-removed" } : {}),
 	}),
-	beforeLoad: async () => {
+	beforeLoad: async ({ search }) => {
 		// (A page already signed in has nothing to do here: it goes on to where it may read.)
 		if (session.getState().state === "signed-in") {
-			throw redirect({ to: await landing() });
+			const destination = await goOnDestination(search.next);
+			if (destination !== null) {
+				throw redirect({ to: destination });
+			}
 		}
 	},
 	component: LoginPage,
