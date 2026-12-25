@@ -1336,7 +1336,8 @@ class RepoRecords:
         if repo is None:
             return None
         ref = AccountRef.parse(repo.account)
-        if await service.accounts.find(ref.integration, ref.name) is None:
+        found = await service.accounts.find(ref.integration, ref.name)
+        if found is None or found.connected_at is None:
             return None
         return repo.account
 
