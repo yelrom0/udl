@@ -245,6 +245,14 @@ class _Handle[A: AccountOptions](AccountHandle[A]):
         return await self._manager.credentials(self.account, self._integration)
 
 
+def _read_kept[M: BaseModel](model: type[M], text: str) -> M | None:
+    """The kept login read as `model`, or None when it cannot be read."""
+    try:
+        return model.model_validate_json(text)
+    except ValidationError:
+        return None
+
+
 class AccountManager:
     """The accounts of a service's databases, with their credentials in its secret store."""
 
@@ -428,9 +436,25 @@ class AccountManager:
                     ),
                 )
             if current.method is ConnectMethod.TOKENS:
-                tokens = token_model(integration).model_validate_json(kept.get_secret_value())
+                tokens = _read_kept(token_model(integration), kept.get_secret_value())
+                if tokens is None:
+                    await self._refused(
+                        current,
+                        ReauthRequired(
+                            f"udl can't read what it kept for {current.ref}",
+                            hint=_again(current),
+                        ),
+                    )
                 return await _resolved(tokens, store)
-            tokens = Tokens.model_validate_json(kept.get_secret_value())
+            tokens = _read_kept(Tokens, kept.get_secret_value())
+            if tokens is None:
+                await self._refused(
+                    current,
+                    ReauthRequired(
+                        f"udl can't read what it kept for {current.ref}",
+                        hint=_again(current),
+                    ),
+                )
             if not tokens.expiring(self._service.clock.now()):
                 return tokens
             provider = integration.oauth_request(frozenset(current.access)).provider
@@ -548,8 +572,8 @@ class AccountManager:
             return None
         if account.method is ConnectMethod.TOKENS:
             plugin = self._service.integrations.plugin(account.integration)
-            return token_model(plugin).model_validate_json(kept.get_secret_value())
-        return Tokens.model_validate_json(kept.get_secret_value())
+            return _read_kept(token_model(plugin), kept.get_secret_value())
+        return _read_kept(Tokens, kept.get_secret_value())
 
     # -- connecting ----------------------------------------------------------------------------
 
