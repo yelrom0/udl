@@ -33,9 +33,10 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, Sec
 
 # Local Imports
 from udl.automations.events import EventType
-from udl.clock import pause
+from udl.clock import Clock, pause
 from udl.db.models import JsonObject
 from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
+from udl.http import HttpClientFactory
 from udl.plugins.integrations.base import (
     Account,
     AccountHandle,
@@ -499,9 +500,16 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     app_model = GitHubAppCredentials
     state_model = GitHubState
 
-    def __init__(self, settings: GitHubSettings, *, http: Any, clock: Any) -> None:
+    def __init__(self, settings: GitHubSettings, *, http: HttpClientFactory, clock: Clock) -> None:
         super().__init__(settings, http=http, clock=clock)
         self._app_tokens: dict[tuple[int, str], AppTokens] = {}
+
+    def forget_app(self) -> None:
+        """Drop the app's cached keys and tokens (when its account is forgotten or connected
+        again)."""
+        for tokens in self._app_tokens.values():
+            tokens.clear()
+        self._app_tokens.clear()
 
     def _app_tokens_for(self, credentials: GitHubAppCredentials, api_url: str) -> AppTokens:
         key = (credentials.app_id, api_url)
@@ -559,10 +567,23 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         setup_url: str,
     ) -> tuple[str, JsonObject]:
         """The manifest for a new GitHub App, and the page the browser posts it to."""
-        chosen = options.get("app_name") or "udl-" + "".join(
+        raw_name = options.get("app_name")
+        if raw_name is not None and len(str(raw_name)) > 34:
+            raise ConfigError(
+                "A GitHub App's name is 34 characters at most",
+                hint="Choose a shorter name (or leave it blank for udl-<4 letters>).",
+            )
+        chosen = raw_name or "udl-" + "".join(
             secrets.choice(string.ascii_lowercase) for _ in range(4)
         )
         owner = options.get("app_owner")
+        if owner is not None and not re.fullmatch(
+            r"(?!.*--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", str(owner)
+        ):
+            raise ConfigError(
+                "That is not a GitHub account or organisation name",
+                hint="Use letters, digits and single hyphens, at most 39 characters.",
+            )
         workflows = bool(options.get("app_workflows", True))
         permissions: dict[str, JsonValue] = {
             "contents": "write",
@@ -619,7 +640,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "installations",
         title="GitHub App installations and repositories",
-        hints=OperationHints(mcp=False),
+        hints=OperationHints(),
     )
     async def installations(
         self, account: AccountHandle[GitHubOptions], request: _NoRequest

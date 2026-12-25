@@ -4,6 +4,8 @@
 import asyncio
 import base64
 import json
+import logging
+import re
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 
@@ -128,6 +130,34 @@ class AppTokens:
             "Authorization": f"Bearer {token}",
         }
 
+    async def _request_page(
+        self,
+        method: str,
+        path: str,
+        *,
+        token: str,
+        body: Mapping[str, object] | None = None,
+    ) -> tuple[JsonValue, str | None]:
+        url = f"{self.api_url}{path}"
+        async with self._http(tool=TOOL) as client:
+            response = await client.request(method, url, headers=self._headers(token), json=body)
+        if response.status_code >= 400:
+            self._error(response, url)
+        link = response.headers.get("Link", "")
+        next_url: str | None = None
+        for part in link.split(","):
+            if 'rel="next"' in part:
+                found = re.search(r"<([^>]+)>", part)
+                if found is not None:
+                    next_url = found.group(1)
+                break
+        if not response.content:
+            return None, next_url
+        try:
+            return _JSON.validate_json(response.text), next_url
+        except ValueError as e:
+            raise PluginError(f"GitHub answered {url} with something that is not JSON") from e
+
     async def _request(
         self,
         method: str,
@@ -136,17 +166,63 @@ class AppTokens:
         token: str,
         body: Mapping[str, object] | None = None,
     ) -> JsonValue:
-        url = f"{self.api_url}{path}"
-        async with self._http(tool=TOOL) as client:
-            response = await client.request(method, url, headers=self._headers(token), json=body)
-        if response.status_code >= 400:
-            self._error(response, url)
-        if not response.content:
-            return None
-        try:
-            return _JSON.validate_json(response.text)
-        except ValueError as e:
-            raise PluginError(f"GitHub answered {url} with something that is not JSON") from e
+        value, _ = await self._request_page(method, path, token=token, body=body)
+        return value
+
+    async def _paged(self, path: str, *, token: str) -> list[JsonObject]:
+        """All pages of a GET list, following GitHub's Link header."""
+        out: list[JsonObject] = []
+        url: str | None = f"{self.api_url}{path}"
+        first = True
+        while url is not None:
+            if first:
+                value, url = await self._request_page("GET", path, token=token)
+                first = False
+            else:
+                # (The next URL is GitHub's own absolute link; ask it directly.)
+                async with self._http(tool=TOOL) as client:
+                    response = await client.request("GET", url, headers=self._headers(token))
+                if response.status_code >= 400:
+                    self._error(response, url)
+                value = _JSON.validate_json(response.text) if response.content else None
+                next_url: str | None = None
+                for part in response.headers.get("Link", "").split(","):
+                    if 'rel="next"' in part:
+                        found = re.search(r"<([^>]+)>", part)
+                        if found is not None:
+                            next_url = found.group(1)
+                        break
+                url = next_url
+            page = _LIST.validate_python(value or [])
+            out.extend(page)
+        return out
+
+    async def _all_installations(self, jwt: str) -> list[JsonObject]:
+        return await self._paged("/app/installations?per_page=100", token=jwt)
+
+    async def _all_repositories(self, token: str) -> list[JsonObject]:
+        out: list[JsonObject] = []
+        url: str | None = f"{self.api_url}/installation/repositories?per_page=100"
+        while url is not None:
+            if url.startswith(self.api_url):
+                value, nxt = await self._request_page("GET", url[len(self.api_url) :], token=token)
+            else:
+                async with self._http(tool=TOOL) as client:
+                    response = await client.request("GET", url, headers=self._headers(token))
+                if response.status_code >= 400:
+                    self._error(response, url)
+                value = _JSON.validate_json(response.text) if response.content else None
+                nxt = None
+                for part in response.headers.get("Link", "").split(","):
+                    if 'rel="next"' in part:
+                        found = re.search(r"<([^>]+)>", part)
+                        if found is not None:
+                            nxt = found.group(1)
+                        break
+            page = _OBJECT.validate_python(value or {})
+            out.extend(_LIST.validate_python(page.get("repositories") or []))
+            url = nxt
+        return out
 
     def _error(self, response: httpx.Response, url: str) -> None:
         status = response.status_code
@@ -168,7 +244,7 @@ class AppTokens:
     async def installations(self) -> GitHubInstallations:
         """The app's installations and each one's repositories (GET /app/installations)."""
         jwt = _jwt(self.credentials, self._clock.now())
-        found = _LIST.validate_python(await self._request("GET", "/app/installations", token=jwt))
+        found = await self._all_installations(jwt)
         result: list[GitHubInstallation] = []
         for item in found:
             installation_id = int(str(item["id"]))
@@ -178,12 +254,7 @@ class AppTokens:
             repos: list[str] = []
             if not suspended:
                 token = await self.token(installation_id, None, {"metadata": "read"})
-                listed = _OBJECT.validate_python(
-                    await self._request(
-                        "GET", "/installation/repositories", token=token.get_secret_value()
-                    )
-                )
-                listed_repos = _LIST.validate_python(listed.get("repositories") or [])
+                listed_repos = await self._all_repositories(token.get_secret_value())
                 repos = [str(repo["full_name"]) for repo in listed_repos]
             result.append(
                 GitHubInstallation(
@@ -232,14 +303,32 @@ class AppTokens:
             body: dict[str, object] = {"permissions": dict(wanted)}
             if repo is not None:
                 body["repositories"] = [repo_name(repo).split("/")[1]]
-            answer = _OBJECT.validate_python(
-                await self._request(
-                    "POST",
-                    f"/app/installations/{installation_id}/access_tokens",
-                    token=jwt,
-                    body=body,
+            try:
+                answer = _OBJECT.validate_python(
+                    await self._request(
+                        "POST",
+                        f"/app/installations/{installation_id}/access_tokens",
+                        token=jwt,
+                        body=body,
+                    )
                 )
-            )
+            except ReauthRequired, NotAllowed:
+                if repo is None:
+                    raise
+                self._installations.pop(repo, None)
+                self.invalidate(installation_id, repo)
+                fresh = await self._installation_for(repo)
+                if fresh == installation_id:
+                    raise
+                installation_id = fresh
+                answer = _OBJECT.validate_python(
+                    await self._request(
+                        "POST",
+                        f"/app/installations/{installation_id}/access_tokens",
+                        token=jwt,
+                        body=body,
+                    )
+                )
             self.issued += 1
             token = SecretStr(str(answer["token"]))
             expires = datetime.fromisoformat(str(answer["expires_at"]).replace("Z", "+00:00"))
@@ -257,6 +346,12 @@ class AppTokens:
         for key in list(self._cache):
             if key[1] == repo:
                 del self._cache[key]
+        self._installations.pop(repo, None)
+
+    def clear(self) -> None:
+        """Forget every cached token and installation (when the account is forgotten)."""
+        self._cache.clear()
+        self._installations.clear()
 
 
 async def convert_manifest(
@@ -267,25 +362,34 @@ async def convert_manifest(
     """Exchange a manifest code for the app's credentials (POST /app-manifests/...)."""
     if not code:
         raise ConfigError("GitHub returned no manifest code")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", code):
+        raise ConfigError("GitHub returned a manifest code with characters it never has")
     url = f"{api_url.rstrip('/')}/app-manifests/{code}/conversions"
+    shown = f"{api_url.rstrip('/')}/app-manifests/<code>/conversions"
     headers = {
         "Accept": ACCEPT,
         "X-GitHub-Api-Version": API_VERSION,
         "User-Agent": user_agent(),
     }
-    async with http(tool=TOOL) as client:
-        response = await client.post(url, headers=headers)
+    httpx_log = logging.getLogger("httpx")
+    level = httpx_log.level
+    httpx_log.setLevel(logging.WARNING)
+    try:
+        async with http(tool=TOOL) as client:
+            response = await client.post(url, headers=headers)
+    finally:
+        httpx_log.setLevel(level)
     if response.status_code >= 400:
         if response.status_code in (404, 410, 422):
             raise NotAllowed(
                 "That GitHub App code is expired or was already used",
                 hint="Create the app again.",
             )
-        raise PluginError(f"GitHub answered {response.status_code} for {url}")
+        raise PluginError(f"GitHub answered {response.status_code} for {shown}")
     try:
         answer = _OBJECT.validate_json(response.text)
     except ValueError as e:
-        raise PluginError(f"GitHub answered {url} with something that is not JSON") from e
+        raise PluginError(f"GitHub answered {shown} with something that is not JSON") from e
     try:
         credentials = GitHubAppCredentials(
             app_id=int(str(answer["id"])),

@@ -504,6 +504,11 @@ class AccountManager:
             current = await self._service.db.get_record(Account, account.id)
             if current is None:
                 return Disconnected(deleted=False)
+            if current.method is ConnectMethod.APP:
+                integration = await self._service.integrations.get(current.integration)
+                forget = getattr(integration, "forget_app", None)
+                if callable(forget):
+                    forget()
             await self._forget(current.id)
             await self._service.watchers.forget(current)
             await self.remove(current)
@@ -740,22 +745,19 @@ class AccountManager:
         pending_account = account.model_copy(
             update={"pending_until": until, "last_error": None, "method": ConnectMethod.APP}
         )
-        try:
-            action_url, manifest = await integration.start_app(
-                name=pending_account.name,
-                options=options,
-                callback_url=redirect,
-                setup_url=f"{redirect.split('/accounts/callback')[0]}/ui/accounts",
-            )
-            if new:
-                pending = await self._saved(pending_account)
-            else:
-                stored = await self._save_existing(pending_account)
-                if stored is None:
-                    raise DoesNotExist(f"{account.ref} is no longer connected")
-                pending = stored
-        except BaseException:
-            raise
+        action_url, manifest = await integration.start_app(
+            name=pending_account.name,
+            options=options,
+            callback_url=redirect,
+            setup_url=f"{redirect.split('/accounts/callback')[0]}/ui/accounts",
+        )
+        if new:
+            pending = await self._saved(pending_account)
+        else:
+            stored = await self._save_existing(pending_account)
+            if stored is None:
+                raise DoesNotExist(f"{account.ref} is no longer connected")
+            pending = stored
         await self._forget(pending.id)
         flow = _AppFlow(
             account_id=pending.id,
@@ -868,6 +870,11 @@ class AccountManager:
                 "connected_at": self._service.clock.now(),
             }
         )
+        if method is ConnectMethod.APP:
+            integration = await self._service.integrations.get(account.integration)
+            forget = getattr(integration, "forget_app", None)
+            if callable(forget):
+                forget()
         if credentials is not None:
             saved = await self.keep_credentials(connected, credentials, new=new)
         else:

@@ -27,7 +27,7 @@ import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import Any, ClassVar, Final, Literal
+from typing import ClassVar, Final, Literal, Protocol
 
 # Package Imports
 import httpx
@@ -188,7 +188,7 @@ class GitHubClient:
         token: SecretStr | None,
         http: HttpClientFactory,
         clock: Clock | None = None,
-        app_tokens: Any | None = None,
+        app_tokens: AppTokenSource | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._token = token
@@ -696,7 +696,7 @@ def new_client(
     api_url: str = DEFAULT_API_URL,
     http: HttpClientFactory | None = None,
     clock: Clock | None = None,
-    app_tokens: Any | None = None,
+    app_tokens: AppTokenSource | None = None,
 ) -> GitHubClient:
     """A client of GitHub on udl's API client (http: another, for a test's fake)."""
     return GitHubClient(
@@ -708,30 +708,47 @@ def new_client(
     )
 
 
+class AppTokenSource(Protocol):
+    """What a GitHubClient needs from an app's token source."""
+
+    async def token(
+        self,
+        installation_id: int | None,
+        repo: str | None,
+        permissions: Mapping[str, str] | None = None,
+    ) -> SecretStr: ...
+
+    def invalidate_repo(self, repo: str) -> None: ...
+
+
 def _app_permissions(method: str, url: str) -> dict[str, str]:
-    """The permissions an app's call needs: only those the endpoint and method require."""
+    """The permissions an app's call needs: only those the endpoint and method require.
+    An address without a permission here is refused at once rather than asked for with
+    metadata only and failing later with a riddle."""
     path = url.split("?", 1)[0]
     if method == "GET":
+        if path.endswith("/user") or re.search(r"/repos/[^/]+/[^/]+$", path):
+            return {"metadata": "read"}
         if "/pulls" in path or "/issues/" in path:
             return {"pull_requests": "read"}
         if "/check-runs" in path:
             return {"checks": "read"}
-        if "/actions/" in path:
-            return {"actions": "read"}
         if "/commits/" in path:
             return {"contents": "read"}
-        return {"metadata": "read"}
+        raise ConfigError(f"The GitHub App has no permission for GET {path}")
     if method == "POST":
-        if "/rerun" in path:
+        if "/actions/runs/" in path and "/rerun" in path:
             return {"actions": "write"}
         if "/comments" in path or path.endswith("/pulls"):
             return {"pull_requests": "write"}
-        return {"metadata": "read"}
+        raise ConfigError(f"The GitHub App has no permission for POST {path}")
     if method == "PATCH":
-        return {"pull_requests": "write"}
+        if "/pulls/" in path:
+            return {"pull_requests": "write"}
+        raise ConfigError(f"The GitHub App has no permission for PATCH {path}")
     if method == "PUT" and "/merge" in path:
         return {"pull_requests": "write", "contents": "write"}
-    return {"metadata": "read"}
+    raise ConfigError(f"The GitHub App has no permission for {method} {path}")
 
 
 # ---------------------------------------------------------------------------------------------
