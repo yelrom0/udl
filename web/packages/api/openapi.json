@@ -8794,6 +8794,16 @@
             "description": "Its memory limit in bytes (None: the host's gate limit).",
             "title": "Memory"
           },
+          "network": {
+            "default": "open",
+            "description": "A container guard's network: open, or none.",
+            "enum": [
+              "open",
+              "none"
+            ],
+            "title": "Network",
+            "type": "string"
+          },
           "on": {
             "default": "push",
             "description": "When it runs: before each push, or only when asked for.",

@@ -9425,6 +9425,13 @@ export interface components {
              */
             memory?: number | null;
             /**
+             * Network
+             * @description A container guard's network: open, or none.
+             * @default open
+             * @enum {string}
+             */
+            network: "open" | "none";
+            /**
              * On
              * @description When it runs: before each push, or only when asked for.
              * @default push

@@ -282,9 +282,12 @@ async def test_two_container_guards_of_one_step_each_have_their_own_copy(
         ),
         return_exceptions=True,
     )
+    outputs: list[str] = []
     for one in results:
-        assert getattr(one, "exit_code", 1) == 0, one
-    assert [one.output.strip() for one in results] == ["short", "long"]
+        assert not isinstance(one, BaseException), one
+        assert one.exit_code == 0, one
+        outputs.append(one.output.strip())
+    assert outputs == ["short", "long"]
     assert not list(Path(shared).glob("copy*"))
     for one in ours(udl_id()):
         docker("rm", "-f", one.split()[0])
