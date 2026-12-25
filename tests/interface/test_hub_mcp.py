@@ -295,7 +295,7 @@ async def test_an_audit_entry_is_written_when_the_caller_is_cancelled(
                     {"account": "work", "text": "cancelled"},
                 )
 
-        with anyio.fail_after(30):
+        with anyio.fail_after(10):
             async with anyio.create_task_group() as tg:
                 tg.start_soon(send)
                 await started.wait()
@@ -354,7 +354,7 @@ async def test_an_mcp_call_cancelled_by_notification_after_its_change_still_writ
                 {"account": "work", "text": "cancelled by notification"},
             )
 
-        with anyio.fail_after(30):
+        with anyio.fail_after(10):
             async with anyio.create_task_group() as tg:
                 tg.start_soon(send)
                 await started.wait()
