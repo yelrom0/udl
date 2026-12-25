@@ -41,7 +41,7 @@ from udl.audit_choices import AuditChoices
 from udl.clock import Clock
 from udl.config import AuditSettings
 from udl.core.contracts import PermissionService
-from udl.core.operations import Caller, Operation, current_caller
+from udl.core.operations import Caller, Operation, Touches, current_caller
 from udl.db.records import RecordQuery
 from udl.errors import AuditAnswerWithheld, DatabaseError, DuplicateKey, ErrorCode, UDLError
 from udl.people.principals import Principal, PrincipalKind
@@ -372,6 +372,15 @@ def _field(request: BaseModel | Mapping[str, object] | None, name: str) -> objec
     return None
 
 
+def _one_resource(resource: str | Sequence[str] | Touches) -> str:
+    if isinstance(resource, str):
+        return resource
+    if isinstance(resource, Touches):
+        return resource.on[0] if resource.on else "workspace"
+    values = tuple(resource)
+    return values[0] if values else "workspace"
+
+
 async def _resource_for(
     op: Operation,
     request: BaseModel | Mapping[str, object] | None,
@@ -380,12 +389,12 @@ async def _resource_for(
     if isinstance(request, BaseModel):
         if service is not None and op.hints.resource_async is not None:
             try:
-                return await op.hints.resource_async(service, request)
+                return _one_resource(await op.hints.resource_async(service, request))
             except Exception:  # noqa: BLE001 - (a failed resource check is recorded as a refusal)
                 return "workspace"
         if op.hints.resource is not None:
             try:
-                return op.hints.resource(request)
+                return _one_resource(op.hints.resource(request))
             except Exception:  # noqa: BLE001 - (a failed resource check is recorded as a refusal)
                 return "workspace"
     if op.hub_rule == "hub":
@@ -393,13 +402,25 @@ async def _resource_for(
     return "workspace"
 
 
+def _project_in_resource(resource: str) -> str | None:
+    """The project named by a resource: `project:<name>` or `feature:<project>/...`."""
+    if resource.startswith("project:"):
+        named = resource.partition(":")[2].strip()
+    elif resource.startswith("feature:"):
+        named = resource.partition(":")[2].partition("/")[0].strip()
+    else:
+        return None
+    if named and named not in ("workspace", "*"):
+        return named
+    return None
+
+
 def _project_of(
     request: BaseModel | Mapping[str, object] | None, resource: str, workspace: str | None
 ) -> str | None:
-    if resource.startswith("project:"):
-        named = resource.partition(":")[2].strip()
-        if named and named not in ("workspace", "*"):
-            return named
+    from_resource = _project_in_resource(resource)
+    if from_resource is not None:
+        return from_resource
     named = _text(_field(request, "project"))
     if named is not None:
         return named
@@ -466,6 +487,8 @@ async def audit_target(
         if kind is None:
             if resource.startswith("project:"):
                 kind = "project"
+            elif resource.startswith("feature:"):
+                kind = "feature"
             elif resource == "workspace":
                 kind = "workspace"
             elif resource == "hub":
@@ -486,6 +509,9 @@ async def audit_target(
     if resource.startswith("project:"):
         named = resource.partition(":")[2]
         return AuditTarget(kind="project", key=named)
+    if resource.startswith("feature:"):
+        named = resource.partition(":")[2]
+        return AuditTarget(kind="feature", key=named)
     if resource == "workspace":
         return AuditTarget(kind="workspace", key=workspace or "default")
     if resource == "hub":
