@@ -19,6 +19,7 @@ from udl.audit.jcs import jcs
 from udl.audit.models import AuditEntry
 from udl.clock import Clock
 from udl.db.manager import DBManager
+from udl.db.models import utcnow
 from udl.db.records import Record, RecordQuery, RecordScope, SyncRule
 from udl.errors import DatabaseError
 
@@ -73,14 +74,16 @@ class AuditGenesis(Record):
 
     log: str = Field(min_length=1)
     hub_key: str = ""
+    started_at: AwareDatetime = Field(default_factory=utcnow)
 
     @classmethod
     def example(cls) -> Self:
         return cls(log="hub", hub_key="")
 
     def digest(self) -> str:
-        """The hash of this genesis."""
-        return genesis_hash(self.log, self.created_at, self.hub_key)
+        """The hash of this genesis: its name, its start and the key it began under. The
+        record's own `created_at` is stamped anew when a log is moved, so it is not hashed."""
+        return genesis_hash(self.log, self.started_at, self.hub_key)
 
 
 class AuditPublicKey(BaseModel):
@@ -102,9 +105,9 @@ class AuditKeys(BaseModel):
     keys: list[AuditPublicKey] = Field(default_factory=list[AuditPublicKey])
 
 
-def genesis_hash(log: str, created_at: datetime, hub_key: str) -> str:
-    """The hash of a log's genesis: `{log, created_at, hub_key}` in canonical JSON."""
-    data = {"log": log, "created_at": created_at.isoformat(), "hub_key": hub_key}
+def genesis_hash(log: str, started_at: datetime, hub_key: str) -> str:
+    """The hash of a log's genesis: `{log, started_at, hub_key}` in canonical JSON."""
+    data = {"log": log, "started_at": started_at.isoformat(), "hub_key": hub_key}
     return hashlib.sha256(jcs(data)).hexdigest()
 
 

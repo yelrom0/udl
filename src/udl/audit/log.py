@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from udl.audit.chain import AuditCheckpoint, AuditGenesis, verify_chain, verify_entries
 from udl.audit.jcs import jcs
 from udl.audit.models import AuditContent, AuditEntry
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.errors import Conflict, DuplicateKey
 
 if TYPE_CHECKING:
@@ -27,6 +27,14 @@ def canonical(entry: AuditEntry) -> bytes:
 def entry_hash(entry: AuditEntry) -> str:
     """The SHA-256 digest of an entry's fields, with its `asked` and `answered` digests."""
     return hashlib.sha256(canonical(entry)).hexdigest()
+
+
+_TIMES = {"created_at", "updated_at"}
+
+
+def _same_record(one: Record, two: Record) -> bool:
+    """Whether two records hold the same fields, ignoring when they were stored."""
+    return one.model_dump(exclude=_TIMES) == two.model_dump(exclude=_TIMES)
 
 
 async def move_log(source: DBManager, target: DBManager, log: str) -> int:
@@ -52,13 +60,15 @@ async def move_log(source: DBManager, target: DBManager, log: str) -> int:
     target_genesis = await target.list_records(
         AuditGenesis, RecordQuery(where={"log": log}, limit=1)
     )
-    if target_genesis and target_genesis[0].digest() != genesis:
+    if target_genesis and not _same_record(target_genesis[0], source_genesis):
         raise Conflict(
             f"Audit log {log!r} already exists in the target database with another start",
             hint="Keep one copy of the log.",
         )
     if existing:
-        if existing != entries[: len(existing)]:
+        if len(existing) > len(entries) or any(
+            not _same_record(one, two) for one, two in zip(existing, entries, strict=False)
+        ):
             raise Conflict(
                 f"Audit log {log!r} already exists in the target database with other entries",
                 hint="Keep one copy of the log.",

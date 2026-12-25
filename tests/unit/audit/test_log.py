@@ -277,6 +277,50 @@ async def test_move_log_adds_the_rest_when_the_target_has_its_beginning(
         assert await AuditLog(target, "hub").entries() == entries
 
 
+async def test_move_log_keeps_its_start_across_clocks_and_can_be_taken_up_again(
+    plugin: str, tmp_path: Path
+) -> None:
+    from udl.audit.chain import AuditGenesis, verify_database
+
+    def make(root: Path, clock: datetime) -> DBManager:
+        if plugin == "memory":
+            conn = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+            return DBManager(
+                settings(root, connections=[conn]).db, registry(), clock=FakeClock(clock)
+            )
+        conn = DBConnectionConfig(
+            name="local", plugin="sqlite", url=f"sqlite:///{root}/audit.db", primary=True
+        )
+        return DBManager(
+            settings(root, connections=[conn]).db,
+            registry(databases=(SQLitePlugin,)),
+            clock=FakeClock(clock),
+        )
+
+    source = make(tmp_path / "source", T0)
+    target = make(tmp_path / "target", T0 + timedelta(days=30))
+    async with source, target:
+        log = AuditLog(source, "hub")
+        entries = [await log.append(an_entry(action=f"change-{number}")) for number in range(1, 4)]
+        genesis = await log.genesis()
+        started = genesis.started_at
+        changed = genesis.model_copy(update={"created_at": T0 + timedelta(days=9)})
+        assert changed.digest() == genesis.digest()
+
+        # (The move stopped halfway: the target has the first two entries and no start yet.)
+        await target.upsert_records(entries[:2])
+        assert await move_log(source, target, "hub") == 3
+
+        report = await verify_database(target, "hub")
+        assert report.ok
+        assert report.entries == 3
+        moved = await target.list_records(AuditGenesis, RecordQuery(where={"log": "hub"}))
+        assert moved[0].digest() == genesis.digest()
+        assert moved[0].started_at == started
+        moved_entries = await AuditLog(target, "hub").entries()
+        assert [entry.hash for entry in moved_entries] == [entry.hash for entry in entries]
+
+
 async def test_move_log_refuses_a_target_with_other_entries(plugin: str, tmp_path: Path) -> None:
     source = await a_manager(plugin, tmp_path / "source")
     target = await a_manager(plugin, tmp_path / "target")
