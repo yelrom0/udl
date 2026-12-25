@@ -20,6 +20,7 @@ import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
 from starlette.requests import Request
+from starlette.types import Message, Receive, Scope, Send
 
 # Local Imports
 from support.api import BASE_URL, client_for
@@ -544,17 +545,17 @@ def test_both_preference_kinds_have_the_right_scope_and_never_sync() -> None:
 async def ask_stream(app: FastAPI, token: str, workspace: str) -> int:
     started = asyncio.Event()
     status: list[int] = []
-    incoming: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    incoming: asyncio.Queue[Message] = asyncio.Queue()
 
-    async def receive() -> dict[str, object]:
+    async def receive() -> Message:
         return await incoming.get()
 
-    async def send(message: dict[str, object]) -> None:
+    async def send(message: Message) -> None:
         if message["type"] == "http.response.start":
-            status.append(int(message["status"]))  # type: ignore[arg-type]
+            status.append(int(message["status"]))
             started.set()
 
-    scope = {
+    scope: Scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
@@ -570,7 +571,7 @@ async def ask_stream(app: FastAPI, token: str, workspace: str) -> int:
         "client": ("127.0.0.1", 1),
         "server": ("127.0.0.1", 8765),
     }
-    task = asyncio.create_task(app(scope, receive, send))  # type: ignore[arg-type]
+    task = asyncio.create_task(app(scope, receive, send))
     await asyncio.wait_for(started.wait(), 2)
     incoming.put_nowait({"type": "http.disconnect"})
     try:
@@ -604,20 +605,20 @@ async def test_an_open_stream_closes_when_the_person_is_removed_from_its_workspa
         assert token
         started = asyncio.Event()
         ended = asyncio.Event()
-        incoming: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+        incoming: asyncio.Queue[Message] = asyncio.Queue()
         status: list[int] = []
 
-        async def receive() -> dict[str, object]:
+        async def receive() -> Message:
             return await incoming.get()
 
-        async def send(message: dict[str, object]) -> None:
+        async def send(message: Message) -> None:
             if message["type"] == "http.response.start":
-                status.append(int(message["status"]))  # type: ignore[arg-type]
+                status.append(int(message["status"]))
                 started.set()
             elif message["type"] == "http.response.body" and not message.get("more_body", False):
                 ended.set()
 
-        scope = {
+        scope: Scope = {
             "type": "http",
             "asgi": {"version": "3.0"},
             "http_version": "1.1",
@@ -633,10 +634,11 @@ async def test_an_open_stream_closes_when_the_person_is_removed_from_its_workspa
             "client": ("127.0.0.1", 1),
             "server": ("127.0.0.1", 8765),
         }
-        task = asyncio.create_task(app(scope, receive, send))  # type: ignore[arg-type]
+        task = asyncio.create_task(app(scope, receive, send))
         try:
             await asyncio.wait_for(started.wait(), 2)
             assert status[0] == 200
+
             async def noop(_user: str, _workspace: str) -> None:
                 return None
 
@@ -656,8 +658,6 @@ async def test_an_open_stream_closes_when_the_person_is_removed_from_its_workspa
 async def test_the_workspace_in_the_address_is_ignored_on_every_other_route() -> None:
     import re
 
-    from starlette.types import Receive, Scope, Send
-
     from udl.core.operations import current_workspace
     from udl.interfaces.api.app import CalledThroughTheAPI
 
@@ -665,6 +665,12 @@ async def test_the_workspace_in_the_address_is_ignored_on_every_other_route() ->
 
     async def inner(scope: Scope, receive: Receive, send: Send) -> None:
         seen.append(current_workspace.get() or "default")
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(_message: Message) -> None:
+        return None
 
     app = CalledThroughTheAPI(inner, stream_patterns=(re.compile("^/stream$"),))
     for path, expected in (("/other", "default"), ("/stream", "other")):
@@ -675,13 +681,13 @@ async def test_the_workspace_in_the_address_is_ignored_on_every_other_route() ->
             "query_string": b"workspace=other",
             "headers": [],
         }
-        await app(scope, inner, inner)  # type: ignore[arg-type]
+        await app(scope, receive, send)
         assert seen[-1] == expected
 
     # A request without a workspace goes to `default`, never to the person's last used one.
     await app(
-        {"type": "http", "method": "GET", "path": "/other", "query_string": b"", "headers": []},  # type: ignore[arg-type]
-        inner,
-        inner,
+        {"type": "http", "method": "GET", "path": "/other", "query_string": b"", "headers": []},
+        receive,
+        send,
     )
     assert seen[-1] == "default"
