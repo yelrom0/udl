@@ -2550,6 +2550,50 @@ class DeleteRepoRequest(_Model):
     """The repo's name."""
 
 
+class Guards(_Model):
+    """A project's or a repo's guards (62.4): name -> Guard, or off on a repo."""
+
+    project: Name
+    """The project they belong to."""
+    repo: Name | None = None
+    """The repo, when they are its guards; None for the project's own."""
+    guards: dict[Name, GuardValue] = Field(default_factory=dict)
+    """The guards by name."""
+
+
+class ListGuardsRequest(_Model):
+    """List a project's or a repo's guards (62.4)."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guards to list (None: the project's own guards)."""
+
+
+class SetGuardRequest(_Model):
+    """Set one guard of a project or a repo (62.4), leaving the others as they are."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guard to set (None: the project's own guard)."""
+    name: Name
+    """The guard's name."""
+    guard: GuardValue
+    """The guard, or `off` to switch a project's guard off on this repo."""
+
+
+class RemoveGuardRequest(_Model):
+    """Remove one guard of a project or a repo (62.4)."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guard to remove (None: the project's own guard)."""
+    name: Name
+    """The guard's name."""
+
+
 class ListFeaturesRequest(_Model):
     """Asking for a project's features (all of them, when none is named)."""
 

@@ -82,6 +82,55 @@ async def test_the_cli_turns_a_projects_stack_switch_on(tmp_path: Path) -> None:
         assert project.stack is True
 
 
+async def test_the_cli_lists_sets_and_removes_a_guard(tmp_path: Path) -> None:
+    """(`udl orch guards list|set|remove` work on a repo's guards.)"""
+    settings = Settings.load(config(tmp_path))
+    plugins = PluginRegistry.discover(builtin_only=True)
+    async with UDLService(settings, registry=plugins) as service:
+        await service.call("orch_set_project", {"name": "udl", "title": "udl"})
+        await service.call(
+            "orch_set_repo",
+            {"project": "udl", "name": "udl", "github": "yelrom0/udl", "account": "github:work"},
+        )
+    runner = CliRunner(env={"COLUMNS": "200"})
+    base = ["--config", str(config(tmp_path)), "orch", "guards"]
+    set_result = await asyncio.to_thread(
+        runner.invoke,
+        app,
+        [
+            *base,
+            "set",
+            "--project",
+            "udl",
+            "--repo",
+            "udl",
+            "--name",
+            "format",
+            "--guard",
+            json.dumps({"command": ["make", "fmt"]}),
+            "--json",
+        ],
+    )
+    assert set_result.exit_code == 0, set_result.output
+    assert "format" in set_result.output
+    list_result = await asyncio.to_thread(
+        runner.invoke,
+        app,
+        [*base, "list", "--project", "udl", "--repo", "udl", "--json"],
+    )
+    assert list_result.exit_code == 0, list_result.output
+    assert "format" in list_result.output
+    remove_result = await asyncio.to_thread(
+        runner.invoke,
+        app,
+        [*base, "remove", "--project", "udl", "--repo", "udl", "--name", "format", "--json"],
+    )
+    assert remove_result.exit_code == 0, remove_result.output
+    assert "true" in remove_result.output
+    run_help = await asyncio.to_thread(runner.invoke, app, [*base, "run", "--help"])
+    assert run_help.exit_code == 0, run_help.output
+
+
 async def test_the_cli_keeps_a_repos_named_checks(tmp_path: Path) -> None:
     settings = Settings.load(config(tmp_path))
     plugins = PluginRegistry.discover(builtin_only=True)

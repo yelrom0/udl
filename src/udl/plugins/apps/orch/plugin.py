@@ -17,7 +17,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -206,6 +206,7 @@ from udl.plugins.apps.orch.models import (
     GetQuestionRequest,
     GetTaskRequest,
     Guard,
+    Guards,
     HostHealth,
     HostHealthList,
     HostHealthRequest,
@@ -218,6 +219,7 @@ from udl.plugins.apps.orch.models import (
     Links,
     ListActionsRequest,
     ListFeaturesRequest,
+    ListGuardsRequest,
     ListMentionableRequest,
     ListProjectsRequest,
     ListQuestionsRequest,
@@ -268,6 +270,7 @@ from udl.plugins.apps.orch.models import (
     Readiness,
     ReadinessRequest,
     ReadyRequest,
+    RemoveGuardRequest,
     RemoveLinkRequest,
     ReorderQueueRequest,
     ReplyRequest,
@@ -281,6 +284,7 @@ from udl.plugins.apps.orch.models import (
     SetActionRequest,
     SetAutoMergeRequest,
     SetFeatureRequest,
+    SetGuardRequest,
     SetProjectRequest,
     SetRepoRequest,
     SetTaskRequest,
@@ -372,6 +376,8 @@ _PROJECTS: Final = ("orch", "projects")
 """The CLI group the projects' commands are under (`udl orch projects`)."""
 _REPOS: Final = ("orch", "repos")
 """The CLI group the repos' commands are under (`udl orch repos`)."""
+_GUARDS: Final = ("orch", "guards")
+"""The CLI group the guards' commands are under (`udl orch guards`)."""
 _FEATURES: Final = ("orch", "features")
 """The CLI group the features' commands are under (`udl orch features`)."""
 _TASKS: Final = ("orch", "tasks")
@@ -1199,6 +1205,9 @@ _PROJECT_OPERATIONS: Final = (
     "promotion",
     "set_auto_merge",
     "delete_repo",
+    "list_guards",
+    "set_guard",
+    "remove_guard",
     "list_features",
     "progress",
     "list_mentionable",
@@ -1226,6 +1235,9 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "delete_project": _named_project_resource,
     "set_project": _set_project_resource,
     "set_repo": _project_and_account_resource,
+    "list_guards": _project_resource,
+    "set_guard": _project_resource,
+    "remove_guard": _project_resource,
     # Tasks and features named by the request.
     "get_task": _key_task_resource,
     "move_task": _key_task_resource,
@@ -1372,6 +1384,14 @@ def _replace_request_guards(
             guards[name] = existing.model_copy(update={"command": command})
         else:
             guards[name] = Guard(command=command, title=name, on="request")
+
+
+def _guard_values(guards: Mapping[str, Guard]) -> dict[str, Guard | Literal["off"]]:
+    """A project's guards as the answer's guard values (all of them are Guard)."""
+    values: dict[str, Guard | Literal["off"]] = {}
+    for name, guard in guards.items():
+        values[name] = guard
+    return values
 
 
 class Orch(AppPlugin[OrchSettings]):
@@ -1657,6 +1677,7 @@ class Orch(AppPlugin[OrchSettings]):
                 "run_checks",
                 title="Run a repo check",
                 hints=OperationHints(open_world=True, local=True, permission="orch.write"),
+                cli=CLISpec(path=(*_GUARDS, "run"), arguments=("key", "check")),
             ),
             cls.operation(
                 "run_test",
@@ -1836,6 +1857,27 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=OperationHints(destructive=True, idempotent=True, admin=True),
                 cli=CLISpec(path=(*_REPOS, "rm"), arguments=("name",)),
                 ui=UISpec(group="Repos", order=1),
+            ),
+            cls.operation(
+                "list_guards",
+                title="A project's or a repo's guards",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=(*_GUARDS, "list")),
+                ui=UISpec(group="Repos", order=2),
+            ),
+            cls.operation(
+                "set_guard",
+                title="Set one guard",
+                hints=OperationHints(admin=True),
+                cli=CLISpec(path=(*_GUARDS, "set")),
+                ui=UISpec(group="Repos", order=3),
+            ),
+            cls.operation(
+                "remove_guard",
+                title="Remove one guard",
+                hints=OperationHints(destructive=True, idempotent=True, admin=True),
+                cli=CLISpec(path=(*_GUARDS, "remove")),
+                ui=UISpec(group="Repos", order=4),
             ),
             cls.operation(
                 "list_features",
@@ -3356,6 +3398,68 @@ class Orch(AppPlugin[OrchSettings]):
         project = await self._project(request.project)
         repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
         return Deleted(deleted=await repos.delete_repo(project, request.name))
+
+    async def _guard_place(
+        self, project: str | None, repo: str | None
+    ) -> tuple[stored.Project, stored.Repo | None]:
+        """The project record and, when `repo` is named, its repo record; DoesNotExist if not."""
+        projects = stored.ProjectRecords(self.records)
+        project_name = await self._project(project)
+        project_record = await projects.project(project_name)
+        if project_record is None:
+            raise DoesNotExist(f"There is no project {project_name!r}")
+        if repo is None:
+            return project_record, None
+        repos = stored.RepoRecords(self.records, projects)
+        repo_record = await repos.repo(project_name, repo)
+        if repo_record is None:
+            raise DoesNotExist(f"There is no repo {repo!r} in {project_name!r}")
+        return project_record, repo_record
+
+    async def list_guards(self, request: ListGuardsRequest) -> Guards:
+        """List a project's own guards, or a repo's guards (name -> Guard, or off)."""
+        project, repo = await self._guard_place(request.project, request.repo)
+        if repo is None:
+            return Guards(project=project.name, guards=_guard_values(project.guards))
+        return Guards(project=project.name, repo=repo.name, guards=dict(repo.guards))
+
+    async def set_guard(self, request: SetGuardRequest) -> Guards:
+        """Set one guard of a project or a repo, leaving all the other guards as they are."""
+        project, repo = await self._guard_place(request.project, request.repo)
+        projects = stored.ProjectRecords(self.records)
+        if repo is None:
+            if request.guard == "off":
+                raise NotAllowed(
+                    "A project's guard cannot be switched off; remove it, or switch it off "
+                    "on a repo.",
+                    hint="Set `off` on the repo whose guard it is, or remove the project's guard.",
+                )
+            project = project.model_copy(
+                update={"guards": {**project.guards, request.name: request.guard}}
+            )
+            saved = await projects.save_project(project)
+            return Guards(project=saved.name, guards=_guard_values(saved.guards))
+        repos = stored.RepoRecords(self.records, projects)
+        guards: dict[str, Guard | Literal["off"]] = {**repo.guards, request.name: request.guard}
+        saved_repo = await repos.save_repo(repo.model_copy(update={"guards": guards}))
+        return Guards(project=project.name, repo=saved_repo.name, guards=dict(saved_repo.guards))
+
+    async def remove_guard(self, request: RemoveGuardRequest) -> Deleted:
+        """Remove one guard of a project or a repo; removing one that is not there is no error."""
+        project, repo = await self._guard_place(request.project, request.repo)
+        projects = stored.ProjectRecords(self.records)
+        if repo is None:
+            was = request.name in project.guards
+            guards = {name: guard for name, guard in project.guards.items() if name != request.name}
+            await projects.save_project(project.model_copy(update={"guards": guards}))
+            return Deleted(deleted=was)
+        repos = stored.RepoRecords(self.records, projects)
+        was = request.name in repo.guards
+        guards: dict[str, Guard | Literal["off"]] = {
+            name: guard for name, guard in repo.guards.items() if name != request.name
+        }
+        await repos.save_repo(repo.model_copy(update={"guards": guards}))
+        return Deleted(deleted=was)
 
     async def list_features(self, request: ListFeaturesRequest) -> Features:
         """A project's features, in their order."""
@@ -6225,8 +6329,13 @@ class Orch(AppPlugin[OrchSettings]):
             )
         repo = await self._repo_of(task)
         check_name = request.check
-        if check_name != "gate" and check_name not in repo.checks:
-            check_names = ", ".join(sorted(repo.checks))
+        named = {
+            name: guard
+            for name, guard in repo.guards.items()
+            if isinstance(guard, Guard) and guard.on == "request" and guard.enabled
+        }
+        if check_name != "gate" and check_name not in named:
+            check_names = ", ".join(sorted(named))
             raise NotAllowed(
                 f"{repo.name!r} has no check {check_name!r}"
                 + (f" (its checks: {check_names})" if check_names else ""),
