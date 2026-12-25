@@ -8729,6 +8729,18 @@
             "title": "Env",
             "type": "object"
           },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The container image, for a guard that runs in a container.",
+            "title": "Image"
+          },
           "memory": {
             "anyOf": [
               {
@@ -8767,9 +8779,12 @@
             "type": "boolean"
           },
           "run_in": {
-            "const": "host",
             "default": "host",
-            "description": "Where it runs: the host (62.5 adds containers).",
+            "description": "Where it runs: the host, or a container (62.5).",
+            "enum": [
+              "host",
+              "container"
+            ],
             "title": "Run In",
             "type": "string"
           },

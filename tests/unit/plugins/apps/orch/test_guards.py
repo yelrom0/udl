@@ -23,6 +23,17 @@ def a_guard(value: object) -> GuardData:
     return value
 
 
+def test_a_container_guard_keeps_its_image_and_needs_one() -> None:
+    guard = GuardData(command=["make", "check"], run_in="container", image="python:3.12")
+    assert (guard.run_in, guard.image) == ("container", "python:3.12")
+    with pytest.raises(ValidationError, match="image"):
+        GuardData(command=["make"], run_in="container")
+    with pytest.raises(ValidationError, match="image"):
+        GuardData(command=["make"], run_in="container", image="   ")
+    with pytest.raises(ValidationError, match="image"):
+        GuardData(command=["make"], image="python:3.12")
+
+
 def test_a_guard_has_sensible_defaults() -> None:
     guard = GuardData(command=["make", "check"], title="Check")
 

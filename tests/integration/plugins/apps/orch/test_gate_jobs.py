@@ -3725,3 +3725,29 @@ async def test_a_tasks_last_push_answers_its_guards_and_output(
     assert last.guards[1].output == ""
     assert last.guards[2].output == "stopped output"
     assert last.guards[3].why == "no file of its paths changed"
+
+
+async def test_a_guard_that_asks_for_a_container_never_runs_on_the_host(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    marker = home / "ran"
+    script = home / "should-not-run.sh"
+    script.write_text(f"#!/bin/sh\necho ran > {marker}\n")
+    script.chmod(0o755)
+    repos = RepoRecords(AppRecords(service.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    guards = dict(repo.guards)
+    guards["gate"] = Guard(
+        command=["sh", str(script)],
+        title="gate",
+        on="push",
+        run_in="container",
+        image="python:3.12",
+    )
+    await repos.save_repo(repo.model_copy(update={"guards": guards}))
+
+    with pytest.raises(NotAllowed, match="container"):
+        await service.call("orch_run_checks", {"key": "F-1.1", "wait": True})
+
+    assert not marker.exists()

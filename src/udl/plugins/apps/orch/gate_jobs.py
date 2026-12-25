@@ -1111,6 +1111,8 @@ class GateJobs:
                     on_invocation=remember,
                     tmp_dir=tmp_dir,
                     env=guard.env,
+                    run_in=guard.run_in,
+                    image=guard.image,
                 )
             except NotAllowed as failed:
                 if isinstance(failed, workspace.GateCapped):

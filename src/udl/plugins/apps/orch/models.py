@@ -662,8 +662,19 @@ class Guard(_Model):
     """Its memory limit in bytes (None: the host's gate limit)."""
     env: dict[str, str] = Field(default_factory=dict)
     """Plain environment values for it; a name or value that looks like a secret is refused."""
-    run_in: Literal["host"] = "host"
-    """Where it runs: the host (62.5 adds containers)."""
+    run_in: Literal["host", "container"] = "host"
+    """Where it runs: the host, or a container (62.5)."""
+    image: str | None = None
+    """The container image, for a guard that runs in a container."""
+
+    @model_validator(mode="after")
+    def _container_needs_an_image(self) -> Guard:
+        if self.run_in == "container":
+            if self.image is None or self.image.strip() == "":
+                raise ValueError("a guard that runs in a container needs an image")
+        elif self.image is not None:
+            raise ValueError("an image is only for a guard that runs in a container")
+        return self
 
     @field_validator("env")
     @classmethod

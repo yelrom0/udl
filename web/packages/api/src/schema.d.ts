@@ -9388,6 +9388,11 @@ export interface components {
                 [key: string]: string;
             };
             /**
+             * Image
+             * @description The container image, for a guard that runs in a container.
+             */
+            image?: string | null;
+            /**
              * Memory
              * @description Its memory limit in bytes (None: the host's gate limit).
              */
@@ -9412,11 +9417,11 @@ export interface components {
             required: boolean;
             /**
              * Run In
-             * @description Where it runs: the host (62.5 adds containers).
+             * @description Where it runs: the host, or a container (62.5).
              * @default host
-             * @constant
+             * @enum {string}
              */
-            run_in: "host";
+            run_in: "host" | "container";
             /**
              * Step
              * @description Its step: starts when the step before has passed; guards of one step run side by side.

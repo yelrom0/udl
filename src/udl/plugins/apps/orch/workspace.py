@@ -627,11 +627,18 @@ async def run_gate(
     on_invocation: Callable[[str], Awaitable[None]] | None = None,
     tmp_dir: str | None = None,
     env: Mapping[str, str] | None = None,
+    run_in: str = "host",
+    image: str | None = None,
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
 
     A failing gate, a timeout or a memory cap is NotAllowed with today's words; a pass is the
     GateRun to finish the push with. With `lane` already held by the caller, it runs in it."""
+    if run_in == "container":
+        raise NotAllowed(
+            "This guard asks to run in a container, and this udl cannot run containers yet.",
+            hint="Switch the guard to run on the host, or run it with a newer udl.",
+        )
     chosen = lane or GateLane(
         service.db,
         host=host.name,

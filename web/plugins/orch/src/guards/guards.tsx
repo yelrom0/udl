@@ -19,7 +19,8 @@ interface GuardView {
 	readonly within: number | null;
 	readonly memory: number | null;
 	readonly env: Readonly<Record<string, string>>;
-	readonly run_in: "host";
+	readonly run_in: "host" | "container";
+	readonly image: string | null;
 }
 
 interface LastView {
@@ -67,6 +68,8 @@ interface Draft {
 	memory: string;
 	paths: string;
 	env: string;
+	runIn: "host" | "container";
+	image: string;
 }
 
 function guardOf(value: JsonValue | undefined): GuardView | null {
@@ -94,7 +97,8 @@ function guardOf(value: JsonValue | undefined): GuardView | null {
 		within: typeof one.within === "number" ? one.within : null,
 		memory: typeof one.memory === "number" ? one.memory : null,
 		env,
-		run_in: "host",
+		run_in: asText(one.run_in) === "container" ? "container" : "host",
+		image: asText(one.image) || null,
 	};
 }
 
@@ -175,6 +179,8 @@ function draftOf(
 		env: Object.entries(guard?.env ?? {})
 			.map(([key, value]) => `${key}=${value}`)
 			.join("\n"),
+		runIn: guard?.run_in ?? "host",
+		image: guard?.image ?? "",
 	};
 }
 
@@ -220,8 +226,14 @@ function guardBody(draft: Draft): JsonObject {
 			.map((part) => part.trim())
 			.filter((part) => part !== ""),
 		env,
-		run_in: "host",
+		run_in: draft.runIn,
 	};
+	if (draft.runIn === "container") {
+		if (draft.image.trim() === "") {
+			throw new Error("A guard that runs in a container needs an image");
+		}
+		body.image = draft.image.trim();
+	}
 	if (draft.within.trim() !== "") {
 		const within = Number(draft.within);
 		if (!Number.isInteger(within) || within < 1 || within > 1440) {
@@ -252,6 +264,7 @@ function guardJson(guard: GuardView): JsonObject {
 		memory: guard.memory,
 		env: { ...guard.env },
 		run_in: guard.run_in,
+		image: guard.image,
 	};
 }
 
@@ -361,6 +374,34 @@ function GuardForm({
 					<option value="request">When asked for</option>
 				</select>
 			</label>
+			<label className="flex items-center gap-2">
+				<span>Where it runs</span>
+				<select
+					aria-label="Where it runs"
+					onChange={(event) => {
+						onChange({
+							...draft,
+							runIn: event.target.value === "container" ? "container" : "host",
+						});
+					}}
+					value={draft.runIn}
+				>
+					<option value="host">On the host</option>
+					<option value="container">In a container</option>
+				</select>
+			</label>
+			{draft.runIn === "container" && (
+				<label className="flex flex-col gap-1">
+					<span>Image</span>
+					<input
+						className="input input-sm input-bordered"
+						onChange={(event) => {
+							onChange({ ...draft, image: event.target.value });
+						}}
+						value={draft.image}
+					/>
+				</label>
+			)}
 			<label className="flex items-center gap-2">
 				<input
 					checked={draft.required}
