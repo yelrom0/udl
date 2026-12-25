@@ -607,6 +607,20 @@ class FakeGitHub:
         permissions = body.get("permissions") or {}
         if not isinstance(permissions, dict):
             permissions = {}
+        app = self.apps.get(installation["app_id"])
+        granted = app["permissions"] if app is not None else {}
+        for name, level in permissions.items():
+            have = granted.get(str(name))
+            if level == "write" and have != "write":
+                return JSONResponse(
+                    {"message": "The permissions requested are not granted to this installation."},
+                    status_code=422,
+                )
+            if level == "read" and have not in ("read", "write"):
+                return JSONResponse(
+                    {"message": "The permissions requested are not granted to this installation."},
+                    status_code=422,
+                )
         token = f"ghs_{installation_id}_{len(self.installation_tokens) + 1}"
         self.installation_tokens[token] = (
             installation_id,

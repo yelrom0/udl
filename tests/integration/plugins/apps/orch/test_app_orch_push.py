@@ -17,6 +17,7 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from integration.plugins.apps.orch.test_app_push import _git
+from support.clock import FakeClock
 from support.engine import registry, settings
 from support.git_server import GitServer
 from support.github import FakeGitHub
@@ -50,6 +51,11 @@ from udl.plugins.registry import APPS, INTEGRATIONS, PluginRegistry
 
 AGENT = "deepseek-b"
 REPO = "acme/widgets"
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
 
 
 @pytest.fixture
@@ -587,7 +593,6 @@ async def test_permission_switched_on_after_a_refusal_lets_the_next_push_arrive(
     with pytest.raises(NotAllowed):
         await service.call("orch_push", {"key": "F-1.1", "title": "It"})
     fake.apps[app_id]["permissions"]["workflows"] = "write"
-    await _forget_github_permissions(service)
     sha = _git(path, "rev-parse", "HEAD")
     await service.call("orch_push", {"key": "F-1.1", "title": "It"})
     bare = server.root / "acme" / "widgets.git"
@@ -599,6 +604,7 @@ async def test_permission_taken_away_after_a_push_still_allows_a_push_without_wo
     service: UDLService,
     server: GitServer,
     fake: FakeGitHub,
+    clock: FakeClock,
     as_agent: None,
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
@@ -613,7 +619,7 @@ async def test_permission_taken_away_after_a_push_still_allows_a_push_without_wo
     _commit_workflow(path)
     await service.call("orch_push", {"key": "F-1.1", "title": "It"})
     fake.apps[app_id]["permissions"]["workflows"] = "read"
-    await _forget_github_permissions(service)
+    await clock.advance(timedelta(hours=2))
     (path / "plain.txt").write_text("plain\n")
     _git(path, "add", "plain.txt")
     _git(path, "commit", "-m", "plain")
