@@ -888,3 +888,26 @@ async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_re
         within=timedelta(minutes=1),
     )
     assert _git(bare, "rev-parse", "refs/heads/feat/cancel") == sha
+
+
+def test_github_refusals_are_said_in_plain_words() -> None:
+    from udl.errors import PluginFailed
+
+    assert "no access to this repository" in appgit._refusal(
+        PluginFailed(
+            "git push failed",
+            hint="remote: Permission to acme/widgets.git denied to app[bot].\nfatal: unable to access: The requested URL returned error: 403",
+        )
+    )
+    assert "workflow files" in appgit._refusal(
+        PluginFailed(
+            "git push failed",
+            hint="remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: error: refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission.",
+        )
+    )
+    assert "protected" in appgit._refusal(
+        PluginFailed(
+            "git push failed",
+            hint="remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: error: Changes must be made through a pull request.",
+        )
+    )

@@ -480,6 +480,13 @@ def _refusal(failed: PluginFailed) -> str:
         return "The app may not change workflow files: grant it Workflows permission."
     if "protected branch" in low or "protected branch hook declined" in low:
         return "The branch is protected: the app may not push to it."
-    if "not found" in low or "does not have" in low or "repository not found" in low:
+    if (
+        "not found" in low
+        or "does not have" in low
+        or "repository not found" in low
+        or "permission to" in low
+        or "denied to" in low
+        or "403" in low
+    ):
         return "The app has no access to this repository."
     return "GitHub refused the push: " + (failed.hint or failed.message)
