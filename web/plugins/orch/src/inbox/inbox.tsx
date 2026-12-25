@@ -43,7 +43,7 @@ const WHAT = "What needs you: questions, PRs ready to merge, and things only a p
  */
 export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 	const [who, setWho] = useState<"me" | "all" | undefined>(undefined);
-	const page = usePageProject(ctx, "inbox", search);
+	const page = usePageProject(ctx, "inbox", search, true);
 	const ready = page.loaded && page.error === null;
 	useEffect(() => {
 		void page.project;

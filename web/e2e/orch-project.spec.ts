@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { gotoWorkspace, SIGNED_IN } from "./helpers";
+import { API_KEY, acceptPasswordInvite, gotoWorkspace, hub, SIGNED_IN, unique } from "./helpers";
 
 /**
  * 45.12's proof in a real browser: with two projects, the project menu in udl's header chooses
@@ -123,6 +123,35 @@ test("the board follows the project chosen in the menu, with the search and the 
 	await expect(page.getByRole("option", { name: /The Second Project/ })).toBeVisible();
 	await field.press("Enter");
 	await expect(page).toHaveURL(/project=z-e2e-second/);
+	await expect(
+		page.locator(".udl-plugin-slot").getByText("Only in the second project"),
+	).toBeVisible();
+});
+
+test("with the chat open, choosing on a task's page keeps its address and the board next opens in the new project (45.12)", async ({
+	page,
+}) => {
+	await seed(page);
+	await call(page, "set_feature", { project: "udl", key: "first-feature", title: "First feature" });
+	await call(page, "set_task", {
+		project: "udl",
+		key: "first-feature.1",
+		feature: "first-feature",
+		title: "A task in udl",
+	});
+	await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
+	await page.getByRole("link", { name: /A task in udl/ }).click();
+	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1$/);
+	await page.getByRole("button", { name: "Chat" }).click();
+	await expect(page.getByRole("complementary", { name: "Chat" })).toBeVisible();
+	// (The chat's key list reads the chosen project but leaves this page's address alone.)
+	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1$/);
+	const before = page.url();
+	await page.getByRole("button", { name: "udl", exact: true }).click();
+	await page.getByRole("option", { name: /The Second Project/ }).click();
+	await expect(page).toHaveURL(before);
+	await expect(page.getByRole("button", { name: SECOND, exact: true })).toBeVisible();
+	await gotoWorkspace(page, "/ui/p/orch/board");
 	await expect(
 		page.locator(".udl-plugin-slot").getByText("Only in the second project"),
 	).toBeVisible();

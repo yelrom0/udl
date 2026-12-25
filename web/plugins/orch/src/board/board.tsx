@@ -36,7 +36,7 @@ function matches(
  * someone can send.
  */
 export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
-	const page = usePageProject(ctx, "board", search);
+	const page = usePageProject(ctx, "board", search, true);
 	const ready = page.loaded && page.error === null;
 	const { project, features, tasks, agents, suggestions, merge, progress, error, refresh } =
 		useBoard(ctx, page.project, ready);

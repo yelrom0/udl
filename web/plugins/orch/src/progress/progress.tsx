@@ -193,7 +193,7 @@ function ModelRowView({ row }: { readonly row: ModelRow }) {
  * send. A page opened without them is the only project, from udl's own thirty days.
  */
 export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
-	const page = usePageProject(ctx, "progress", search);
+	const page = usePageProject(ctx, "progress", search, true);
 	const project = page.project;
 	const since = search.since ?? "";
 	const ready = page.loaded && page.error === null;

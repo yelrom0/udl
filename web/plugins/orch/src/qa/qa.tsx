@@ -18,7 +18,7 @@ const WHAT = "What agents are asking, and what was decided: the blocking ones fi
  * arrives without a reload. Answering is 29.3's handler, shared: `orch_answer`, then a read.
  */
 export const QaPage: Component<RouteProps> = ({ ctx, search }) => {
-	const page = usePageProject(ctx, "questions", search);
+	const page = usePageProject(ctx, "questions", search, true);
 	const ready = page.loaded && page.error === null;
 	const { project, questions, error, refresh } = useQuestions(ctx, page.project, ready);
 	// (29.3's handler, shared with the inbox: one place decides what answering does. The project

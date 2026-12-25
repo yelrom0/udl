@@ -219,6 +219,29 @@ describe("the project menu (45.12)", () => {
 		});
 	});
 
+	it("shows the chosen project on a page that needs none, even when its address names another", async () => {
+		window.history.replaceState(null, "", "/ui/w/acme/p/orch/tasks/1.1?project=alpha");
+		chooseProject("alpha");
+		drawn();
+		const button = await screen.findByRole("button", { name: "alpha" });
+		fireEvent.click(button);
+		fireEvent.click(screen.getByRole("option", { name: /Zebra work/ }));
+		expect(selectedProject()).toBe("zebra");
+		expect(await screen.findByRole("button", { name: "zebra" })).toBeTruthy();
+		expect(window.location.search).toBe("?project=alpha");
+	});
+
+	it("keeps showing the address's project on the board", async () => {
+		window.history.replaceState(null, "", "/ui/w/acme/p/orch/board?project=alpha");
+		chooseProject("alpha");
+		const fake = drawn();
+		const button = await screen.findByRole("button", { name: "alpha" });
+		fireEvent.click(button);
+		fireEvent.click(screen.getByRole("option", { name: /Zebra work/ }));
+		expect(selectedProject()).toBe("zebra");
+		expect(fake.navigations).toEqual(["/p/orch/board?project=zebra"]);
+	});
+
 	it("says Choose a project when the address names one that is not available", async () => {
 		window.history.replaceState(null, "", "/ui/p/orch/board?project=gone");
 		chooseProject("alpha");
