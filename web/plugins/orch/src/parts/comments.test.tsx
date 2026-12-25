@@ -850,11 +850,95 @@ describe("<Comments>", () => {
 		});
 		fail?.(new Error("boom"));
 		await waitFor(() => {
-			expect(screen.getByText("boom")).toBeTruthy();
+			expect(
+				screen.getByText(/Your comment on held-first wasn't sent and is kept there: boom/),
+			).toBeTruthy();
 		});
 		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "Second text");
 		view.rerender(<Comments notes={[]} onAdd={add} item="held-first" />);
 		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "First text");
+	});
+
+	it("keeps a failed comment when the page was left meanwhile (66.1)", async () => {
+		let fail: ((error: Error) => void) | undefined;
+		const add = vi.fn(
+			() =>
+				new Promise<void>((_resolve, reject) => {
+					fail = reject;
+				}),
+		);
+		const view = render(
+			<Comments notes={NOTES} onAdd={add} item="left-page" source={sourceOf()} />,
+		);
+		const reply = screen.getAllByRole("button", { name: /^Reply to / })[0];
+		if (reply === undefined) throw new Error("no Reply button");
+		fireEvent.click(reply);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 7 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		view.unmount();
+		fail?.(new Error("boom"));
+		await waitFor(() => {
+			expect(localStorage.getItem("udl-comments-draft:left-page")).toContain("Ask @sonnet");
+		});
+		render(<Comments notes={NOTES} onAdd={add} item="left-page" source={sourceOf()} />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty(
+			"value",
+			"Ask @sonnet ",
+		);
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+		expect(screen.getByText(/Replying to claude/)).toBeTruthy();
+	});
+
+	it("puts a line break between a failed comment and what was typed since when needed (66.1)", async () => {
+		let fail: ((error: Error) => void) | undefined;
+		const add = vi.fn(
+			() =>
+				new Promise<void>((_resolve, reject) => {
+					fail = reject;
+				}),
+		);
+		render(<Comments notes={[]} onAdd={add} item="line-break" />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "First", selectionStart: 5 } });
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		fireEvent.change(box, { target: { value: "Second", selectionStart: 6 } });
+		fail?.(new Error("boom"));
+		await waitFor(() => {
+			expect(screen.getByText("boom")).toBeTruthy();
+		});
+		expect(box).toHaveProperty("value", "First\nSecond");
+		expect(box).toHaveProperty("selectionStart", 12);
+	});
+
+	it("puts a line break when another item receives the failed comment (66.1)", async () => {
+		let fail: ((error: Error) => void) | undefined;
+		const add = vi.fn(
+			() =>
+				new Promise<void>((_resolve, reject) => {
+					fail = reject;
+				}),
+		);
+		const view = render(<Comments notes={[]} onAdd={add} item="draft-first" />);
+		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
+			target: { value: "First", selectionStart: 5 },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		view.rerender(<Comments notes={[]} onAdd={add} item="draft-second" />);
+		localStorage.setItem(
+			"udl-comments-draft:draft-first",
+			JSON.stringify({ text: "Second", kind: "progress", reply_to: null, mentions: [] }),
+		);
+		fail?.(new Error("boom"));
+		await waitFor(() => {
+			expect(screen.getByText(/Your comment on draft-first wasn't sent/)).toBeTruthy();
+		});
+		view.rerender(<Comments notes={[]} onAdd={add} item="draft-first" />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty(
+			"value",
+			"First\nSecond",
+		);
 	});
 
 	it("names where each model runs and says when it is paid", async () => {
