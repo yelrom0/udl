@@ -28,7 +28,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from support.threads import aiosqlite_workers, workers_ended
 from udl.config import DBConnectionConfig
 from udl.db.models import DownloadQuery, DownloadRecord, Site, SiteQuery
-from udl.db.records import Lease, Record, RecordQuery, record_kinds
+from udl.db.records import RECORD_KINDS, Lease, Record, RecordQuery, record_kinds
 from udl.errors import ConfigError, DatabaseError
 from udl.plugins.databases.sqlalchemy import SQLAlchemyDatabase
 
@@ -306,16 +306,19 @@ async def test_a_records_table_that_cannot_be_made_is_a_database_error(
     def full(conn: Connection) -> None:
         raise SQLAlchemyError("disk full")
 
-    async with make_db("udl.db") as db:
+    try:
+        async with make_db("udl.db") as db:
 
-        class Unmade(Record):  # (a kind the database did not know when it connected)
-            kind = "test_unmade"
+            class Unmade(Record):  # (a kind the database did not know when it connected)
+                kind = "test_unmade"
 
-            @classmethod
-            def example(cls) -> Unmade:
-                return cls()
+                @classmethod
+                def example(cls) -> Unmade:
+                    return cls()
 
-        monkeypatch.setattr(db, "_lock_schema", full)
+            monkeypatch.setattr(db, "_lock_schema", full)
 
-        with pytest.raises(DatabaseError, match="disk full"):
-            await db.list_records(Unmade, RecordQuery())
+            with pytest.raises(DatabaseError, match="disk full"):
+                await db.list_records(Unmade, RecordQuery())
+    finally:
+        RECORD_KINDS.pop("test_unmade", None)
