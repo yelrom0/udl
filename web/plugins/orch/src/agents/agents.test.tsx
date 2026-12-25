@@ -653,7 +653,7 @@ describe("the agents' page: the drag's edges (29.6)", () => {
 			return ANSWERS[name] as never;
 		});
 		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
-		await settle();
+		await screen.findByLabelText("doer");
 
 		fireEvent.dragStart(screen.getByLabelText("doer"));
 		fireEvent.drop(screen.getByLabelText("checker"));
