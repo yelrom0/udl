@@ -20,8 +20,12 @@ def fake_engine(tmp_path: Path, name: str = "docker") -> Path:
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
         f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        "print('engine-output')\n"
-        "sys.exit(int(os.environ.get('FAKE_EXIT', '0')))\n"
+        "args = sys.argv[1:]\n"
+        "if args[0] == 'inspect' and args[1] == '--format':\n"
+        "    print(f\"{os.environ.get('FAKE_EXIT', '0')} {os.environ.get('FAKE_OOM', 'false')}\")\n"
+        "elif args[0] == 'start':\n"
+        "    print('engine-output')\n"
+        "sys.exit(0)\n"
     )
     script.chmod(0o755)
     return script
@@ -30,6 +34,95 @@ def fake_engine(tmp_path: Path, name: str = "docker") -> Path:
 def last_call(log: Path) -> list[str]:
     lines = log.read_text().splitlines()
     return json.loads(lines[-1])
+
+
+def test_container_argv_refuses_an_image_option_and_bad_mount_paths(tmp_path: Path) -> None:
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    common = {
+        "name": "n",
+        "argv": ["true"],
+        "cwd": str(copy),
+        "copy": str(copy),
+        "mounts": [],
+        "env": {},
+        "network": "open",
+        "memory": None,
+        "pids_limit": 1,
+        "user": None,
+        "labels": [],
+        "workdir": "/work",
+    }
+    for bad in ("--privileged", "-v/:/host", "img with space", ""):
+        with pytest.raises(ValueError, match="image"):
+            container_argv("docker", image=bad, **common)
+    for mount in (
+        Mount(str(tmp_path / "a,b"), "/cache"),
+        Mount(str(tmp_path / "a"), "/ca,che"),
+        Mount(str(tmp_path / "a"), "/ca\nche"),
+    ):
+        with pytest.raises(ValueError, match="mount"):
+            container_argv("docker", image="python:3.12", **{**common, "mounts": [mount]})
+    from udl.plugins.apps.orch.models import Guard
+
+    with pytest.raises(ValueError, match="image"):
+        Guard(command=["true"], run_in="container", image="--privileged")
+
+
+async def test_secret_env_values_never_appear_in_the_engine_argv(tmp_path: Path) -> None:
+    log = tmp_path / "engine.log"
+    envlog = tmp_path / "env.log"
+    engine = tmp_path / "engine"
+    engine.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"open({str(envlog)!r}, 'a').write(str(os.environ.get('TOKEN')) + '|' + "
+        "str(os.environ.get('FOO')) + '\\n')\n"
+        "args = sys.argv[1:]\n"
+        "if args[0] == 'inspect' and args[1] == '--format':\n"
+        "    print('0 false')\n"
+        "elif args[0] == 'start':\n"
+        "    print('ok')\n"
+    )
+    engine.chmod(0o755)
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    shell = ContainerShell(
+        LocalShell(Host.local(str(tmp_path))),
+        engine=str(engine),
+        engine_name="docker",
+        image="img",
+        job_id="job-1",
+        copy=str(copy),
+        env={"FOO": "a-private-value"},
+        user="1000:1000",
+    )
+    await shell.run(["true"], cwd=str(copy), secret_env={"TOKEN": "the-secret"})
+    create = next(
+        one
+        for one in (json.loads(line) for line in log.read_text().splitlines())
+        if one[0] == "create"
+    )
+    assert "the-secret" not in " ".join(create)
+    assert "a-private-value" not in " ".join(create)
+    envs = [create[i + 1] for i, one in enumerate(create) if one == "-e"]
+    assert "TOKEN" in envs
+    assert "FOO" in envs
+    assert "the-secret|a-private-value" in envlog.read_text()
+
+
+async def test_docker_user_rootless_is_zero_and_unknown_is_none(tmp_path: Path) -> None:
+    from udl.hosts.container import docker_user
+
+    engine = tmp_path / "docker"
+    engine.write_text("#!/bin/sh\necho 'name=seccomp,rootless'\n")
+    engine.chmod(0o755)
+    base = LocalShell(Host.local(str(tmp_path)))
+    assert await docker_user(base, engine=str(engine)) == "0:0"
+    host = Host.local(str(tmp_path)).model_copy(update={"env": {"PATH": str(tmp_path / "none")}})
+    engine.write_text("#!/bin/sh\necho 'name=seccomp'\n")
+    assert await docker_user(LocalShell(host), engine=str(engine)) is None
 
 
 async def test_container_argv_has_every_flag_the_guard_gets(tmp_path: Path) -> None:
@@ -51,8 +144,8 @@ async def test_container_argv_has_every_flag_the_guard_gets(tmp_path: Path) -> N
         labels=["udl-guard=job-1"],
         workdir="/work",
     )
-    assert argv[:2] == ["docker", "run"]
-    assert "--rm" in argv
+    assert argv[:2] == ["docker", "create"]
+    assert "--rm" not in argv
     assert "--cap-drop=ALL" in argv
     assert "--security-opt=no-new-privileges" in argv
     assert "--read-only" in argv
@@ -60,15 +153,18 @@ async def test_container_argv_has_every_flag_the_guard_gets(tmp_path: Path) -> N
     assert argv[argv.index("--user") + 1] == "1000:1000"
     assert argv[argv.index("--pids-limit") + 1] == "512"
     assert argv[argv.index("--memory") + 1] == str(2 * 1024**3)
+    assert argv[argv.index("--memory-swap") + 1] == str(2 * 1024**3)
     assert argv[argv.index("--network") + 1] == "none"
     assert "--label" in argv
     assert "udl-guard=job-1" in argv
     assert argv[argv.index("--name") + 1] == "udl-guard-job-1"
-    assert f"{copy}:/work" in argv
-    assert f"{tmp_path / 'cache'}:/cache" in argv
-    assert "-e" in argv
-    assert "CI=1" in argv
-    assert "A=two words" in argv
+    mounts = [argv[i + 1] for i, one in enumerate(argv) if one == "--mount"]
+    assert f"type=bind,src={copy},dst=/work" in mounts
+    assert f"type=bind,src={tmp_path / 'cache'},dst=/cache" in mounts
+    assert "-v" not in argv
+    envs = [argv[i + 1] for i, one in enumerate(argv) if one == "-e"]
+    assert envs == ["CI", "A"]
+    assert "two words" not in " ".join(argv)
     assert argv[-3:] == ["python:3.12", "make", "check"]
 
 
@@ -97,8 +193,7 @@ def test_podman_keeps_the_users_uid_and_never_mounts_what_it_must_not(tmp_path: 
     assert "127.0.0.1" not in " ".join(argv)
     assert "/var/run/docker.sock" not in " ".join(argv)
     assert str(Path.home()) not in " ".join(argv)
-    assert "--network" in argv
-    assert argv[argv.index("--network") + 1] == "open"
+    assert "--network" not in argv
 
 
 async def test_container_shell_runs_the_command_in_a_container_on_the_base_shell(
@@ -126,13 +221,17 @@ async def test_container_shell_runs_the_command_in_a_container_on_the_base_shell
     result = await shell.run(["make", "check"], cwd=str(copy))
     assert result.returncode == 0
     assert "engine-output" in result.stdout
-    called = last_call(log)
-    assert called[0] == "run"
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    called = next(one for one in calls if one[0] == "create")
     assert "--read-only" in called
     assert called[-3:] == ["python:3.12", "make", "check"]
-    # The host's own environment is not passed into the container.
+    # The host's own environment is not passed into the container; values go through the
+    # engine client's environment, only their names in argv.
     envs = [called[i + 1] for i, one in enumerate(called) if one == "-e"]
-    assert envs == ["CI=1", "A=1"]
+    assert envs == ["CI", "HOME", "A"]
+    assert "A=1" not in " ".join(called)
+    assert any(one[0] == "start" and "--attach" in one for one in calls)
+    assert any(one[0] == "rm" and "-f" in one for one in calls)
 
 
 async def test_container_shell_passes_stdin_and_checks_a_failure(tmp_path: Path) -> None:
@@ -155,9 +254,11 @@ async def test_container_shell_passes_stdin_and_checks_a_failure(tmp_path: Path)
     )
     result = await shell.run(["cat"], cwd=str(copy), stdin=b"hello", check=False)
     assert result.returncode == 0
-    called = last_call(log)
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    called = next(one for one in calls if one[0] == "create")
     assert "-i" in called
     assert called[-2:] == ["img", "cat"]
+    assert any(one[0] == "start" and "--interactive" in one for one in calls)
 
 
 def engine_script(tmp_path: Path, name: str, body: str) -> Path:
@@ -286,7 +387,7 @@ async def test_a_cancelled_or_timed_out_container_is_removed(tmp_path: Path) -> 
         "import json, sys, time\n"
         f"with open({str(log)!r}, 'a') as out:\n"
         "    out.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        "if sys.argv[1] == 'run':\n"
+        "if sys.argv[1] == 'start':\n"
         "    time.sleep(5)\n"
         "print('ok')\n"
     )
@@ -308,9 +409,9 @@ async def test_a_cancelled_or_timed_out_container_is_removed(tmp_path: Path) -> 
     with pytest.raises(TimeoutError):
         await shell.run(["sleep"], cwd=str(copy), within=timedelta(seconds=0.2))
     calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert any(one[0] == "run" for one in calls), calls
-    run = next(one for one in calls if one[0] == "run")
-    name = run[run.index("--name") + 1]
+    assert any(one[0] == "create" for one in calls), calls
+    created = next(one for one in calls if one[0] == "create")
+    name = created[created.index("--name") + 1]
     assert ["rm", "-f", name] in calls
 
 
@@ -348,7 +449,7 @@ async def test_a_missing_image_that_cannot_be_pulled_is_refused(tmp_path: Path) 
     with pytest.raises(NotAllowed, match="no space left"):
         await shell.run(["true"], cwd=str(copy))
     calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert not any(one[0] == "run" for one in calls)
+    assert not any(one[0] == "create" for one in calls)
 
 
 async def test_cleanup_removes_only_ended_jobs_containers(tmp_path: Path) -> None:
@@ -368,12 +469,93 @@ async def test_cleanup_removes_only_ended_jobs_containers(tmp_path: Path) -> Non
     )
     engine.chmod(0o755)
     base = LocalShell(Host.local(str(tmp_path)))
-    removed = await cleanup_ended_containers(base, engine=str(engine), active_jobs={"active-job"})
+    removed = await cleanup_ended_containers(
+        base, engine=str(engine), active_jobs={"active-job"}, owner_id="me"
+    )
     assert removed == ["aaa", "ccc"]
     calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert any("label=udl-owner=me" in one for one in calls)
     assert ["rm", "-f", "aaa"] in calls
     assert ["rm", "-f", "bbb"] not in calls
     assert ["rm", "-f", "ccc"] in calls
+
+
+async def test_cache_volumes_are_per_task_and_a_branch_never_writes_the_base_cache(
+    tmp_path: Path,
+) -> None:
+    from udl.hosts.container import CACHE_TARGET, cache_mounts, cache_volume
+    from udl.hosts.shell import Host
+
+    log = tmp_path / "engine.log"
+    state = tmp_path / "volumes"
+    state.mkdir()
+    engine = tmp_path / "engine"
+    engine.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, pathlib, sys\n"
+        f"with open({str(log)!r}, 'a') as out:\n"
+        "    out.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"state = pathlib.Path({str(state)!r})\n"
+        "if sys.argv[1] == 'volume' and sys.argv[2] == 'inspect':\n"
+        "    sys.exit(0 if (state / sys.argv[3]).exists() else 1)\n"
+        "if sys.argv[1] == 'volume' and sys.argv[2] == 'create':\n"
+        "    (state / sys.argv[3]).touch()\n"
+    )
+    engine.chmod(0o755)
+    base = LocalShell(Host.local(str(tmp_path)))
+    base_mounts = await cache_mounts(
+        base,
+        engine=str(engine),
+        image="img",
+        project="p",
+        repo_name="r",
+        task="T-1",
+        branch="main",
+        base_branch="main",
+    )
+    assert [m.source for m in base_mounts] == [cache_volume("repo", "p", "r")]
+    assert base_mounts[0].target == CACHE_TARGET
+    one = await cache_mounts(
+        base,
+        engine=str(engine),
+        image="img",
+        project="p",
+        repo_name="r",
+        task="T-1",
+        branch="feat",
+        base_branch="main",
+    )
+    two = await cache_mounts(
+        base,
+        engine=str(engine),
+        image="img",
+        project="p",
+        repo_name="r",
+        task="T-2",
+        branch="feat",
+        base_branch="main",
+    )
+    assert one[0].source == cache_volume("task", "p", "T-1")
+    assert two[0].source == cache_volume("task", "p", "T-2")
+    assert one[0].source != base_mounts[0].source
+    assert one[0].source != two[0].source
+    again = await cache_mounts(
+        base,
+        engine=str(engine),
+        image="img",
+        project="p",
+        repo_name="r",
+        task="T-1",
+        branch="feat",
+        base_branch="main",
+    )
+    assert again[0].source == one[0].source
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    seeds = [one for one in calls if one[0] == "run" and any("cp -a" in arg for arg in one)]
+    assert len(seeds) == 2
+    assert all(
+        any(f"{cache_volume('repo', 'p', 'r')}:/from:ro" == arg for arg in one) for one in seeds
+    )
 
 
 async def test_a_slow_pull_does_not_count_as_the_guards_time(tmp_path: Path) -> None:
@@ -392,7 +574,9 @@ async def test_a_slow_pull_does_not_count_as_the_guards_time(tmp_path: Path) -> 
         "    time.sleep(0.5)\n"
         "    print('pulled')\n"
         "    sys.exit(0)\n"
-        "print('ok')\n"
+        "if sys.argv[1] == 'inspect' and sys.argv[2] == '--format':\n"
+        "    print('0 false')\n"
+        "sys.exit(0)\n"
     )
     engine.chmod(0o755)
     copy = tmp_path / "copy"
@@ -425,6 +609,7 @@ async def test_remove_copy_does_not_follow_a_symlink_and_removes_unreadable_fold
     (locked / "file").chmod(0o000)
     locked.chmod(0o000)
     (copy / "link").symlink_to(outside)
-    remove_copy(str(copy))
+    base = LocalShell(Host.local(str(tmp_path)))
+    await remove_copy(base, str(copy))
     assert not copy.exists()
     assert outside.read_text() == "keep me\n"

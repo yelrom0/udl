@@ -164,9 +164,9 @@ def _create_local(
         data = _marker_of(folder)
         if data is None or data.get("job") != str(job_id):
             raise NotAllowed(f"the job's temporary folder {folder} is not udl's own")
-        from udl.hosts.container import remove_copy
+        from udl.hosts.container import remove_local_tree
 
-        remove_copy(str(folder))
+        remove_local_tree(str(folder))
     folder.mkdir(mode=0o700)
     marker_file = folder / MARKER
     marker_file.write_text(_marker_text(job_id=job_id, project=project, task=task, now=now))
@@ -198,9 +198,9 @@ def _clean_local(
             known_job_ids=known_job_ids,
         ):
             with contextlib.suppress(OSError):
-                from udl.hosts.container import remove_copy
+                from udl.hosts.container import remove_local_tree
 
-                remove_copy(str(folder))
+                remove_local_tree(str(folder))
 
 
 async def _remote_markers(shell: HostShell, root: str) -> list[tuple[str, dict[str, str]]]:
@@ -375,9 +375,9 @@ def _remove_local(folder: Path, job_id: UUID | None = None) -> bool:
     if job_id is not None and data.get("job") != str(job_id):
         return False
     try:
-        from udl.hosts.container import remove_copy
+        from udl.hosts.container import remove_local_tree
 
-        remove_copy(str(folder))
+        remove_local_tree(str(folder))
     except OSError:
         return False
     return not folder.exists()

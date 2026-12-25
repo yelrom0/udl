@@ -40,10 +40,12 @@ from udl.errors import (
 from udl.hosts import Host, HostName, HostShell, HostTransport
 from udl.hosts.container import (
     ContainerShell,
+    cache_mounts,
     choose_engine,
-    host_user,
+    docker_user,
     make_copy,
     remove_copy,
+    udl_id,
 )
 from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
@@ -689,7 +691,26 @@ async def run_gate(
             raise NotAllowed("A container guard needs the job's own folder")
         copy_path = f"{tmp_dir}/copy"
         await make_copy(shell, source=task.worktree or "", sha=sha, dest=copy_path)
-        user = await host_user(shell) if engine.name == "docker" else None
+        if engine.name == "docker":
+            user = await docker_user(shell, engine=engine.binary)
+            if user is None:
+                raise NotAllowed(
+                    "Could not tell this host user's uid and gid, so the container will not "
+                    "run as root",
+                    hint="Give the guard a user on the host, or use Podman.",
+                )
+        else:
+            user = None
+        mounts = await cache_mounts(
+            shell,
+            engine=engine.binary,
+            image=image,
+            project=task.project,
+            repo_name=repo.name,
+            task=task.key,
+            branch=task.branch or "",
+            base_branch=repo.base_branch,
+        )
         container_shell = ContainerShell(
             shell,
             engine=engine.binary,
@@ -697,12 +718,13 @@ async def run_gate(
             image=image,
             job_id=str(temp_job_id),
             copy=copy_path,
-            mounts=[],
+            mounts=mounts,
             env=env or {},
             network="none" if network == "none" else "open",
             memory=memory,
             user=user,
             source_cwd=task.worktree,
+            owner_id=udl_id(),
         )
         run_shell = container_shell
 
@@ -731,13 +753,13 @@ async def run_gate(
                 gate = await run()
     except BaseException:
         if copy_path is not None:
-            remove_copy(copy_path)
+            await remove_copy(shell, copy_path)
         if created is not None:
             with contextlib.suppress(Exception):
                 await job_tmp.remove(shell, created, temp_job_id)
         raise
     if copy_path is not None:
-        remove_copy(copy_path)
+        await remove_copy(shell, copy_path)
     capped = over_cap(gate, limits)
     if created is not None and (capped is not None or gate.returncode == 0):
         await job_tmp.remove(shell, created, temp_job_id)

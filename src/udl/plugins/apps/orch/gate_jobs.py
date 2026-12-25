@@ -19,6 +19,7 @@ from udl.clock import Clock
 from udl.core.service import UDLService
 from udl.errors import NotAllowed, PluginFailed, ToolUnavailable, UDLError
 from udl.hosts import Host
+from udl.hosts.container import choose_engine, cleanup_ended_containers, udl_id
 from udl.hosts.shell import HostShell, LocalShell, ResourceLimits, enforces, unit_name
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import guard_plan, job_tmp, workspace
@@ -596,12 +597,29 @@ class GateJobs:
         except Exception:
             log.warning("watching task changes for gate jobs", exc_info=True)
 
+    async def _remove_stale_containers(self) -> None:
+        """Remove this udl's guard containers left by jobs that ended with the old process."""
+        owner = udl_id()
+        for host in await self._service.hosts.all():
+            shell = await self._service.hosts.shell(host.name)
+            try:
+                engine = await choose_engine(shell, host.container_engine)
+            except NotAllowed:
+                continue
+            try:
+                await cleanup_ended_containers(
+                    shell, engine=engine.binary, active_jobs=set(), owner_id=owner
+                )
+            except Exception:
+                log.warning("removing stale guard containers on %s", host.name, exc_info=True)
+
     async def recover(self) -> None:
         """Give back jobs that were running when udl stopped; fail one stopped twice."""
         try:
             await self._reaper.recover()
         except Exception:
             log.warning("recovering gate jobs", exc_info=True)
+        await self._remove_stale_containers()
         running = await self._jobs.running()
         active = {one.id for one in running}
         for found in running:

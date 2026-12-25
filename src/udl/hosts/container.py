@@ -4,9 +4,14 @@ The container is started through the host's own shell (local or SSH), so the sam
 both: the engine argv is built here, and the host's shell only starts the engine.
 """
 
+from __future__ import annotations
+
 # System Imports
+import asyncio
 import contextlib
+import hashlib
 import os
+import re
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -15,12 +20,30 @@ from typing import Literal
 from uuid import uuid4
 
 # Local Imports
-from udl.errors import Cancelled, NotAllowed, OverCap, PluginFailed, ToolUnavailable
+from udl.errors import NotAllowed, OverCap, PluginFailed, ToolUnavailable
 from udl.hosts.shell import Host, HostShell, Interaction, ResourceLimits, size_words
 from udl.process import CancelToken, ProcessResult
 
 # The environment names udl itself gives a container; a guard may not set them.
 RESERVED_ENV = frozenset({"CI", "HOME", "PATH"})
+IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]*$")
+"""What an image reference may look like: a name with registry, port, path, tag or digest."""
+
+
+def check_image(image: str) -> None:
+    """Refuse an image that is an option or otherwise not an image reference."""
+    if not IMAGE_RE.match(image) or image.startswith("-"):
+        raise ValueError(f"{image!r} is not a container image reference")
+
+
+def _mount_spec(mount: Mount) -> str:
+    for value in (mount.source, mount.target):
+        if any(bad in value for bad in (",", "\n", "\r")):
+            raise ValueError(f"a mount path may not hold a comma or a line break: {value!r}")
+    spec = f"type=bind,src={mount.source},dst={mount.target}"
+    if mount.read_only:
+        spec += ",readonly"
+    return spec
 
 
 @dataclass(frozen=True)
@@ -107,11 +130,11 @@ def container_argv(
     interactive: bool = False,
     source_cwd: str | None = None,
 ) -> list[str]:
-    """The engine command line that starts `argv` in a container for one guard run."""
+    """The engine command line that makes a container for one guard run."""
+    check_image(image)
     result = [
         engine,
-        "run",
-        "--rm",
+        "create",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--read-only",
@@ -121,9 +144,9 @@ def container_argv(
         name,
         "--pids-limit",
         str(pids_limit),
-        "--network",
-        network,
     ]
+    if network == "none":
+        result += ["--network", "none"]
     if interactive:
         result.append("-i")
     if Path(engine).name == "podman":
@@ -131,15 +154,12 @@ def container_argv(
     elif user is not None:
         result += ["--user", user]
     if memory is not None:
-        result += ["--memory", str(memory)]
+        result += ["--memory", str(memory), "--memory-swap", str(memory)]
     for label in labels:
         result += ["--label", label]
-    result += ["-v", f"{copy}:{workdir}"]
+    result += ["--mount", _mount_spec(Mount(copy, workdir))]
     for mount in mounts:
-        spec = f"{mount.source}:{mount.target}"
-        if mount.read_only:
-            spec += ":ro"
-        result += ["-v", spec]
+        result += ["--mount", _mount_spec(mount)]
     inside = workdir
     if cwd is not None:
         base = Path(source_cwd) if source_cwd is not None else Path(copy)
@@ -149,8 +169,8 @@ def container_argv(
             raise ValueError(f"{cwd!r} is not inside the job's copy {copy!r}") from None
         inside = workdir if relative == Path() else f"{workdir}/{relative.as_posix()}"
     result += ["--workdir", inside]
-    for key, value in env.items():
-        result += ["-e", f"{key}={value}"]
+    for key in env:
+        result += ["-e", key]
     result += [image, *argv]
     return result
 
@@ -176,6 +196,7 @@ class ContainerShell:
         labels: Sequence[str] = (),
         workdir: str = "/work",
         source_cwd: str | None = None,
+        owner_id: str | None = None,
     ) -> None:
         self.base = base
         self.host: Host = base.host
@@ -190,7 +211,8 @@ class ContainerShell:
         self.memory = memory
         self.pids_limit = pids_limit
         self.user = user
-        self.labels = [*labels, f"udl-guard={job_id}"]
+        self.owner_id = owner_id or udl_id()
+        self.labels = [*labels, f"udl-guard={job_id}", f"udl-owner={self.owner_id}"]
         self.workdir = workdir
         self.source_cwd = source_cwd
         self._image_ready = False
@@ -220,19 +242,32 @@ class ContainerShell:
         """End a container by name and wait for it to be gone."""
         await self.base.run([self.engine, "rm", "-f", name], check=False)
 
+    def _merged_env(
+        self,
+        env: Mapping[str, str] | None,
+        secret_env: Mapping[str, str] | None,
+    ) -> dict[str, str]:
+        merged = {
+            "CI": "1",
+            "HOME": "/tmp",  # noqa: S108 - (a tmpfs inside the container)
+            **self.own_env,
+            **(env or {}),
+            **(secret_env or {}),
+        }
+        for key in merged:
+            if key in RESERVED_ENV and key not in ("CI", "HOME"):
+                raise ValueError(f"environment name {key!r} is set by udl itself")
+        return merged
+
     def _argv(
         self,
         argv: Sequence[str],
         *,
         cwd: str | None,
-        env: Mapping[str, str] | None,
+        env: Mapping[str, str],
         stdin: bytes | None,
         name: str,
     ) -> list[str]:
-        merged = {"CI": "1", **self.own_env, **(env or {})}
-        for key in merged:
-            if key in RESERVED_ENV and key != "CI":
-                raise ValueError(f"environment name {key!r} is set by udl itself")
         return container_argv(
             self.engine,
             name=name,
@@ -241,7 +276,7 @@ class ContainerShell:
             cwd=cwd,
             copy=self.copy,
             mounts=self.mounts,
-            env=merged,
+            env=env,
             network=self.network,
             memory=self.memory,
             pids_limit=self.pids_limit,
@@ -251,6 +286,44 @@ class ContainerShell:
             interactive=stdin is not None,
             source_cwd=self.source_cwd,
         )
+
+    async def _create(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None,
+        env: Mapping[str, str] | None,
+        secret_env: Mapping[str, str] | None,
+        stdin: bytes | None,
+        name: str,
+    ) -> list[str]:
+        """Make the container and wait for the engine to have made it; answer its client env."""
+        merged = self._merged_env(env, secret_env)
+        line = self._argv(argv, cwd=cwd, env=merged, stdin=stdin, name=name)
+        made = await self.base.run(
+            line,
+            env=merged,
+            check=False,
+            within=timedelta(hours=1),
+        )
+        if made.returncode != 0:
+            if made.returncode == 127 and self.engine in (made.stderr or made.stdout):
+                raise ToolUnavailable(f"{self.engine_name} is not installed on {self.host.name}")
+            lines = [one for one in (made.stderr or made.stdout).strip().splitlines() if one]
+            detail = f": {lines[-1]}" if lines else ""
+            raise NotAllowed(f"the container could not be made{detail}")
+        return line
+
+    async def _inspect(self, name: str) -> tuple[int, bool]:
+        """The container's exit code and whether the kernel ended it at its memory cap."""
+        done = await self.base.run(
+            [self.engine, "inspect", "--format", "{{.State.ExitCode}} {{.State.OOMKilled}}", name],
+            check=False,
+        )
+        parts = done.stdout.strip().split()
+        if len(parts) >= 2 and parts[0].lstrip("-").isdigit():
+            return int(parts[0]), parts[1].lower() == "true"
+        return 1, False
 
     async def run(
         self,
@@ -269,36 +342,51 @@ class ContainerShell:
     ) -> ProcessResult:
         await self._ensure_image()
         name = f"udl-guard-{self.job_id}-{uuid4().hex[:8]}"
-        line = self._argv(argv, cwd=cwd, env=env, stdin=stdin, name=name)
+        await self._create(
+            argv,
+            cwd=cwd,
+            env=env,
+            secret_env=secret_env,
+            stdin=stdin,
+            name=name,
+        )
         try:
-            result = await self.base.run(
-                line,
+            started = await self.base.run(
+                [
+                    self.engine,
+                    "start",
+                    "--attach",
+                    *(["--interactive"] if stdin is not None else []),
+                    name,
+                ],
                 stdin=stdin,
                 within=within,
                 cancel=cancel,
                 check=False,
                 tail=tail,
             )
-        except Cancelled, TimeoutError:
-            await self._remove(name)
-            raise
-        if result.returncode == 127 and self.engine in (result.stderr or result.stdout):
+            code, oom = await self._inspect(name)
+        finally:
+            await asyncio.shield(self._remove(name))
+        if started.returncode == 127 and self.engine in (started.stderr or started.stdout):
             raise ToolUnavailable(f"{self.engine_name} is not installed on {self.host.name}")
-        if self.memory is not None and result.returncode == 137 and check:
+        if oom and self.memory is not None:
+            code = 137
+        if self.memory is not None and code == 137 and check:
             raise OverCap(f"The program passed its memory cap of {size_words(self.memory)}")
-        if check and result.returncode != 0:
-            lines = [one for one in (result.stderr or result.stdout).strip().splitlines() if one]
+        if check and code != 0:
+            lines = [one for one in (started.stderr or started.stdout).strip().splitlines() if one]
             detail = f": {lines[-1]}" if lines else ""
             raise PluginFailed(
-                f"{argv[0]} failed with exit code {result.returncode}{detail}",
+                f"{argv[0]} failed with exit code {code}{detail}",
                 hint="\n".join(lines[-5:]) or None,
             )
         return ProcessResult(
-            returncode=result.returncode,
-            stdout=result.stdout,
-            stderr=result.stderr,
-            truncated=result.truncated,
-            limits="enforced" if self.memory is not None else result.limits,
+            returncode=code,
+            stdout=started.stdout,
+            stderr=started.stderr,
+            truncated=started.truncated,
+            limits="enforced" if self.memory is not None else started.limits,
         )
 
     def stream(
@@ -313,7 +401,9 @@ class ContainerShell:
         limits: ResourceLimits | None = None,
         unit: str | None = None,
     ) -> AsyncGenerator[bytes]:
-        return self._stream(argv, cwd=cwd, env=env, stdin=stdin, within=within)
+        return self._stream(
+            argv, cwd=cwd, env=env, secret_env=secret_env, stdin=stdin, within=within
+        )
 
     async def _stream(
         self,
@@ -321,18 +411,22 @@ class ContainerShell:
         *,
         cwd: str | None,
         env: Mapping[str, str] | None,
+        secret_env: Mapping[str, str] | None,
         stdin: bytes | None,
         within: timedelta | None,
     ) -> AsyncGenerator[bytes]:
         await self._ensure_image()
         name = f"udl-guard-{self.job_id}-{uuid4().hex[:8]}"
-        line = self._argv(argv, cwd=cwd, env=env, stdin=stdin, name=name)
+        await self._create(argv, cwd=cwd, env=env, secret_env=secret_env, stdin=stdin, name=name)
         try:
-            async for chunk in self.base.stream(line, stdin=stdin, within=within):
+            start = [self.engine, "start", "--attach"]
+            if stdin is not None:
+                start.append("--interactive")
+            start.append(name)
+            async for chunk in self.base.stream(start, stdin=stdin, within=within):
                 yield chunk
-        except Cancelled, TimeoutError:
-            await self._remove(name)
-            raise
+        finally:
+            await asyncio.shield(self._remove(name))
 
     async def interact(
         self,
@@ -345,8 +439,13 @@ class ContainerShell:
     ) -> Interaction:
         await self._ensure_image()
         name = f"udl-guard-{self.job_id}-{uuid4().hex[:8]}"
-        line = self._argv(argv, cwd=cwd, env=env, stdin=b"", name=name)
-        return await self.base.interact(line, within=within)
+        await self._create(argv, cwd=cwd, env=env, secret_env=secret_env, stdin=b"", name=name)
+        try:
+            return await self.base.interact(
+                [self.engine, "start", "--attach", "--interactive", name], within=within
+            )
+        finally:
+            await asyncio.shield(self._remove(name))
 
     def forward(self, port: int):
         """Forward a loopback port of the host (the container is per command)."""
@@ -396,8 +495,18 @@ async def make_copy(base: HostShell, *, source: str, sha: str, dest: str) -> Non
     )
 
 
-def remove_copy(path: str) -> None:
-    """Throw a copy away without following any symlink, even when a guard made it unreadable."""
+async def remove_copy(base: HostShell, path: str) -> None:
+    """Throw a copy away on its host without following any symlink, even when a guard made it
+    unreadable. The removal goes through the host's own shell, local or SSH."""
+    script = (
+        'p=$1; [ -L "$p" ] && { rm -f -- "$p"; exit 0; }; [ -e "$p" ] || exit 0; '
+        'find "$p" -type d -exec chmod u+rwx {} + 2>/dev/null; rm -rf -- "$p"'
+    )
+    await base.run(["sh", "-c", script, "sh", path], check=False)
+
+
+def remove_local_tree(path: str) -> None:
+    """The same removal on this machine's own disk (for udl's temporary job folders)."""
     root = Path(path)
     if not os.path.lexists(root):
         return
@@ -433,6 +542,13 @@ def _remove_tree(folder: Path) -> None:
         folder.rmdir()
 
 
+def udl_id() -> str:
+    """This udl's own id, stable across restarts, for labels on its containers."""
+    from udl.config import data_dir
+
+    return hashlib.sha256(str(data_dir()).encode()).hexdigest()[:16]
+
+
 async def host_user(base: HostShell) -> str | None:
     """This host user's uid and gid as `uid:gid`, for Docker's `--user`."""
     found = await base.run(["sh", "-c", "id -u; id -g"], check=False)
@@ -442,15 +558,95 @@ async def host_user(base: HostShell) -> str | None:
     return None
 
 
+async def docker_user(base: HostShell, *, engine: str) -> str | None:
+    """The `--user` Docker gets: rootless Docker uses 0:0 (the person themselves there),
+    otherwise this host user's uid:gid. None: it could not be told, and root is not a guess."""
+    try:
+        info = await base.run([engine, "info", "--format", "{{.SecurityOptions}}"], check=False)
+    except ToolUnavailable:
+        return None
+    if info.returncode == 0 and "rootless" in info.stdout.lower():
+        return "0:0"
+    try:
+        return await host_user(base)
+    except ToolUnavailable:
+        return None
+
+
+CACHE_TARGET = "/cache"
+
+
+def cache_volume(kind: str, project: str, name: str) -> str:
+    """The deterministic name of a repo's or a task's cache volume."""
+    digest = hashlib.sha256(f"{project}/{name}".encode()).hexdigest()[:16]
+    return f"udl-cache-{kind}-{digest}"
+
+
+async def _ensure_volume(base: HostShell, *, engine: str, volume: str) -> bool:
+    """Make `volume` when it isn't there; answer whether it was made now."""
+    seen = await base.run([engine, "volume", "inspect", volume], check=False)
+    if seen.returncode == 0:
+        return False
+    await base.run([engine, "volume", "create", volume], check=False)
+    return True
+
+
+async def cache_mounts(
+    base: HostShell,
+    *,
+    engine: str,
+    image: str,
+    project: str,
+    repo_name: str,
+    task: str,
+    branch: str,
+    base_branch: str,
+) -> list[Mount]:
+    """The job's cache volume: the repo's own for a run of the base branch; a task's own copy
+    for any other branch, filled once from the repo's own and never written back."""
+    repo_volume = cache_volume("repo", project, repo_name)
+    await _ensure_volume(base, engine=engine, volume=repo_volume)
+    if branch == base_branch:
+        return [Mount(repo_volume, CACHE_TARGET)]
+    task_volume = cache_volume("task", project, task)
+    if await _ensure_volume(base, engine=engine, volume=task_volume):
+        await base.run(
+            [
+                engine,
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "-v",
+                f"{repo_volume}:/from:ro",
+                "-v",
+                f"{task_volume}:{CACHE_TARGET}",
+                image,
+                "sh",
+                "-c",
+                f"cp -a /from/. {CACHE_TARGET}/ 2>/dev/null || true",
+            ],
+            check=False,
+        )
+    return [Mount(task_volume, CACHE_TARGET)]
+
+
 async def cleanup_ended_containers(
-    base: HostShell, *, engine: str, active_jobs: set[str]
+    base: HostShell,
+    *,
+    engine: str,
+    active_jobs: set[str],
+    owner_id: str | None = None,
 ) -> list[str]:
-    """Remove containers labelled `udl-guard=<job>` whose job is not active any more."""
+    """Remove this udl's containers whose job is not active any more, never another udl's."""
+    owner = owner_id or udl_id()
     listed = await base.run(
         [
             engine,
             "ps",
             "-aq",
+            "--filter",
+            f"label=udl-owner={owner}",
             "--filter",
             "label=udl-guard",
             "--format",
