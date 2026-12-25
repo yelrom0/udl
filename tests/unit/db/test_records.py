@@ -56,8 +56,11 @@ def test_a_base_for_kinds_is_not_a_kind() -> None:
         def example(cls) -> Kind:
             return cls()
 
-    assert Kind in record_kinds()
-    assert Base not in record_kinds()
+    try:
+        assert Kind in record_kinds()
+        assert Base not in record_kinds()
+    finally:
+        RECORD_KINDS.pop("test_based", None)
 
 
 @pytest.mark.parametrize(
@@ -118,8 +121,11 @@ def test_an_indexed_field_may_be_typed_with_an_alias() -> None:
         def example(cls) -> Named:
             return cls(name="x")
 
-    assert indexed_type(Named, "name") == (str, False)
-    assert indexed_type(Named, "other") == (str, True)
+    try:
+        assert indexed_type(Named, "name") == (str, False)
+        assert indexed_type(Named, "other") == (str, True)
+    finally:
+        RECORD_KINDS.pop("test_named", None)
 
 
 def test_another_class_cannot_be_a_kind_that_is_taken() -> None:
