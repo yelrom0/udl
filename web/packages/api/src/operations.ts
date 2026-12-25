@@ -51,6 +51,7 @@ export const operations = {
 	get_workspace: { method: "get", path: "/hub/workspaces/{name}" },
 	github_comment: { method: "post", path: "/integrations/github/comment" },
 	github_get_pull: { method: "post", path: "/integrations/github/get_pull" },
+	github_installations: { method: "post", path: "/integrations/github/installations" },
 	github_list_pulls: { method: "post", path: "/integrations/github/list_pulls" },
 	github_merge_pull: { method: "post", path: "/integrations/github/merge_pull" },
 	github_open_pull: { method: "post", path: "/integrations/github/open_pull" },

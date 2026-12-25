@@ -3187,6 +3187,7 @@
         "enum": [
           "oauth",
           "tokens",
+          "app",
           "none"
         ],
         "title": "ConnectMethod",
@@ -3211,6 +3212,17 @@
             ],
             "description": "The page to open in a browser to finish connecting it (OAuth): its answer is waited for\n10 minutes. None: it is connected.",
             "title": "Authorization Url"
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonObject"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a GitHub App account: the manifest the browser posts to authorization_url."
           }
         },
         "required": [
@@ -3719,6 +3731,18 @@
             "description": "False when there was nothing to delete.",
             "title": "Deleted",
             "type": "boolean"
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What to tell the person about what stays at the service (e.g. where to delete an app).",
+            "title": "Notice"
           },
           "revoked": {
             "anyOf": [
@@ -6841,6 +6865,58 @@
         "title": "GetTaskRequest",
         "type": "object"
       },
+      "GitHubInstallation": {
+        "additionalProperties": false,
+        "description": "One installation of a GitHub App, with the repositories it may use.",
+        "properties": {
+          "account": {
+            "description": "The GitHub account (user or organisation) it is installed on.",
+            "title": "Account",
+            "type": "string"
+          },
+          "id": {
+            "description": "The installation's id.",
+            "title": "Id",
+            "type": "integer"
+          },
+          "repos": {
+            "description": "The repositories (owner/name) it may use.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "suspended": {
+            "default": false,
+            "description": "Whether GitHub has suspended it.",
+            "title": "Suspended",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "account"
+        ],
+        "title": "GitHubInstallation",
+        "type": "object"
+      },
+      "GitHubInstallations": {
+        "additionalProperties": false,
+        "description": "The installations of a GitHub App account.",
+        "properties": {
+          "installations": {
+            "description": "The installations, own account and organisations.",
+            "items": {
+              "$ref": "#/components/schemas/GitHubInstallation"
+            },
+            "title": "Installations",
+            "type": "array"
+          }
+        },
+        "title": "GitHubInstallations",
+        "type": "object"
+      },
       "GithubCommentRequest": {
         "additionalProperties": false,
         "description": "Comment on a pull request.",
@@ -6915,6 +6991,26 @@
           "number"
         ],
         "title": "GithubGetPullRequest",
+        "type": "object"
+      },
+      "GithubInstallationsRequest": {
+        "additionalProperties": false,
+        "description": "A request with no fields.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          }
+        },
+        "title": "GithubInstallationsRequest",
         "type": "object"
       },
       "GithubListPullsRequest": {
@@ -28088,6 +28184,103 @@
           }
         ],
         "summary": "Read one pull request: where it is, whether it may be merged, its checks, and the",
+        "tags": [
+          "github"
+        ]
+      }
+    },
+    "/integrations/github/installations": {
+      "post": {
+        "description": "The repositories the GitHub App may use (after choosing them on GitHub).",
+        "operationId": "github_installations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubInstallationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubInstallations"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The repositories the GitHub App may use (after choosing them on GitHub).",
         "tags": [
           "github"
         ]

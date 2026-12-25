@@ -529,6 +529,16 @@ def handler_for(control: Control) -> type[BaseHTTPRequestHandler]:
                     control.comment(
                         repo=said.repo, number=said.number, text=said.text, login=said.login
                     )
+                elif path == "/github/manifest":
+                    if control.fake_github is None:
+                        raise ValueError("this control has no fake GitHub")
+                    asked_manifest = body.get("manifest") if isinstance(body, dict) else None
+                    if not isinstance(asked_manifest, dict):
+                        raise ValueError("the body must hold a manifest object")
+                    code = f"code-{time.time_ns()}"
+                    control.fake_github.manifest(code, asked_manifest)
+                    self.answer(200, {"code": code})
+                    return
                 else:
                     self.fail(404, "no such control")
                     return

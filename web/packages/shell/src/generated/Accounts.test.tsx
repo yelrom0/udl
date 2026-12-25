@@ -502,4 +502,75 @@ describe("an integration's accounts", () => {
 
 		expect(container.textContent).toBe("");
 	});
+	it("creates a GitHub App from its manifest", async () => {
+		const fake = draw(
+			plugin({
+				name: "github",
+				accounts: { connect: ["app", "tokens"], access_levels: [], options_schema: {} },
+			}),
+		);
+		fake.handle("list_accounts", () => ({ accounts: [] }));
+		fake.handle("connect_account", () => ({
+			account: account("github", "work", { method: "app" }),
+			authorization_url: "https://github.com/settings/apps/new?state=s1",
+			manifest: { name: "udl-abcd", public: false },
+		}));
+
+		await screen.findByText("No accounts yet.");
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "work" } });
+		fireEvent.change(screen.getByLabelText("How"), { target: { value: "app" } });
+		fireEvent.click(screen.getByRole("button", { name: "Create an app for udl" }));
+
+		await waitFor(() =>
+			expect(fake.calls.find((call) => call.id === "connect_account")?.body).toMatchObject({
+				integration: "github",
+				name: "work",
+				method: "app",
+			}),
+		);
+		const form = (await screen.findByRole("button", { name: "Continue to GitHub" })).closest(
+			"form",
+		);
+		expect(form?.getAttribute("action")).toBe("https://github.com/settings/apps/new?state=s1");
+		expect(form?.querySelector('input[name="manifest"]')?.getAttribute("value")).toBe(
+			JSON.stringify({ name: "udl-abcd", public: false }),
+		);
+	});
+
+	it("chooses the repos an app may use and saves them", async () => {
+		const fake = draw(
+			plugin({
+				name: "github",
+				accounts: { connect: ["app", "tokens"], access_levels: [], options_schema: {} },
+			}),
+		);
+		fake.handle("list_accounts", () => ({
+			accounts: [
+				account("github", "work", {
+					method: "app",
+					options: { app_slug: "udl-abcd", repos: [] },
+				}),
+			],
+		}));
+		fake.handle("github_installations", () => ({
+			installations: [{ id: 42, account: "acme", repos: ["acme/widgets"], suspended: false }],
+		}));
+		fake.handle("set_account", () => account("github", "work", { method: "app" }));
+
+		await screen.findByText("github:work");
+		expect(
+			screen.getByRole("link", { name: "Install the app on GitHub" }).getAttribute("href"),
+		).toBe("https://github.com/apps/udl-abcd/installations/new");
+		fireEvent.click(screen.getByRole("button", { name: "Choose the repos" }));
+
+		const box = await screen.findByRole("checkbox", { name: "acme/widgets" });
+		fireEvent.click(box);
+		fireEvent.click(screen.getByRole("button", { name: "Save the repos" }));
+
+		await waitFor(() => {
+			const saved = fake.calls.find((call) => call.id === "set_account");
+			expect(saved?.body).toEqual({ options: { repos: ["acme/widgets"] } });
+			expect(saved?.params).toEqual({ account: "github:work" });
+		});
+	});
 });

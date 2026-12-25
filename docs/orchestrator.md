@@ -177,6 +177,10 @@ on_breach = "act_and_tell"          # hold the host, and say why
 ```sh
 udl secrets onepassword login                       # a service account token, for op:// references
 
+# GitHub: create udl's own GitHub App in the browser, under Settings → Accounts → GitHub →
+# "Create an app for udl", then choose the repos it may use. A GitHub App reaches only the
+# repos chosen for it, and udl renews its access itself, an hour at a time; the app's private
+# key goes into the secret store. A personal token stays possible:
 # A token or key given as an op:// reference is read when it is used, and udl keeps only the
 # reference (never the secret). --tokens-stdin reads the tokens as one JSON object:
 printf '{"token": "op://udl/GitHub/credential"}' | \
