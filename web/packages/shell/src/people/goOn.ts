@@ -8,6 +8,9 @@
 import type { useNavigate } from "@tanstack/react-router";
 import { navigate as goTo } from "../plugins/navigation";
 import { basePath, routeToWorkspace } from "../workspace";
+
+const PLAIN = "/ui";
+
 import { landing } from "./landing";
 import { usePeople } from "./store";
 
@@ -22,7 +25,7 @@ export function safeNext(next: string | undefined): string | null {
 		if (url.origin !== base) {
 			return null;
 		}
-		if (url.pathname !== "/ui" && !url.pathname.startsWith("/ui/")) {
+		if (url.pathname !== PLAIN && !url.pathname.startsWith(`${PLAIN}/`)) {
 			return null;
 		}
 		return `${url.pathname}${url.search}`;
@@ -45,7 +48,7 @@ export function nextPath(next: string | undefined): string | null {
 /** The page base of an address: `/ui` or `/ui/w/<name>` (the whole workspace part). */
 export function baseOfAddress(pathname: string): string {
 	const match = /^\/ui\/w\/([^/]+)(?:\/|$)/.exec(pathname);
-	return match === null ? "/ui" : `/ui/w/${match[1]}`;
+	return match === null ? PLAIN : `${PLAIN}/w/${match[1]}`;
 }
 
 /** Go on after a sign-in has made the page signed in. */
@@ -59,14 +62,14 @@ export async function goOnAfter(
 	const destination = await landing(target);
 	if (raw !== null) {
 		const nextBase = baseOfAddress(new URL(raw, window.location.origin).pathname);
-		if (nextBase.startsWith("/ui/w/") && nextBase !== basePath()) {
+		if (nextBase.startsWith(`${PLAIN}/w/`) && nextBase !== basePath()) {
 			window.location.assign(raw);
 			return;
 		}
 	}
 	if (basePath() === "/ui") {
 		const parsed = new URL(destination, window.location.origin);
-		const pathname = parsed.pathname === "/" ? "/ui/" : `/ui${parsed.pathname}`;
+		const pathname = parsed.pathname === "/" ? `${PLAIN}/` : `${PLAIN}${parsed.pathname}`;
 		const moved = await routeToWorkspace({
 			location: { pathname, search: parsed.search, hash: parsed.hash },
 		});

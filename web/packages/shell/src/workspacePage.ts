@@ -6,6 +6,8 @@
  * to the start page. The query and hash are always dropped.
  */
 
+import { GENERATED_URL } from "./generated/load";
+import { PLUGINS_URL } from "./plugins/list";
 import { matchRoute } from "./plugins/routes";
 import { WORKSPACE_HEADER } from "./workspace";
 
@@ -47,9 +49,7 @@ export async function destinationInWorkspace(
 		}
 		return answer.json();
 	};
-	const loaded = Promise.all([load("/ui/plugins.json"), load("/ui/generated.json")]).catch(
-		() => null,
-	);
+	const loaded = Promise.all([load(PLUGINS_URL), load(GENERATED_URL)]).catch(() => null);
 	const both = await Promise.race([loaded, timeout]);
 	if (timer !== undefined) {
 		clearTimeout(timer);

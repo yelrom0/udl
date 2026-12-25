@@ -9,6 +9,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
+import { basePath } from "../workspace";
 import { said } from "./api";
 import { goOnAfter } from "./goOn";
 import { QrCode } from "./QrCode";
@@ -91,7 +92,7 @@ export function NewSignIn<T>({
 		usePeople.getState().resetViewer();
 		preferences.getState().clear();
 		session.setState({ state: "signed-in" });
-		void goOnAfter(navigate, "/ui/account").then(() => {
+		void goOnAfter(navigate, `${basePath()}/account`).then(() => {
 			held.token = null;
 			held.accepted = false;
 		});
@@ -118,7 +119,7 @@ export function NewSignIn<T>({
 		window.history.replaceState(null, "", window.location.pathname + window.location.search);
 		if (givenToken !== null && givenToken !== "" && held.accepted) {
 			// (The page was remounted as the session became signed in: the link is used.)
-			void goOnAfter(navigate, "/ui/account").then(() => {
+			void goOnAfter(navigate, `${basePath()}/account`).then(() => {
 				held.token = null;
 				held.accepted = false;
 			});
