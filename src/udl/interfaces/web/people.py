@@ -1049,7 +1049,11 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             else ()
         )
         role = next(
-            (membership.role for membership in memberships if membership.workspace == workspace_name),
+            (
+                membership.role
+                for membership in memberships
+                if membership.workspace == workspace_name
+            ),
             None,
         )
         setup = setup_for(
