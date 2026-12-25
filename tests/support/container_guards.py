@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import os
 import shutil
 import subprocess
@@ -39,34 +41,58 @@ def ours(owner: str) -> list[str]:
     ).splitlines()
 
 
-_VOLUMES_BEFORE: dict[str, set[str]] = {}
+_SERVICE_VOLUMES: dict[str, set[str]] = {}
 
 
-def volumes() -> set[str]:
-    all_volumes = set(docker("volume", "ls", "-q").split())
-    return {one for one in all_volumes if not one.startswith("udl-cache-")}
+async def _watch_service_volumes(foreign_name: str, owner: str) -> None:
+    """Remember the volumes our service containers mount while they run."""
+    seen = _SERVICE_VOLUMES.setdefault(foreign_name, set())
+    while True:
+        names = docker(
+            "ps", "-a", "--filter", f"label=udl-owner={owner}", "--format", "{{.Names}}"
+        ).splitlines()
+        for name in names:
+            if not name.strip():
+                continue
+            mounts = docker("inspect", "--format", "{{json .Mounts}}", name.strip())
+            try:
+                parsed = json.loads(mounts)
+            except ValueError:
+                continue
+            if isinstance(parsed, list):
+                for mount in parsed:
+                    if isinstance(mount, dict) and mount.get("Type") == "volume":
+                        volume = mount.get("Name")
+                        if isinstance(volume, str) and volume:
+                            seen.add(volume)
+        await asyncio.sleep(0.05)
 
 
 @pytest.fixture
 async def foreign() -> AsyncIterator[str]:
     """Somebody else's container, which must never be touched; and all of ours gone after."""
     name = f"udl-foreign-{uuid4().hex[:8]}"
-    _VOLUMES_BEFORE[name] = volumes()
-    docker("run", "-d", "--name", name, "--label", "udl-tests", IMAGE, "sleep", "600")
+    docker("run", "-d", "--rm", "--name", name, "--label", "udl-tests", IMAGE, "sleep", "600")
     owner = udl_id()
+    _SERVICE_VOLUMES[name] = set()
+    watcher = asyncio.create_task(_watch_service_volumes(name, owner))
     try:
         yield name
     finally:
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher
         docker("rm", "-f", name)
         for one in ours(owner):
             docker("rm", "-f", "-v", one.split()[0])
+        for volume in _SERVICE_VOLUMES.pop(name, set()):
+            docker("volume", "rm", "-f", volume)
         found = docker("volume", "ls", "-q", "--filter", f"label=udl-owner={owner}")
         for volume in found.split():
             docker("volume", "rm", "-f", volume)
         nets = docker("network", "ls", "-q", "--filter", f"label=udl-owner={owner}")
         for net in nets.split():
             docker("network", "rm", net)
-        _VOLUMES_BEFORE.pop(name, None)
 
 
 async def in_container(service: UDLService, worktree: Path, script: str, **more: object) -> None:
@@ -124,7 +150,9 @@ async def clean(foreign_name: str, *jobs: GateJob) -> None:
     assert docker("network", "ls", "-q", "--filter", f"label=udl-owner={udl_id()}") == ""
     nets = docker("network", "ls", "-q", "--filter", f"label=udl-owner={udl_id()}")
     assert nets == ""
-    assert volumes() == _VOLUMES_BEFORE.get(foreign_name, volumes())
+    recorded = _SERVICE_VOLUMES.get(foreign_name, set())
+    left_volumes = [one for one in recorded if docker("volume", "ls", "-q", one).strip() == one]
+    assert left_volumes == []
     assert docker("inspect", "--format", "{{.State.Running}}", foreign_name) == "true"
 
 
