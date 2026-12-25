@@ -78,6 +78,36 @@ udl orch guards set --project mixed --name e2e --guard '{"command":["pnpm","e2e"
 The pull request's **Local gates** block lists each guard of the plan in order, with its result,
 exit code, time, "used again", "not required" and why one was left out.
 
+### Guards in containers
+
+A guard can run in a container instead of on the host: set `run_in` to `"container"` and give an
+`image` (a project or repo can set both as defaults for its guards; a guard's own value wins). The
+image reference is checked (a name with registry, port, path, tag or digest; never an option).
+
+What is inside: the container starts from the job's commit in a clean copy (its own `.git`, no
+remote, no alternates, hooks off, no filter or smudge programs), with a read-only root, a `tmpfs`
+at `/tmp` and `HOME=/tmp`, no added capabilities, `no-new-privileges`, a pid limit, the guard's
+memory cap (`--memory` and the same `--memory-swap`), the host user's uid and gid (rootless Docker
+uses `0:0`; Podman keeps the caller's id), and only the guard's environment (passed through
+`create --env-file /dev/stdin`, never in argv or the engine's own environment). `CI=1` is set.
+The host's home, SSH keys, udl's data, other tasks' worktrees, the engine socket, `/sys`, devices
+and the host's process list are not inside. Network is open unless the guard sets `network: "none"`.
+
+Caches: a container guard gets a cache volume at `/cache`, with `XDG_CACHE_HOME=/cache`,
+`UV_CACHE_DIR=/cache/uv`, `PIP_CACHE_DIR=/cache/pip`, `npm_config_store_dir=/cache/pnpm` and
+`UV_LINK_MODE=copy` unless the guard sets them itself. A run of the base branch writes the repo's
+cache; a task's run gets a task volume filled once from the repo's and never writes back. If a
+cache cannot be made ready the guard still runs, without a cache, and its output says so in one
+line. Task volumes are removed when the task is merged, done or cancelled and at start for
+finished tasks; a volume is only ever removed when it carries this udl's owner label.
+
+Which engine: each host chooses `auto` (rootless Podman first, else Docker), `podman` or `docker`;
+`udl hosts check` names both and Docker's socket. A chosen engine that is not there fails the guard
+and names it; it never falls back to the other. Containers are created, started, inspected for
+exit code and `OOMKilled`, and removed in a shielded `finally`, so a stop or restart leaves no
+container behind. `udl` removes stale containers on hosts where a container guard has run, only
+its own, and never a running job's.
+
 ## The parts
 
 ### Projects and repos
