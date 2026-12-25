@@ -12,6 +12,7 @@ import { Permission } from "../chat/permission";
 import {
 	clearPlace,
 	readPlace,
+	rememberPanelChat,
 	sendReturn,
 	setPlace,
 	showInPanel,
@@ -113,17 +114,18 @@ export function CommentChat({
 	const timer = useRef<number | null>(null);
 	const alive = useRef(true);
 	chatId.current = chat?.id ?? chatId.current;
-	const place = useChatPlace(chat?.id ?? "");
+	const chatIdValue = chat?.id ?? "";
+	const place = useChatPlace(chatIdValue);
 
 	// (The box is where a chat about this item lives, unless a panel or window claimed it.)
 	useEffect(() => {
-		if (chat === null) return;
-		if (readPlace(chat.id) === null) setPlace(chat.id, "box");
-	}, [chat]);
+		if (chatIdValue === "") return;
+		if (readPlace(chatIdValue) === null) setPlace(chatIdValue, "box");
+	}, [chatIdValue]);
 
 	useEffect(() => {
-		if (chat === null) return;
-		const id = chat.id;
+		if (chatIdValue === "") return;
+		const id = chatIdValue;
 		const onHide = (): void => {
 			if (readPlace(id) === "box") clearPlace(id);
 		};
@@ -132,7 +134,7 @@ export function CommentChat({
 			window.removeEventListener("pagehide", onHide);
 			if (readPlace(id) === "box") clearPlace(id);
 		};
-	}, [chat]);
+	}, [chatIdValue]);
 
 	const stopTimer = useCallback(() => {
 		if (timer.current !== null) {
@@ -395,6 +397,7 @@ export function CommentChat({
 						<button
 							className="btn btn-ghost btn-xs hidden sm:inline-flex"
 							onClick={() => {
+								rememberPanelChat(chat.id);
 								const opened = window.open(
 									"/ui/panel/orch/chat",
 									"udl-panel-orch-chat",
@@ -418,7 +421,16 @@ export function CommentChat({
 				</div>
 			</header>
 			{chat !== null && place === "panel" && (
-				<output className="block text-xs opacity-70">This chat is open in the side panel.</output>
+				<output className="flex flex-wrap items-center gap-1 text-xs opacity-70">
+					<span>This chat is open in the side panel.</span>
+					<button
+						className="btn btn-ghost btn-xs"
+						onClick={() => setPlace(chat.id, "box")}
+						type="button"
+					>
+						Bring it back
+					</button>
+				</output>
 			)}
 			{chat !== null && place === "window" && (
 				<output className="flex flex-wrap items-center gap-1 text-xs opacity-70">

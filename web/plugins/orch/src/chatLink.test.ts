@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
 	aboutItem,
+	aboutLabel,
 	clearPlace,
 	draftKey,
 	isWindowPath,
@@ -12,6 +13,7 @@ import {
 	readPlace,
 	readReturn,
 	rememberCommentChat,
+	rememberPanelChat,
 	sendReturn,
 	setCurrentAbout,
 	setPlace,
@@ -154,11 +156,12 @@ describe("chatLink storage edge cases (66.4)", () => {
 		const stopPick = subscribePick((chat) => picked.push(chat));
 		window.dispatchEvent(new CustomEvent("udl:chat-pick", { detail: { chat: 3 } }));
 		window.dispatchEvent(new CustomEvent("udl:chat-pick", { detail: {} }));
+		window.dispatchEvent(new CustomEvent("udl:chat-pick", { detail: { chat: "c-8" } }));
 		window.dispatchEvent(new StorageEvent("storage", { key: "other", newValue: "x" }));
 		window.dispatchEvent(new StorageEvent("storage", { key: "udl.orch.chat", newValue: null }));
 		window.dispatchEvent(new StorageEvent("storage", { key: "udl.orch.chat", newValue: "c-9" }));
 		stopPick();
-		expect(picked).toEqual(["c-9"]);
+		expect(picked).toEqual(["c-8"]);
 	});
 
 	it("parses about strings, remembers the open item and the comment chat", () => {
@@ -188,6 +191,40 @@ describe("chatLink storage edge cases (66.4)", () => {
 		window.history.pushState({}, "", "/ui/panel/orch/chat");
 		expect(isWindowPath()).toBe(true);
 		window.history.pushState({}, "", "/");
+	});
+
+	it("survives a storage that refuses every read and write", () => {
+		const refusing = {
+			getItem: () => {
+				throw new Error("denied");
+			},
+			setItem: () => {
+				throw new Error("denied");
+			},
+			removeItem: () => {
+				throw new Error("denied");
+			},
+		} as unknown as Storage;
+		vi.stubGlobal("localStorage", refusing);
+		try {
+			expect(readDraft("task:udl:1")).toBeNull();
+			writeDraft("task:udl:1", { text: "x", kind: "progress", reply_to: null, mentions: [] });
+			expect(readPlace("c-1")).toBeNull();
+			setPlace("c-1", "box");
+			clearPlace("c-1");
+			expect(readReturn()).toBeNull();
+			sendReturn("c-1");
+			rememberCommentChat("task:udl:1", "c-1");
+			rememberPanelChat("c-1");
+			showInPanel("c-1");
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("names an item for a message as task 26.1", () => {
+		expect(aboutLabel("task:udl:26.1")).toBe("task 26.1");
+		expect(aboutLabel("held-first")).toBe("held-first");
 	});
 
 	it("survives a browser with no local storage", () => {

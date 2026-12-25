@@ -1,7 +1,7 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { completed, completing, matching } from "../chat/keys";
-import { subscribeDraft } from "../chatLink";
+import { aboutLabel, subscribeDraft } from "../chatLink";
 import { useKeys } from "../hooks";
 import { asArray, asObject, asText, messageOf } from "../json";
 import { Markdown } from "../markdown";
@@ -91,6 +91,20 @@ function joinDraft(first: string, second: string): { text: string; added: number
 		return { text: `${first}${second}`, added: first.length };
 	}
 	return { text: `${first}\n${second}`, added: first.length + 1 };
+}
+
+function draftSnapshot(
+	text: string,
+	kind: string,
+	replyTo: string | null,
+	picked: readonly Mentionable[],
+): string {
+	return JSON.stringify({
+		text,
+		kind,
+		reply_to: replyTo,
+		mentions: picked.filter((one) => hasMention(text, one.name)).map((one) => one.name),
+	});
 }
 
 function mentionFromName(name: string): Mentionable {
@@ -225,6 +239,14 @@ export function Comments({
 	spec,
 }: CommentsProps) {
 	const [initial] = useState(() => loadDraft(item));
+	const skipSave = useRef<string | null>(
+		draftSnapshot(
+			initial?.text ?? "",
+			initial?.kind ?? "progress",
+			initial?.replyTo ?? null,
+			initial?.mentions ?? [],
+		),
+	);
 	const [kind, setKind] = useState(initial?.kind ?? "progress");
 	const [text, setText] = useState(initial?.text ?? "");
 	const [caret, setCaret] = useState(0);
@@ -251,6 +273,7 @@ export function Comments({
 		readonly replyTo: string | null;
 	} | null>(null);
 	const box = useRef<HTMLTextAreaElement>(null);
+	const backFrame = useRef<number | null>(null);
 	const currentItem = useRef(item);
 	currentItem.current = item;
 	const currentText = useRef(text);
@@ -264,28 +287,50 @@ export function Comments({
 		},
 		[],
 	);
+	const cancelBack = (): void => {
+		if (backFrame.current !== null) {
+			cancelAnimationFrame(backFrame.current);
+			backFrame.current = null;
+		}
+	};
 	const back = (at: number): void => {
-		requestAnimationFrame(() => {
+		cancelBack();
+		backFrame.current = requestAnimationFrame(() => {
+			backFrame.current = null;
 			box.current?.focus();
 			box.current?.setSelectionRange(at, at);
 		});
 	};
+	useEffect(
+		() => () => {
+			if (backFrame.current !== null) cancelAnimationFrame(backFrame.current);
+		},
+		[],
+	);
+
+	const applyDraft = useCallback((draft: LoadedDraft | null): void => {
+		const nextKind = draft?.kind ?? "progress";
+		const nextText = draft?.text ?? "";
+		const nextReply = draft?.replyTo ?? null;
+		const nextPicked = draft?.mentions ?? [];
+		skipSave.current = draftSnapshot(nextText, nextKind, nextReply, nextPicked);
+		setKind(nextKind);
+		setText(nextText);
+		setReplyTo(nextReply);
+		setPicked(nextPicked);
+		setRemoved(null);
+		setError(null);
+	}, []);
 
 	useEffect(() => {
 		if (loadedItem === item) return;
-		const draft = loadDraft(item);
-		setKind(draft?.kind ?? "progress");
-		setText(draft?.text ?? "");
-		setReplyTo(draft?.replyTo ?? null);
-		setPicked(draft?.mentions ?? []);
-		setRemoved(null);
-		setError(null);
+		applyDraft(loadDraft(item));
 		setChatOpen(false);
 		setQuote("");
 		setSelected("");
 		setReplaceUndo(null);
 		setLoadedItem(item);
-	}, [item, loadedItem]);
+	}, [item, loadedItem, applyDraft]);
 
 	useEffect(() => {
 		if (ctx === undefined) return;
@@ -322,19 +367,18 @@ export function Comments({
 	useEffect(
 		() =>
 			subscribeDraft(item, () => {
-				const draft = loadDraft(item);
-				setKind(draft?.kind ?? "progress");
-				setText(draft?.text ?? "");
-				setReplyTo(draft?.replyTo ?? null);
-				setPicked(draft?.mentions ?? []);
-				setRemoved(null);
-				setError(null);
+				applyDraft(loadDraft(item));
 			}),
-		[item],
+		[item, applyDraft],
 	);
 
 	useEffect(() => {
 		if (loadedItem !== item || typeof localStorage === "undefined") return;
+		const snapshot = draftSnapshot(text, kind, replyTo, picked);
+		if (skipSave.current === snapshot) {
+			skipSave.current = null;
+			return;
+		}
 		const key = draftKey(item);
 		if (text.trim() === "") {
 			localStorage.removeItem(key);
@@ -349,7 +393,7 @@ export function Comments({
 				mentions: mentions.map((one) => one.name),
 			}),
 		);
-	}, [loadedItem, item, text, kind, replyTo, mentions]);
+	}, [loadedItem, item, text, kind, replyTo, mentions, picked]);
 
 	const rootOf = useCallback(
 		(note: Note): Note => {
@@ -404,6 +448,7 @@ export function Comments({
 	}, [asking, offered]);
 
 	const change = (value: string, next: number): void => {
+		cancelBack();
 		setText(value);
 		setCaret(next);
 		setPicking(true);
@@ -550,9 +595,10 @@ export function Comments({
 				setCaret((at) => at + joined.added);
 			} else {
 				if (open.current && sent.item !== currentItem.current) {
-					setError(`Your comment on ${sent.item} wasn't sent and is kept there: ${message}`);
+					const label = sent.item === undefined ? "this item" : aboutLabel(sent.item);
+					setError(`Your comment on ${label} wasn't sent and is kept there: ${message}`);
 				}
-				if (typeof localStorage !== "undefined") {
+				if (sent.item !== undefined && typeof localStorage !== "undefined") {
 					const existing = loadDraft(sent.item);
 					const joined = joinDraft(sent.text, existing?.text ?? "");
 					localStorage.setItem(

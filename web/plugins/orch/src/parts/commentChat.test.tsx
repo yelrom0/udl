@@ -710,6 +710,56 @@ describe("the comment chat's places (66.4)", () => {
 		expect(screen.queryByRole("region", { name: "Comment chat transcript" })).toBeNull();
 	});
 
+	it("pops out this chat even when another one was picked in the panel", async () => {
+		localStorage.setItem("udl.orch.chat", "other-chat");
+		const open = vi.spyOn(window, "open").mockImplementation(() => window);
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [chat()] };
+			return chat();
+		});
+		await screen.findByRole("button", { name: "Pop out" });
+		fireEvent.click(screen.getByRole("button", { name: "Pop out" }));
+		expect(open).toHaveBeenCalled();
+		expect(localStorage.getItem("udl.orch.chat")).toBe("c-1");
+		expect(fake.openedPanels).toEqual([]);
+		open.mockRestore();
+	});
+
+	it("brings the chat back from the side panel line", async () => {
+		setPlace("c-1", "panel");
+		props((name) => (name === "orch_chat_list" ? { items: [chat()] } : chat()));
+		await screen.findByText("This chat is open in the side panel.");
+		fireEvent.click(screen.getByRole("button", { name: "Bring it back" }));
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("box");
+	});
+
+	it("writes its place once while ten stream events arrive", async () => {
+		const set = vi.spyOn(Storage.prototype, "setItem");
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [chat()] };
+			return chat({ state: "running", events: [{ kind: "said", text: "question" }] });
+		});
+		await waitFor(() => {
+			expect(screen.getByRole("region", { name: "Comment chat transcript" })).toBeTruthy();
+		});
+		await waitFor(() => {
+			expect(localStorage.getItem("udl-chat-place:c-1")).toBe("box");
+		});
+		const writes = (): number =>
+			set.mock.calls.filter(([key]) => key === "udl-chat-place:c-1").length;
+		const before = writes();
+		for (let i = 0; i < 10; i += 1) {
+			act(() => {
+				fake.emit("orch.chat.event", { chat: "c-1" });
+			});
+		}
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_chat_get").length).toBeGreaterThan(1);
+		});
+		expect(writes()).toBe(before);
+		set.mockRestore();
+	});
+
 	it("reports a blocked pop-out window without moving the chat", async () => {
 		const open = vi.spyOn(window, "open").mockReturnValue(null);
 		const { fake } = props((name) => {

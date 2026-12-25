@@ -255,6 +255,7 @@ test("a comment chat moves to the side panel, a window, and back to the box with
 	const first = "This task is done when the comment is sent.";
 	await script([
 		{ when: "What should this comment say?", steps: [{ say: first }] },
+		{ when: "Another chat in the panel", steps: [{ say: "Panel answer." }] },
 		{ when: "In the window?", steps: [{ say: "Window answer." }] },
 		{ when: "Draft goes with it", steps: [{ say: "I saw the draft." }] },
 	]);
@@ -282,12 +283,27 @@ test("a comment chat moves to the side panel, a window, and back to the box with
 		"This chat is open in the side panel.",
 	);
 
-	// (Popped out into a window of its own, where it still answers.)
+	// (Another chat is picked in the panel before the box pops its own chat out.)
+	await inside(page, "Start a new chat").click();
+	await expect(inside(page, "A new chat")).toBeVisible();
+	await inside(page, "Harness").selectOption("scripted");
+	await inside(page, "Folder").fill("/tmp");
+	await page.getByRole("button", { name: "Start the chat" }).click();
+	await expect(inside(page, "Transcript")).toBeVisible();
+	const panelMessage = inside(page, "Message");
+	await panelMessage.fill("Another chat in the panel");
+	await panelMessage.press("Enter");
+	await expect(inside(page, "Transcript")).toContainText("Panel answer.", { timeout: 30_000 });
+	await inside(page, "Close the chat").click();
+	await expect(panel(page)).toBeHidden();
+
+	// (Popped out straight from the box: it is this chat, not the one the panel showed last.)
 	const popped = context.waitForEvent("page");
-	await inside(page, "Pop the chat out").click();
+	await page.locator('.udl-plugin-slot button:text-is("Pop out")').click();
 	const other = await popped;
 	await other.waitForLoadState();
 	await expect(inside(other, "Transcript")).toContainText(first, { timeout: 30_000 });
+	await expect(inside(other, "Transcript")).not.toContainText("Panel answer.");
 	const windowMessage = inside(other, "Message");
 	await expect(windowMessage).toBeVisible({ timeout: 30_000 });
 	await windowMessage.fill("In the window?");

@@ -26,7 +26,41 @@ export interface StoredDraft {
 }
 
 function storage(): Storage | null {
-	return typeof localStorage === "undefined" ? null : localStorage;
+	try {
+		return typeof localStorage === "undefined" ? null : localStorage;
+	} catch {
+		return null;
+	}
+}
+
+function readItem(key: string): string | null {
+	const store = storage();
+	if (store === null) return null;
+	try {
+		return store.getItem(key);
+	} catch {
+		return null;
+	}
+}
+
+function writeItem(key: string, value: string): void {
+	const store = storage();
+	if (store === null) return;
+	try {
+		store.setItem(key, value);
+	} catch {
+		// (Private mode, or a full store: the value lasts this visit.)
+	}
+}
+
+function removeItem(key: string): void {
+	const store = storage();
+	if (store === null) return;
+	try {
+		store.removeItem(key);
+	} catch {
+		// (Private mode, or a full store: nothing to remove.)
+	}
 }
 
 function emit(name: string, detail: unknown): void {
@@ -39,7 +73,7 @@ export function draftKey(item: string | undefined): string {
 }
 
 export function readDraft(item: string | undefined): StoredDraft | null {
-	const raw = storage()?.getItem(draftKey(item)) ?? null;
+	const raw = readItem(draftKey(item));
 	if (raw === null) return null;
 	try {
 		const parsed: unknown = JSON.parse(raw);
@@ -59,12 +93,10 @@ export function readDraft(item: string | undefined): StoredDraft | null {
 }
 
 export function writeDraft(item: string | undefined, draft: StoredDraft): void {
-	const store = storage();
-	if (store === null) return;
 	if (draft.text.trim() === "") {
-		store.removeItem(draftKey(item));
+		removeItem(draftKey(item));
 	} else {
-		store.setItem(draftKey(item), JSON.stringify(draft));
+		writeItem(draftKey(item), JSON.stringify(draft));
 	}
 	emit(DRAFT_EVENT, { item: item ?? "page" });
 }
@@ -129,22 +161,18 @@ export function placeKey(chat: string): string {
 }
 
 export function readPlace(chat: string): ChatPlace | null {
-	const raw = storage()?.getItem(placeKey(chat)) ?? null;
+	const raw = readItem(placeKey(chat));
 	return raw === "box" || raw === "panel" || raw === "window" ? raw : null;
 }
 
 export function setPlace(chat: string, place: ChatPlace): void {
-	const store = storage();
-	if (store === null) return;
-	store.setItem(placeKey(chat), place);
+	writeItem(placeKey(chat), place);
 	emit(PLACE_EVENT, { chat });
 }
 
 export function clearPlace(chat: string): void {
-	const store = storage();
-	if (store === null) return;
-	if (store.getItem(placeKey(chat)) === null) return;
-	store.removeItem(placeKey(chat));
+	if (readItem(placeKey(chat)) === null) return;
+	removeItem(placeKey(chat));
 	emit(PLACE_EVENT, { chat });
 }
 
@@ -186,7 +214,7 @@ export interface ReturnSignal {
 }
 
 export function readReturn(): ReturnSignal | null {
-	const raw = storage()?.getItem(RETURN_KEY) ?? null;
+	const raw = readItem(RETURN_KEY);
 	if (raw === null) return null;
 	try {
 		const parsed: unknown = JSON.parse(raw);
@@ -200,10 +228,8 @@ export function readReturn(): ReturnSignal | null {
 }
 
 export function sendReturn(chat: string): void {
-	const store = storage();
-	if (store === null) return;
 	const signal: ReturnSignal = { chat, at: Date.now() };
-	store.setItem(RETURN_KEY, JSON.stringify(signal));
+	writeItem(RETURN_KEY, JSON.stringify(signal));
 	emit(RETURN_EVENT, signal);
 }
 
@@ -226,10 +252,14 @@ export function subscribeReturn(chat: string, onReturn: () => void): () => void 
 	};
 }
 
-/** Ask the shell's chat panel to show `chat`, in this tab or another one. */
+/** Remember which chat the shell's panel window should open (this browser only). */
+export function rememberPanelChat(chat: string): void {
+	writeItem("udl.orch.chat", chat);
+}
+
+/** Ask the shell's chat panel to show `chat` in this tab, and remember it for a window. */
 export function showInPanel(chat: string): void {
-	const store = storage();
-	if (store !== null) store.setItem("udl.orch.chat", chat);
+	rememberPanelChat(chat);
 	emit(PICK_EVENT, { chat });
 }
 
@@ -239,14 +269,9 @@ export function subscribePick(onPick: (chat: string) => void): () => void {
 		const detail = (event as CustomEvent<{ chat?: string }>).detail;
 		if (typeof detail?.chat === "string") onPick(detail.chat);
 	};
-	const onStorage = (event: StorageEvent): void => {
-		if (event.key === "udl.orch.chat" && event.newValue !== null) onPick(event.newValue);
-	};
 	window.addEventListener(PICK_EVENT, onCustom);
-	window.addEventListener("storage", onStorage);
 	return () => {
 		window.removeEventListener(PICK_EVENT, onCustom);
-		window.removeEventListener("storage", onStorage);
 	};
 }
 
@@ -265,6 +290,12 @@ export function parseAbout(item: string): AboutRef | null {
 	if (label === "" || parts.length < 2) return null;
 	const project = parts.length >= 3 ? parts.slice(1, -1).join(":") : "";
 	return { kind, label, project };
+}
+
+/** A readable name for an item: `task 26.1` rather than `task:udl:26.1`. */
+export function aboutLabel(item: string): string {
+	const ref = parseAbout(item);
+	return ref === null ? item : `${ref.kind} ${ref.label}`;
 }
 
 let currentAboutItem: string | null = null;
@@ -300,9 +331,7 @@ export function aboutItem(about: unknown): string {
 
 /** Remember which chat the comment box of `item` was showing (what its own storage keeps). */
 export function rememberCommentChat(item: string, chat: string): void {
-	const store = storage();
-	if (store === null) return;
-	store.setItem(`udl-comments-chat:${item}`, chat);
+	writeItem(`udl-comments-chat:${item}`, chat);
 }
 
 export function isWindowPath(): boolean {

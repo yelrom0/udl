@@ -441,7 +441,7 @@ describe("the chat's pop-out and return (66.4)", () => {
 				text: expect.stringContaining("the queue is fine."),
 			},
 		);
-		expect(fake.toasts.some((one) => one.message.includes("task:udl:1"))).toBe(true);
+		expect(fake.toasts.some((one) => one.message.includes("task 1"))).toBe(true);
 	});
 
 	it("returns a chat to its comment box and says it is open in the box when the box claimed it", async () => {
@@ -453,8 +453,10 @@ describe("the chat's pop-out and return (66.4)", () => {
 		const { unmount } = render(<ChatPanel {...props} />);
 		expect(await screen.findByText("This chat is open in the comment box.")).toBeTruthy();
 		expect(screen.queryByLabelText("Transcript")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Show it here" }));
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("panel");
+		expect(await screen.findByLabelText("Transcript")).toBeTruthy();
 		unmount();
-		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("box");
 
 		// (A chat not claimed by the box is the panel's, and Return hands it back.)
 		localStorage.removeItem("udl-chat-place:c-1");
@@ -486,7 +488,29 @@ describe("the chat's pop-out and return (66.4)", () => {
 		await screen.findByLabelText("Transcript");
 		fireEvent.click(screen.getByRole("button", { name: "Pop the chat out" }));
 		expect(second.popOut).toHaveBeenCalledOnce();
-		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("window");
+		// (The window claims its place once it is open; a blocked pop-up leaves it in the panel.)
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("panel");
+	});
+
+	it("writes its place once while ten stream events arrive", async () => {
+		const set = vi.spyOn(Storage.prototype, "setItem");
+		const { fake, props } = panel(answered());
+		render(<ChatPanel {...props} />);
+		await screen.findByLabelText("Transcript");
+		await waitFor(() => {
+			expect(localStorage.getItem("udl-chat-place:c-1")).toBe("panel");
+		});
+		const writes = (): number =>
+			set.mock.calls.filter(([key]) => key === "udl-chat-place:c-1").length;
+		const before = writes();
+		for (let i = 0; i < 10; i += 1) {
+			fake.emit("orch.chat.event", { chat: "c-1" });
+		}
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_chat_get").length).toBeGreaterThan(1);
+		});
+		expect(writes()).toBe(before);
+		set.mockRestore();
 	});
 });
 
@@ -523,7 +547,7 @@ describe("a chat's item and attaching it (66.4)", () => {
 				item: "task:udl:26.1",
 			});
 		});
-		expect(fake.toasts.some((one) => one.message.includes("task:udl:26.1"))).toBe(true);
+		expect(fake.toasts.some((one) => one.message.includes("task 26.1"))).toBe(true);
 	});
 });
 
@@ -557,6 +581,16 @@ describe("a chat's window and deleted item (66.4)", () => {
 });
 
 describe("chat window controls (66.4)", () => {
+	it("claims the place when opened as its own window", async () => {
+		window.history.pushState({}, "", "/ui/panel/orch/chat");
+		localStorage.removeItem("udl-chat-place:c-1");
+		const { props } = panel(answered());
+		render(<ChatPanel {...props} />);
+		await screen.findByLabelText("Transcript");
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("window");
+		window.history.pushState({}, "", "/");
+	});
+
 	it("calls popOut without moving a chat that is already in its window", async () => {
 		window.history.pushState({}, "", "/ui/panel/orch/chat");
 		setPlace("c-1", "window");

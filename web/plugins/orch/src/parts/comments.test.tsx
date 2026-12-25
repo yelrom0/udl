@@ -1395,6 +1395,43 @@ describe("a comment draft from the chat window (66.4)", () => {
 		});
 	});
 
+	it("does not write back a draft it only read when two boxes share an item", async () => {
+		localStorage.clear();
+		render(<Comments notes={[]} onAdd={async () => {}} item="task:udl:9" source={sourceOf()} />);
+		const first = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(first, { target: { value: "Hello" } });
+		await waitFor(() => {
+			expect(localStorage.getItem(draftKey("task:udl:9"))).toContain("Hello");
+		});
+		const set = vi.spyOn(Storage.prototype, "setItem");
+		const writes = (): number =>
+			set.mock.calls.filter(([key]) => key === draftKey("task:udl:9")).length;
+		render(<Comments notes={[]} onAdd={async () => {}} item="task:udl:9" source={sourceOf()} />);
+		const boxes = screen.getAllByRole("textbox", { name: "Comment" });
+		const second = boxes[1] as HTMLElement;
+		await waitFor(() => {
+			expect(second).toHaveProperty("value", "Hello");
+		});
+		expect(writes()).toBe(0);
+		fireEvent.change(first, { target: { value: "Hello world" } });
+		await waitFor(() => {
+			expect(localStorage.getItem(draftKey("task:udl:9"))).toContain("Hello world");
+		});
+		const written = writes();
+		expect(written).toBe(1);
+		const current = localStorage.getItem(draftKey("task:udl:9")) ?? "";
+		act(() => {
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: draftKey("task:udl:9"), newValue: current }),
+			);
+		});
+		await waitFor(() => {
+			expect(second).toHaveProperty("value", "Hello world");
+		});
+		expect(writes()).toBe(written);
+		set.mockRestore();
+	});
+
 	it("keeps the draft for an item deleted meanwhile without crashing", async () => {
 		localStorage.clear();
 		putInComment("task:udl:9", "For an item that is gone");

@@ -4,6 +4,7 @@ import { useEffect } from "react";
 
 import {
 	aboutItem,
+	aboutLabel,
 	clearPlace,
 	isWindowPath,
 	parseAbout,
@@ -40,7 +41,8 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 	const keys = useKeys(ctx);
 	const said = chat.chat;
 	const inWindow = isWindowPath();
-	const place = useChatPlace(said?.id ?? "");
+	const saidId = said?.id ?? "";
+	const place = useChatPlace(saidId);
 	const here = inWindow ? "window" : "panel";
 	const about = aboutItem(said?.about);
 	const aboutRef = parseAbout(about);
@@ -48,17 +50,19 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 	const currentRef = parseAbout(currentItem ?? "");
 
 	// (A panel opened with no place claimed is where the chat is shown; a box that claimed it
-	// keeps it, and this panel shows only that the chat is open in the box.)
+	// keeps it, and this panel shows only that the chat is open in the box. A window claims the
+	// chat itself once it is open, so a blocked pop-up never leaves it saying "window".)
 	useEffect(() => {
-		if (said === null) return;
-		if (readPlace(said.id) === null) setPlace(said.id, here);
-	}, [said, here]);
+		if (saidId === "") return;
+		if (inWindow || readPlace(saidId) === null) setPlace(saidId, here);
+	}, [saidId, here, inWindow]);
 
 	// (Leaving this view gives the chat back to whoever shows it next; a move to the window or
-	// the box already set the new place, so only this view's own place is cleared.)
+	// the box already set the new place, so only this view's own place is cleared. Depend on
+	// the id only: a new chat object for every streamed line must not give the place up.)
 	useEffect(() => {
-		if (said === null) return;
-		const id = said.id;
+		if (saidId === "") return;
+		const id = saidId;
 		const onHide = (): void => {
 			if (readPlace(id) === here) clearPlace(id);
 		};
@@ -67,16 +71,15 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 			window.removeEventListener("pagehide", onHide);
 			if (readPlace(id) === here) clearPlace(id);
 		};
-	}, [said, here]);
+	}, [saidId, here]);
 
 	useEffect(() => {
-		if (said === null) return;
-		const id = said.id;
-		return subscribeReturn(id, () => {
+		if (saidId === "") return;
+		return subscribeReturn(saidId, () => {
 			if (inWindow) window.close();
 			else close();
 		});
-	}, [said, inWindow, close]);
+	}, [saidId, inWindow, close]);
 
 	const returnToBox = (): void => {
 		if (said === null) return;
@@ -92,7 +95,7 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 		try {
 			await ctx.call("orch_chat_about", { chat: said.id, item: currentItem });
 			await chat.refresh();
-			ctx.toast(`This chat is now about ${currentItem}`, "success");
+			ctx.toast(`This chat is now about ${aboutLabel(currentItem)}`, "success");
 		} catch (failure) {
 			ctx.toast(messageOf(failure), "error");
 		}
@@ -100,11 +103,8 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 
 	const openWindow = (): void => {
 		if (said === null) return;
-		if (inWindow) {
-			popOut();
-			return;
-		}
-		setPlace(said.id, "window");
+		// (The window claims the place itself once it is open, so a blocked pop-up leaves the
+		// panel showing the chat.)
 		popOut();
 	};
 
@@ -170,8 +170,15 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 			)}
 			{chat.error !== null && <p className="px-3 py-2 text-sm text-error">{chat.error}</p>}
 			{said !== null && place === "box" && (
-				<output className="block px-3 py-2 text-sm opacity-70">
-					This chat is open in the comment box.
+				<output className="flex flex-wrap items-center gap-1 px-3 py-2 text-sm opacity-70">
+					<span>This chat is open in the comment box.</span>
+					<button
+						type="button"
+						className="btn btn-ghost btn-xs"
+						onClick={() => setPlace(said.id, here)}
+					>
+						Show it here
+					</button>
 				</output>
 			)}
 			<div className="min-h-0 flex-1 overflow-y-auto">
@@ -192,7 +199,7 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 								? undefined
 								: (text) => {
 										putInComment(about, text);
-										ctx.toast(`Put in your comment for ${about}`, "success");
+										ctx.toast(`Put in your comment for ${aboutLabel(about)}`, "success");
 									}
 						}
 					/>

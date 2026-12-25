@@ -494,6 +494,22 @@ async def test_a_chat_can_be_attached_to_an_item_and_detached_again(service: UDL
     assert cleared.about is None
 
 
+async def test_attaching_a_chat_to_a_missing_item_is_refused(service: UDLService) -> None:
+    from udl.errors import DoesNotExist, ErrorCode
+
+    chat = await started(service)
+    token = as_owner()
+    try:
+        with pytest.raises(DoesNotExist) as caught:
+            await service.call("orch_chat_about", {"chat": chat.id, "item": "task:udl:99.9"})
+    finally:
+        current_principal.reset(token)
+    assert caught.value.code is ErrorCode.DOES_NOT_EXIST
+    read: object = await service.call("orch_chat_get", {"chat": chat.id})
+    assert isinstance(read, ChatInfo)
+    assert read.about is None
+
+
 async def test_attaching_a_chat_to_an_unreadable_item_is_refused(
     service: UDLService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
