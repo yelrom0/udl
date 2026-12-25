@@ -165,8 +165,12 @@ describe("the shell", () => {
 		for (const title of ["Accounts", "Plugins", "Databases"]) {
 			expect(screen.queryByRole("link", { name: title })).toBeNull();
 		}
-		expect(screen.getByRole("combobox", { name: "Theme" })).toBeTruthy();
-		expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+		expect(screen.getAllByRole("combobox", { name: "Theme" })).toHaveLength(1);
+		const theme = screen.getByRole("combobox", { name: "Theme" });
+		expect(theme.getAttribute("title")).toBe("Theme");
+		expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(1);
+		const signOutButton = screen.getByRole("button", { name: "Sign out" });
+		expect(signOutButton.getAttribute("title")).toBe("Sign out");
 	});
 
 	it("puts settings pages under Settings, with one Settings entry in the main menu (45.7)", async () => {
@@ -826,7 +830,10 @@ describe("the shell", () => {
 		udl();
 		draw("/ui/downloads");
 
-		expect(await screen.findByText("connecting")).toBeTruthy();
+		const word = await screen.findByText("connecting");
+		expect(word.className).not.toContain("sr-only");
+		const dot = document.querySelector('[data-testid="live-dot"]');
+		expect(dot?.getAttribute("title")).toBe("connecting");
 	});
 
 	it("says live once udl's stream is open", async () => {
@@ -841,7 +848,10 @@ describe("the shell", () => {
 		udl();
 		draw("/ui/downloads");
 
-		expect(await screen.findByText("live")).toBeTruthy();
+		const word = await screen.findByText("live");
+		expect(word.className).toContain("sr-only");
+		const dot = document.querySelector('[data-testid="live-dot"]');
+		expect(dot?.getAttribute("title")).toBe("live");
 	});
 
 	it("says what udl said about a key it refused", async () => {

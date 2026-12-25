@@ -18,9 +18,10 @@ import {
 	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ConfirmHost } from "../components/ConfirmHost";
 import { HeaderPoint } from "../components/HeaderPoint";
+import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { SettingsNav } from "../components/SettingsNav";
@@ -86,6 +87,18 @@ export const Route = createRootRoute({
 	component: Layout,
 });
 
+function useWide(): boolean {
+	const [wide, setWide] = useState(() => window.innerWidth >= 1024);
+	useEffect(() => {
+		const update = () => setWide(window.innerWidth >= 1024);
+		window.addEventListener("resize", update);
+		return () => {
+			window.removeEventListener("resize", update);
+		};
+	}, []);
+	return wide;
+}
+
 function Layout() {
 	const navigate = useNavigate();
 	const router = useRouter();
@@ -99,6 +112,7 @@ function Layout() {
 	const manages = usePeople((people) => people.manages);
 	const preferenceError = usePreferences((state) => state.error);
 	const manifests = usePlugins();
+	const wide = useWide();
 	const nav = useRef<HTMLInputElement>(null);
 	const at = useLocation({ select: (location) => location.pathname });
 	const path = at.replace(/^\/ui(?=\/)/, "") || "/";
@@ -203,16 +217,21 @@ function Layout() {
 	}
 
 	return (
-		<div className="drawer lg:drawer-open">
-			<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
-			<div className="drawer-content flex min-h-screen flex-col">
-				<header className="navbar bg-base-200">
+		<div className="flex min-h-dvh flex-col">
+			<a
+				href="#main"
+				className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:btn focus:btn-sm"
+			>
+				Skip to the page
+			</a>
+			<header className="udl-header navbar sticky top-0 z-40 flex-nowrap items-center gap-0 bg-base-200 p-0">
+				<div className="flex h-full flex-none items-center lg:w-56">
 					<div className="flex-none lg:hidden">
 						{/* (daisyUI's drawer is a checkbox; the button is what a keyboard and a screen
 						    reader can use.) */}
 						<button
 							type="button"
-							className="btn btn-square btn-ghost"
+							className="btn btn-square btn-ghost h-full rounded-none px-2"
 							aria-label="Menu"
 							onClick={() => {
 								if (nav.current !== null) {
@@ -223,68 +242,104 @@ function Layout() {
 							☰
 						</button>
 					</div>
-					<div className="flex-1">
-						<Link to="/" className="btn btn-ghost text-xl">
-							udl
-						</Link>
-					</div>
-					<div className="flex-none gap-2">
-						<span
-							className={`badge ${connection === "live" ? "badge-success" : "badge-ghost"}`}
-							title="Live data"
-						>
-							{connection}
-						</span>
-						<ThemeSwitcher />
-						<HeaderPoint />
-						<PanelButtons />
-						<button
-							type="button"
-							className="btn btn-sm"
-							onClick={() => {
-								void signOut().then(() => navigate({ to: "/login" }));
-							}}
-						>
-							Sign out
-						</button>
-					</div>
-				</header>
-				{preferenceError === null ? null : (
-					<div role="alert" className="alert alert-error m-2">
-						<span>{preferenceError}</span>
-						<button
-							type="button"
-							className="btn btn-sm btn-ghost"
-							onClick={() => preferences.getState().clearError()}
-						>
-							Dismiss
-						</button>
-					</div>
-				)}
-				<div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-					{onSettings && settings.length > 0 && <SettingsNav pages={shownPages} />}
-					<div className="flex min-h-0 flex-1">
-						<main className="min-w-0 flex-1 p-4 lg:p-8">
-							{mayRead ? <Outlet /> : <p className="my-6">Your role doesn't include this page.</p>}
-						</main>
-						<PanelHost />
-					</div>
+					<Link to="/" className="btn btn-ghost px-2 text-xl">
+						udl
+					</Link>
 				</div>
-				<ConfirmHost />
-			</div>
-			<div className="drawer-side z-10">
-				<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
-				<Menu
-					pages={shownPages}
-					path={path}
-					settingsActive={onSettings}
-					onNavigate={() => {
-						// (On a phone the nav covers the page: choosing a page closes it.)
-						if (nav.current !== null) {
-							nav.current.checked = false;
+				<div className="flex h-full min-w-0 flex-1 items-center justify-end gap-1 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
+					<span
+						data-testid="live-dot"
+						className="inline-flex items-center gap-1"
+						title={connection}
+					>
+						<span
+							className={`inline-block size-2 rounded-full ${connection === "live" ? "bg-success" : "bg-base-content/30"}`}
+							aria-hidden="true"
+						/>
+						<span className={connection === "live" ? "sr-only" : undefined}>{connection}</span>
+					</span>
+					<HeaderPoint />
+					<PanelButtons />
+					{wide ? (
+						<>
+							<ThemeSwitcher />
+							<button
+								type="button"
+								className="btn btn-ghost btn-sm btn-square"
+								aria-label="Sign out"
+								title="Sign out"
+								onClick={() => {
+									void signOut().then(() => navigate({ to: "/login" }));
+								}}
+							>
+								<Icon name="log-out" className="size-4" />
+							</button>
+						</>
+					) : null}
+				</div>
+			</header>
+			<div className="drawer min-h-0 flex-1 lg:drawer-open">
+				<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
+				<div className="drawer-side z-10">
+					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
+					<Menu
+						pages={shownPages}
+						path={path}
+						settingsActive={onSettings}
+						onNavigate={() => {
+							// (On a phone the nav covers the page: choosing a page closes it.)
+							if (nav.current !== null) {
+								nav.current.checked = false;
+							}
+						}}
+						footer={
+							wide ? undefined : (
+								<div className="flex items-center justify-between gap-2 border-t border-base-300 p-2">
+									<ThemeSwitcher />
+									<button
+										type="button"
+										className="btn btn-ghost btn-sm btn-square"
+										aria-label="Sign out"
+										title="Sign out"
+										onClick={() => {
+											void signOut().then(() => navigate({ to: "/login" }));
+										}}
+									>
+										<Icon name="log-out" className="size-4" />
+									</button>
+								</div>
+							)
 						}
-					}}
-				/>
+					/>
+				</div>
+				<div className="drawer-content flex min-h-0 flex-col">
+					{preferenceError === null ? null : (
+						<div role="alert" className="alert alert-error m-2">
+							<span>{preferenceError}</span>
+							<button
+								type="button"
+								className="btn btn-sm btn-ghost"
+								onClick={() => preferences.getState().clearError()}
+							>
+								Dismiss
+							</button>
+						</div>
+					)}
+					<div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+						{onSettings && settings.length > 0 && <SettingsNav pages={shownPages} />}
+						<div className="flex min-h-0 flex-1">
+							<main id="main" tabIndex={-1} className="min-w-0 flex-1 p-4 lg:p-8">
+								{mayRead ? (
+									<Outlet />
+								) : (
+									<p className="my-6">Your role doesn't include this page.</p>
+								)}
+							</main>
+							<PanelHost />
+						</div>
+					</div>
+					<ConfirmHost />
+				</div>
 			</div>
 		</div>
 	);

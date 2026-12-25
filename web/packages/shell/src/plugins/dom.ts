@@ -147,6 +147,11 @@ async function draw(
 	for (const [name, value] of Object.entries(tokens)) {
 		wrapper.style.setProperty(name, value);
 	}
+	if (host.closest(".udl-header-slot") !== null) {
+		// (A header contribution sits on the header's own strip: no page background of its own.)
+		wrapper.style.setProperty("--root-bg", "transparent");
+		wrapper.style.backgroundColor = "transparent";
+	}
 	return { wrapper, target: div(wrapper, "udl-plugin-content") };
 }
 
