@@ -13,7 +13,6 @@ import { WIDE_QUERY } from "./layout";
 afterEach(cleanup);
 
 const QUERY = "(prefers-color-scheme: dark)";
-export { WIDE_QUERY };
 
 export class FakeMediaQueryList extends EventTarget implements MediaQueryList {
 	readonly media: string;
@@ -62,10 +61,10 @@ function listFor(media: string): FakeMediaQueryList {
 	return list;
 }
 
-export function startFakingMatchMedia(wide = false): void {
+export function startFakingMatchMedia(): void {
 	mediaLists.clear();
 	listFor(QUERY);
-	listFor(WIDE_QUERY).matchesNow = wide;
+	listFor(WIDE_QUERY);
 	vi.stubGlobal("matchMedia", (given: string) => {
 		if (given !== QUERY && given !== WIDE_QUERY) {
 			throw new Error(`the test only knows ${QUERY} and ${WIDE_QUERY}, not ${given}`);
