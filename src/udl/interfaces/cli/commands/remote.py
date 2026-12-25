@@ -58,6 +58,7 @@ class _DeviceToken(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     access_token: str = Field(min_length=1)
+    workspace: str | None = None
 
 
 def _default_port(parts: SplitResult) -> int | None:
@@ -127,8 +128,10 @@ def _oauth_error(response: httpx.Response) -> str | None:
     return None
 
 
-async def _device_login(hub: RemoteHub, url: str, clock: Clock) -> str:
-    """Ask the hub for a device code, open the browser, and wait for the person's answer."""
+async def _device_login(hub: RemoteHub, url: str, clock: Clock) -> tuple[str, str | None]:
+    """Ask the hub for a device code, open the browser, and wait for the person's answer.
+
+    Returns the access token and the workspace the person approved it for, when the hub says."""
     machine = (socket.gethostname() or "udl CLI").strip()[:80] or "udl CLI"
     client = hub_client(url)
     try:
@@ -205,7 +208,8 @@ async def _device_login(hub: RemoteHub, url: str, clock: Clock) -> str:
                 )
             if answer.status_code == 200:
                 try:
-                    return _DeviceToken.model_validate_json(answer.text).access_token
+                    granted = _DeviceToken.model_validate_json(answer.text)
+                    return granted.access_token, granted.workspace
                 except ValidationError as e:
                     raise UDLError(
                         f"Hub {hub.name!r} gave an unreadable sign-in answer",
@@ -297,10 +301,19 @@ def login(
         local = runtime.make_service(settings)
         await local.db.connect()
         try:
-            token = (
-                _read_token() if token_from_stdin else await _device_login(hub, url, local.clock)
+            if token_from_stdin:
+                token = _read_token()
+                browser_workspace: str | None = None
+            else:
+                token, browser_workspace = await _device_login(hub, url, local.clock)
+            workspace = runtime.workspace or browser_workspace or "default"
+            stored_hub = hub.model_copy(update={"workspace": workspace})
+            remote = RemoteService(
+                stored_hub,
+                SecretStr(token),
+                workspace=workspace,
+                operations=local.operations,
             )
-            remote = RemoteService(hub, SecretStr(token), operations=local.operations)
             async with remote:
                 try:
                     await remote.call("get_status", {})
@@ -313,7 +326,7 @@ def login(
             existing = await find_hub(local.db, hub.name)
             if existing is not None and existing.url != hub.url:
                 await local.secrets.delete(token_ref(hub.name))
-            await save_hub(local.db, hub)
+            await save_hub(local.db, stored_hub)
             await local.secrets.set(token_ref(hub.name), SecretStr(token))
         finally:
             await local.db.close()

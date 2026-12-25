@@ -152,6 +152,8 @@ class RemoteHub(Record):
 
     name: Name
     url: str
+    workspace: Name | None = None
+    """The workspace `udl login` chose for this hub (None for a hub logged in to before 32.32)."""
 
     @classmethod
     def example(cls) -> RemoteHub:
@@ -348,7 +350,7 @@ class RemoteService:
         self.name = hub.name
         self.url = validate_hub_url(hub.url)
         self.token = token if isinstance(token, SecretStr) else SecretStr(token)
-        self.workspace = workspace
+        self.workspace = workspace if workspace is not None else hub.workspace
         self._operations = operations
         self._client = client
         self._owns_client = client is None
@@ -603,6 +605,8 @@ class RemoteService:
         if response.status_code >= 400:
             error = _error_from_response(response, self.name)
             if isinstance(error, Unauthorized):
+                if error.hint is not None and "--workspace" in error.hint:
+                    raise Unauthorized(error.message, hint=error.hint)
                 raise Unauthorized(
                     error.message,
                     hint=(f"Run `udl login {self.url} --name {self.name}` to store a valid token."),
@@ -753,6 +757,21 @@ class RemoteService:
                 raise refused from None
         except NotAllowed:
             pass
+
+
+async def hub_workspace(
+    settings: Settings,
+    make_service: ServiceFactory,
+    name: str,
+) -> str | None:
+    """The workspace `udl login` chose for the logged-in hub `name`, when there is one."""
+    local = make_service(settings)
+    await local.db.connect()
+    try:
+        hub = await find_hub(local.db, name)
+        return None if hub is None else hub.workspace
+    finally:
+        await local.db.close()
 
 
 @asynccontextmanager

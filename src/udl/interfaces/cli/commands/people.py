@@ -22,6 +22,7 @@ from udl.interfaces.cli.common import (
     Runtime,
     mark,
     parse,
+    run_async,
     run_hub,
     show,
     usage_error,
@@ -74,7 +75,15 @@ def _workspace(ctx: typer.Context, workspace: str | None) -> str:
     if workspace is not None:
         return workspace
     runtime = Runtime.of(ctx)
-    return runtime.workspace or "default"
+    if runtime.workspace is not None:
+        return runtime.workspace
+    if runtime.hub is not None:
+        from udl.interfaces.remote import hub_workspace
+
+        stored = run_async(hub_workspace(runtime.settings, runtime.make_service, runtime.hub))
+        if stored is not None:
+            return stored
+    return "default"
 
 
 def _call(ctx: typer.Context, name: str, fields: dict[str, object], as_json: bool) -> None:
