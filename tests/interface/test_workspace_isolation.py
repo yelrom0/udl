@@ -222,6 +222,9 @@ UNPROVEN: dict[str, str] = {
     "audit_content": "stored for the audit log's verification; no read-only operation lists it",
     "audit_checkpoint": "written by the audit log's checkpointing; never listed by an operation",
     "audit_genesis": "the audit log's genesis hash; internal to the chain, never returned",
+    "audit_log_keys": (
+        "public keys kept beside an exported or imported log; read only when the log is verified"
+    ),
 }
 
 MARK_FIELDS = (

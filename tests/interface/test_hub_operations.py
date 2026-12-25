@@ -456,6 +456,7 @@ async def test_a_write_that_runs_out_of_time_keeps_a_small_pending_entry(
         assert isinstance(created, Workspace)
         assert services.audit_state.blocked is not None
         assert len(services.audit_state.pending) == 1
+        assert services.audit_state.pending[0].request.get("left_out") is not None
         with pytest.raises(DatabaseError, match="audit log cannot be written"):
             await ops.call("create_workspace", CreateWorkspaceRequest(name="second"))
         monkeypatch.setattr(AuditLog, "append", original)
@@ -465,6 +466,41 @@ async def test_a_write_that_runs_out_of_time_keeps_a_small_pending_entry(
         entries = await AuditLog(services.hub, "hub").entries()
         assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
         assert entries[0].outcome is AuditOutcome.OK
+        assert entries[0].request.get("left_out") == "the entry could not be written in time"
+
+
+async def test_a_cancelled_call_whose_write_runs_out_of_time_still_keeps_the_small_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        await services.hub.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=True))
+        ops = HubOperations(services)
+        original = AuditLog.append
+        started = asyncio.Event()
+
+        async def hangs(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+            started.set()
+            await asyncio.sleep(30)
+            return await original(self, entry)
+
+        monkeypatch.setattr(AuditLog, "append", hangs)
+        monkeypatch.setattr("udl.audit.writer.AUDIT_WRITE_SECONDS", 0.05)
+        task = asyncio.create_task(
+            ops.call("create_workspace", CreateWorkspaceRequest(name="timed-out"))
+        )
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+        assert len(services.audit_state.pending) == 1
+        monkeypatch.setattr(AuditLog, "append", original)
+        monkeypatch.setattr("udl.audit.writer.AUDIT_WRITE_SECONDS", 5.0)
+        await ops.call("create_workspace", CreateWorkspaceRequest(name="after"))
+        entries = await AuditLog(services.hub, "hub").entries()
+        assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
+        assert entries[0].request.get("left_out") == "the entry could not be written in time"
 
 
 @pytest.mark.parametrize("times", [1, 2])

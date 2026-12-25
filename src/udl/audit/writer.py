@@ -836,9 +836,9 @@ async def write_or_keep_small(
     An AI's read answer is withheld when its entry is lost, even if only the small entry was
     kept. Every caller that writes a call's entry goes through here, so a timeout ends the same
     way as any other write failure."""
-    try:
-        await finished(
-            audit_call(
+    async def write_entry() -> None:
+        try:
+            await audit_call(
                 state=state,
                 db=db,
                 log_name=log_name,
@@ -857,30 +857,35 @@ async def write_or_keep_small(
                 hub_key=hub_key,
                 hub_key_reader=hub_key_reader,
                 secret_store=secret_store,
-            ),
-            seconds=seconds,
-        )
-    except AuditAnswerWithheld:
-        raise
-    except Exception as write_error:
-        log.error("Could not write the audit entry for %s: %s", op.name, write_error)
-        _small_entry(
-            state=state,
-            log_name=log_name,
-            audit=audit,
-            clock=clock,
-            op=op,
-            who=who,
-            error=error,
-            failure=write_error,
-            reason="the entry could not be built",
-        )
-        by = decided_by(who, _audit_via(who, current_caller.get()))
-        if by is DecidedBy.AI and op.hints.read_only:
-            raise AuditAnswerWithheld(
-                f"The audit log cannot be written, so the answer is withheld: {write_error}",
-                hint="Fix the audit log's database and try again.",
-            ) from write_error
+            )
+        except AuditAnswerWithheld:
+            raise
+        except Exception as write_error:
+            log.error("Could not write the audit entry for %s: %s", op.name, write_error)
+            reason = (
+                "the entry could not be written in time"
+                if isinstance(write_error, TimeoutError)
+                else "the entry could not be built"
+            )
+            _small_entry(
+                state=state,
+                log_name=log_name,
+                audit=audit,
+                clock=clock,
+                op=op,
+                who=who,
+                error=error,
+                failure=write_error,
+                reason=reason,
+            )
+            by = decided_by(who, _audit_via(who, current_caller.get()))
+            if by is DecidedBy.AI and op.hints.read_only:
+                raise AuditAnswerWithheld(
+                    f"The audit log cannot be written, so the answer is withheld: {write_error}",
+                    hint="Fix the audit log's database and try again.",
+                ) from write_error
+
+    await finished(write_entry(), seconds=seconds)
 
 
 async def audit_call(
@@ -1068,6 +1073,8 @@ async def audit_call(
                 state.blocked = None
             return
         except Exception as audit_error:
+            if isinstance(audit_error, TimeoutError):
+                raise
             if (
                 attempt == 0
                 and entry.request
