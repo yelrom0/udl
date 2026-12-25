@@ -14,6 +14,24 @@ function harness(): { url: string; controls: string } {
 	return JSON.parse(readFileSync(path, "utf8")) as { url: string; controls: string };
 }
 
+interface Made {
+	readonly name: string;
+	readonly origin: string;
+}
+
+let made: Made | null = null;
+
+test.afterEach(async ({ page }) => {
+	const mine = made;
+	made = null;
+	if (mine === null) {
+		return;
+	}
+	const headers = { "X-UDL-CSRF": "1", Origin: mine.origin };
+	const gone = await page.request.delete(`/accounts/github:${mine.name}`, { headers });
+	expect.soft([200, 204, 401, 404]).toContain(gone.status());
+});
+
 test("a person creates a GitHub App and chooses its repos (62.1)", async ({ page }, testInfo) => {
 	test.setTimeout(120_000);
 	const name = `app-${testInfo.project.name}`;
@@ -56,6 +74,7 @@ test("a person creates a GitHub App and chooses its repos (62.1)", async ({ page
 	});
 
 	await page.goto("/ui/p/github/");
+	made = { name, origin: new URL(page.url()).origin };
 	await page.getByRole("tab", { name: "Accounts" }).click();
 	await page.getByLabel("Name", { exact: true }).fill(name);
 	await page.getByLabel("How").selectOption("app");

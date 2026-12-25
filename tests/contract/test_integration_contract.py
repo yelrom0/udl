@@ -39,6 +39,7 @@ from support.integrations import (
     http_to,
 )
 from support.oauth import BASE, FakeAuthorizationServer
+from udl.db.models import JsonObject
 from udl.errors import ReauthRequired
 from udl.integrations.oauth import OAuthClient
 from udl.plugins.integrations.base import (
@@ -48,6 +49,7 @@ from udl.plugins.integrations.base import (
     Credentials,
     Integration,
 )
+from udl.plugins.integrations.github.app import GitHubAppCredentials, convert_manifest
 from udl.plugins.integrations.github.plugin import (
     GitHubIntegration,
     GitHubOptions,
@@ -69,6 +71,8 @@ class Case:
     # Wait until the watcher has read what was already there, for one that starts by taking a
     # baseline (what is there when it starts is not news, so a test makes things happen after).
     settle: Callable[[MemoryState], Awaitable[None]] | None = None
+    # The way the account of this case connects (the integration's first when None).
+    way: ConnectMethod | None = None
 
 
 def fake_case() -> Case:
@@ -97,16 +101,38 @@ def fake_case() -> Case:
     return Case(integration, clock, connected, happen)
 
 
-def github_case() -> Case:
+def github_case(way: ConnectMethod | None = None) -> Case:
     fake = FakeGitHub()
     clock = FakeClock()
     integration = GitHubIntegration(GitHubSettings(), http=fake.http(), clock=clock)
 
     async def connected(method: ConnectMethod) -> tuple[Credentials, BaseModel]:
-        assert method is ConnectMethod.TOKENS
-        return GitHubToken(token=SecretStr(GITHUB_TOKEN)), GitHubOptions(
-            repos=["acme/widgets"], api_url=GITHUB_BASE
+        if method is ConnectMethod.TOKENS:
+            return GitHubToken(token=SecretStr(GITHUB_TOKEN)), GitHubOptions(
+                repos=["acme/widgets"], api_url=GITHUB_BASE
+            )
+        assert method is ConnectMethod.APP
+        manifest: JsonObject = {
+            "name": "udl-test",
+            "url": "https://example.test",
+            "hook_attributes": {"url": "https://example.test/hook"},
+            "redirect_url": "https://example.test/callback",
+            "public": False,
+            "default_permissions": {"contents": "read"},
+            "default_events": [],
+        }
+        fake.manifest("code-app", manifest)
+        credentials, _ = await convert_manifest(fake.http(), GITHUB_BASE, "code-app")
+        assert isinstance(credentials, GitHubAppCredentials)
+        fake.install_app(credentials.app_id, 42, "acme", ["acme/widgets"])
+        options = GitHubOptions(
+            repos=["acme/widgets"],
+            api_url=GITHUB_BASE,
+            app_id=credentials.app_id,
+            app_slug=credentials.slug,
+            app_owner="acme",
         )
+        return credentials, options
 
     made = 8  # (the fake's own pulls are 7 and 8)
 
@@ -119,10 +145,14 @@ def github_case() -> Case:
     async def settle(state: MemoryState) -> None:
         await until(lambda: bool(state.saved), clock)
 
-    return Case(integration, clock, connected, happen, settle)
+    return Case(integration, clock, connected, happen, settle, way)
 
 
-CASES: dict[str, Callable[[], Case]] = {"fake": fake_case, "github": github_case}
+CASES: dict[str, Callable[[], Case]] = {
+    "fake": fake_case,
+    "github": github_case,
+    "github-token": lambda: github_case(ConnectMethod.TOKENS),
+}
 
 
 @pytest.fixture(params=sorted(CASES))
@@ -142,7 +172,7 @@ async def settled(case: Case, state: MemoryState) -> None:
 
 async def handle_of(case: Case, name: str = "work") -> StubHandle[Any]:
     plugin = integration_of(case)
-    method = plugin.connect[0]
+    method = case.way or plugin.connect[0]
     credentials, options = await case.connected(method)
     account = Account(
         integration=plugin.name, name=name, method=method, status=AccountStatus.CONNECTED
