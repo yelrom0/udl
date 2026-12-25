@@ -209,7 +209,7 @@ class ProjectMember(Record):
 
 def _project_member_changed(record: ProjectMember) -> None:
     """Tell waiting streams when a project member's role changes or the member is removed."""
-    notify_access_changed(handle=record.user)
+    notify_access_changed(handle=f"user:{record.user}")
 
 
 watch_records(ProjectMember, _project_member_changed)

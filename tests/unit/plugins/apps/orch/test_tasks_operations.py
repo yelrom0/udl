@@ -56,7 +56,7 @@ def test_orch_offers_the_tasks_operations() -> None:
     assert [name for name in offered if name in TASK_OPERATIONS] == TASK_OPERATIONS
     assert offered["list_tasks"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(read_only=True, resource=project_resource)
+    ) == OperationHints(read_only=True, filters_itself=True, resource=project_resource)
     assert offered["get_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
         read_only=True, resource=project_resource
     )

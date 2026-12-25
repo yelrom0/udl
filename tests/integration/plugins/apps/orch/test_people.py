@@ -23,7 +23,7 @@ from udl.config import APISettings
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import NotAllowed, UDLError, Unauthorized
+from udl.errors import DoesNotExist, NotAllowed, UDLError, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -752,12 +752,24 @@ async def test_somebody_without_any_permission_sees_an_empty_inbox(
     assert isinstance(app, Orch)
     nobody = current_principal.set(Principal(kind=PrincipalKind.USER, name="nobody"))
     try:
-        found = await app.inbox(InboxRequest(project="udl", who="all"), service=service)
+        # A project they may not read is not there, as far as they can tell (57.3).
+        with pytest.raises(DoesNotExist):
+            await app.inbox(InboxRequest(project="udl", who="all"), service=service)
+        # Without a project named, the inbox is empty and names no project they may not read.
+        found = await app.inbox(InboxRequest(who="all"), service=service)
         assert isinstance(found, Inbox)
+        assert found.project is None
         assert found.actions == []
         assert found.questions == []
         assert found.merge.ready == []
         assert found.agents == []
+        assert "udl" not in found.model_dump_json()
+        # With no project at all the answer is the same, word for word (bar the read's time).
+        await ProjectRecords(records).delete_project("udl")
+        empty = await app.inbox(InboxRequest(who="all"), service=service)
+        assert isinstance(empty, Inbox)
+        assert empty.project is None
+        assert empty.model_dump(exclude={"updated_at"}) == found.model_dump(exclude={"updated_at"})
     finally:
         current_principal.reset(nobody)
 

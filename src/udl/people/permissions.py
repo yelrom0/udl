@@ -8,17 +8,22 @@ the built-in roles' statements. The policy engine (`udl.people.policy`) evaluate
 """
 
 # System Imports
-from collections.abc import Iterable, Mapping
-from glob import escape as escape_glob
+from collections.abc import Iterable, Mapping, Sequence
+from difflib import get_close_matches
 from typing import Final
 
 # Package Imports
 from pydantic import BaseModel, ConfigDict
 
 # Local Imports
-from udl.core.operations import Operation, OperationRegistry
-from udl.errors import NotAllowed, PluginError
-from udl.people.policy import EVERY, NAMED_AREAS, WORKSPACE, Statement, evaluate
+from udl.core.operations import (
+    Operation,
+    OperationRegistry,
+    account_resource,
+    host_resource,
+)
+from udl.errors import ConfigError, NotAllowed, PluginError
+from udl.people.policy import EVERY, NAMED_AREAS, WORKSPACE, Statement, evaluate, matches_permission
 
 __all__ = [
     "AREAS",
@@ -34,6 +39,7 @@ __all__ = [
     "project_statements",
     "required_permission",
     "role_table_lines",
+    "validate_role_statements",
     "workspace_statements",
 ]
 
@@ -342,15 +348,33 @@ _PROJECT_ROLE_PERMISSIONS: Final[Mapping[str, tuple[str, ...]]] = {
 def project_statements(role: str, project: str) -> tuple[Statement, ...]:
     """The project-bound statements for `role` on exactly `project:<name>`.
 
-    A project role is a function of one project: its statements never cover another project,
-    and glob characters in the project's name are matched literally.
+    A project role is a function of one project: its statements never cover another project.
+    A project's name has no `*` or `/`, so it needs no escaping in the resource.
     """
     permissions = _PROJECT_ROLE_PERMISSIONS.get(role)
     if permissions is None:
         known = ", ".join(sorted(_PROJECT_ROLE_PERMISSIONS))
         raise ValueError(f"{role!r} is not a project role (the project roles: {known})")
-    resource = f"project:{escape_glob(project)}"
+    resource = f"project:{project}"
     return (_allow(permissions, (resource,)),)
+
+
+def validate_role_statements(statements: Sequence[Statement], registry: OperationRegistry) -> None:
+    """Refuse a custom role whose permission glob matches nothing in the catalogue: a typo,
+    naming the three closest catalogue names."""
+    known = sorted(catalogue(registry))
+    for statement in statements:
+        for pattern in statement.permissions:
+            if any(matches_permission(pattern, name, statement.effect) for name in known):
+                continue
+            closest = get_close_matches(pattern, known, n=3)
+            suggestion = (
+                f" Did you mean {' or '.join(repr(name) for name in closest)}?" if closest else ""
+            )
+            raise ConfigError(
+                f"{pattern!r} is not a permission in the catalogue.{suggestion}",
+                hint="Use a permission from the catalogue, or a glob that matches one.",
+            )
 
 
 def role_table_lines(registry: OperationRegistry) -> list[str]:
@@ -380,6 +404,10 @@ def role_table_lines(registry: OperationRegistry) -> list[str]:
                 resources = ["workspace"]
             elif op.hub_rule == "own":
                 resources = ["own"]
+            elif op.hints.resource is account_resource:
+                resources = ["account:github:work"]
+            elif op.hints.resource is host_resource:
+                resources = ["host:local"]
             elif op.hints.resource is not None:
                 resources = ["project:demo", "project:other"]
             else:

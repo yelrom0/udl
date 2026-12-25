@@ -299,6 +299,54 @@ def project_resource(request: BaseModel) -> str:
     return f"project:{project}" if isinstance(project, str) and project else "workspace"
 
 
+def schedule_resource(request: BaseModel) -> str:
+    """What a request with a schedule's `name` touches: `schedule:<name>` when it names one,
+    else `workspace`."""
+    name = getattr(request, "name", None)
+    return f"schedule:{name}" if isinstance(name, str) and name else "workspace"
+
+
+def action_resource(request: BaseModel) -> str:
+    """What a request with an action's `name` touches: `action:<name>` when it names one,
+    else `workspace`."""
+    name = getattr(request, "name", None)
+    return f"action:{name}" if isinstance(name, str) and name else "workspace"
+
+
+def account_resource(request: BaseModel) -> str:
+    """What a request with an `account` field touches: `account:<integration:name>` when it
+    names one, else `workspace`."""
+    account = getattr(request, "account", None)
+    return f"account:{account}" if isinstance(account, str) and account else "workspace"
+
+
+def host_resource(request: BaseModel) -> str:
+    """What a request with a `host` field touches: `host:<name>` when it names one (a host's
+    name or the host record itself), else `workspace`."""
+    host = getattr(request, "host", None)
+    if isinstance(host, str) and host:
+        return f"host:{host}"
+    name = getattr(host, "name", None)
+    return f"host:{name}" if isinstance(name, str) and name else "workspace"
+
+
+@dataclass(frozen=True)
+class Touches:
+    """The resources a request touches, for the permission check.
+
+    `on`: every one must be allowed. `beside`: every one must only not be denied (a project role
+    on a project does not have to cover the agent a session belongs to)."""
+
+    on: tuple[str, ...] = ()
+    beside: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "on", tuple(self.on))
+        object.__setattr__(self, "beside", tuple(self.beside))
+        if not self.on:
+            raise ValueError("Touches needs at least one resource in `on`")
+
+
 class OperationHints(BaseModel):
     """What an operation does to the world, for an agent (its MCP tool's annotations) and its
     user to decide when to call it, and for udl to keep it from where it does not belong."""
@@ -332,13 +380,20 @@ class OperationHints(BaseModel):
     permission: str | None = None
     """The permission it needs, when the area's own (`<area>.read`, `.write` or `.admin`) is not
     the right one (e.g. `sessions.read` for reading a transcript)."""
-    resource: Callable[[BaseModel], str] | None = Field(default=None, exclude=True)
-    """What a request touches, for the permission check: `project:<name>` or `workspace`; None
-    means `workspace`."""
-    resource_async: Callable[[PermissionService, BaseModel], Awaitable[str]] | None = Field(
+    filters_itself: bool = False
+    """The operation's own answer shows only what `readable` lets through, so a caller allowed
+    somewhere in the workspace may call it (57.3)."""
+    resource: Callable[[BaseModel], str | Sequence[str] | Touches] | None = Field(
         default=None, exclude=True
     )
-    """What a request touches when finding it needs the service (e.g. a session's project)."""
+    """What a request touches, for the permission check: one resource (`project:<name>`,
+    `feature:<project>/<feature>/<task>`, `workspace`, ...), several (all must be allowed), or a
+    `Touches`; None means `workspace`."""
+    resource_async: (
+        Callable[[PermissionService, BaseModel], Awaitable[str | Sequence[str] | Touches]] | None
+    ) = Field(default=None, exclude=True)
+    """What a request touches when finding it needs the service (e.g. a session's project and
+    agent, a task's feature, a question's task)."""
 
 
 @dataclass(frozen=True)
