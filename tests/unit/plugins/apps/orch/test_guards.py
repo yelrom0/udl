@@ -144,8 +144,12 @@ def test_a_repo_keeps_its_old_names_reading_and_writing() -> None:
         }
     )
 
-    assert found.gate == ["pytest"]
-    assert found.checks == {"unit": ["pytest", "tests/unit"]}
+    gate_guard = found.guards["gate"]
+    assert isinstance(gate_guard, Guard)
+    assert gate_guard.command == ["pytest"]
+    unit_guard = found.guards["unit"]
+    assert isinstance(unit_guard, Guard)
+    assert (unit_guard.on, unit_guard.command) == ("request", ["pytest", "tests/unit"])
 
 
 def test_a_repo_refuses_an_old_check_named_gate() -> None:
@@ -205,7 +209,6 @@ def test_a_removed_gate_does_not_come_back(kind: type[RepoData] | type[RepoRecor
     repo = kind.model_validate({**REPO, "guards": {}})
 
     assert repo.guards == {}
-    assert repo.gate == []
 
 
 @pytest.mark.parametrize(

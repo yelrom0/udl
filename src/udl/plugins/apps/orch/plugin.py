@@ -6316,17 +6316,38 @@ class Orch(AppPlugin[OrchSettings]):
                     update={"ahead": 0, "job": passed.id, "state": GateState.PASSED}
                 )
         if inline:
-            ran = await space.run_gate(
-                task,
-                repo=repo,
-                host=host,
-                shell=shell,
-                service=service,
-                within=timedelta(minutes=self.settings.gate_minutes),
-                memory=self.settings.gate_memory,
-                cleanup=repo.gate_cleanup,
-                slots=self.settings.gates_per_host,
+            now = self.clock.now()
+            transient = stored.GateJob(
+                id=uuid4(),
+                project=task.project,
+                task=task.key,
+                agent=task.assignee or (who.name if who is not None else "owner"),
+                host=host.name,
+                purpose=GatePurpose.PUSH,
+                check="gate",
+                sha=checked.sha,
+                origin_sha=checked.origin_sha,
+                base=checked.base,
+                state=GateState.RUNNING,
+                title=request.title or "",
+                body=request.body or "",
+                queued_at=now,
+                started_at=now,
+                attempts=1,
             )
+            try:
+                ran = await gates.run_push_guards(
+                    transient,
+                    task,
+                    repo=repo,
+                    host=host,
+                    shell=shell,
+                    lane=None,
+                    within=timedelta(minutes=self.settings.gate_minutes),
+                    persist=False,
+                )
+            except gates_jobs.GuardChangedWorktree as changed:
+                raise NotAllowed(changed.message) from changed
             result = await space.finish_push(
                 task,
                 check=checked,

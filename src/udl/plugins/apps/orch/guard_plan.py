@@ -2,7 +2,7 @@
 
 # System Imports
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from glob import translate
@@ -72,9 +72,9 @@ class _RepoGuards(Protocol):
 class GitShell(Protocol):
     """The part of a host's shell this module needs: one command run to completion."""
 
-    async def run(
+    def run(
         self, argv: Sequence[str], *, within: timedelta | None = None
-    ) -> ProcessResult: ...
+    ) -> Awaitable[ProcessResult]: ...
 
 
 def guards_of(project: _ProjectGuards, repo: _RepoGuards) -> list[PlacedGuard]:

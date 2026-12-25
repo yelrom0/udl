@@ -910,25 +910,6 @@ class Repo(_Model):
             return guards_from_old(value)
         return value
 
-    @computed_field
-    @property
-    def gate(self) -> list[str]:
-        """The old name for the push guard's argv ([] when it was removed)."""
-        guard = self.guards.get("gate")
-        if isinstance(guard, Guard):
-            return guard.command
-        return []
-
-    @computed_field
-    @property
-    def checks(self) -> dict[str, list[str]]:
-        """The old name for the request guards' argvs."""
-        return {
-            name: guard.command
-            for name, guard in self.guards.items()
-            if isinstance(guard, Guard) and guard.on == "request"
-        }
-
 
 class Principal(_Model):
     """Who is acting: a person, an agent, or udl itself.

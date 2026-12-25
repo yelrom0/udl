@@ -256,7 +256,14 @@ async def set_gate(service: UDLService, gate: list[str]) -> None:
     repos = RepoRecords(AppRecords(service.db))
     repo = await repos.repo("udl", "udl")
     assert repo is not None
-    await repos.save_repo(repo.model_copy(update={"gate": gate}))
+    guards = dict(repo.guards)
+    existing = guards.get("gate")
+    guards["gate"] = (
+        existing.model_copy(update={"command": gate})
+        if isinstance(existing, Guard)
+        else Guard(command=gate, title="gate", on="push")
+    )
+    await repos.save_repo(repo.model_copy(update={"guards": guards}))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -297,7 +304,7 @@ async def test_a_failing_gate_pushes_nothing(
     script.write_text("echo 'the gate says no'\nexit 5\n")
     await set_gate(service, ["sh", str(script)])
 
-    with pytest.raises(NotAllowed, match="the gate failed with exit code 5") as refused:
+    with pytest.raises(NotAllowed, match="`gate` failed with exit code 5") as refused:
         await pushed(service, key="F-1.1", title="It")
 
     assert "the gate says no" in (refused.value.hint or "")

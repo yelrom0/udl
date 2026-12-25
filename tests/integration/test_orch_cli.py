@@ -167,12 +167,18 @@ async def test_the_cli_keeps_a_repos_named_checks(tmp_path: Path) -> None:
     )
 
     assert saved.exit_code == 0, saved.output
-    assert json.loads(saved.stdout)["checks"] == {
+    saved_guards = json.loads(saved.stdout)["guards"]
+    assert {
+        name: guard["command"] for name, guard in saved_guards.items() if guard["on"] == "request"
+    } == {
         "unit": ["make", "test-unit"],
         "e2e": ["make", "e2e"],
     }
     assert shown.exit_code == 0, shown.output
-    assert json.loads(shown.stdout)["repos"][0]["checks"] == {
+    shown_guards = json.loads(shown.stdout)["repos"][0]["guards"]
+    assert {
+        name: guard["command"] for name, guard in shown_guards.items() if guard["on"] == "request"
+    } == {
         "unit": ["make", "test-unit"],
         "e2e": ["make", "e2e"],
     }

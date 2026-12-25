@@ -15,7 +15,7 @@ remade: an agent's uncommitted work is never thrown away by asking where it work
 # System Imports
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
@@ -48,6 +48,7 @@ from udl.plugins.apps.orch.models import (
     DONE,
     MERGED,
     GateRun,
+    Guard,
     OwnerKind,
     PushResult,
     render_branch,
@@ -95,10 +96,7 @@ class RepoLike(Protocol):
     checkouts: dict[str, str]
 
     @property
-    def gate(self) -> list[str]: ...
-
-    @property
-    def checks(self) -> dict[str, list[str]]: ...
+    def guards(self) -> Mapping[str, Guard | Literal["off"]]: ...
 
     branch_pattern: str
 
@@ -623,6 +621,7 @@ async def run_gate(
     job_provider: Callable[[], Awaitable[JobLike | None]] | None = None,
     on_invocation: Callable[[str], Awaitable[None]] | None = None,
     tmp_dir: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
 
@@ -644,7 +643,11 @@ async def run_gate(
     limits = ResourceLimits(memory=memory, runtime_max=int(within.total_seconds()))
     started = service.clock.now()
 
-    chosen_argv = list(argv) if argv is not None else repo.gate
+    if argv is not None:
+        chosen_argv = list(argv)
+    else:
+        gate_guard = repo.guards.get("gate")
+        chosen_argv = list(gate_guard.command) if isinstance(gate_guard, Guard) else []
     created: str | None = None
     temp_job_id = job.id if job is not None else uuid4()
     if tmp_dir is None and task.worktree:
@@ -672,6 +675,7 @@ async def run_gate(
             job_provider=job_provider,
             on_invocation=on_invocation,
             tmp_dir=tmp_dir,
+            env=env,
         )
 
     try:
@@ -975,6 +979,7 @@ async def _gate(
     job_provider: Callable[[], Awaitable[JobLike | None]] | None = None,
     on_invocation: Callable[[str], Awaitable[None]] | None = None,
     tmp_dir: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> ProcessResult:
     """Run the repo's gate in the worktree, and answer how it ended: a failing gate is an
     answer, not an error (its exit code and the end of its output are what the agent is told),
@@ -993,7 +998,11 @@ async def _gate(
         if present.returncode != 0:
             raise ToolUnavailable(f"{gate[0]} is not installed")
     try:
-        gate_env = {"TMPDIR": tmp_dir} if tmp_dir else None
+        gate_env: dict[str, str] | None = None
+        if env or tmp_dir:
+            gate_env = dict(env or {})
+            if tmp_dir:
+                gate_env["TMPDIR"] = tmp_dir
         running: asyncio.Future[ProcessResult] = asyncio.ensure_future(
             shell.run(
                 gate,

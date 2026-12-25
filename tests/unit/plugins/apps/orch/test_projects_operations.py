@@ -208,7 +208,9 @@ async def test_setting_a_repo_again_edits_what_is_given(service: UDLService) -> 
 
     assert edited.base_branch == "rc"
     assert edited.github == "yelrom0/udl"
-    assert edited.gate == ["make", "check"]
+    gate_guard = edited.guards["gate"]
+    assert isinstance(gate_guard, Guard)
+    assert gate_guard.command == ["make", "check"]
 
 
 async def test_a_repo_keeps_its_named_checks_and_its_gate(service: UDLService) -> None:
@@ -217,12 +219,29 @@ async def test_a_repo_keeps_its_named_checks_and_its_gate(service: UDLService) -
         name="udl",
         checks={"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]},
     )
-    assert made.checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
-    assert made.gate == ["make", "check"]
+    made_checks = {
+        name: guard.command
+        for name, guard in made.guards.items()
+        if isinstance(guard, Guard) and guard.on == "request"
+    }
+    assert made_checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
+    made_gate = made.guards["gate"]
+    assert isinstance(made_gate, Guard)
+    assert made_gate.command == ["make", "check"]
     read = ProjectInfo.model_validate(await service.call("orch_get_project", {"name": "udl"}))
-    assert read.repos[0].checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
+    read_checks = {
+        name: guard.command
+        for name, guard in read.repos[0].guards.items()
+        if isinstance(guard, Guard) and guard.on == "request"
+    }
+    assert read_checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
     kept = await a_repo(service, name="udl", base_branch="rc")
-    assert kept.checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
+    kept_checks = {
+        name: guard.command
+        for name, guard in kept.guards.items()
+        if isinstance(guard, Guard) and guard.on == "request"
+    }
+    assert kept_checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
 
 
 async def test_setting_a_gate_keeps_its_settings_and_other_guards(service: UDLService) -> None:
@@ -284,13 +303,20 @@ async def test_setting_checks_replaces_request_guards_and_keeps_same_name_settin
     edited = await a_repo(
         service, name="udl", checks={"unit": ["make", "unit2"], "lint": ["make", "lint"]}
     )
-    assert set(edited.checks) == {"unit", "lint"}
-    assert edited.checks == {"unit": ["make", "unit2"], "lint": ["make", "lint"]}
+    edited_checks = {
+        name: guard.command
+        for name, guard in edited.guards.items()
+        if isinstance(guard, Guard) and guard.on == "request"
+    }
+    assert set(edited_checks) == {"unit", "lint"}
+    assert edited_checks == {"unit": ["make", "unit2"], "lint": ["make", "lint"]}
     unit = edited.guards["unit"]
     assert isinstance(unit, Guard)
     assert (unit.step, unit.within) == (2, 5)
     assert "old" not in edited.guards
-    assert edited.gate == ["make", "check"]
+    edited_gate = edited.guards["gate"]
+    assert isinstance(edited_gate, Guard)
+    assert edited_gate.command == ["make", "check"]
     deploy = edited.guards["deploy"]
     assert isinstance(deploy, Guard)
     assert deploy.command == ["make", "deploy"]
