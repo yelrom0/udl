@@ -212,6 +212,21 @@ async def _token(service: UDLService, repo: RepoLike, *, write: bool = True) -> 
     return found.get_secret_value()
 
 
+async def _refresh_token(service: UDLService, repo: RepoLike) -> None:
+    """Forget what udl read about the repository's installation, so permissions are asked again."""
+    from udl.plugins.integrations.github.app import GitHubAppCredentials
+    from udl.plugins.integrations.github.plugin import GitHubIntegration, GitHubOptions
+
+    account = await service.accounts.get(repo.account)
+    integration = await service.integrations.get(account.integration)
+    if not isinstance(integration, GitHubIntegration):
+        return
+    options = integration.account_model.model_validate(account.options)
+    credentials = await service.accounts.credentials(account, integration)
+    if isinstance(options, GitHubOptions) and isinstance(credentials, GitHubAppCredentials):
+        integration.refresh_app_repo(credentials, options.api_url, repo.github)
+
+
 async def _ensure_bare(local: HostShell, path: Path, within: timedelta) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not (path / "HEAD").exists():
@@ -615,7 +630,22 @@ async def push_from_host(
                     url=url,
                 )
             except PluginFailed as failed:
-                raise NotAllowed(_refusal(failed)) from failed
+                text = f"{failed.message}\n{failed.hint or ''}".lower()
+                if "workflow" in text:
+                    await _refresh_token(service, repo)
+                    token = await _token(service, repo, write=True)
+                    try:
+                        await _local(
+                            local,
+                            ["-C", str(path), "push", lease, url, f"{sha}:refs/heads/{branch}"],
+                            token=token,
+                            within=within,
+                            url=url,
+                        )
+                    except PluginFailed as again:
+                        raise NotAllowed(_refusal(again)) from again
+                else:
+                    raise NotAllowed(_refusal(failed)) from failed
             await _local(
                 local,
                 ["-C", str(path), "update-ref", f"refs/heads/{branch}", sha],

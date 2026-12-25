@@ -654,7 +654,6 @@ class GitHubClient:
                 ) from None
             await self._clock.sleep(self.backoff[tries])
             tries += 1
-        raise PluginError(f"Could not reach GitHub ({url})")  # pragma: no cover
 
     def _read(self, response: httpx.Response, url: str) -> JsonValue:
         """An answer's body, as plain JSON; None for a 204. Raises what an error status means,
