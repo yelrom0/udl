@@ -221,7 +221,9 @@ function attachProjectList(ctx: UIContext): () => void {
 			}
 		});
 	}
-	if (!listState.loaded && listInFlight === null) {
+	// (A reader that comes when the last answer was an error reads again: a failure does not
+	// stick for as long as the header's menu keeps the list alive.)
+	if ((!listState.loaded || listState.error !== null) && listInFlight === null) {
 		void loadProjectList(ctx, false);
 	}
 	return () => {

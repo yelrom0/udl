@@ -210,7 +210,11 @@ describe("the bell, the question page and their links (45.12)", () => {
 				return PROJECTS;
 			}
 			if (name === "orch_get_question") {
-				throw new Error(`There is no question called 'Q-1' in '${String(request.project)}'`);
+				const said = `There is no question called 'Q-1' in '${String(request.project)}'`;
+				throw Object.assign(new Error(said), {
+					info: { code: "does_not_exist", message: said },
+					status: 404,
+				});
 			}
 			return {};
 		});
@@ -227,6 +231,88 @@ describe("the bell, the question page and their links (45.12)", () => {
 		await waitFor(() => {
 			expect(fake.navigations).toContain("/p/orch/questions?project=two");
 		});
+	});
+
+	it("knows a missing question by udl's code, not by its words", async () => {
+		const cases = [
+			{ said: "Nothing by that key here", code: "does_not_exist", status: 404, goes: true },
+			{
+				said: "There is no question called 'Q-1' in 'two'",
+				code: "not_allowed",
+				status: 403,
+				goes: false,
+			},
+		];
+		for (const one of cases) {
+			const fake = fakeCtx((name) => {
+				if (name === "orch_list_projects") {
+					return PROJECTS;
+				}
+				if (name === "orch_get_question") {
+					throw Object.assign(new Error(one.said), {
+						info: { code: one.code, message: one.said },
+						status: one.status,
+					});
+				}
+				return {};
+			});
+			const { QuestionPageView } = await import("./qa/page");
+			const view = (project: string) => (
+				<QuestionPageView ctx={fake.ctx} questionKey="Q-1" search={{ project }} />
+			);
+			const { rerender, unmount } = render(view("one"));
+			await waitFor(() => {
+				expect(screen.getByRole("alert").textContent).toContain(one.said);
+			});
+			rerender(view("two"));
+			if (one.goes) {
+				await waitFor(() => {
+					expect(fake.navigations).toContain("/p/orch/questions?project=two");
+				});
+			} else {
+				await new Promise((done) => setTimeout(done, 0));
+				expect(fake.navigations).toEqual([]);
+				expect(screen.getByRole("alert").textContent).toContain(one.said);
+			}
+			unmount();
+		}
+	});
+
+	it("reads the project list again when a new reader comes after a failure", async () => {
+		let lists = 0;
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				lists += 1;
+				if (lists === 1) {
+					throw new Error("the database is closed");
+				}
+				return PROJECTS;
+			}
+			if (name === "orch_inbox") {
+				return emptyInbox(String(request.project));
+			}
+			return {};
+		});
+		const { ProjectMenu } = await import("./ProjectMenu");
+		const view = render(
+			<>
+				<ProjectMenu ctx={fake.ctx} />
+				<BoardPage ctx={fake.ctx} path="board" params={{}} search={{}} />
+			</>,
+		);
+		expect(await screen.findByText("the database is closed")).toBeTruthy();
+		view.rerender(
+			<>
+				<ProjectMenu ctx={fake.ctx} />
+				<InboxPage ctx={fake.ctx} path="inbox" params={{}} search={{}} />
+			</>,
+		);
+		expect(
+			await screen.findByText(
+				"What needs you: questions, PRs ready to merge, and things only a person can do.",
+			),
+		).toBeTruthy();
+		expect(lists).toBe(2);
 	});
 
 	it("shows a timeout or a refusal on a question page, and a missing key opened from a link", async () => {
