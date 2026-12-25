@@ -645,7 +645,6 @@ async def run_gate(
     services: Mapping[str, ServiceLike] | None = None,
     sha: str | None = None,
     network: str = "open",
-    run_key: str | None = None,
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
 
@@ -674,8 +673,10 @@ async def run_gate(
         chosen_argv = list(gate_guard.command) if isinstance(gate_guard, Guard) else []
     created: str | None = None
     copy_path: str | None = None
+    run_key = uuid4().hex[:8]
     service_containers: list[str] = []
     service_network: str | None = None
+    engine_binary: str | None = None
     temp_job_id = job.id if job is not None else uuid4()
     try:
         if tmp_dir is None and task.worktree:
@@ -699,10 +700,11 @@ async def run_gate(
             if sha is None:
                 raise NotAllowed("A container guard needs the job's commit")
             engine = await choose_engine(shell, host.container_engine)
+            engine_binary = engine.binary
             remember_container_host(host.name)
             if tmp_dir is None:
                 raise NotAllowed("A container guard needs the job's own folder")
-            copy_path = f"{tmp_dir}/copy-{run_key}" if run_key else f"{tmp_dir}/copy"
+            copy_path = f"{tmp_dir}/copy-{run_key}"
             await make_copy(shell, source=task.worktree or "", sha=sha, dest=copy_path)
             chosen_image = image
             if containerfile is not None:
@@ -741,9 +743,11 @@ async def run_gate(
                     user=user,
                     owner_id=udl_id(),
                     labels=[f"udl-guard={temp_job_id}"],
+                    run_key=run_key,
                 )
                 guard_env.update(svc_env)
                 job_network = service_network
+                started = service.clock.now()
             mounts = await cache_mounts(
                 shell,
                 engine=engine.binary,
@@ -775,10 +779,10 @@ async def run_gate(
             run_shell = container_shell
 
     except BaseException:
-        if service_network is not None:
+        if service_network is not None and engine_binary is not None:
             await stop_services(
                 shell,
-                engine=(await choose_engine(shell, host.container_engine)).binary,
+                engine=engine_binary,
                 containers=service_containers,
                 network=service_network,
             )
@@ -813,10 +817,10 @@ async def run_gate(
             async with chosen.held():
                 gate = await run()
     except BaseException:
-        if service_network is not None:
+        if service_network is not None and engine_binary is not None:
             await stop_services(
                 shell,
-                engine=(await choose_engine(shell, host.container_engine)).binary,
+                engine=engine_binary,
                 containers=service_containers,
                 network=service_network,
             )
@@ -826,10 +830,10 @@ async def run_gate(
             with contextlib.suppress(Exception):
                 await job_tmp.remove(shell, created, temp_job_id)
         raise
-    if service_network is not None:
+    if service_network is not None and engine_binary is not None:
         await stop_services(
             shell,
-            engine=(await choose_engine(shell, host.container_engine)).binary,
+            engine=engine_binary,
             containers=service_containers,
             network=service_network,
         )

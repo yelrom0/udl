@@ -677,3 +677,70 @@ describe("the guards form names", () => {
 		expect(screen.getByText(/makes the repo's own version/)).toBeTruthy();
 	});
 });
+
+describe("checking for a newer image", () => {
+	it("asks only on the button and says when a newer one is out", async () => {
+		const containerGuard = guard({
+			run_in: "container",
+			image: "python@sha256:" + "a".repeat(64),
+		});
+		const fake = await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				guardsAnswer({
+					...(request.repo === "udl" ? { repo: "udl", guards: { gate: containerGuard } } : {}),
+				}) as unknown as JsonValue,
+			orch_check_guard_image: { newer: true, problem: null },
+		});
+		const buttons = screen.getAllByRole("button", { name: "Check for a newer image" });
+		const button = buttons[0];
+		expect(button).toBeTruthy();
+		if (button) {
+			fireEvent.click(button);
+		}
+		await settle();
+		expect(await screen.findByText("a newer one is out")).toBeTruthy();
+		expect(fake.calls.some((one) => one.name === "orch_check_guard_image")).toBe(true);
+	});
+
+	it("says up to date, or the problem when the registry cannot be asked", async () => {
+		const containerGuard = guard({
+			run_in: "container",
+			image: "python@sha256:" + "a".repeat(64),
+		});
+		await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				guardsAnswer({
+					...(request.repo === "udl" ? { repo: "udl", guards: { gate: containerGuard } } : {}),
+				}) as unknown as JsonValue,
+			orch_check_guard_image: { newer: false, problem: null },
+		});
+		const button = screen.getAllByRole("button", { name: "Check for a newer image" })[0];
+		expect(button).toBeTruthy();
+		if (button) {
+			fireEvent.click(button);
+		}
+		await settle();
+		expect(await screen.findByText("up to date")).toBeTruthy();
+	});
+
+	it("shows the problem the server gives", async () => {
+		const containerGuard = guard({
+			run_in: "container",
+			image: "python@sha256:" + "a".repeat(64),
+		});
+		await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				guardsAnswer({
+					...(request.repo === "udl" ? { repo: "udl", guards: { gate: containerGuard } } : {}),
+				}) as unknown as JsonValue,
+			orch_check_guard_image: { newer: false, problem: "registry unreachable" },
+		});
+		const button = screen.getAllByRole("button", { name: "Check for a newer image" })[0];
+		expect(button).toBeTruthy();
+		if (button) {
+			fireEvent.click(button);
+		}
+		await settle();
+		expect(await screen.findByText("registry unreachable")).toBeTruthy();
+	});
+});

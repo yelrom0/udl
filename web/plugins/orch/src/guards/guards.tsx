@@ -535,6 +535,10 @@ function GuardRow({
 	const title = shown?.title || name;
 	const off = guard === "off" || effective?.enabled === false;
 	const [busy, setBusy] = useState(false);
+	const [imageCheck, setImageCheck] = useState<{
+		readonly newer: boolean;
+		readonly problem: string | null;
+	} | null>(null);
 	const run = async (work: () => Promise<unknown>) => {
 		setBusy(true);
 		try {
@@ -618,6 +622,53 @@ function GuardRow({
 					<span className="text-xs opacity-60">{`limit ${shown.within} min`}</span>
 				)}
 				<LastResult last={last} />
+				{mayChange &&
+					shown !== null &&
+					shown !== undefined &&
+					shown.run_in === "container" &&
+					shown.image !== null && (
+						<>
+							<button
+								className="btn btn-xs btn-ghost"
+								disabled={busy}
+								onClick={() => {
+									void (async () => {
+										setBusy(true);
+										try {
+											const answer = asObject(
+												await ctx.call("orch_check_guard_image", {
+													project,
+													...(repo === null ? {} : { repo }),
+													name,
+												}),
+											);
+											const problem = asText(answer.problem);
+											setImageCheck({
+												newer: asFlag(answer.newer),
+												problem: problem === "" ? null : problem,
+											});
+										} catch (error) {
+											setImageCheck({ newer: false, problem: messageOf(error) });
+										} finally {
+											setBusy(false);
+										}
+									})();
+								}}
+								type="button"
+							>
+								Check for a newer image
+							</button>
+							{imageCheck !== null && (
+								<span className="text-xs opacity-70">
+									{imageCheck.problem !== null
+										? imageCheck.problem
+										: imageCheck.newer
+											? "a newer one is out"
+											: "up to date"}
+								</span>
+							)}
+						</>
+					)}
 				{mayChange && shown !== null && shown !== undefined && (
 					<>
 						<button

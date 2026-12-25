@@ -6,14 +6,36 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Protocol
 
 from udl.errors import NotAllowed
 from udl.hosts.container import udl_id
-from udl.hosts.shell import HostShell
-from udl.process import CancelToken
+from udl.hosts.shell import HostShell, ResourceLimits
+from udl.process import CancelToken, ProcessResult
+
+
+class ImageShell(Protocol):
+    """The part of HostShell the image lookups need: run a program and read its result."""
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
+        within: timedelta | None = None,
+        cancel: CancelToken | None = None,
+        check: bool = True,
+        tail: bool = False,
+        limits: ResourceLimits | None = None,
+        unit: str | None = None,
+    ) -> Awaitable[ProcessResult]: ...
+
 
 DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
 BUILD_MINUTES = 20
@@ -35,7 +57,7 @@ def image_repo(image: str) -> str:
 
 
 async def resolve_image(
-    base: HostShell,
+    base: ImageShell,
     *,
     engine: str,
     image: str,
@@ -77,7 +99,7 @@ async def resolve_image(
 
 
 async def inspect_tag_digest(
-    base: HostShell,
+    base: ImageShell,
     *,
     engine: str,
     tag: str,

@@ -649,12 +649,12 @@ class Service(_Model):
     """Its image, by digest (`name@sha256:...`; a tag is looked up once and kept by digest)."""
     env: dict[str, str] = Field(default_factory=dict)
     """Plain environment values for it; a name or value that looks like a secret is refused."""
-    port: PositiveInt = 5432
+    port: PositiveInt
     """The port the service listens on inside the job's network."""
-    ready: Gate | None = None
-    """A command run inside the service until it succeeds; None: wait for the port."""
-    memory: PositiveInt | None = None
-    """Its memory limit in bytes."""
+    ready: Gate
+    """A command run inside the service until it succeeds."""
+    memory: PositiveInt = 1024**3
+    """Its memory limit in bytes (1 GiB when nothing is said)."""
 
     @model_validator(mode="after")
     def _check(self) -> Service:
@@ -714,9 +714,10 @@ class Guard(_Model):
         if self.run_in == "container":
             has_image = self.image is not None and self.image.strip() != ""
             has_file = self.containerfile is not None and self.containerfile.strip() != ""
-            if not has_image and not has_file:
+            if has_image == has_file:
                 raise ValueError(
-                    "a guard that runs in a container needs an image or a containerfile"
+                    "a guard that runs in a container needs an image or a containerfile, "
+                    "exactly one"
                 )
             if (has_file and (self.containerfile or "").startswith("/")) or (
                 has_file and ".." in (self.containerfile or "").split("/")

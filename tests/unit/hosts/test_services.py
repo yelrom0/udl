@@ -51,14 +51,28 @@ async def test_guard_services_model_checks_image_env_and_place() -> None:
         run_in="container",
         image="python:3.12",
         services={
-            "db": Service(image="postgres@sha256:" + "a" * 64, env={"POSTGRES_DB": "x"}, port=5432)
+            "db": Service(
+                image="postgres@sha256:" + "a" * 64,
+                env={"POSTGRES_DB": "x"},
+                port=5432,
+                ready=["true"],
+            )
         },
     )
     assert "db" in good.services
     with pytest.raises(ValueError, match="secret"):
-        Service(image="postgres@sha256:" + "a" * 64, env={"PASSWORD": "hunter2"})
+        Service(
+            image="postgres@sha256:" + "a" * 64,
+            env={"PASSWORD": "hunter2"},
+            port=5432,
+            ready=["true"],
+        )
     with pytest.raises(ValueError, match="services"):
-        Guard(command=["true"], run_in="host", services={"db": Service(image="postgres")})
+        Guard(
+            command=["true"],
+            run_in="host",
+            services={"db": Service(image="postgres", port=5432, ready=["true"])},
+        )
 
 
 async def test_services_get_their_own_internal_network_and_no_published_port() -> None:
@@ -117,3 +131,61 @@ async def test_a_service_that_is_never_ready_is_stopped_and_refused() -> None:
     calls = [argv for argv, _ in shell.calls]
     assert any(argv[1] == "rm" and "-f" in argv for argv in calls)
     assert any(argv[1] == "network" and argv[2] == "rm" for argv in calls)
+
+
+async def test_services_of_two_guards_have_their_own_names() -> None:
+    service = Service(image="postgres@sha256:" + "a" * 64, port=5432, ready=["true"])
+    one = FakeShell()
+    two = FakeShell()
+    env_one, containers_one, net_one = await start_services(
+        one,
+        engine="docker",
+        job_id="job-abcdef1234567890",
+        services={"db": service},
+        network="open",
+        internal=False,
+        user="1000:1000",
+        owner_id="o",
+        run_key="aaaa",
+    )
+    _, containers_two, net_two = await start_services(
+        two,
+        engine="docker",
+        job_id="job-abcdef1234567890",
+        services={"db": service},
+        network="open",
+        internal=False,
+        user="1000:1000",
+        owner_id="o",
+        run_key="bbbb",
+    )
+    assert env_one == {"UDL_SERVICE_DB_HOST": "db", "UDL_SERVICE_DB_PORT": "5432"}
+    assert containers_one != containers_two
+    assert net_one != net_two
+
+
+async def test_a_service_that_ends_says_so_at_once() -> None:
+    class DeadShell(FakeShell):
+        async def run(self, argv: Sequence[str], **kwargs: object) -> ProcessResult:
+            self.calls.append((list(argv), None))
+            if len(argv) > 2 and argv[1] == "exec":
+                return ProcessResult(returncode=1, stdout="", stderr="")
+            if argv[1] == "inspect":
+                return ProcessResult(returncode=0, stdout="false\n", stderr="")
+            if argv[1] == "logs":
+                return ProcessResult(returncode=0, stdout="fatal: boom\n", stderr="")
+            return ProcessResult(returncode=0, stdout="", stderr="")
+
+    service = Service(image="postgres@sha256:" + "a" * 64, port=5432, ready=["true"])
+    with pytest.raises(NotAllowed, match=r"ended before it was ready.*boom"):
+        await start_services(
+            DeadShell(),
+            engine="docker",
+            job_id="job-abcdef1234567890",
+            services={"db": service},
+            network="open",
+            internal=False,
+            user="1000:1000",
+            owner_id="o",
+            ready_timeout=120,
+        )

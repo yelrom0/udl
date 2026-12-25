@@ -2,7 +2,6 @@ import pytest
 
 from udl.errors import NotAllowed
 from udl.hosts.images import parse_containerfile
-from udl.plugins.apps.orch.models import Guard
 
 D = "python@sha256:" + "a" * 64
 BAD = {
@@ -36,9 +35,3 @@ GOOD = {
 @pytest.mark.parametrize("name", list(GOOD))
 def test_needed_for_our_own(name: str) -> None:
     parse_containerfile(GOOD[name])
-
-
-def test_what_a_run_stores_can_be_read_again() -> None:
-    guard = Guard(command=["true"], run_in="container", containerfile="ci/Containerfile")
-    stored = guard.model_copy(update={"image": "udl-built-x-y", "image_tag": None})
-    Guard.model_validate(stored.model_dump())

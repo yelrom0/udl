@@ -160,6 +160,15 @@ def serve(server: Server, env_var: str, ready: Callable[[str], bool], run: Run) 
     the server answers, so a start that failed is tried again rather than handed on."""
     if url := os.environ.get(env_var):
         return url
+    repo_name = server.image.split("@", 1)[0].split(":", 1)[0].rsplit("/", 1)[-1]
+    names = [repo_name.upper()]
+    if repo_name.lower() == "mongo":
+        names.append("MONGODB")
+    for name in names:
+        host = os.environ.get(f"UDL_SERVICE_{name}_HOST")
+        port = os.environ.get(f"UDL_SERVICE_{name}_PORT")
+        if host and port:
+            return server.url(f"{host}:{port}")
     run.directory.mkdir(mode=0o700, exist_ok=True)
     name = server.image.partition(":")[0]
     with _held(run.directory / f"{name}.lock"):

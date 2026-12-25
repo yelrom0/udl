@@ -22,6 +22,7 @@ from udl.hosts import Host
 from udl.hosts.container import (
     choose_engine,
     cleanup_ended_containers,
+    cleanup_ended_networks,
     cleanup_ended_task_volumes,
     container_hosts,
     udl_id,
@@ -681,6 +682,12 @@ class GateJobs:
                 timeout=60,
             )
             await asyncio.wait_for(
+                cleanup_ended_networks(
+                    shell, engine=engine.binary, active_jobs=active, owner_id=owner
+                ),
+                timeout=60,
+            )
+            await asyncio.wait_for(
                 cleanup_old_images(
                     shell,
                     engine=engine.binary,
@@ -1321,7 +1328,6 @@ class GateJobs:
                     image=image,
                     sha=job.sha,
                     network=guard.network,
-                    run_key=uuid4().hex[:8],
                 )
 
             try:

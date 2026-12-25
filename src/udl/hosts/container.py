@@ -273,7 +273,7 @@ class ContainerShell:
 
     async def remove(self, name: str) -> None:
         """End a container by name and wait for it to be gone."""
-        await self.base.run([self.engine, "rm", "-f", name], check=False)
+        await self.base.run([self.engine, "rm", "-f", "-v", name], check=False)
 
     def _merged_env(
         self,
@@ -749,7 +749,7 @@ async def _run_container(
         )
         return code, started.stdout, started.stderr
     finally:
-        await asyncio.shield(base.run([engine, "rm", "-f", name], check=False))
+        await asyncio.shield(base.run([engine, "rm", "-f", "-v", name], check=False))
 
 
 async def _prepare_volume(
@@ -1002,6 +1002,42 @@ async def cleanup_ended_containers(
         container_id, _, job = line.strip().partition("|")
         if not container_id or not job or job in active_jobs:
             continue
-        await base.run([engine, "rm", "-f", container_id], check=False)
+        await base.run([engine, "rm", "-f", "-v", container_id], check=False)
         removed.append(container_id)
+    return removed
+
+
+async def cleanup_ended_networks(
+    base: HostShell,
+    *,
+    engine: str,
+    active_jobs: set[str],
+    owner_id: str,
+) -> list[str]:
+    """Remove this udl's job networks whose job is not active, after their containers."""
+    listed = await base.run(
+        [
+            engine,
+            "network",
+            "ls",
+            "-q",
+            "--filter",
+            f"label=udl-owner={owner_id}",
+            "--filter",
+            "label=udl-guard",
+        ],
+        check=False,
+    )
+    removed: list[str] = []
+    for name in [line.strip() for line in listed.stdout.splitlines() if line.strip()]:
+        found = await base.run(
+            [engine, "network", "inspect", "--format", '{{index .Labels "udl-guard"}}', name],
+            check=False,
+        )
+        job = found.stdout.strip()
+        if not job or job in active_jobs:
+            continue
+        done = await base.run([engine, "network", "rm", name], check=False)
+        if done.returncode == 0:
+            removed.append(name)
     return removed

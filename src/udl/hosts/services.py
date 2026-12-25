@@ -6,34 +6,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import Protocol
 
 from udl.errors import NotAllowed
 from udl.hosts.container import container_argv, env_lines
-from udl.hosts.shell import ResourceLimits
+from udl.hosts.images import ImageShell, resolve_image
 from udl.process import CancelToken, ProcessResult
 
-
-class RunShell(Protocol):
-    """The part of HostShell the services need: run a program and read its result."""
-
-    def run(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str | None = None,
-        env: Mapping[str, str] | None = None,
-        secret_env: Mapping[str, str] | None = None,
-        stdin: bytes | None = None,
-        within: timedelta | None = None,
-        cancel: CancelToken | None = None,
-        check: bool = True,
-        tail: bool = False,
-        limits: ResourceLimits | None = None,
-        unit: str | None = None,
-    ) -> Awaitable[ProcessResult]: ...
+RunShell = ImageShell
 
 
 class ServiceLike(Protocol):
@@ -44,9 +26,9 @@ class ServiceLike(Protocol):
     @property
     def port(self) -> int: ...
     @property
-    def ready(self) -> Sequence[str] | None: ...
+    def ready(self) -> Sequence[str]: ...
     @property
-    def memory(self) -> int | None: ...
+    def memory(self) -> int: ...
 
 
 SERVICE_CAPS: dict[str, tuple[str, ...]] = {
@@ -59,23 +41,48 @@ SERVICE_CAPS: dict[str, tuple[str, ...]] = {
 """The exact extra capabilities known service images need (never --privileged, never all)."""
 
 
+def image_name(image: str) -> str:
+    """The last part of an image name, without tag or digest (the image's own name)."""
+    name = image.split("@", 1)[0]
+    last_slash = name.rfind("/")
+    last_colon = name.rfind(":")
+    if last_colon > last_slash:
+        name = name[:last_colon]
+    return name.rsplit("/", 1)[-1].lower()
+
+
 def service_caps(image: str) -> tuple[str, ...]:
-    lowered = image.lower()
-    for name, caps in SERVICE_CAPS.items():
-        if name in lowered:
-            return caps
-    return ()
+    return SERVICE_CAPS.get(image_name(image), ())
 
 
 def service_user(image: str, default: str | None) -> str | None:
-    lowered = image.lower()
-    if any(name in lowered for name in ("postgres", "mysql", "mariadb", "mongo")):
+    if image_name(image) in ("postgres", "mysql", "mariadb", "mongo"):
         return "0:0"
     return default
 
 
 def service_env_name(name: str) -> str:
     return "".join(char if char.isalnum() else "_" for char in name).upper()
+
+
+async def _shielded_run(
+    base: RunShell,
+    argv: Sequence[str],
+    *,
+    stdin: bytes | None = None,
+    cancel: CancelToken | None = None,
+) -> ProcessResult:
+    """Run `argv` and, if this call is stopped, wait for it to finish anyway (so a made
+    container or network can then be removed instead of appearing after the stop)."""
+    future: asyncio.Future[ProcessResult] = asyncio.ensure_future(
+        base.run(argv, stdin=stdin, check=False, cancel=cancel)
+    )
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        with contextlib.suppress(Exception):
+            await future
+        raise
 
 
 async def start_services(
@@ -91,32 +98,38 @@ async def start_services(
     labels: Sequence[str] = (),
     ready_timeout: float = 120.0,
     cancel: CancelToken | None = None,
+    run_key: str = "",
 ) -> tuple[dict[str, str], list[str], str]:
     """Make the job's network and start its services; answer the guard's env, containers,
     network."""
-    net = f"udl-job-{job_id[:12]}"
+    suffix = f"-{run_key}" if run_key else ""
+    net = f"udl-job-{job_id[:12]}{suffix}"
     net_labels = [*labels, f"udl-owner={owner_id}", f"udl-guard={job_id}"]
-    created = await base.run(
-        [
-            engine,
-            "network",
-            "create",
-            *(["--internal"] if internal else []),
-            *[arg for label in net_labels for arg in ("--label", label)],
-            net,
-        ],
-        check=False,
-        cancel=cancel,
-    )
-    if created.returncode != 0:
-        lines = (created.stderr or created.stdout).strip().splitlines()
-        raise NotAllowed(f"could not make the job's network: {lines[-1] if lines else ''}")
     containers: list[str] = []
     env: dict[str, str] = {}
+    made_net = False
     try:
+        created = await _shielded_run(
+            base,
+            [
+                engine,
+                "network",
+                "create",
+                *(["--internal"] if internal else []),
+                *[arg for label in net_labels for arg in ("--label", label)],
+                net,
+            ],
+            cancel=cancel,
+        )
+        if created.returncode != 0:
+            lines = (created.stderr or created.stdout).strip().splitlines()
+            raise NotAllowed(f"could not make the job's network: {lines[-1] if lines else ''}")
+        made_net = True
         for name, service in services.items():
-            container = f"udl-svc-{job_id[:12]}-{name}"
-            caps = service_caps(service.image)
+            image = await resolve_image(base, engine=engine, image=service.image, cancel=cancel)
+            container = f"udl-svc-{job_id[:12]}{suffix}-{name}"
+            containers.append(container)
+            caps = service_caps(image)
             svc_labels = [
                 *labels,
                 f"udl-owner={owner_id}",
@@ -126,7 +139,7 @@ async def start_services(
             argv = container_argv(
                 engine,
                 name=container,
-                image=service.image,
+                image=image,
                 argv=[],
                 cwd=None,
                 copy=None,
@@ -135,23 +148,22 @@ async def start_services(
                 network=net,
                 memory=service.memory,
                 pids_limit=512,
-                user=service_user(service.image, user),
+                user=service_user(image, user),
                 labels=svc_labels,
                 workdir="/",
                 read_only=False,
                 cap_add=caps,
                 network_alias=name,
             )
-            made = await base.run(
+            made = await _shielded_run(
+                base,
                 argv,
                 stdin=env_lines(service.env).encode(),
-                check=False,
                 cancel=cancel,
             )
             if made.returncode != 0:
                 lines = (made.stderr or made.stdout).strip().splitlines()
                 raise NotAllowed(f"could not make service {name}: {lines[-1] if lines else ''}")
-            containers.append(container)
             started = await base.run([engine, "start", container], check=False, cancel=cancel)
             if started.returncode != 0:
                 lines = (started.stderr or started.stdout).strip().splitlines()
@@ -169,7 +181,14 @@ async def start_services(
             env[f"UDL_SERVICE_{service_env_name(name)}_PORT"] = str(service.port)
         return env, containers, net
     except BaseException:
-        await asyncio.shield(stop_services(base, engine=engine, containers=containers, network=net))
+        await asyncio.shield(
+            stop_services(
+                base,
+                engine=engine,
+                containers=containers,
+                network=net if made_net else "",
+            )
+        )
         raise
 
 
@@ -179,19 +198,34 @@ async def _wait_ready(
     engine: str,
     container: str,
     name: str,
-    ready: Sequence[str] | None,
+    ready: Sequence[str],
     timeout: float,  # noqa: ASYNC109 - (a service's ready limit)
     cancel: CancelToken | None,
 ) -> None:
-    if ready is None:
-        return
     deadline = time.monotonic() + timeout
     while True:
         if cancel is not None and cancel.cancelled:
             raise NotAllowed(f"service {name} was stopped while waiting for it to be ready")
-        done = await base.run([engine, "exec", container, *ready], check=False, cancel=cancel)
+        done = await base.run(
+            [engine, "exec", container, *ready],
+            within=timedelta(seconds=10),
+            check=False,
+            cancel=cancel,
+        )
         if done.returncode == 0:
             return
+        alive = await base.run(
+            [engine, "inspect", "--format", "{{.State.Running}}", container],
+            check=False,
+            cancel=cancel,
+        )
+        if alive.returncode == 0 and alive.stdout.strip() == "false":
+            logs = await base.run(
+                [engine, "logs", "--tail", "20", container], check=False, cancel=cancel
+            )
+            tail = ((logs.stdout or "") + (logs.stderr or "")).strip()
+            detail = f": {tail}" if tail else ""
+            raise NotAllowed(f"service {name} ended before it was ready{detail}")
         if time.monotonic() >= deadline:
             lines = (done.stderr or done.stdout).strip().splitlines()
             detail = f": {lines[-1]}" if lines else ""
@@ -208,6 +242,7 @@ async def stop_services(
 ) -> None:
     for container in containers:
         with contextlib.suppress(Exception):
-            await base.run([engine, "rm", "-f", container], check=False)
-    with contextlib.suppress(Exception):
-        await base.run([engine, "network", "rm", network], check=False)
+            await base.run([engine, "rm", "-f", "-v", container], check=False)
+    if network:
+        with contextlib.suppress(Exception):
+            await base.run([engine, "network", "rm", network], check=False)
