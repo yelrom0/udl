@@ -414,9 +414,12 @@ class ResourceFilter:
         """Whether the caller may read `resource` itself."""
         if self.unrestricted:
             return True
-        if not evaluate(self.statements, self.permission, resource).allowed:
+        if not _decision(self.statements, self.permission, None, resource).allowed:
             return False
-        return self.ceiling is None or evaluate(self.ceiling, self.permission, resource).allowed
+        return (
+            self.ceiling is None
+            or _decision(self.ceiling, self.permission, None, resource).allowed
+        )
 
     def may_see(self, resource: str) -> bool:
         """Whether the caller may see `resource` itself or anything under it in a list."""
