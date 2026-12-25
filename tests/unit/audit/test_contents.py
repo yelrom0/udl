@@ -691,7 +691,9 @@ async def test_an_errors_text_is_redacted_and_left_out_when_the_store_cannot_be_
         assert entries[1].asked == ""
         assert entries[1].answered == ""
         assert entries[1].request == {
-            "left_out": "the secret store could not be read, so the request is not recorded"
+            "left_out": (
+                "the secret store could not be read, so what the caller sent is not recorded"
+            )
         }
     finally:
         await service.close()

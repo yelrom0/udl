@@ -66,3 +66,16 @@ def test_record_shows_and_changes_the_choices(tmp_path: Path) -> None:
     turned = CLI(harness)("audit", "record", "--on", "reads", "--json")
     assert turned.exit_code == 0, turned.output
     assert '"reads":true' in turned.stdout.replace(" ", "")
+
+
+def test_record_refuses_bad_presets_and_unknown_choices(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    bad_preset = CLI(harness)("audit", "record", "--set", "nope")
+    assert bad_preset.exit_code == 2
+    assert "--set must be least, standard or everything" in bad_preset.output
+    unknown_on = CLI(harness)("audit", "record", "--on", "nope")
+    assert unknown_on.exit_code == 2
+    assert "Unknown choice 'nope'" in unknown_on.output
+    unknown_off = CLI(harness)("audit", "record", "--off", "changed")
+    assert unknown_off.exit_code == 2
+    assert "Unknown choice 'changed'" in unknown_off.output
