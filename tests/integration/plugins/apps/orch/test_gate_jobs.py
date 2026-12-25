@@ -45,7 +45,7 @@ from support.git import git
 from support.orch import roomy_health
 from udl.core.operations import Operation, OperationHints
 from udl.core.service import UDLService
-from udl.errors import NotAllowed
+from udl.errors import GateCapped, NotAllowed
 from udl.hosts import Host
 from udl.hosts.shell import HostShell, ResourceLimits
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -3430,7 +3430,7 @@ async def test_cleanup_runs_once_after_a_cap_and_never_after_a_plain_failure(
             both.set()
         await asyncio.wait_for(both.wait(), timeout=5)
         if argv[0] == "a":
-            raise workspace.GateCapped("the gate passed its time cap", exit_code=1)
+            raise GateCapped("the gate passed its time cap", exit_code=1)
         try:
             await asyncio.sleep(30)
         except asyncio.CancelledError:
@@ -3615,7 +3615,7 @@ async def test_cleanup_words_go_only_to_the_capped_guard(
             b_ended.set()
             return GateRun(exit_code=1, output="b broke", seconds=0.1, ended_at=datetime.now(UTC))
         await asyncio.wait_for(b_ended.wait(), timeout=5)
-        raise workspace.GateCapped("the gate passed its time cap", exit_code=1)
+        raise GateCapped("the gate passed its time cap", exit_code=1)
 
     async def cleanup(shell: HostShell, argv: Sequence[str], path: str) -> str:
         del shell, argv, path
