@@ -657,6 +657,9 @@ class Dispatcher:
         It re-reads the agent every time (a person's pause, a new `max_nudges`, a brief) and never
         ends on its own: one agent's trouble is logged, and the other agents carry on."""
         while not self._stop.is_set():
+            # (Cleared before the read: an event that lands during the step wakes the wait below
+            # at once instead of being lost with it, as `_changed` is cleared before its read.)
+            self._wakes.setdefault(agent.name, asyncio.Event()).clear()
             try:
                 fresh = await stored.AgentRecords(self._records).agent(agent.name)
                 if fresh is None:
@@ -677,7 +680,6 @@ class Dispatcher:
     async def _rest(self, agent: stored.Agent) -> None:
         """Wait for a wake, or for the tick: whichever comes first."""
         wake = self._wakes.setdefault(agent.name, asyncio.Event())
-        wake.clear()
         ticking = asyncio.ensure_future(self._clock.sleep(self._tick))
         woken = asyncio.ensure_future(wake.wait())
         waiting = (ticking, woken)
@@ -1203,11 +1205,18 @@ class Dispatcher:
                 news_at = await self._news_at(task, session)
                 held = waiting in ("tests", "limit", "ci", "bot")
                 if waiting in ("ci", "bot") and session is not None:
-                    what, _, _, worth = await self._what_changed(task, session, Telling())
+                    what, _, fresh, worth = await self._what_changed(task, session, Telling())
                     if what is not None and worth:
                         held = False
                         now = self._clock.now()
                         news_at = now if news_at is None else min(news_at, now)
+                    elif fresh in ("ci", "bot") and fresh != waiting:
+                        # (the pull changed what it waits on — its checks started after it was
+                        # pushed, or the bot answered and only the checks are still running.)
+                        await stored.WaitRecords(self._records).opening(
+                            task.id, fresh, at=self._clock.now()
+                        )
+                        waiting = fresh
                 entries.append(
                     choosing.OpenTask(
                         project=task.project,

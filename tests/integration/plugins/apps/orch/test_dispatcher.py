@@ -1876,6 +1876,47 @@ async def test_a_pull_only_waiting_on_the_bot_asks_once_how_long_to_wait(
     assert asked_of[0].to == "humans"
 
 
+async def test_a_wait_on_the_bot_turns_into_a_wait_on_the_checks_when_they_start(
+    service: UDLService,
+) -> None:
+    """(63.5: a pull pushed before its checks are reported waits on the bot; once GitHub says its
+    checks are running, the wait is the checks' — the agent's open task says so, and 27.10's
+    Wait is one record of `ci`, not a `bot` wait that never ends.)"""
+    await one_task_at_a_time(service)
+    github = await service.apps.get("github")
+    assert isinstance(github, FakeGitHub)
+    github.pull = FakePull(checks=[], comments=[])
+
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    running = asyncio.ensure_future(found.run())
+    task = (await tasks_of(service))["F-1.1"]
+    waits = WaitRecords(AppRecords(service.db))
+    try:
+        for _ in range(20):
+            if await waits.open_for(task.id):
+                break
+            await clock.advance(timedelta(seconds=31))
+        assert [one.wait_kind for one in await waits.open_for(task.id)] == ["bot"]
+        github.pull = FakePull(
+            checks=[{"name": "check", "status": "in_progress", "conclusion": None}],
+            comments=[],
+        )
+        for _ in range(20):
+            await clock.advance(timedelta(seconds=31))
+            if [one.wait_kind for one in await waits.open_for(task.id)] == ["ci"]:
+                break
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+    assert [one.wait_kind for one in await waits.open_for(task.id)] == ["ci"]
+    agent = await service.call("orch_get_agent", {"name": AGENT})
+    open_tasks = getattr(agent, "open", [])
+    assert [one.waits_for for one in open_tasks if one.key == "F-1.1"] == ["ci"]
+
+
 async def test_a_turn_s_live_events_publish(service: UDLService) -> None:
     """(The card's 3: the session started, each thing the runner said, and its end, as they
     happen — the types' own data, so a person watching gets them.)"""
@@ -2343,7 +2384,7 @@ async def test_a_loop_logs_again_when_an_agents_error_changes(
     found, _ = await dispatcher(service)
     calls = 0
 
-    async def step(_: Agent) -> None:
+    async def step(agent: Agent) -> None:
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -2354,11 +2395,11 @@ async def test_a_loop_logs_again_when_an_agents_error_changes(
             raise PluginError("another trouble")
         found._stop.set()  # pyright: ignore[reportPrivateUsage]
 
-    async def rest(_: Agent) -> None:
+    async def rest(agent: Agent) -> None:
         return
 
-    found._step = step  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-    found._rest = rest  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    found._step = step  # pyright: ignore[reportPrivateUsage]
+    found._rest = rest  # pyright: ignore[reportPrivateUsage]
     caplog.set_level("WARNING", logger="udl.plugins.apps.orch.dispatcher")
     await found._loop(agent)  # pyright: ignore[reportPrivateUsage]
     said = [one.getMessage() for one in caplog.records if "dispatching to" in one.getMessage()]
@@ -2448,6 +2489,150 @@ async def test_the_live_session_events_do_not_wake_the_dispatcher(service: UDLSe
 
     assert after_live == before, "a live session event wakes nobody"
     assert after_wake > after_live, "another one does"
+
+
+async def test_a_gate_event_during_a_step_wakes_the_agent_loop_at_once(
+    service: UDLService,
+) -> None:
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    live = AppEvents(service.bus, "orch", Orch.event_types())
+    original = found._step  # pyright: ignore[reportPrivateUsage]
+    steps = 0
+
+    async def counted(agent: Agent) -> None:
+        nonlocal steps
+        steps += 1
+        await original(agent)
+        if steps == 1:
+            await live.emit(
+                "orch.gate.ended",
+                {
+                    "project": "udl",
+                    "task": "F-1.1",
+                    "agent": AGENT,
+                    "host": "local",
+                    "job": "j1",
+                    "check": "check",
+                    "state": "passed",
+                },
+                dedupe_key="during-a-step",
+            )
+            await asyncio.sleep(0.05)
+
+    found._step = counted  # pyright: ignore[reportPrivateUsage]
+    running = asyncio.ensure_future(found.run())
+    try:
+        for _ in range(100):
+            if steps >= 2:
+                break
+            await asyncio.sleep(0.01)
+        assert steps >= 2, "an event during a step did not wake the loop without a tick"
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+
+async def test_a_loop_with_nothing_to_do_does_not_wake_itself(service: UDLService) -> None:
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    original = found._step  # pyright: ignore[reportPrivateUsage]
+    steps = 0
+
+    async def counted(agent: Agent) -> None:
+        nonlocal steps
+        steps += 1
+        await original(agent)
+
+    found._step = counted  # pyright: ignore[reportPrivateUsage]
+    running = asyncio.ensure_future(found.run())
+    try:
+        await asyncio.sleep(0.05)
+        before = steps
+        await asyncio.sleep(0.1)
+        assert steps == before, "a quiet loop woke itself"
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
+
+
+@pytest.mark.parametrize("waits_for", ["ci", "bot", "answer", "gate"])
+async def test_a_loop_waiting_on_something_does_not_wake_itself(
+    service: UDLService, waits_for: str
+) -> None:
+    """(A step that publishes `orch.task.changed` though nothing changed would spin the loop
+    with the clock standing still.)"""
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords, QuestionRecords
+
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    task = await tasks.task("udl", "F-1.1")
+    assert task is not None
+    await tasks.move(task, IN_PROGRESS, by=Principal(kind="agent", name=AGENT, role="start"))
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent=AGENT,
+            project="udl",
+            task="F-1.1",
+            ref=SessionRef(runner="fake", id="s-wait", cwd="/work/F-1.1", host="local"),
+            state=SessionState.WAITING,
+            turns=1,
+        )
+    )
+    if waits_for in ("ci", "bot"):
+        await WaitRecords(records).opening(task.id, waits_for, at=datetime.now(UTC))
+    elif waits_for == "answer":
+        await QuestionRecords(records).save_question(
+            Question(
+                project="udl",
+                key="Q-1",
+                asked_by=AGENT,
+                to="humans",
+                title="Which repo?",
+                task="F-1.1",
+                blocking=True,
+            )
+        )
+    else:
+        await GateJobRecords(records).save(
+            GateJob(
+                project="udl",
+                task="F-1.1",
+                agent=AGENT,
+                host="local",
+                purpose=GatePurpose.PUSH,
+                check="gate",
+                sha="abc",
+                state=GateState.RUNNING,
+                queued_at=datetime.now(UTC),
+                started_at=datetime.now(UTC),
+            )
+        )
+    clock = FakeClock()
+    found, _ = await dispatcher(service, clock=clock)
+    original = found._step  # pyright: ignore[reportPrivateUsage]
+    steps = 0
+
+    async def counted(agent: Agent) -> None:
+        nonlocal steps
+        steps += 1
+        await original(agent)
+
+    found._step = counted  # pyright: ignore[reportPrivateUsage]
+    running = asyncio.ensure_future(found.run())
+    try:
+        await clock.asleep(2, limit=5)
+        await asyncio.sleep(0.05)
+        before = steps
+        await asyncio.sleep(0.2)
+        assert steps == before, f"a loop waiting for {waits_for} woke itself"
+    finally:
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await running
 
 
 def test_what_a_bot_says_that_carries_backticks_stays_inside_its_fence() -> None:
