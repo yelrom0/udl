@@ -151,6 +151,8 @@ owner	orch_list_questions	orch.read	project:other	True
 owner	orch_list_runners	orch.read	workspace	True
 owner	orch_list_tasks	orch.read	project:demo	True
 owner	orch_list_tasks	orch.read	project:other	True
+owner	orch_list_tests	orch.read	project:demo	True
+owner	orch_list_tests	orch.read	project:other	True
 owner	orch_merge	decide.merge	project:demo	True
 owner	orch_merge	decide.merge	project:other	True
 owner	orch_merge_list	orch.read	project:demo	True
@@ -185,6 +187,8 @@ owner	orch_review_task	orch.write	project:demo	True
 owner	orch_review_task	orch.write	project:other	True
 owner	orch_run_checks	orch.write	project:demo	True
 owner	orch_run_checks	orch.write	project:other	True
+owner	orch_run_test	orch.write	project:demo	True
+owner	orch_run_test	orch.write	project:other	True
 owner	orch_runner_install	orch.admin	workspace	True
 owner	orch_runner_login	orch.admin	workspace	True
 owner	orch_runner_login_reply	orch.admin	workspace	True
@@ -210,6 +214,7 @@ owner	orch_split_task	orch.write	project:demo	True
 owner	orch_split_task	orch.write	project:other	True
 owner	orch_stop_gate	orch.write	workspace	True
 owner	orch_stop_session	orch.admin	workspace	True
+owner	orch_stop_test	orch.write	workspace	True
 owner	orch_suggest	orch.read	project:demo	True
 owner	orch_suggest	orch.read	project:other	True
 owner	orch_unassign	decide.assign	project:demo	True
@@ -403,6 +408,8 @@ admin	orch_list_questions	orch.read	project:other	True
 admin	orch_list_runners	orch.read	workspace	True
 admin	orch_list_tasks	orch.read	project:demo	True
 admin	orch_list_tasks	orch.read	project:other	True
+admin	orch_list_tests	orch.read	project:demo	True
+admin	orch_list_tests	orch.read	project:other	True
 admin	orch_merge	decide.merge	project:demo	True
 admin	orch_merge	decide.merge	project:other	True
 admin	orch_merge_list	orch.read	project:demo	True
@@ -437,6 +444,8 @@ admin	orch_review_task	orch.write	project:demo	True
 admin	orch_review_task	orch.write	project:other	True
 admin	orch_run_checks	orch.write	project:demo	True
 admin	orch_run_checks	orch.write	project:other	True
+admin	orch_run_test	orch.write	project:demo	True
+admin	orch_run_test	orch.write	project:other	True
 admin	orch_runner_install	orch.admin	workspace	True
 admin	orch_runner_login	orch.admin	workspace	True
 admin	orch_runner_login_reply	orch.admin	workspace	True
@@ -462,6 +471,7 @@ admin	orch_split_task	orch.write	project:demo	True
 admin	orch_split_task	orch.write	project:other	True
 admin	orch_stop_gate	orch.write	workspace	True
 admin	orch_stop_session	orch.admin	workspace	True
+admin	orch_stop_test	orch.write	workspace	True
 admin	orch_suggest	orch.read	project:demo	True
 admin	orch_suggest	orch.read	project:other	True
 admin	orch_unassign	decide.assign	project:demo	True
@@ -655,6 +665,8 @@ member	orch_list_questions	orch.read	project:other	True
 member	orch_list_runners	orch.read	workspace	True
 member	orch_list_tasks	orch.read	project:demo	True
 member	orch_list_tasks	orch.read	project:other	True
+member	orch_list_tests	orch.read	project:demo	True
+member	orch_list_tests	orch.read	project:other	True
 member	orch_merge	decide.merge	project:demo	False
 member	orch_merge	decide.merge	project:other	False
 member	orch_merge_list	orch.read	project:demo	True
@@ -689,6 +701,8 @@ member	orch_review_task	orch.write	project:demo	True
 member	orch_review_task	orch.write	project:other	True
 member	orch_run_checks	orch.write	project:demo	True
 member	orch_run_checks	orch.write	project:other	True
+member	orch_run_test	orch.write	project:demo	True
+member	orch_run_test	orch.write	project:other	True
 member	orch_runner_install	orch.admin	workspace	False
 member	orch_runner_login	orch.admin	workspace	False
 member	orch_runner_login_reply	orch.admin	workspace	False
@@ -714,6 +728,7 @@ member	orch_split_task	orch.write	project:demo	True
 member	orch_split_task	orch.write	project:other	True
 member	orch_stop_gate	orch.write	workspace	True
 member	orch_stop_session	orch.admin	workspace	False
+member	orch_stop_test	orch.write	workspace	True
 member	orch_suggest	orch.read	project:demo	True
 member	orch_suggest	orch.read	project:other	True
 member	orch_unassign	decide.assign	project:demo	False
@@ -907,6 +922,8 @@ guest	orch_list_questions	orch.read	project:other	False
 guest	orch_list_runners	orch.read	workspace	False
 guest	orch_list_tasks	orch.read	project:demo	False
 guest	orch_list_tasks	orch.read	project:other	False
+guest	orch_list_tests	orch.read	project:demo	False
+guest	orch_list_tests	orch.read	project:other	False
 guest	orch_merge	decide.merge	project:demo	False
 guest	orch_merge	decide.merge	project:other	False
 guest	orch_merge_list	orch.read	project:demo	False
@@ -941,6 +958,8 @@ guest	orch_review_task	orch.write	project:demo	False
 guest	orch_review_task	orch.write	project:other	False
 guest	orch_run_checks	orch.write	project:demo	False
 guest	orch_run_checks	orch.write	project:other	False
+guest	orch_run_test	orch.write	project:demo	False
+guest	orch_run_test	orch.write	project:other	False
 guest	orch_runner_install	orch.admin	workspace	False
 guest	orch_runner_login	orch.admin	workspace	False
 guest	orch_runner_login_reply	orch.admin	workspace	False
@@ -966,6 +985,7 @@ guest	orch_split_task	orch.write	project:demo	False
 guest	orch_split_task	orch.write	project:other	False
 guest	orch_stop_gate	orch.write	workspace	False
 guest	orch_stop_session	orch.admin	workspace	False
+guest	orch_stop_test	orch.write	workspace	False
 guest	orch_suggest	orch.read	project:demo	False
 guest	orch_suggest	orch.read	project:other	False
 guest	orch_unassign	decide.assign	project:demo	False
@@ -1159,6 +1179,8 @@ guest (project demo)	orch_list_questions	orch.read	project:other	False
 guest (project demo)	orch_list_runners	orch.read	workspace	False
 guest (project demo)	orch_list_tasks	orch.read	project:demo	True
 guest (project demo)	orch_list_tasks	orch.read	project:other	False
+guest (project demo)	orch_list_tests	orch.read	project:demo	True
+guest (project demo)	orch_list_tests	orch.read	project:other	False
 guest (project demo)	orch_merge	decide.merge	project:demo	False
 guest (project demo)	orch_merge	decide.merge	project:other	False
 guest (project demo)	orch_merge_list	orch.read	project:demo	True
@@ -1193,6 +1215,8 @@ guest (project demo)	orch_review_task	orch.write	project:demo	False
 guest (project demo)	orch_review_task	orch.write	project:other	False
 guest (project demo)	orch_run_checks	orch.write	project:demo	False
 guest (project demo)	orch_run_checks	orch.write	project:other	False
+guest (project demo)	orch_run_test	orch.write	project:demo	False
+guest (project demo)	orch_run_test	orch.write	project:other	False
 guest (project demo)	orch_runner_install	orch.admin	workspace	False
 guest (project demo)	orch_runner_login	orch.admin	workspace	False
 guest (project demo)	orch_runner_login_reply	orch.admin	workspace	False
@@ -1218,6 +1242,7 @@ guest (project demo)	orch_split_task	orch.write	project:demo	False
 guest (project demo)	orch_split_task	orch.write	project:other	False
 guest (project demo)	orch_stop_gate	orch.write	workspace	False
 guest (project demo)	orch_stop_session	orch.admin	workspace	False
+guest (project demo)	orch_stop_test	orch.write	workspace	False
 guest (project demo)	orch_suggest	orch.read	project:demo	True
 guest (project demo)	orch_suggest	orch.read	project:other	False
 guest (project demo)	orch_unassign	decide.assign	project:demo	False
@@ -1411,6 +1436,8 @@ maintainer (project demo)	orch_list_questions	orch.read	project:other	False
 maintainer (project demo)	orch_list_runners	orch.read	workspace	False
 maintainer (project demo)	orch_list_tasks	orch.read	project:demo	True
 maintainer (project demo)	orch_list_tasks	orch.read	project:other	False
+maintainer (project demo)	orch_list_tests	orch.read	project:demo	True
+maintainer (project demo)	orch_list_tests	orch.read	project:other	False
 maintainer (project demo)	orch_merge	decide.merge	project:demo	True
 maintainer (project demo)	orch_merge	decide.merge	project:other	False
 maintainer (project demo)	orch_merge_list	orch.read	project:demo	True
@@ -1445,6 +1472,8 @@ maintainer (project demo)	orch_review_task	orch.write	project:demo	True
 maintainer (project demo)	orch_review_task	orch.write	project:other	False
 maintainer (project demo)	orch_run_checks	orch.write	project:demo	True
 maintainer (project demo)	orch_run_checks	orch.write	project:other	False
+maintainer (project demo)	orch_run_test	orch.write	project:demo	True
+maintainer (project demo)	orch_run_test	orch.write	project:other	False
 maintainer (project demo)	orch_runner_install	orch.admin	workspace	False
 maintainer (project demo)	orch_runner_login	orch.admin	workspace	False
 maintainer (project demo)	orch_runner_login_reply	orch.admin	workspace	False
@@ -1470,6 +1499,7 @@ maintainer (project demo)	orch_split_task	orch.write	project:demo	True
 maintainer (project demo)	orch_split_task	orch.write	project:other	False
 maintainer (project demo)	orch_stop_gate	orch.write	workspace	False
 maintainer (project demo)	orch_stop_session	orch.admin	workspace	False
+maintainer (project demo)	orch_stop_test	orch.write	workspace	False
 maintainer (project demo)	orch_suggest	orch.read	project:demo	True
 maintainer (project demo)	orch_suggest	orch.read	project:other	False
 maintainer (project demo)	orch_unassign	decide.assign	project:demo	True
@@ -1663,6 +1693,8 @@ contributor (project demo)	orch_list_questions	orch.read	project:other	False
 contributor (project demo)	orch_list_runners	orch.read	workspace	False
 contributor (project demo)	orch_list_tasks	orch.read	project:demo	True
 contributor (project demo)	orch_list_tasks	orch.read	project:other	False
+contributor (project demo)	orch_list_tests	orch.read	project:demo	True
+contributor (project demo)	orch_list_tests	orch.read	project:other	False
 contributor (project demo)	orch_merge	decide.merge	project:demo	False
 contributor (project demo)	orch_merge	decide.merge	project:other	False
 contributor (project demo)	orch_merge_list	orch.read	project:demo	True
@@ -1697,6 +1729,8 @@ contributor (project demo)	orch_review_task	orch.write	project:demo	True
 contributor (project demo)	orch_review_task	orch.write	project:other	False
 contributor (project demo)	orch_run_checks	orch.write	project:demo	True
 contributor (project demo)	orch_run_checks	orch.write	project:other	False
+contributor (project demo)	orch_run_test	orch.write	project:demo	True
+contributor (project demo)	orch_run_test	orch.write	project:other	False
 contributor (project demo)	orch_runner_install	orch.admin	workspace	False
 contributor (project demo)	orch_runner_login	orch.admin	workspace	False
 contributor (project demo)	orch_runner_login_reply	orch.admin	workspace	False
@@ -1722,6 +1756,7 @@ contributor (project demo)	orch_split_task	orch.write	project:demo	True
 contributor (project demo)	orch_split_task	orch.write	project:other	False
 contributor (project demo)	orch_stop_gate	orch.write	workspace	False
 contributor (project demo)	orch_stop_session	orch.admin	workspace	False
+contributor (project demo)	orch_stop_test	orch.write	workspace	False
 contributor (project demo)	orch_suggest	orch.read	project:demo	True
 contributor (project demo)	orch_suggest	orch.read	project:other	False
 contributor (project demo)	orch_unassign	decide.assign	project:demo	False
@@ -1915,6 +1950,8 @@ viewer (project demo)	orch_list_questions	orch.read	project:other	False
 viewer (project demo)	orch_list_runners	orch.read	workspace	False
 viewer (project demo)	orch_list_tasks	orch.read	project:demo	True
 viewer (project demo)	orch_list_tasks	orch.read	project:other	False
+viewer (project demo)	orch_list_tests	orch.read	project:demo	True
+viewer (project demo)	orch_list_tests	orch.read	project:other	False
 viewer (project demo)	orch_merge	decide.merge	project:demo	False
 viewer (project demo)	orch_merge	decide.merge	project:other	False
 viewer (project demo)	orch_merge_list	orch.read	project:demo	True
@@ -1949,6 +1986,8 @@ viewer (project demo)	orch_review_task	orch.write	project:demo	False
 viewer (project demo)	orch_review_task	orch.write	project:other	False
 viewer (project demo)	orch_run_checks	orch.write	project:demo	False
 viewer (project demo)	orch_run_checks	orch.write	project:other	False
+viewer (project demo)	orch_run_test	orch.write	project:demo	False
+viewer (project demo)	orch_run_test	orch.write	project:other	False
 viewer (project demo)	orch_runner_install	orch.admin	workspace	False
 viewer (project demo)	orch_runner_login	orch.admin	workspace	False
 viewer (project demo)	orch_runner_login_reply	orch.admin	workspace	False
@@ -1974,6 +2013,7 @@ viewer (project demo)	orch_split_task	orch.write	project:demo	False
 viewer (project demo)	orch_split_task	orch.write	project:other	False
 viewer (project demo)	orch_stop_gate	orch.write	workspace	False
 viewer (project demo)	orch_stop_session	orch.admin	workspace	False
+viewer (project demo)	orch_stop_test	orch.write	workspace	False
 viewer (project demo)	orch_suggest	orch.read	project:demo	True
 viewer (project demo)	orch_suggest	orch.read	project:other	False
 viewer (project demo)	orch_unassign	decide.assign	project:demo	False
