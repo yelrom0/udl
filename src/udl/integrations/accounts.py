@@ -48,7 +48,7 @@ from uuid import UUID
 
 # Package Imports
 import pydantic_core
-from pydantic import BaseModel, SecretStr, ValidationError
+from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
 
 # Local Imports
 from udl.automations.bus import NewEvent
@@ -1124,17 +1124,35 @@ def _file_only_fields(plugin: type[Integration[Any, Any]]) -> list[str]:
     )
 
 
+_MISSING: Final = object()
+
+
+def _default_of(plugin: type[Integration[Any, Any]], name: str) -> object:
+    """The default of the account option `name` of `plugin`, or `_MISSING` when it is required.
+    (The model's own default: a model with a required field cannot be built without it.)"""
+    field = plugin.account_model.model_fields[name]
+    if field.is_required():
+        return _MISSING
+    default = field.get_default(call_default_factory=True)
+    annotation = field.annotation
+    if annotation is None:
+        return default
+    return TypeAdapter(annotation).dump_python(default, mode="json")
+
+
 def _changed_file_only(
     plugin: type[Integration[Any, Any]], before: JsonObject, after: JsonObject
 ) -> list[str]:
     """The FileOnly account options of `plugin` whose values differ between `before` and
-    `after`."""
+    `after` (raw stored values, so an invalid stored value still compares)."""
     fields = _file_only_fields(plugin)
     if not fields:
         return []
-    defaults = plugin.account_model().model_dump(mode="json")
-    new = plugin.account_model.model_validate(after).model_dump(mode="json")
-    return [name for name in fields if before.get(name, defaults[name]) != new[name]]
+    return [
+        name
+        for name in fields
+        if before.get(name, _default_of(plugin, name)) != after.get(name, _default_of(plugin, name))
+    ]
 
 
 def _caller_via(who: Principal | None) -> Caller | None:
