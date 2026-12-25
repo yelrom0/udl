@@ -159,6 +159,8 @@ export function AgentsPane({
 	ctx,
 	project,
 	refresh,
+	arrived,
+	partErrors,
 }: {
 	readonly agents: readonly Agent[];
 	readonly tasks: readonly Task[];
@@ -166,10 +168,17 @@ export function AgentsPane({
 	readonly ctx: UIContext;
 	readonly project: string;
 	readonly refresh: () => Promise<void>;
+	readonly arrived?: Readonly<Partial<Record<string, boolean>>>;
+	readonly partErrors?: Readonly<Partial<Record<string, string>>>;
 }) {
 	return (
 		<Section id="agents" page="board" title="Agents">
-			{agents.length === 0 ? (
+			{partErrors?.agents !== undefined && (
+				<p className="text-error text-xs">{partErrors.agents}</p>
+			)}
+			{!(arrived?.agents ?? true) ? (
+				<div aria-label="Reading the agents" className="min-h-24 rounded-xl bg-base-200/50" />
+			) : agents.length === 0 ? (
 				<p className="text-xs opacity-60">No agents yet.</p>
 			) : (
 				agents.map((agent) => (
