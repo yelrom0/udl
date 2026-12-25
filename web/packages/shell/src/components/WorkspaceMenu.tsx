@@ -81,7 +81,7 @@ export function WorkspaceMenu({
 	};
 
 	return (
-		<div ref={container} className={`dropdown dropdown-end relative ${className}`}>
+		<div ref={container} className={`dropdown dropdown-start relative ${className}`}>
 			<button
 				type="button"
 				className="btn btn-ghost btn-sm max-w-28 truncate sm:max-w-40"
