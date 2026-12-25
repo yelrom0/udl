@@ -1175,7 +1175,6 @@ class GateJobs:
                     image=image,
                     sha=job.sha,
                     network=guard.network,
-                    run_key=uuid4().hex[:8],
                 )
             except NotAllowed as failed:
                 if isinstance(failed, workspace.GateCapped):

@@ -100,7 +100,7 @@ async def clean(foreign_name: str, *jobs: GateJob) -> None:
     assert ours(udl_id()) == []
     left: list[str] = []
     for _ in range(100):
-        left = [str(p) for p in Path(os.environ["XDG_CACHE_HOME"]).glob("udl/jobs/*/copy")]  # noqa: ASYNC240
+        left = [str(p) for p in Path(os.environ["XDG_CACHE_HOME"]).glob("udl/jobs/*/copy*")]  # noqa: ASYNC240
         if not left:
             break
         await asyncio.sleep(0.05)

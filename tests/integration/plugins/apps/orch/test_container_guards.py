@@ -243,3 +243,49 @@ async def test_f_two_tasks_at_once(
     assert all(getattr(one, "exit_code", 1) == 0 for one in results)
     assert all("cache not ready" not in getattr(one, "output", "") for one in results)
     await clean(foreign)
+
+
+async def test_two_container_guards_of_one_step_each_have_their_own_copy(
+    service: UDLService, worktree: Path, as_agent: None, serving: None, foreign: str, tmp_path: Path
+) -> None:
+    await in_container(service, worktree, "true")
+    (worktree / "short.sh").write_text("sleep 1; cat work.txt >/dev/null; echo short\n")
+    (worktree / "long.sh").write_text("sleep 4; cat work.txt >/dev/null; echo long\n")
+    git("add", "short.sh", "long.sh", cwd=worktree)
+    git("commit", "-m", "test: two guards", cwd=worktree)
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert task is not None and repo is not None
+    sha = git("rev-parse", "HEAD", cwd=worktree).strip()
+    host = await service.hosts.get("local")
+    shell = await service.hosts.shell("local")
+    shared = str(tmp_path / "job")
+    Path(shared).mkdir()
+    results = await asyncio.gather(
+        *(
+            run_gate(
+                task,
+                repo=repo,
+                host=host,
+                shell=shell,
+                service=service,
+                within=timedelta(minutes=2),
+                sha=sha,
+                slots=4,
+                run_in="container",
+                image=IMAGE,
+                argv=["sh", script],
+                tmp_dir=shared,
+            )
+            for script in ("short.sh", "long.sh")
+        ),
+        return_exceptions=True,
+    )
+    for one in results:
+        assert getattr(one, "exit_code", 1) == 0, one
+    assert [one.output.strip() for one in results] == ["short", "long"]
+    assert not list(Path(shared).glob("copy*"))
+    for one in ours(udl_id()):
+        docker("rm", "-f", one.split()[0])
+    assert docker("inspect", "--format", "{{.State.Running}}", foreign) == "true"
