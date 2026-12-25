@@ -5683,6 +5683,29 @@ export interface components {
             challenges: components["schemas"]["WaitingChallenge"][];
         };
         /**
+         * ChatAbout
+         * @description What a chat belongs to (66.3): the item, the note in its thread and a quoted line.
+         */
+        ChatAbout: {
+            /**
+             * Item
+             * @description The item it is about, as `task:<project>:<key>` (empty: no item).
+             * @default
+             */
+            item: string;
+            /**
+             * Note
+             * @description The note in the thread it was opened from, when one was.
+             */
+            note?: string | null;
+            /**
+             * Quote
+             * @description The quoted text, when the chat was opened from a selection.
+             * @default
+             */
+            quote: string;
+        };
+        /**
          * ChatDecision
          * @description What a person decided about what a chat's harness asked.
          * @enum {string}
@@ -5694,6 +5717,8 @@ export interface components {
          *     last said, and what its harness is waiting on.
          */
         ChatInfo: {
+            /** @description What the chat belongs to: its item, note and quoted text. */
+            about?: components["schemas"]["ChatAbout"] | null;
             /**
              * Cost
              * @description What its turns cost, when its harness says.
@@ -5765,6 +5790,12 @@ export interface components {
              * @default manual
              */
             permission_mode: string;
+            /**
+             * Provider
+             * @description The AI provider it uses instead of a harness (empty for a harness).
+             * @default
+             */
+            provider: string;
             /** @description The harness it is in. */
             runner: components["schemas"]["Name"];
             /** @description Where it is: starting, running, idle, failed or ended. */
@@ -12858,6 +12889,12 @@ export interface components {
              */
             chat: string;
             /**
+             * Draft
+             * @description The comment draft as it is now (66.3).
+             * @default
+             */
+            draft: string;
+            /**
              * Text
              * @description What to say (the turn's prompt).
              */
@@ -14090,12 +14127,20 @@ export interface components {
          *     model — and `manual` permissions, so the harness may ask before it acts.
          */
         StartChatRequest: {
+            /** @description What the chat belongs to (66.3): its item, note and quoted text. */
+            about?: components["schemas"]["ChatAbout"] | null;
             /**
              * Directory
-             * @description The folder it works in (empty: the folder udl runs in).
+             * @description The folder it works in (empty: a harness gets an empty folder of its own).
              * @default
              */
             directory: string;
+            /**
+             * Draft
+             * @description The comment draft this turn is given (66.3).
+             * @default
+             */
+            draft: string;
             /**
              * Host
              * @description The host it runs on.
@@ -14108,8 +14153,14 @@ export interface components {
              * @default
              */
             model: string;
-            /** @description The harness (`claude-code`). */
-            runner: components["schemas"]["Name"];
+            /**
+             * Provider
+             * @description The AI provider to use instead of a harness (66.3).
+             * @default
+             */
+            provider: string;
+            /** @description The harness (`claude-code`); none when a provider is named. */
+            runner?: components["schemas"]["Name"] | null;
             /**
              * Text
              * @description What to say first (empty: the chat waits for its first message).
