@@ -1078,7 +1078,7 @@ async def test_a_refused_call_cancelled_in_a_scope_still_raises_and_records_refu
     service = harness.service()
     await service.start()
     try:
-        who = Principal(kind=PrincipalKind.AGENT, name="bot", credential="tok")
+        who = Principal(kind=PrincipalKind.AGENT, name="bot", role="implementer", credential="tok")
         started = anyio.Event()
         release = anyio.Event()
         original = writer.audit_target
