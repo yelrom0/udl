@@ -86,6 +86,8 @@ from udl.plugins.apps.orch.models import (
     CANCELLED,
     DONE,
     IN_PROGRESS,
+    MERGED,
+    MOVED,
     OPEN,
     QUEUED,
     ActionState,
@@ -167,6 +169,8 @@ class Project(Record):
     """The agent that merges them (28.7)."""
     decisions: dict[DecisionKind, list[ProjectRole]] = Field(default_factory=_default_decisions)
     """Which project roles may make each decision (32.7): default maintainers."""
+    stack: bool = False
+    """Whether a task may start on top of one that is not merged yet (63.4)."""
 
     @model_validator(mode="after")
     def _fill_decisions(self) -> Self:
@@ -328,6 +332,10 @@ class Task(Record):
     """The branch it is done on, once it has one."""
     worktree: str | None = None
     """The worktree it is done in, once the dispatcher has made one."""
+    stacked_on: str | None = None
+    """The task below this one, by key, when its branch is built on that task (63.4)."""
+    base_sha: str | None = None
+    """The commit this task's branch was made off, when it is stacked on another task (63.4)."""
     updated_by: str = ""
     """Who last moved it (a role, or an agent's name)."""
     size: Size | None = None
@@ -1739,7 +1747,35 @@ class TaskRecords:
 
         moved = move(task, to, by=by, note=note)
         saved = await self.save_moved(task, moved, by=by)
-        return next((one for one in saved if one.id == moved.id), moved)
+        result = next((one for one in saved if one.id == moved.id), moved)
+        if result.state == CANCELLED:
+            await self.block_stacked_above(result, f"{result.key} was cancelled")
+        return result
+
+    async def block_stacked_above(self, below: Task, reason: str) -> list[Task]:
+        """Move the tasks stacked on `below` to `blocked` with `reason`; answer them."""
+        blocked: list[Task] = []
+        for one in await self.tasks(below.project):
+            if one.stacked_on != below.key or one.state in (
+                BLOCKED,
+                CANCELLED,
+                DONE,
+                MERGED,
+                MOVED,
+            ):
+                continue
+            try:
+                blocked.append(
+                    await self.move(
+                        one,
+                        BLOCKED,
+                        by=Principal(kind="system", name="udl"),
+                        note=reason,
+                    )
+                )
+            except NotAllowed:
+                continue
+        return blocked
 
     async def save_moved(self, task: Task, moved: Task, *, by: Principal) -> list[Task]:
         """`moved` (what `transitions.move()` made of `task`) stored with the note that says so,
