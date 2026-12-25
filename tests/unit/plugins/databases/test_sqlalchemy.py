@@ -199,29 +199,21 @@ async def test_a_cancelled_opening_closes_the_opened_sqlite3_connection(
 ) -> None:
     """A cancellation while aiosqlite is opening its connection must not lose the sqlite3
     connection aiosqlite had just opened (its `_connect` sets `_connection = None` on a cancel)."""
-    real = aiosqlite.connect
+    real = sqlite3.connect
     opened = threading.Event()
     release = threading.Event()
-    made: list[aiosqlite.Connection] = []
     raw: list[sqlite3.Connection] = []
 
-    def fake_connect(database: str | Path, **kwargs: Any) -> aiosqlite.Connection:
-        connection = real(database, **kwargs)
-        made.append(connection)
-        original = connection._connector  # pyright: ignore[reportPrivateUsage]
+    def fake_connect(database: str | Path, **kwargs: Any) -> sqlite3.Connection:
+        result = real(database, **kwargs)
+        raw.append(result)
+        opened.set()
+        release.wait(timeout=10)
+        return result
 
-        def connector() -> sqlite3.Connection:
-            result = original()
-            raw.append(result)
-            opened.set()
-            release.wait(timeout=10)
-            return result
-
-        connection._connector = connector  # pyright: ignore[reportPrivateUsage]
-        return connection
-
-    monkeypatch.setattr(aiosqlite, "connect", fake_connect)
+    monkeypatch.setattr(sqlite3, "connect", fake_connect)
     db = make_db("udl.db")
+    before = aiosqlite_workers()
     task = asyncio.create_task(db.connect())
     assert await asyncio.to_thread(opened.wait, 10)
     task.cancel()
@@ -230,9 +222,8 @@ async def test_a_cancelled_opening_closes_the_opened_sqlite3_connection(
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, 10)
-    assert made
     assert raw
-    await asyncio.to_thread(made[0]._thread.join, 10)  # pyright: ignore[reportPrivateUsage]
+    await workers_ended(before)
     with pytest.raises(sqlite3.ProgrammingError):
         raw[0].execute("select 1")
 
@@ -242,22 +233,15 @@ async def test_an_abandoned_opening_that_fails_logs_no_unretrieved_exception(
 ) -> None:
     import gc
 
-    real = aiosqlite.connect
     opened = threading.Event()
     release = threading.Event()
 
-    def fake_connect(database: str | Path, **kwargs: Any) -> aiosqlite.Connection:
-        connection = real(database, **kwargs)
+    def fake_connect(database: str | Path, **kwargs: Any) -> sqlite3.Connection:
+        opened.set()
+        release.wait(timeout=10)
+        raise OSError("cannot open the test database")
 
-        def connector() -> sqlite3.Connection:
-            opened.set()
-            release.wait(timeout=10)
-            raise OSError("cannot open the test database")
-
-        connection._connector = connector  # pyright: ignore[reportPrivateUsage]
-        return connection
-
-    monkeypatch.setattr(aiosqlite, "connect", fake_connect)
+    monkeypatch.setattr(sqlite3, "connect", fake_connect)
     db = make_db("udl.db")
     errors: list[dict[str, object]] = []
     loop = asyncio.get_running_loop()
@@ -286,26 +270,19 @@ async def test_an_abandoned_opening_that_fails_logs_no_unretrieved_exception(
 async def test_an_opening_that_finishes_while_close_runs_is_stopped_and_refused(
     make_db: MakeDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = aiosqlite.connect
+    real = sqlite3.connect
     opened = threading.Event()
     release = threading.Event()
     raw: list[sqlite3.Connection] = []
 
-    def fake_connect(database: str | Path, **kwargs: Any) -> aiosqlite.Connection:
-        connection = real(database, **kwargs)
-        original = connection._connector  # pyright: ignore[reportPrivateUsage]
+    def fake_connect(database: str | Path, **kwargs: Any) -> sqlite3.Connection:
+        result = real(database, **kwargs)
+        raw.append(result)
+        opened.set()
+        release.wait(timeout=10)
+        return result
 
-        def connector() -> sqlite3.Connection:
-            result = original()
-            raw.append(result)
-            opened.set()
-            release.wait(timeout=10)
-            return result
-
-        connection._connector = connector  # pyright: ignore[reportPrivateUsage]
-        return connection
-
-    monkeypatch.setattr(aiosqlite, "connect", fake_connect)
+    monkeypatch.setattr(sqlite3, "connect", fake_connect)
     db = make_db("udl.db")
     before = aiosqlite_workers()
     task = asyncio.create_task(db.connect())

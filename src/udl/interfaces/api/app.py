@@ -267,11 +267,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        # (The MCP sessions end before any database closes: a call that is still running then, and
+        # its audit entry, end on an open one.)
+        if workspace_services is not None and workspace_runtimes is not None:
+            async with service, workspace_services, mcp.session_manager.run(), workspace_runtimes:
+                yield
+            return
         async with service, mcp.session_manager.run():
-            if workspace_services is not None and workspace_runtimes is not None:
-                async with workspace_services, workspace_runtimes:
-                    yield
-                return
             if not settings.automations.enabled:
                 yield
                 return
