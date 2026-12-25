@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
 from collections.abc import Collection
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -165,7 +164,9 @@ def _create_local(
         data = _marker_of(folder)
         if data is None or data.get("job") != str(job_id):
             raise NotAllowed(f"the job's temporary folder {folder} is not udl's own")
-        shutil.rmtree(folder)
+        from udl.hosts.container import remove_copy
+
+        remove_copy(str(folder))
     folder.mkdir(mode=0o700)
     marker_file = folder / MARKER
     marker_file.write_text(_marker_text(job_id=job_id, project=project, task=task, now=now))
@@ -197,7 +198,9 @@ def _clean_local(
             known_job_ids=known_job_ids,
         ):
             with contextlib.suppress(OSError):
-                shutil.rmtree(folder)
+                from udl.hosts.container import remove_copy
+
+                remove_copy(str(folder))
 
 
 async def _remote_markers(shell: HostShell, root: str) -> list[tuple[str, dict[str, str]]]:
@@ -372,10 +375,12 @@ def _remove_local(folder: Path, job_id: UUID | None = None) -> bool:
     if job_id is not None and data.get("job") != str(job_id):
         return False
     try:
-        shutil.rmtree(folder)
+        from udl.hosts.container import remove_copy
+
+        remove_copy(str(folder))
     except OSError:
         return False
-    return True
+    return not folder.exists()
 
 
 async def clean_task(

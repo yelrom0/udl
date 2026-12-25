@@ -666,6 +666,8 @@ class Guard(_Model):
     """Where it runs: the host, or a container (None: the project's or repo's default)."""
     image: str | None = None
     """The container image, for a guard that runs in a container."""
+    network: Literal["open", "none"] = "open"
+    """A container guard's network: open, or none."""
 
     @model_validator(mode="after")
     def _container_needs_an_image(self) -> Guard:

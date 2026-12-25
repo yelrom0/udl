@@ -975,6 +975,10 @@ class GateJobs:
         if project is None:
             project = Project(name=job.project, title=job.project)
         placed = guard_plan.guards_of(project, repo)
+        container_job = any(
+            guard_plan.effective_run_in(one.guard, project, repo)[0] == "container"
+            for one in placed
+        )
         touched: list[str] = []
         if only is not None:
             chosen = next((one for one in placed if one.name == only), None)
@@ -1114,6 +1118,8 @@ class GateJobs:
                     env=guard.env,
                     run_in=run_in,
                     image=image,
+                    sha=job.sha,
+                    network=guard.network,
                 )
             except NotAllowed as failed:
                 if isinstance(failed, workspace.GateCapped):
@@ -1137,6 +1143,8 @@ class GateJobs:
         async def after_step(
             step: guard_plan.Step, step_results: Sequence[GuardResult]
         ) -> str | None:
+            if container_job:
+                return None
             problem = await workspace.worktree_problem(task, shell=shell, sha=job.sha)
             if problem:
                 changed_worktree.append(([one.name for one in step_results], problem))
@@ -1216,10 +1224,18 @@ class GateJobs:
             tmp_dir = await self._make_temp(running, task, shell)
             await self._run_test(running, task, repo=repo, shell=shell, tmp_dir=tmp_dir)
             return
-        problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
-        if problem:
-            await self._end(running, state=GateState.VOID, why=problem)
-            return
+        project_for_guards = await ProjectRecords(self._records).project(running.project)
+        if project_for_guards is None:
+            project_for_guards = Project(name=running.project, title=running.project)
+        running_container = any(
+            guard_plan.effective_run_in(one.guard, project_for_guards, repo)[0] == "container"
+            for one in guard_plan.guards_of(project_for_guards, repo)
+        )
+        if not running_container:
+            problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
+            if problem:
+                await self._end(running, state=GateState.VOID, why=problem)
+                return
         tmp_dir = await self._make_temp(running, task, shell)
         only: str | None = None
         if running.purpose is GatePurpose.CHECKS:

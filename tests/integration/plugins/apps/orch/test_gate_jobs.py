@@ -3746,8 +3746,10 @@ async def test_a_guard_that_asks_for_a_container_never_runs_on_the_host(
         image="python:3.12",
     )
     await repos.save_repo(repo.model_copy(update={"guards": guards}))
+    host = await service.hosts.get("local")
+    await service.db.upsert_record(host.model_copy(update={"container_engine": "podman"}))
 
-    with pytest.raises(NotAllowed, match="container"):
+    with pytest.raises(NotAllowed, match="podman"):
         await service.call("orch_run_checks", {"key": "F-1.1", "wait": True})
 
     assert not marker.exists()

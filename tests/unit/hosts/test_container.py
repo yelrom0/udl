@@ -275,6 +275,142 @@ async def test_make_copy_checks_out_the_sha_without_running_the_repos_programs(
     assert not (dest / ".git" / "objects" / "info" / "alternates").exists()
 
 
+async def test_a_cancelled_or_timed_out_container_is_removed(tmp_path: Path) -> None:
+    from udl.hosts.container import ContainerShell
+    from udl.hosts.shell import Host
+
+    log = tmp_path / "engine.log"
+    engine = tmp_path / "engine"
+    engine.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys, time\n"
+        f"with open({str(log)!r}, 'a') as out:\n"
+        "    out.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1] == 'run':\n"
+        "    time.sleep(5)\n"
+        "print('ok')\n"
+    )
+    engine.chmod(0o755)
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    shell = ContainerShell(
+        LocalShell(Host.local(str(tmp_path))),
+        engine=str(engine),
+        engine_name="docker",
+        image="img",
+        job_id="job-1",
+        copy=str(copy),
+        env={},
+        user=None,
+    )
+    from datetime import timedelta
+
+    with pytest.raises(TimeoutError):
+        await shell.run(["sleep"], cwd=str(copy), within=timedelta(seconds=0.2))
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert any(one[0] == "run" for one in calls), calls
+    run = next(one for one in calls if one[0] == "run")
+    name = run[run.index("--name") + 1]
+    assert ["rm", "-f", name] in calls
+
+
+async def test_a_missing_image_that_cannot_be_pulled_is_refused(tmp_path: Path) -> None:
+    from udl.errors import NotAllowed
+    from udl.hosts.container import ContainerShell
+    from udl.hosts.shell import Host
+
+    log = tmp_path / "engine.log"
+    engine = tmp_path / "engine"
+    engine.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1] == 'image':\n"
+        "    sys.exit(1)\n"
+        "if sys.argv[1] == 'pull':\n"
+        "    print('no space left on device', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "print('ok')\n"
+    )
+    engine.chmod(0o755)
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    shell = ContainerShell(
+        LocalShell(Host.local(str(tmp_path))),
+        engine=str(engine),
+        engine_name="docker",
+        image="missing:1",
+        job_id="job-1",
+        copy=str(copy),
+        env={},
+        user=None,
+    )
+    with pytest.raises(NotAllowed, match="no space left"):
+        await shell.run(["true"], cwd=str(copy))
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert not any(one[0] == "run" for one in calls)
+
+
+async def test_cleanup_removes_only_ended_jobs_containers(tmp_path: Path) -> None:
+    from udl.hosts.container import cleanup_ended_containers
+    from udl.hosts.shell import Host
+
+    log = tmp_path / "engine.log"
+    engine = tmp_path / "engine"
+    engine.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1] == 'ps':\n"
+        "    print('aaa|ended-job')\n"
+        "    print('bbb|active-job')\n"
+        "    print('ccc|another-ended')\n"
+    )
+    engine.chmod(0o755)
+    base = LocalShell(Host.local(str(tmp_path)))
+    removed = await cleanup_ended_containers(base, engine=str(engine), active_jobs={"active-job"})
+    assert removed == ["aaa", "ccc"]
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert ["rm", "-f", "aaa"] in calls
+    assert ["rm", "-f", "bbb"] not in calls
+    assert ["rm", "-f", "ccc"] in calls
+
+
+async def test_a_slow_pull_does_not_count_as_the_guards_time(tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from udl.hosts.container import ContainerShell
+    from udl.hosts.shell import Host
+
+    engine = tmp_path / "engine"
+    engine.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys, time\n"
+        "if sys.argv[1] == 'image':\n"
+        "    sys.exit(1)\n"
+        "if sys.argv[1] == 'pull':\n"
+        "    time.sleep(0.5)\n"
+        "    print('pulled')\n"
+        "    sys.exit(0)\n"
+        "print('ok')\n"
+    )
+    engine.chmod(0o755)
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    shell = ContainerShell(
+        LocalShell(Host.local(str(tmp_path))),
+        engine=str(engine),
+        engine_name="docker",
+        image="img",
+        job_id="job-1",
+        copy=str(copy),
+        env={},
+        user=None,
+    )
+    result = await shell.run(["true"], cwd=str(copy), within=timedelta(seconds=0.2))
+    assert result.returncode == 0
+
+
 async def test_remove_copy_does_not_follow_a_symlink_and_removes_unreadable_folders(
     tmp_path: Path,
 ) -> None:

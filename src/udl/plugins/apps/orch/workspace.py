@@ -38,6 +38,13 @@ from udl.errors import (
     ToolUnavailable,
 )
 from udl.hosts import Host, HostName, HostShell, HostTransport
+from udl.hosts.container import (
+    ContainerShell,
+    choose_engine,
+    host_user,
+    make_copy,
+    remove_copy,
+)
 from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
@@ -629,16 +636,13 @@ async def run_gate(
     env: Mapping[str, str] | None = None,
     run_in: str = "host",
     image: str | None = None,
+    sha: str | None = None,
+    network: str = "open",
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
 
     A failing gate, a timeout or a memory cap is NotAllowed with today's words; a pass is the
     GateRun to finish the push with. With `lane` already held by the caller, it runs in it."""
-    if run_in == "container":
-        raise NotAllowed(
-            "This guard asks to run in a container, and this udl cannot run containers yet.",
-            hint="Switch the guard to run on the host, or run it with a newer udl.",
-        )
     chosen = lane or GateLane(
         service.db,
         host=host.name,
@@ -673,9 +677,38 @@ async def run_gate(
         )
         tmp_dir = created
 
+    run_shell: HostShell = shell
+    copy_path: str | None = None
+    if run_in == "container":
+        if not image:
+            raise NotAllowed("A guard that runs in a container needs an image")
+        if sha is None:
+            raise NotAllowed("A container guard needs the job's commit")
+        engine = await choose_engine(shell, host.container_engine)
+        if tmp_dir is None:
+            raise NotAllowed("A container guard needs the job's own folder")
+        copy_path = f"{tmp_dir}/copy"
+        await make_copy(shell, source=task.worktree or "", sha=sha, dest=copy_path)
+        user = await host_user(shell) if engine.name == "docker" else None
+        container_shell = ContainerShell(
+            shell,
+            engine=engine.binary,
+            engine_name=engine.name,
+            image=image,
+            job_id=str(temp_job_id),
+            copy=copy_path,
+            mounts=[],
+            env=env or {},
+            network="none" if network == "none" else "open",
+            memory=memory,
+            user=user,
+            source_cwd=task.worktree,
+        )
+        run_shell = container_shell
+
     async def run() -> ProcessResult:
         return await _gate(
-            shell,
+            run_shell,
             chosen_argv,
             task.worktree or "",
             within=within,
@@ -686,7 +719,7 @@ async def run_gate(
             job=job,
             job_provider=job_provider,
             on_invocation=on_invocation,
-            tmp_dir=tmp_dir,
+            tmp_dir=None if run_in == "container" else tmp_dir,
             env=env,
         )
 
@@ -697,10 +730,14 @@ async def run_gate(
             async with chosen.held():
                 gate = await run()
     except BaseException:
+        if copy_path is not None:
+            remove_copy(copy_path)
         if created is not None:
             with contextlib.suppress(Exception):
                 await job_tmp.remove(shell, created, temp_job_id)
         raise
+    if copy_path is not None:
+        remove_copy(copy_path)
     capped = over_cap(gate, limits)
     if created is not None and (capped is not None or gate.returncode == 0):
         await job_tmp.remove(shell, created, temp_job_id)

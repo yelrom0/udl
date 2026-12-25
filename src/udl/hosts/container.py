@@ -15,7 +15,7 @@ from typing import Literal
 from uuid import uuid4
 
 # Local Imports
-from udl.errors import NotAllowed, OverCap, PluginFailed, ToolUnavailable
+from udl.errors import Cancelled, NotAllowed, OverCap, PluginFailed, ToolUnavailable
 from udl.hosts.shell import Host, HostShell, Interaction, ResourceLimits, size_words
 from udl.process import CancelToken, ProcessResult
 
@@ -193,6 +193,32 @@ class ContainerShell:
         self.labels = [*labels, f"udl-guard={job_id}"]
         self.workdir = workdir
         self.source_cwd = source_cwd
+        self._image_ready = False
+
+    async def _ensure_image(self) -> None:
+        """Pull the image first when it is not there yet: a slow pull is not the guard's time."""
+        if self._image_ready:
+            return
+        present = await self.base.run([self.engine, "image", "inspect", self.image], check=False)
+        if present.returncode != 0:
+            pulled = await self.base.run(
+                [self.engine, "pull", self.image],
+                check=False,
+                within=timedelta(minutes=60),
+            )
+            if pulled.returncode != 0:
+                lines = (pulled.stderr or pulled.stdout).strip().splitlines()
+                detail = f": {lines[-1]}" if lines else ""
+                raise NotAllowed(
+                    f"The container image {self.image!r} is not there and could not be pulled"
+                    f"{detail}",
+                    hint=f"Pull {self.image} on {self.host.name}, or change the guard's image.",
+                )
+        self._image_ready = True
+
+    async def _remove(self, name: str) -> None:
+        """End a container by name and wait for it to be gone."""
+        await self.base.run([self.engine, "rm", "-f", name], check=False)
 
     def _argv(
         self,
@@ -201,14 +227,15 @@ class ContainerShell:
         cwd: str | None,
         env: Mapping[str, str] | None,
         stdin: bytes | None,
+        name: str,
     ) -> list[str]:
         merged = {"CI": "1", **self.own_env, **(env or {})}
-        for name in merged:
-            if name in RESERVED_ENV and name != "CI":
-                raise ValueError(f"environment name {name!r} is set by udl itself")
+        for key in merged:
+            if key in RESERVED_ENV and key != "CI":
+                raise ValueError(f"environment name {key!r} is set by udl itself")
         return container_argv(
             self.engine,
-            name=f"udl-guard-{self.job_id}-{uuid4().hex[:8]}",
+            name=name,
             image=self.image,
             argv=argv,
             cwd=cwd,
@@ -240,15 +267,21 @@ class ContainerShell:
         limits: ResourceLimits | None = None,
         unit: str | None = None,
     ) -> ProcessResult:
-        line = self._argv(argv, cwd=cwd, env=env, stdin=stdin)
-        result = await self.base.run(
-            line,
-            stdin=stdin,
-            within=within,
-            cancel=cancel,
-            check=False,
-            tail=tail,
-        )
+        await self._ensure_image()
+        name = f"udl-guard-{self.job_id}-{uuid4().hex[:8]}"
+        line = self._argv(argv, cwd=cwd, env=env, stdin=stdin, name=name)
+        try:
+            result = await self.base.run(
+                line,
+                stdin=stdin,
+                within=within,
+                cancel=cancel,
+                check=False,
+                tail=tail,
+            )
+        except Cancelled, TimeoutError:
+            await self._remove(name)
+            raise
         if result.returncode == 127 and self.engine in (result.stderr or result.stdout):
             raise ToolUnavailable(f"{self.engine_name} is not installed on {self.host.name}")
         if self.memory is not None and result.returncode == 137 and check:
@@ -291,9 +324,15 @@ class ContainerShell:
         stdin: bytes | None,
         within: timedelta | None,
     ) -> AsyncGenerator[bytes]:
-        line = self._argv(argv, cwd=cwd, env=env, stdin=stdin)
-        async for chunk in self.base.stream(line, stdin=stdin, within=within):
-            yield chunk
+        await self._ensure_image()
+        name = f"udl-guard-{self.job_id}-{uuid4().hex[:8]}"
+        line = self._argv(argv, cwd=cwd, env=env, stdin=stdin, name=name)
+        try:
+            async for chunk in self.base.stream(line, stdin=stdin, within=within):
+                yield chunk
+        except Cancelled, TimeoutError:
+            await self._remove(name)
+            raise
 
     async def interact(
         self,
@@ -304,7 +343,9 @@ class ContainerShell:
         secret_env: Mapping[str, str] | None = None,
         within: timedelta | None = None,
     ) -> Interaction:
-        line = self._argv(argv, cwd=cwd, env=env, stdin=b"")
+        await self._ensure_image()
+        name = f"udl-guard-{self.job_id}-{uuid4().hex[:8]}"
+        line = self._argv(argv, cwd=cwd, env=env, stdin=b"", name=name)
         return await self.base.interact(line, within=within)
 
     def forward(self, port: int):
@@ -390,3 +431,38 @@ def _remove_tree(folder: Path) -> None:
                     Path(entry.path).unlink()
     with contextlib.suppress(OSError):
         folder.rmdir()
+
+
+async def host_user(base: HostShell) -> str | None:
+    """This host user's uid and gid as `uid:gid`, for Docker's `--user`."""
+    found = await base.run(["sh", "-c", "id -u; id -g"], check=False)
+    lines = [one.strip() for one in found.stdout.splitlines() if one.strip()]
+    if len(lines) >= 2 and lines[0].isdigit() and lines[1].isdigit():
+        return f"{lines[0]}:{lines[1]}"
+    return None
+
+
+async def cleanup_ended_containers(
+    base: HostShell, *, engine: str, active_jobs: set[str]
+) -> list[str]:
+    """Remove containers labelled `udl-guard=<job>` whose job is not active any more."""
+    listed = await base.run(
+        [
+            engine,
+            "ps",
+            "-aq",
+            "--filter",
+            "label=udl-guard",
+            "--format",
+            '{{.ID}}|{{.Label "udl-guard"}}',
+        ],
+        check=False,
+    )
+    removed: list[str] = []
+    for line in listed.stdout.splitlines():
+        container_id, _, job = line.strip().partition("|")
+        if not container_id or job in active_jobs:
+            continue
+        await base.run([engine, "rm", "-f", container_id], check=False)
+        removed.append(container_id)
+    return removed
