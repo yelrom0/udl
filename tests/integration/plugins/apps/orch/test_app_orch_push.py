@@ -645,7 +645,7 @@ async def _with_key(service: UDLService) -> bytes:
 
 
 def _raw(repo: Path, sha: str) -> bytes:
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603
         ["git", "-C", str(repo), "cat-file", "commit", sha],  # noqa: S607
         check=True,
         capture_output=True,
@@ -726,7 +726,7 @@ async def test_a_repo_that_signs_nothing_gets_the_commits_as_they_are(
 
 
 def _signs(path: Path) -> str:
-    done = subprocess.run(
+    done = subprocess.run(  # noqa: S603
         ["git", "-C", str(path), "config", "--get", "commit.gpgsign"],  # noqa: S607
         check=False,
         capture_output=True,

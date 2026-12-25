@@ -8,6 +8,7 @@ from pathlib import Path
 
 # Package Imports
 import pytest
+from pydantic import SecretStr
 
 # Local Imports
 from support.clock import FakeClock
@@ -41,7 +42,7 @@ async def service(tmp_path: Path) -> AsyncIterator[UDLService]:
                     integration="github",
                     name=name,
                     method=ConnectMethod.TOKENS,
-                    tokens={"token": TOKEN},
+                    tokens={"token": SecretStr(TOKEN)},
                     options={"repos": [REPO], "api_url": BASE},
                 )
             )
@@ -103,7 +104,8 @@ async def test_disconnecting_deletes_the_key_and_says_to_delete_it_on_github(
     await service.call("github_make_signing_key", {"account": "github:one"})
     done = await service.call("disconnect_account", {"account": "github:one"})
     note = str(done.model_dump().get("notice") or "").lower()
-    assert "github" in note and "delete" in note
+    assert "github" in note
+    assert "delete" in note
     assert not [ref for ref in await service.secrets.list() if "signing-key" in str(ref)]
 
 

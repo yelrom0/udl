@@ -254,6 +254,7 @@ class _Handle[A: AccountOptions](AccountHandle[A]):
     async def secret_delete(self, name: str) -> None:
         await self._manager.forget_secret(self.account, name)
 
+
 class AccountManager:
     """The accounts of a service's databases, with their credentials in its secret store."""
 
@@ -375,7 +376,9 @@ class AccountManager:
         from pydantic import SecretStr
 
         self._check_secret_name(name)
-        await self._service.secrets.set(SecretRef.of("accounts", account.id, name), SecretStr(value))
+        await self._service.secrets.set(
+            SecretRef.of("accounts", account.id, name), SecretStr(value)
+        )
 
     async def forget_secret(self, account: Account, name: str) -> None:
         """Forget a secret kept beside an account's credentials, by name."""

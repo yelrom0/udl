@@ -1,4 +1,4 @@
-"""Whoever is marked `browser_only` refuses a token, an agent and a chat, whichever plugin it is of."""
+"""Whoever is marked `browser_only` refuses a token, an agent and a chat, whichever plugin it is of."""  # noqa: E501
 
 # System Imports
 from pathlib import Path

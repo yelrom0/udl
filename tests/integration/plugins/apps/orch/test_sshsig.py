@@ -3,18 +3,26 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import AsyncIterator, Mapping, Sequence
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from udl.errors import PluginFailed
-from udl.hosts.shell import Host, LocalShell
+from udl.hosts.shell import Host, LocalShell, ResourceLimits
 from udl.plugins.apps.orch import sshsig
 from udl.plugins.integrations.github import signing
 
 
-def _git(cwd: Path, *args: str, input: bytes | None = None) -> bytes:
-    done = subprocess.run(["git", *args], cwd=cwd, input=input, capture_output=True, check=True)
+def _git(cwd: Path, *args: str, stdin: bytes | None = None) -> bytes:
+    done = subprocess.run(  # noqa: S603
+        ["git", *args],  # noqa: S607
+        cwd=cwd,
+        input=stdin,
+        capture_output=True,
+        check=True,
+    )
     return done.stdout
 
 
@@ -34,7 +42,7 @@ def test_git_verify_commit_accepts_the_signature_and_refuses_one_changed_byte(
     private, public = signing.generate_key()
     signed = sshsig.sign_commit(raw, private)
     assert signed != raw
-    sha = _git(repo, "hash-object", "-t", "commit", "-w", "--stdin", input=signed).decode().strip()
+    sha = _git(repo, "hash-object", "-t", "commit", "-w", "--stdin", stdin=signed).decode().strip()
     _git(repo, "update-ref", "refs/heads/main", sha)
     allowed = tmp_path / "allowed_signers"
     allowed.write_text(f"a@example.com {public}\n")
@@ -43,7 +51,7 @@ def test_git_verify_commit_accepts_the_signature_and_refuses_one_changed_byte(
     _git(repo, "verify-commit", sha)
     changed = signed.replace(b"one\n", b"two\n", 1)
     changed_sha = (
-        _git(repo, "hash-object", "-t", "commit", "-w", "--stdin", input=changed).decode().strip()
+        _git(repo, "hash-object", "-t", "commit", "-w", "--stdin", stdin=changed).decode().strip()
     )
     with pytest.raises(subprocess.CalledProcessError):
         _git(repo, "verify-commit", changed_sha)
@@ -162,7 +170,7 @@ async def test_sign_range_reads_a_latin1_commit(tmp_path: Path) -> None:
         "--allow-empty",
         "-F",
         "-",
-        input="grüße\n".encode("latin-1"),
+        stdin="grüße\n".encode("latin-1"),
     )
     head = _git(repo, "rev-parse", "HEAD").decode().strip()
     private, _public = signing.generate_key()
@@ -259,12 +267,43 @@ async def test_a_shell_that_sends_other_bytes_than_the_sha_says_is_refused(
     shell = LocalShell(Host.local(str(tmp_path)))
     original = shell.stream
 
-    async def tampered(argv, **kwargs):
+    async def tampered(
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
+        within: timedelta | None = None,
+        limits: ResourceLimits | None = None,
+        unit: str | None = None,
+    ) -> AsyncIterator[bytes]:
         if "cat-file" in argv:
-            pieces = [piece async for piece in original(argv, **kwargs)]
+            pieces = [
+                piece
+                async for piece in original(
+                    argv,
+                    cwd=cwd,
+                    env=env,
+                    secret_env=secret_env,
+                    stdin=stdin,
+                    within=within,
+                    limits=limits,
+                    unit=unit,
+                )
+            ]
             yield b"".join(pieces).replace(b"one", b"two", 1)
         else:
-            async for piece in original(argv, **kwargs):
+            async for piece in original(
+                argv,
+                cwd=cwd,
+                env=env,
+                secret_env=secret_env,
+                stdin=stdin,
+                within=within,
+                limits=limits,
+                unit=unit,
+            ):
                 yield piece
 
     object.__setattr__(shell, "stream", tampered)
