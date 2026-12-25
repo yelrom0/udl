@@ -3860,7 +3860,38 @@ class Orch(AppPlugin[OrchSettings]):
                 self.service, needed, f"project:{project}", narrow="orch.review_all"
             )
         moved = await tasks.move(found, request.to, by=_by(principal()), note=request.note)
+        if self.service is not None and moved.state in (MERGED, DONE, CANCELLED):
+            await self._drop_task_volumes(project, moved.key)
         return as_shape(Task, moved)
+
+    async def _drop_task_volumes(self, project: str, key: str) -> None:
+        """Remove a finished task's container cache volumes on every host that ran one."""
+        if self.service is None:
+            return
+        from udl.hosts.container import (
+            choose_engine,
+            cleanup_ended_task_volumes,
+            container_hosts,
+            udl_id,
+        )
+
+        names = container_hosts()
+        if not names:
+            return
+        for host in await self.service.hosts.all():
+            if host.name not in names:
+                continue
+            try:
+                shell = await self.service.hosts.shell(host.name)
+                engine = await choose_engine(shell, host.container_engine)
+                await cleanup_ended_task_volumes(
+                    shell,
+                    engine=engine.binary,
+                    owner_id=udl_id(),
+                    finished={f"{project}/{key}"},
+                )
+            except Exception:
+                log.warning("dropping cache volumes of %s/%s", project, key, exc_info=True)
 
     async def split_task(self, request: SplitTaskRequest) -> Tasks:
         """Split a task into several: the first keeps its key (so its links and its notes stay

@@ -232,31 +232,29 @@ class ContainerShell:
         self.pids_limit = pids_limit
         self.user = user
         self.owner_id = owner_id or udl_id()
-        test_labels = (
-            ["udl-tests"]
-            if "PYTEST_CURRENT_TEST" in os.environ and "udl-tests" not in labels
-            else []
-        )
-        self.labels = [
-            *labels,
-            *test_labels,
-            f"udl-guard={job_id}",
-            f"udl-owner={self.owner_id}",
-        ]
+        self.labels = [*labels, f"udl-guard={job_id}", f"udl-owner={self.owner_id}"]
         self.workdir = workdir
         self.source_cwd = source_cwd
         self._image_ready = False
 
-    async def _ensure_image(self) -> None:
+    async def _ensure_image(
+        self,
+        *,
+        cancel: CancelToken | None = None,
+        within: timedelta | None = None,
+    ) -> None:
         """Pull the image first when it is not there yet: a slow pull is not the guard's time."""
         if self._image_ready:
             return
-        present = await self.base.run([self.engine, "image", "inspect", self.image], check=False)
+        present = await self.base.run(
+            [self.engine, "image", "inspect", self.image], check=False, cancel=cancel
+        )
         if present.returncode != 0:
             pulled = await self.base.run(
                 [self.engine, "pull", self.image],
                 check=False,
-                within=timedelta(minutes=60),
+                cancel=cancel,
+                within=within or timedelta(minutes=60),
             )
             if pulled.returncode != 0:
                 lines = (pulled.stderr or pulled.stdout).strip().splitlines()
@@ -277,13 +275,16 @@ class ContainerShell:
         env: Mapping[str, str] | None,
         secret_env: Mapping[str, str] | None,
     ) -> dict[str, str]:
-        merged = {
+        defaults = {
             "CI": "1",
             "HOME": "/tmp",  # noqa: S108 - (a tmpfs inside the container)
-            **self.own_env,
-            **(env or {}),
-            **(secret_env or {}),
+            "XDG_CACHE_HOME": "/cache",
+            "UV_CACHE_DIR": "/cache/uv",
+            "PIP_CACHE_DIR": "/cache/pip",
+            "npm_config_store_dir": "/cache/pnpm",
+            "UV_LINK_MODE": "copy",
         }
+        merged = {**defaults, **self.own_env, **(env or {}), **(secret_env or {})}
         for key in merged:
             if key in RESERVED_ENV and key not in ("CI", "HOME"):
                 raise ValueError(f"environment name {key!r} is set by udl itself")
@@ -335,7 +336,7 @@ class ContainerShell:
             line,
             stdin=env_text,
             check=False,
-            within=timedelta(hours=1),
+            within=timedelta(minutes=2),
         )
         if made.returncode != 0:
             if made.returncode == 127 and self.engine in (made.stderr or made.stdout):
@@ -393,7 +394,7 @@ class ContainerShell:
         limits: ResourceLimits | None = None,
         unit: str | None = None,
     ) -> ProcessResult:
-        await self._ensure_image()
+        await self._ensure_image(cancel=cancel)
         name = f"udl-guard-{self.job_id}-{uuid4().hex[:8]}"
         await self._create_ready(
             argv,
@@ -440,7 +441,8 @@ class ContainerShell:
             stdout=started.stdout,
             stderr=started.stderr,
             truncated=started.truncated,
-            limits="enforced" if capped else "unenforced",
+            limits="enforced" if self.memory is not None else "unenforced",
+            oom=oom,
         )
 
     def stream(
@@ -469,7 +471,7 @@ class ContainerShell:
         stdin: bytes | None,
         within: timedelta | None,
     ) -> AsyncGenerator[bytes]:
-        await self._ensure_image()
+        await self._ensure_image(within=within)
         name = f"udl-guard-{self.job_id}-{uuid4().hex[:8]}"
         await self._create_ready(
             argv, cwd=cwd, env=env, secret_env=secret_env, stdin=stdin, name=name
@@ -493,14 +495,18 @@ class ContainerShell:
         secret_env: Mapping[str, str] | None = None,
         within: timedelta | None = None,
     ) -> Interaction:
-        await self._ensure_image()
+        await self._ensure_image(within=within)
         name = f"udl-guard-{self.job_id}-{uuid4().hex[:8]}"
         await self._create_ready(
             argv, cwd=cwd, env=env, secret_env=secret_env, stdin=b"", name=name
         )
-        inner = await self.base.interact(
-            [self.engine, "start", "--attach", "--interactive", name], within=within
-        )
+        try:
+            inner = await self.base.interact(
+                [self.engine, "start", "--attach", "--interactive", name], within=within
+            )
+        except BaseException:
+            await asyncio.shield(self.remove(name))
+            raise
         return _ContainerInteraction(inner, self, name)
 
     def forward(self, port: int):
@@ -691,20 +697,18 @@ CACHE_TARGET = "/cache"
 def cache_volume(kind: str, project: str, name: str) -> str:
     """The deterministic name of a repo's or a task's cache volume."""
     digest = hashlib.sha256(f"{project}/{name}".encode()).hexdigest()[:16]
-    return f"udl-cache-{kind}-{digest}"
+    return f"udl-cache-{udl_id()}-{kind}-{digest}"
 
 
-def _test_labels() -> list[str]:
-    return ["udl-tests"] if "PYTEST_CURRENT_TEST" in os.environ else []
-
-
-async def _ensure_volume(base: HostShell, *, engine: str, volume: str) -> bool:
+async def _ensure_volume(
+    base: HostShell, *, engine: str, volume: str, labels: Sequence[str] = ()
+) -> bool:
     """Make `volume` when it isn't there; answer whether it was made now."""
     seen = await base.run([engine, "volume", "inspect", volume], check=False)
     if seen.returncode == 0:
         return False
     args = [engine, "volume", "create"]
-    for label in _test_labels():
+    for label in labels:
         args += ["--label", label]
     args.append(volume)
     made = await base.run(args, check=False)
@@ -719,11 +723,11 @@ async def _run_container(
 ) -> tuple[int, str, str]:
     """Create, start and remove one container; answer its exit code and output."""
     name = create_argv[create_argv.index("--name") + 1]
-    made = await base.run(create_argv, stdin=stdin, check=False)
-    if made.returncode != 0:
-        lines = (made.stderr or made.stdout).strip().splitlines()
-        return made.returncode, made.stdout, "\n".join(lines)
     try:
+        made = await base.run(create_argv, stdin=stdin, check=False)
+        if made.returncode != 0:
+            lines = (made.stderr or made.stdout).strip().splitlines()
+            return made.returncode, made.stdout, "\n".join(lines)
         started = await base.run([engine, "start", "--attach", name], check=False)
         inspected = await base.run(
             [engine, "inspect", "--format", "{{.State.ExitCode}}", name], check=False
@@ -737,12 +741,18 @@ async def _run_container(
 
 
 async def _prepare_volume(
-    base: HostShell, *, engine: str, image: str, volume: str, owner: str
-) -> None:
+    base: HostShell,
+    *,
+    engine: str,
+    image: str,
+    volume: str,
+    owner: str,
+    labels: Sequence[str] = (),
+) -> bool:
     """Make the volume's /cache belong to the guard's user, once, in a hardened container."""
     uid, _, gid = owner.partition(":")
     name = f"udl-cache-prep-{uuid4().hex[:8]}"
-    labels = [*_test_labels(), f"udl-owner={udl_id()}"]
+    all_labels = [*labels, f"udl-owner={udl_id()}"]
     argv = container_argv(
         engine,
         name=name,
@@ -756,13 +766,34 @@ async def _prepare_volume(
         memory=None,
         pids_limit=512,
         user="0:0",
-        labels=labels,
+        labels=all_labels,
         workdir="/",
     )
     argv.insert(2, "--cap-add=CHOWN")
     code, _out, err = await _run_container(base, engine=engine, create_argv=argv)
     if code != 0:
         log.warning("could not prepare the cache volume %s: %s", volume, err)
+        return False
+    return True
+
+
+_CACHE_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+_CACHE_READY: set[tuple[str, str]] = set()
+
+
+def _cache_lock(host: str, volume: str) -> asyncio.Lock:
+    key = (host, volume)
+    lock = _CACHE_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _CACHE_LOCKS[key] = lock
+    return lock
+
+
+class CacheMounts(list[Mount]):
+    """The mounts a job gets, with a one-line note when its cache could not be made ready."""
+
+    note: str | None = None
 
 
 async def cache_mounts(
@@ -776,46 +807,101 @@ async def cache_mounts(
     branch: str,
     base_branch: str,
     owner: str | None = None,
-) -> list[Mount]:
+    labels: Sequence[str] = (),
+    job_id: str | None = None,
+) -> CacheMounts:
     """The job's cache volume: the repo's own for a run of the base branch; a task's own copy
     for any other branch, filled once from the repo's own and never written back."""
+    host = base.host.name
+    owner_id = udl_id()
     repo_volume = cache_volume("repo", project, repo_name)
-    made_repo = await _ensure_volume(base, engine=engine, volume=repo_volume)
-    if made_repo and owner is not None and Path(engine).name != "podman":
-        await _prepare_volume(base, engine=engine, image=image, volume=repo_volume, owner=owner)
-    if branch == base_branch:
-        return [Mount(repo_volume, CACHE_TARGET, kind="volume")]
     task_volume = cache_volume("task", project, task)
-    made_task = await _ensure_volume(base, engine=engine, volume=task_volume)
-    if made_task and owner is not None and Path(engine).name != "podman":
-        await _prepare_volume(base, engine=engine, image=image, volume=task_volume, owner=owner)
-    if made_task:
-        labels = [*_test_labels(), f"udl-owner={udl_id()}", f"udl-guard=cache-{uuid4().hex[:8]}"]
-        argv = container_argv(
-            engine,
-            name=f"udl-cache-fill-{uuid4().hex[:8]}",
-            image=image,
-            argv=["sh", "-c", f"cp -a /from/. {CACHE_TARGET}/"],
-            cwd=None,
-            copy=None,
-            mounts=[
-                Mount(repo_volume, "/from", read_only=True, kind="volume"),
-                Mount(task_volume, CACHE_TARGET, kind="volume"),
-            ],
-            env={},
-            network="none",
-            memory=None,
-            pids_limit=512,
-            user=owner if Path(engine).name != "podman" else None,
-            labels=labels,
-            workdir="/",
-        )
-        code, _out, err = await _run_container(base, engine=engine, create_argv=argv)
-        if code != 0:
-            log.warning(
-                "could not fill the cache volume %s from %s: %s", task_volume, repo_volume, err
+    task_label = f"udl-task={project}/{task}"
+    repo_label = f"udl-task=repo:{project}/{repo_name}"
+    all_labels = [*labels, f"udl-owner={owner_id}"]
+    result = CacheMounts()
+
+    async def ready(volume: str, volume_labels: Sequence[str], task_text: str) -> bool:
+        key = (host, volume)
+        async with _cache_lock(host, volume):
+            if key in _CACHE_READY:
+                return True
+            made = await _ensure_volume(
+                base, engine=engine, volume=volume, labels=[*all_labels, task_text]
             )
-    return [Mount(task_volume, CACHE_TARGET, kind="volume")]
+            if made or owner is not None:
+                if owner is not None and Path(engine).name != "podman":
+                    ok = await _prepare_volume(
+                        base,
+                        engine=engine,
+                        image=image,
+                        volume=volume,
+                        owner=owner,
+                        labels=[
+                            *labels,
+                            task_text,
+                            f"udl-guard={job_id or uuid4().hex}",
+                        ],
+                    )
+                    if not ok:
+                        return False
+                _CACHE_READY.add(key)
+            return True
+
+    try:
+        if not await ready(repo_volume, all_labels, repo_label):
+            result.note = f"cache not ready for {repo_volume}; the guard runs without it"
+            return result
+        if branch == base_branch:
+            result.append(Mount(repo_volume, CACHE_TARGET, kind="volume"))
+            return result
+        if not await ready(task_volume, all_labels, task_label):
+            result.note = f"cache not ready for {task_volume}; the guard runs without it"
+            return result
+        async with _cache_lock(host, task_volume):
+            fill_labels = [
+                *labels,
+                f"udl-owner={owner_id}",
+                task_label,
+                f"udl-guard={job_id or uuid4().hex}",
+            ]
+            argv = container_argv(
+                engine,
+                name=f"udl-cache-fill-{uuid4().hex[:8]}",
+                image=image,
+                argv=[
+                    "sh",
+                    "-c",
+                    f"if [ ! -e {CACHE_TARGET}/.udl-filled ]; then "
+                    f"cp -a /from/. {CACHE_TARGET}/ && touch {CACHE_TARGET}/.udl-filled; fi",
+                ],
+                cwd=None,
+                copy=None,
+                mounts=[
+                    Mount(repo_volume, "/from", read_only=True, kind="volume"),
+                    Mount(task_volume, CACHE_TARGET, kind="volume"),
+                ],
+                env={},
+                network="none",
+                memory=None,
+                pids_limit=512,
+                user=owner if Path(engine).name != "podman" else None,
+                labels=fill_labels,
+                workdir="/",
+            )
+            code, _out, err = await _run_container(base, engine=engine, create_argv=argv)
+            if code != 0:
+                log.warning(
+                    "could not fill the cache volume %s from %s: %s", task_volume, repo_volume, err
+                )
+                result.note = f"cache not ready for {task_volume}; the guard runs without it"
+                return result
+        result.append(Mount(task_volume, CACHE_TARGET, kind="volume"))
+        return result
+    except Exception as error:  # noqa: BLE001 - (a cache failure must not fail the guard)
+        log.warning("could not prepare the cache: %s", error)
+        result.note = "cache not ready; the guard runs without it"
+        return result
 
 
 def remember_container_host(host_name: str) -> None:
@@ -829,7 +915,9 @@ def remember_container_host(host_name: str) -> None:
     if host_name in found:
         return
     found.add(host_name)
-    path.write_text("\n".join(sorted(found)) + "\n")
+    tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    tmp.write_text("\n".join(sorted(found)) + "\n")
+    tmp.replace(path)
 
 
 def container_hosts() -> set[str]:
@@ -841,6 +929,36 @@ def container_hosts() -> set[str]:
     except FileNotFoundError:
         return set()
     return {one.strip() for one in text.splitlines() if one.strip()}
+
+
+async def cleanup_ended_task_volumes(
+    base: HostShell,
+    *,
+    engine: str,
+    owner_id: str,
+    finished: set[str],
+) -> list[str]:
+    """Remove this udl's task cache volumes whose task is finished (or gone)."""
+    listed = await base.run(
+        [
+            engine,
+            "volume",
+            "ls",
+            "--filter",
+            f"label=udl-owner={owner_id}",
+            "--format",
+            '{{.Name}}|{{.Label "udl-task"}}',
+        ],
+        check=False,
+    )
+    removed: list[str] = []
+    for line in listed.stdout.splitlines():
+        name, _, task = line.strip().partition("|")
+        if not name or not task or task not in finished:
+            continue
+        await base.run([engine, "volume", "rm", "-f", name], check=False)
+        removed.append(name)
+    return removed
 
 
 async def cleanup_ended_containers(

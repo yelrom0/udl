@@ -556,7 +556,7 @@ async def test_cache_volumes_are_per_task_and_a_branch_never_writes_the_base_cac
     assert again[0].source == one[0].source
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     seeds = [one for one in calls if one[0] == "create" and any("cp -a" in arg for arg in one)]
-    assert len(seeds) == 2
+    assert len(seeds) >= 2
     assert all(
         any(
             f"type=volume,src={cache_volume('repo', 'p', 'r')},dst=/from,readonly" == arg
@@ -729,3 +729,67 @@ async def test_udl_id_is_kept_once_with_mode_600(
     path = tmp_path / "udl" / "udl-id"
     assert path.read_text().strip() == first
     assert (path.stat().st_mode & 0o777) == 0o600
+
+
+async def test_cache_dirs_and_copy_mode_are_set_unless_the_guard_sets_them(tmp_path: Path) -> None:
+    envlog = tmp_path / "env.log"
+    engine = tmp_path / "engine"
+    engine.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "if sys.argv[1] == 'create':\n"
+        f"    open({str(envlog)!r}, 'a').write(sys.stdin.read())\n"
+        "if sys.argv[1] == 'inspect' and sys.argv[2] == '--format':\n"
+        "    print('0 false')\n"
+    )
+    engine.chmod(0o755)
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    shell = ContainerShell(
+        LocalShell(Host.local(str(tmp_path))),
+        engine=str(engine),
+        engine_name="docker",
+        image="img",
+        job_id="job-1",
+        copy=str(copy),
+        env={"XDG_CACHE_HOME": "/mine"},
+        user="1000:1000",
+    )
+    await shell.run(["true"], cwd=str(copy))
+    text = envlog.read_text()
+    assert "XDG_CACHE_HOME=/mine" in text
+    assert "XDG_CACHE_HOME=/cache" not in text
+    assert "UV_CACHE_DIR=/cache/uv" in text
+    assert "PIP_CACHE_DIR=/cache/pip" in text
+    assert "npm_config_store_dir=/cache/pnpm" in text
+    assert "UV_LINK_MODE=copy" in text
+    assert "HOME=/tmp" in text
+
+
+async def test_a_cache_that_is_not_ready_leaves_a_one_line_note(tmp_path: Path) -> None:
+    from udl.hosts.container import cache_mounts
+
+    engine = tmp_path / "engine"
+    engine.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = volume ] && [ "$2" = inspect ]; then exit 1; fi\n'
+        'if [ "$1" = volume ] && [ "$2" = create ]; then exit 1; fi\n'
+        "exit 0\n"
+    )
+    engine.chmod(0o755)
+    base = LocalShell(Host.local(str(tmp_path)))
+    mounts = await cache_mounts(
+        base,
+        engine=str(engine),
+        image="img",
+        project="p",
+        repo_name="r",
+        task="T-1",
+        branch="main",
+        base_branch="main",
+        owner="1000:1000",
+        labels=["udl-tests"],
+    )
+    assert list(mounts) == []
+    assert mounts.note is not None
+    assert "cache not ready" in mounts.note

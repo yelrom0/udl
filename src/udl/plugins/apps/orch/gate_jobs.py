@@ -22,6 +22,7 @@ from udl.hosts import Host
 from udl.hosts.container import (
     choose_engine,
     cleanup_ended_containers,
+    cleanup_ended_task_volumes,
     container_hosts,
     udl_id,
 )
@@ -39,6 +40,8 @@ from udl.plugins.apps.orch.guard_runs import (
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
+    DONE,
+    MERGED,
     GateInfo,
     GatePurpose,
     GateRun,
@@ -603,7 +606,7 @@ class GateJobs:
         except Exception:
             log.warning("watching task changes for gate jobs", exc_info=True)
 
-    async def _clean_containers_on(self, host: Host, owner: str) -> None:
+    async def _clean_containers_on(self, host: Host, owner: str, finished: set[str]) -> None:
         """Remove stale guard containers on one host, with its own time limit and try."""
         try:
             shell = await asyncio.wait_for(self._service.hosts.shell(host.name), timeout=15)
@@ -612,6 +615,12 @@ class GateJobs:
             await asyncio.wait_for(
                 cleanup_ended_containers(
                     shell, engine=engine.binary, active_jobs=active, owner_id=owner
+                ),
+                timeout=60,
+            )
+            await asyncio.wait_for(
+                cleanup_ended_task_volumes(
+                    shell, engine=engine.binary, owner_id=owner, finished=finished
                 ),
                 timeout=60,
             )
@@ -626,10 +635,16 @@ class GateJobs:
             return
         try:
             hosts = [one for one in await self._service.hosts.all() if one.name in names]
+            projects = ProjectRecords(self._records)
+            finished: set[str] = set()
+            for project in await projects.projects():
+                for task in await TaskRecords(self._records).tasks(project.name):
+                    if task.state in (MERGED, DONE, CANCELLED):
+                        finished.add(f"{project.name}/{task.key}")
         except Exception:
             log.warning("listing hosts for stale guard containers", exc_info=True)
             return
-        await asyncio.gather(*(self._clean_containers_on(one, owner) for one in hosts))
+        await asyncio.gather(*(self._clean_containers_on(one, owner, finished) for one in hosts))
 
     async def recover(self) -> None:
         """Give back jobs that were running when udl stopped; fail one stopped twice."""

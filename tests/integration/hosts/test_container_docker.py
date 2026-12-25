@@ -116,6 +116,8 @@ async def test_cache_volume_is_a_volume_owned_by_the_guard_and_a_task_gets_a_cop
     task = f"T-{uuid4().hex[:8]}"
     repo_volume = cache_volume("repo", project, repo_name)
     task_volume = cache_volume("task", project, task)
+    job = uuid4().hex
+    job2 = uuid4().hex
     try:
         mounts = await cache_mounts(
             base,
@@ -127,11 +129,12 @@ async def test_cache_volume_is_a_volume_owned_by_the_guard_and_a_task_gets_a_cop
             branch="main",
             base_branch="main",
             owner=user,
+            labels=["udl-tests"],
+            job_id=job,
         )
         assert mounts[0].kind == "volume"
         copy = tmp_path / "copy"
         copy.mkdir()
-        job = uuid4().hex
         shell = ContainerShell(
             base,
             engine="docker",
@@ -160,8 +163,9 @@ async def test_cache_volume_is_a_volume_owned_by_the_guard_and_a_task_gets_a_cop
             branch="feat",
             base_branch="main",
             owner=user,
+            labels=["udl-tests"],
+            job_id=job2,
         )
-        job2 = uuid4().hex
         shell2 = ContainerShell(
             base,
             engine="docker",
