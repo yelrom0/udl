@@ -254,25 +254,42 @@ test("the account page shows the AI setup, copies it, and lists a new connection
 
 	const request = await playwright.request.newContext({ baseURL: url });
 	let deviceCode = "";
+	let deviceUserCode = "";
 	try {
 		const answer = await request.post("/oauth/device_authorization", {
 			form: { client_id: "udl-cli", scope: "read write", name: "my-laptop" },
 		});
 		const text = await answer.text();
 		expect(answer.status(), text).toBe(200);
-		deviceCode = (JSON.parse(text) as { user_code: string }).user_code;
+		const started = JSON.parse(text) as { user_code: string; device_code: string };
+		deviceUserCode = started.user_code;
+		deviceCode = started.device_code;
 	} finally {
 		await request.dispose();
 	}
 	const second = await context.newPage();
-	await second.goto(`${url}/ui/device#${deviceCode}`);
+	await second.goto(`${url}/ui/device#${deviceUserCode}`);
 	await expect(second.getByRole("heading", { name: "Connect a program" })).toBeVisible();
-	await second.getByLabel("Code").fill(deviceCode);
+	await second.getByLabel("Code").fill(deviceUserCode);
 	await second.getByRole("button", { name: "Continue" }).click();
 	await expect(second.getByRole("heading", { name: "Allow my-laptop to sign in?" })).toBeVisible();
 	await second.getByRole("button", { name: "Allow", exact: true }).click();
 	await expect(second.getByText("Approved. You can return to the program.")).toBeVisible();
 	await second.close();
+	const tokenRequest = await playwright.request.newContext({ baseURL: url });
+	try {
+		const exchanged = await tokenRequest.post("/oauth/token", {
+			form: {
+				grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+				device_code: deviceCode,
+				client_id: "udl-cli",
+			},
+		});
+		const text = await exchanged.text();
+		expect(exchanged.status(), text).toBe(200);
+	} finally {
+		await tokenRequest.dispose();
+	}
 	await page.bringToFront();
 	await expect(page.getByText("my-laptop")).toBeVisible({ timeout: 10_000 });
 	expect(await page.evaluate(() => (window as unknown as { marker: number }).marker)).toBe(1);
