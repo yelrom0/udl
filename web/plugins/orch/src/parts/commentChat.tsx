@@ -9,7 +9,7 @@ import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { blocksOf } from "../chat/blocks";
 import { Permission } from "../chat/permission";
-import { messageOf } from "../json";
+import { codeOf, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import { type Chat, chatOf, chatsOf } from "../model";
 import type { MentionSource } from "./comments";
@@ -108,7 +108,7 @@ export function CommentChat({
 
 	const stopTimer = useCallback(() => {
 		if (timer.current !== null) {
-			window.clearTimeout(timer.current);
+			window.clearInterval(timer.current);
 			timer.current = null;
 		}
 	}, []);
@@ -128,7 +128,7 @@ export function CommentChat({
 			} catch (failure) {
 				const why = messageOf(failure);
 				// (A chat udl says is gone is forgotten; udl away for a moment keeps the chat.)
-				if (/no (such )?chat|not found|does not exist|deleted/i.test(why)) {
+				if (codeOf(failure) === "does_not_exist") {
 					if (alive.current) {
 						setChat(null);
 						chatId.current = "";
@@ -159,7 +159,7 @@ export function CommentChat({
 		}
 		const id = chatId.current;
 		stopTimer();
-		timer.current = window.setTimeout(() => {
+		timer.current = window.setInterval(() => {
 			void loadChat(id);
 		}, 5000);
 		return () => {

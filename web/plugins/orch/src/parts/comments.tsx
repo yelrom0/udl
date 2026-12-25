@@ -42,6 +42,8 @@ export interface CommentsProps {
 	readonly ctx?: UIContext | undefined;
 	/** The project the item belongs to (for the chat's model list). */
 	readonly project?: string | undefined;
+	/** The item's own text, for "Ask about this" (the page already has it). */
+	readonly spec?: string | undefined;
 }
 
 /** The answer of `orch_list_mentionable`, read as models for the picker. */
@@ -219,6 +221,7 @@ export function Comments({
 	onRetryMention,
 	ctx,
 	project,
+	spec,
 }: CommentsProps) {
 	const [initial] = useState(() => loadDraft(item));
 	const [kind, setKind] = useState(initial?.kind ?? "progress");
@@ -241,7 +244,6 @@ export function Comments({
 	const [quote, setQuote] = useState("");
 	const [selected, setSelected] = useState("");
 	const [selectedPos, setSelectedPos] = useState({ x: 16, y: 16 });
-	const [itemSpec, setItemSpec] = useState("");
 	const [replaceUndo, setReplaceUndo] = useState<{
 		readonly text: string;
 		readonly picked: readonly Mentionable[];
@@ -285,55 +287,23 @@ export function Comments({
 	}, [item, loadedItem]);
 
 	useEffect(() => {
-		if (ctx === undefined || item === undefined) {
-			setItemSpec("");
-			return;
-		}
-		const [kind, project, key] = item.split(":");
-		const operation =
-			kind === "task"
-				? "orch_get_task"
-				: kind === "feature"
-					? "orch_get_feature"
-					: kind === "question"
-						? "orch_get_question"
-						: "";
-		if (operation === "" || project === undefined || key === undefined) return;
-		let stopped = false;
-		void (async () => {
-			try {
-				const read = asObject(await ctx.call(operation, { project, key }));
-				const spec =
-					kind === "task"
-						? asText(asObject(read.task).spec)
-						: kind === "feature"
-							? asText(asObject(read.feature).spec)
-							: asText(asObject(read.question).text);
-				if (!stopped) setItemSpec(spec);
-			} catch {
-				// (The thread's text still counts when the item cannot be read here.)
-			}
-		})();
-		return () => {
-			stopped = true;
-		};
-	}, [ctx, item]);
-
-	useEffect(() => {
 		if (ctx === undefined) return;
 		const onUp = (): void => {
 			if (typeof window === "undefined") return;
 			const selection = window.getSelection();
 			const chosenText = selection?.toString().trim() ?? "";
 			const inThread = notes.some((one) => one.text.includes(chosenText));
-			if (chosenText === "" || (!inThread && !itemSpec.includes(chosenText))) {
+			if (chosenText === "" || (!inThread && !(spec ?? "").includes(chosenText))) {
 				setSelected("");
 				return;
 			}
 			let position = { x: 16, y: 16 };
 			try {
 				const rect = selection?.getRangeAt(0).getBoundingClientRect();
-				if (rect !== undefined) position = { x: Math.max(4, rect.left), y: rect.bottom + 4 };
+				if (rect !== undefined) {
+					const left = Math.max(4, Math.min(rect.left, window.innerWidth - 140));
+					position = { x: left, y: rect.bottom + 4 };
+				}
 			} catch {
 				// (A selection without a range keeps a readable place for the button.)
 			}
@@ -346,7 +316,7 @@ export function Comments({
 			document.removeEventListener("mouseup", onUp);
 			document.removeEventListener("keyup", onUp);
 		};
-	}, [ctx, notes, itemSpec]);
+	}, [ctx, notes, spec]);
 
 	useEffect(() => {
 		if (loadedItem !== item || typeof localStorage === "undefined") return;

@@ -48,7 +48,11 @@ export function asError(error: unknown, response?: Response): Error {
 	if (isSaid(error)) {
 		const said =
 			typeof error.hint === "string" ? `${error.message} (${error.hint})` : error.message;
-		return new Error(said);
+		const failure = new Error(said);
+		if ("code" in error && typeof error.code === "string") {
+			Object.assign(failure, { code: error.code });
+		}
+		return failure;
 	}
 	return new Error(`udl answered ${response?.status ?? 0}: ${JSON.stringify(error)}`);
 }

@@ -155,6 +155,9 @@ class ScriptedRunner(AgentRunner[ScriptedOptions]):
             if "wait" in step:
                 await asyncio.sleep(float(str(step["wait"])))
                 continue
+            if "say" in step:
+                said = str(step["say"])
+                continue
             if "mcp" in step:
                 call = step["mcp"]
                 if not _is_dict(call):

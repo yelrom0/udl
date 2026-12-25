@@ -189,6 +189,44 @@ describe("<Comments>", () => {
 		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
 	});
 
+	it("takes the spec from its props, not a second read, and keeps Ask about this inside a narrow window", async () => {
+		const originalWidth = window.innerWidth;
+		Object.defineProperty(window, "innerWidth", { configurable: true, value: 360 });
+		try {
+			const fake = fakeCtx(chatAnswer());
+			render(
+				<Comments
+					ctx={fake.ctx}
+					notes={[
+						{
+							id: "n1",
+							at: "2026-11-24T01:00:00Z",
+							author: "claude",
+							note_kind: "review",
+							text: "other text",
+						},
+					]}
+					onAdd={async () => {}}
+					item="task:64"
+					project="udl"
+					spec="selected text"
+					source={sourceOf()}
+				/>,
+			);
+			expect(fake.calls.some((one) => one.name === "orch_get_task")).toBe(false);
+			const spy = vi.spyOn(window, "getSelection").mockReturnValue({
+				toString: () => "selected text",
+				getRangeAt: () => ({ getBoundingClientRect: () => ({ left: 350, bottom: 20 }) }),
+			} as unknown as Selection);
+			fireEvent.mouseUp(document);
+			spy.mockRestore();
+			const ask = await screen.findByRole("button", { name: "Ask about this" });
+			expect(Number.parseFloat(ask.style.left)).toBeLessThanOrEqual(220);
+		} finally {
+			Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+		}
+	});
+
 	it("opens the comment chat on a page with no project and survives a failing model list", async () => {
 		const fake = fakeCtx((name) => {
 			if (name === "orch_list_mentionable") throw new Error("models failed");

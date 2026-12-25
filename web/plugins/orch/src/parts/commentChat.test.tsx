@@ -333,7 +333,9 @@ describe("<CommentChat>", () => {
 				if (getCalls === 1) {
 					return chat({ id: "c-9", title: "", runner: "codex", last_text: "Hello there" });
 				}
-				if (getCalls === 2) throw new Error("There is no chat c-9");
+				if (getCalls === 2) {
+					throw Object.assign(new Error("The chat is gone"), { code: "does_not_exist" });
+				}
 				return chat({
 					id: "c-10",
 					state: "ended",
@@ -550,7 +552,7 @@ describe("<CommentChat>", () => {
 
 	it("shows what a harness asks with Allow and Deny and answers it", async () => {
 		localStorage.setItem("udl-comments-chat:task:udl:1", "c-1");
-		const { fake } = props((name, request) => {
+		const { fake } = props((name) => {
 			if (name === "orch_chat_list") {
 				return {
 					items: [
@@ -601,7 +603,7 @@ describe("<CommentChat>", () => {
 
 	it("puts a failed question back and keeps the chat when udl is away for a moment", async () => {
 		let gets = 0;
-		const { fake } = props((name) => {
+		props((name) => {
 			if (name === "orch_chat_list") return { items: [] };
 			if (name === "orch_chat_start") return chat();
 			if (name === "orch_chat_send") throw new Error("udl is away");
@@ -625,13 +627,30 @@ describe("<CommentChat>", () => {
 		localStorage.setItem("udl-comments-chat:task:udl:1", "c-1");
 		const { fake } = props((name) => {
 			if (name === "orch_chat_list") return { items: [chat()] };
-			if (name === "orch_chat_get") throw new Error("connection refused");
+			if (name === "orch_chat_get") {
+				throw new Error("There is no chat c-1 (not found)");
+			}
 			return chat();
 		});
 		await waitFor(() => {
 			expect(fake.calls.some((one) => one.name === "orch_chat_get")).toBe(true);
 		});
 		expect(localStorage.getItem("udl-comments-chat:task:udl:1")).toBe("c-1");
+	});
+
+	it("forgets a chat by its error code, not by its wording", async () => {
+		localStorage.setItem("udl-comments-chat:task:udl:1", "c-1");
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [chat()] };
+			if (name === "orch_chat_get") {
+				throw Object.assign(new Error("That thing is gone"), { code: "does_not_exist" });
+			}
+			return chat();
+		});
+		await waitFor(() => {
+			expect(localStorage.getItem("udl-comments-chat:task:udl:1")).toBeNull();
+		});
+		expect(fake.calls.some((one) => one.name === "orch_chat_get")).toBe(true);
 	});
 
 	it("reads a running chat once every five seconds, not every 300 ms", async () => {
@@ -661,6 +680,9 @@ describe("<CommentChat>", () => {
 		await vi.advanceTimersByTimeAsync(600);
 		expect(reads).toBe(before);
 		await vi.advanceTimersByTimeAsync(5000);
-		expect(reads).toBeGreaterThan(before);
+		const afterOne = reads;
+		expect(afterOne).toBeGreaterThan(before);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(reads).toBeGreaterThan(afterOne);
 	});
 });

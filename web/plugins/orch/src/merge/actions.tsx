@@ -88,6 +88,7 @@ function Row({
 				ctx={ctx}
 				item={`action:${project}:${action.key}`}
 				project={project}
+				spec={action.text}
 				notes={action.notes}
 				onAdd={async (note) => {
 					await ctx.call("orch_add_note", {

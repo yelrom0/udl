@@ -84,6 +84,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								notes={info.notes}
 								item={`task:${project}:${key}`}
 								project={project}
+								spec={task.spec}
 								onAdd={async (note) => {
 									await ctx.call("orch_add_note", {
 										owner_kind: "task",
