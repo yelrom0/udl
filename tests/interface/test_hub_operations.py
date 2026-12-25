@@ -2529,8 +2529,8 @@ async def test_import_refuses_a_stranger_key_for_this_hub_s_own_logs(tmp_path: P
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     from udl.audit.keys import AuditAcceptedKey, ensure_keys, public_key_text
-    from udl.hub.operations import _sqlite
     from udl.people.operations import SetAuditEnabledRequest
+    from udl.plugins.registry import DATABASES
 
     main = Hub(tmp_path / "main")
     await main.seed()
@@ -2568,7 +2568,11 @@ async def test_import_refuses_a_stranger_key_for_this_hub_s_own_logs(tmp_path: P
             foreign_text = public_key_text(foreign.public_key())
             hub_bad = tmp_path / "hub-log.db"
             hub_bad.write_bytes(export.read_bytes())
-            plugin = _sqlite(other_services, "tamper", hub_bad)
+            plugin = other_services.registry.get(DATABASES, "sqlite")(
+                DBConnectionConfig(
+                    name="tamper", plugin="sqlite", url=f"sqlite:///{hub_bad}", primary=True
+                )
+            )
             await plugin.connect()
             try:
                 await AuditLog(plugin, "hub", hub_key=foreign_text).append(
