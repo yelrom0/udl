@@ -128,6 +128,7 @@ class Check(BaseModel):
     status: str = ""
     conclusion: str | None = None
     started_at: AwareDatetime | None = None
+    output: str = ""
 
 
 class Comment(BaseModel):
@@ -153,6 +154,7 @@ class Pull(BaseModel):
     head_committed_at: AwareDatetime | None = None
     checks: list[Check] = Field(default_factory=list[Check])
     comments: list[Comment] = Field(default_factory=list[Comment])
+    author: str = ""
 
 
 def parse_review(body: str) -> ReviewVerdict:
@@ -277,7 +279,23 @@ def _blockers(
         waiting.append(found[-1])
         kinds.append("checks")
     if failed:
-        found.append(f"its checks failed: {', '.join(failed)}")
+        line = f"its checks failed: {', '.join(failed)}"
+        bots = [
+            check.name
+            for check in pull.checks
+            if check.name in failed
+            and (
+                "allowed_bots" in check.output.lower()
+                or "not allowed to create pull requests" in check.output.lower()
+            )
+        ]
+        if bots:
+            who = pull.author or "<slug>[bot]"
+            line += (
+                f" ({who} is not named in allowed_bots in {', '.join(bots)}:"
+                f" add {who} to allowed_bots in the workflow)"
+            )
+        found.append(line)
     if bot is not None:
         theirs, later = _bot_blockers(pull, bot=bot)
         found += theirs

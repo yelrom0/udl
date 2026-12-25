@@ -15,17 +15,20 @@ a pull as a GhPull rather than as a dictionary. A test reaches it in-process, th
 """
 
 # System Imports
+import base64
 import hashlib
 import json
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Final, TypedDict
 
 # Package Imports
 import httpx
-from pydantic import TypeAdapter
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from pydantic import JsonValue, TypeAdapter
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -52,6 +55,13 @@ LOGIN: Final = "udl-bot"
 """Who that token belongs to."""
 
 _JSON: Final = TypeAdapter[JsonObject](JsonObject)
+
+_TEST_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_TEST_PEM = _TEST_KEY.private_bytes(
+    serialization.Encoding.PEM,
+    serialization.PrivateFormat.PKCS8,
+    serialization.NoEncryption(),
+).decode()
 
 type Body = JsonObject | list[JsonObject]
 """An answer's body: an object, or a list of them for a page."""
@@ -129,6 +139,7 @@ def review_comment_body(
 def check_run_body(name: str, conclusion: str | None) -> GhCheckRun:
     """A check run of a commit (a conclusion of None: it has not finished)."""
     return GhCheckRun(
+        id=sum(ord(char) for char in name) + 1000,
         name=name,
         status="completed" if conclusion else "in_progress",
         conclusion=conclusion,
@@ -147,6 +158,23 @@ def _branch(head: object) -> str:
 def _key(repo: str, number: int) -> str:
     """A pull's key in the fake's maps."""
     return f"{repo}#{number}"
+
+
+class _App(TypedDict):
+    id: int
+    slug: str
+    client_id: str
+    pem: str
+    name: str
+    permissions: JsonObject
+
+
+class _Installation(TypedDict):
+    id: int
+    app_id: int
+    account: str
+    repos: list[str]
+    suspended: bool
 
 
 @dataclass
@@ -213,6 +241,24 @@ class FakeGitHub:
     """The headers of every call made (what udl sends: its token, its User-Agent)."""
     bodies: list[JsonObject] = field(default_factory=list[JsonObject])
     """The JSON body of every call that had one (what udl asks for)."""
+    manifest_codes: dict[str, JsonObject] = field(default_factory=dict[str, JsonObject])
+    """Manifest codes waiting to be exchanged for an app, by code."""
+    apps: dict[int, _App] = field(default_factory=dict[int, _App])
+    """The GitHub Apps created from manifests, by app id."""
+    installations: dict[int, _Installation] = field(default_factory=dict[int, _Installation])
+    """The installations of those apps, by installation id."""
+    installation_tokens: dict[str, tuple[int, str | None, dict[str, JsonValue]]] = field(
+        default_factory=dict[str, tuple[int, str | None, dict[str, JsonValue]]]
+    )
+    """Issued installation tokens: (installation id, repository or None, permissions)."""
+    token_requests: list[JsonObject] = field(default_factory=list[JsonObject])
+    """The bodies of the installation-token requests made."""
+    check_annotations: dict[int, list[JsonObject]] = field(
+        default_factory=dict[int, list[JsonObject]]
+    )
+    """Annotations of check runs, by run id."""
+    annotations_status: int | None = None
+    """When set, the status the annotations endpoint answers with (e.g. 403)."""
 
     def __post_init__(self) -> None:
         self.repos.setdefault("acme/widgets", repo_body("acme/widgets"))
@@ -223,6 +269,32 @@ class FakeGitHub:
                 pull_body("acme/widgets", 8, title="Fix the thing", head="fix/thing", sha="999"),
             ],
         )
+
+    def manifest(self, code: str, manifest: JsonObject) -> None:
+        """Let `code` be exchanged for an app made from `manifest` (as GitHub's form does)."""
+        self.manifest_codes[code] = manifest
+
+    def install_app(
+        self, app_id: int, installation_id: int, account: str, repos: list[str]
+    ) -> None:
+        """Install an app on `account`, allowed to use `repos`."""
+        self.installations[installation_id] = {
+            "id": installation_id,
+            "app_id": app_id,
+            "account": account,
+            "repos": list(repos),
+            "suspended": False,
+        }
+
+    def suspend(self, installation_id: int) -> None:
+        """Suspend an installation (as a GitHub owner would)."""
+        self.installations[installation_id]["suspended"] = True
+
+    def take_repo(self, installation_id: int, repo: str) -> None:
+        """Take a repository away from an installation."""
+        repos = self.installations[installation_id]["repos"]
+        if repo in repos:
+            repos.remove(repo)
 
     # -- the state a test changes ------------------------------------------------------------
 
@@ -338,6 +410,27 @@ class FakeGitHub:
         """The fake API, as an ASGI app."""
         return Starlette(
             routes=[
+                Route(
+                    "/app-manifests/{code}/conversions",
+                    self._convert_manifest,
+                    methods=["POST"],
+                ),
+                Route("/app/installations", self._app_installations, methods=["GET"]),
+                Route(
+                    "/repos/{owner}/{repo}/installation",
+                    self._repo_installation,
+                    methods=["GET"],
+                ),
+                Route(
+                    "/app/installations/{installation_id:int}/access_tokens",
+                    self._access_token,
+                    methods=["POST"],
+                ),
+                Route(
+                    "/installation/repositories",
+                    self._installation_repositories,
+                    methods=["GET"],
+                ),
                 Route("/user", self._user, methods=["GET"]),
                 Route("/repos/{owner}/{repo}", self._get_repo, methods=["GET"]),
                 Route("/repos/{owner}/{repo}/pulls", self._pulls, methods=["GET", "POST"]),
@@ -359,6 +452,11 @@ class FakeGitHub:
                 Route(
                     "/repos/{owner}/{repo}/commits/{sha}/check-runs",
                     self._check_runs,
+                    methods=["GET"],
+                ),
+                Route(
+                    "/repos/{owner}/{repo}/check-runs/{run_id:int}/annotations",
+                    self._annotations,
                     methods=["GET"],
                 ),
                 Route(
@@ -398,6 +496,179 @@ class FakeGitHub:
         return httpx.AsyncClient(transport=httpx.ASGITransport(self.app()), base_url=BASE)
 
     # -- the endpoints -------------------------------------------------------------------------
+
+    def _app_id_from_jwt(self, request: Request) -> int | None:
+        auth = request.headers.get("Authorization", "")
+        if not auth.startswith("Bearer "):
+            return None
+        parts = auth[7:].split(".")
+        if len(parts) != 3:
+            return None
+        try:
+            payload = json.loads(base64.urlsafe_b64decode(parts[1] + "==").decode())
+            app_id = int(payload["iss"])
+        except ValueError, KeyError, json.JSONDecodeError:
+            return None
+        return app_id if app_id in self.apps else None
+
+    async def _convert_manifest(self, request: Request) -> Response:
+        code = request.path_params["code"]
+        manifest = self.manifest_codes.pop(code, None)
+        if manifest is None:
+            return JSONResponse({"message": "Not Found"}, status_code=404)
+        name = str(manifest.get("name") or "udl-app")
+        if any(app.get("name") == name for app in self.apps.values()):
+            return JSONResponse({"message": "Name has already been taken"}, status_code=422)
+        app_id = 1000 + len(self.apps)
+        slug = name.lower().replace(" ", "-")
+        permissions = manifest.get("default_permissions")
+        app: _App = {
+            "id": app_id,
+            "slug": slug,
+            "client_id": f"Iv1.{app_id}",
+            "pem": _TEST_PEM,
+            "name": name,
+            "permissions": permissions if isinstance(permissions, dict) else {},
+        }
+        self.apps[app_id] = app
+        return JSONResponse(
+            {
+                "id": app_id,
+                "slug": slug,
+                "client_id": app["client_id"],
+                "pem": _TEST_PEM,
+                "webhook_secret": "fake-webhook-secret",
+                "client_secret": "fake-client-secret",
+                "name": name,
+            },
+            status_code=201,
+        )
+
+    async def _app_installations(self, request: Request) -> Response:
+        app_id = self._app_id_from_jwt(request)
+        if app_id is None:
+            return JSONResponse({"message": "Bad credentials"}, status_code=401)
+        found = [
+            {
+                "id": item["id"],
+                "account": {"login": item["account"]},
+                "suspended_at": "2026-01-01T00:00:00Z" if item["suspended"] else None,
+                "app_id": item["app_id"],
+            }
+            for item in self.installations.values()
+            if item["app_id"] == app_id
+        ]
+        return JSONResponse(found, status_code=200)
+
+    async def _repo_installation(self, request: Request) -> Response:
+        app_id = self._app_id_from_jwt(request)
+        if app_id is None:
+            return JSONResponse({"message": "Bad credentials"}, status_code=401)
+        repo = f"{request.path_params['owner']}/{request.path_params['repo']}"
+        for item in self.installations.values():
+            repos = item["repos"]
+            assert isinstance(repos, list)
+            if item["app_id"] == app_id and repo in repos:
+                app = self.apps.get(app_id)
+                permissions = app["permissions"] if app is not None else {}
+                return JSONResponse(
+                    {
+                        "id": item["id"],
+                        "account": {"login": item["account"]},
+                        "permissions": permissions,
+                    },
+                    status_code=200,
+                )
+        return JSONResponse({"message": "Not Found"}, status_code=404)
+
+    async def _access_token(self, request: Request) -> Response:
+        app_id = self._app_id_from_jwt(request)
+        if app_id is None:
+            return JSONResponse({"message": "Bad credentials"}, status_code=401)
+        installation_id = int(request.path_params["installation_id"])
+        installation = self.installations.get(installation_id)
+        if installation is None or installation["app_id"] != app_id:
+            return JSONResponse({"message": "Not Found"}, status_code=404)
+        if installation["suspended"]:
+            return JSONResponse(
+                {"message": "This installation has been suspended"}, status_code=403
+            )
+        body = await self._read(request)
+        self.token_requests.append(body)
+        repos = installation["repos"]
+        chosen = body.get("repositories")
+        repo: str | None = None
+        if isinstance(chosen, list) and chosen:
+            wanted = str(chosen[0])
+            found = next((name for name in repos if name.split("/")[-1] == wanted), None)
+            if found is None:
+                return JSONResponse(
+                    {"message": "Repository not found or not accessible"}, status_code=422
+                )
+            repo = str(found)
+        permissions = body.get("permissions") or {}
+        if not isinstance(permissions, dict):
+            permissions = {}
+        app = self.apps.get(installation["app_id"])
+        granted = app["permissions"] if app is not None else {}
+        for name, level in permissions.items():
+            have = granted.get(str(name))
+            if level == "write" and have != "write":
+                return JSONResponse(
+                    {"message": "The permissions requested are not granted to this installation."},
+                    status_code=422,
+                )
+            if level == "read" and have not in ("read", "write"):
+                return JSONResponse(
+                    {"message": "The permissions requested are not granted to this installation."},
+                    status_code=422,
+                )
+        token = f"ghs_{installation_id}_{len(self.installation_tokens) + 1}"
+        self.installation_tokens[token] = (
+            installation_id,
+            repo,
+            {str(key): value for key, value in permissions.items()},
+        )
+        now = (self.now or (lambda: datetime.now(UTC)))()
+        return JSONResponse(
+            {
+                "token": token,
+                "expires_at": (now + timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+                "permissions": permissions,
+                "repository_selection": "selected" if repo else "all",
+            },
+            status_code=201,
+        )
+
+    async def _installation_repositories(self, request: Request) -> Response:
+        auth = request.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else ""
+        info = self.installation_tokens.get(token)
+        if info is None:
+            return JSONResponse({"message": "Bad credentials"}, status_code=401)
+        installation = self.installations.get(info[0])
+        repos = installation["repos"] if installation is not None else []
+        return JSONResponse(
+            {
+                "total_count": len(repos),
+                "repositories": [{"full_name": name} for name in repos],
+            },
+            status_code=200,
+        )
+
+    def _app_token_ok(self, request: Request) -> bool:
+        auth = request.headers.get("Authorization", "")
+        if not auth.startswith("Bearer "):
+            return False
+        info = self.installation_tokens.get(auth[7:])
+        if info is None:
+            return False
+        parts = request.url.path.strip("/").split("/")
+        if len(parts) >= 3 and parts[0] == "repos":
+            repo = f"{parts[1]}/{parts[2]}"
+            if info[1] is not None and info[1] != repo:
+                return False
+        return True
 
     async def _user(self, request: Request) -> Response:
         return self._answer(request, 200, _json(GhUser(login=self.login, id=99)))
@@ -508,6 +779,14 @@ class FakeGitHub:
             headers,
         )
 
+    async def _annotations(self, request: Request) -> Response:
+        run_id = int(request.path_params["run_id"])
+        if self.annotations_status is not None:
+            return self._answer(
+                request, self.annotations_status, {"message": "Resource not accessible"}
+            )
+        return self._answer(request, 200, list(self.check_annotations.get(run_id, [])))
+
     async def _comments(self, request: Request) -> Response:
         repo = self._name(request)
         number = int(request.path_params["number"])
@@ -547,6 +826,7 @@ class FakeGitHub:
         if (
             self.token is not None
             and request.headers.get("Authorization") != f"Bearer {self.token}"
+            and not self._app_token_ok(request)
         ):
             return self._respond(request, 401, {"message": "Bad credentials"}, self._rate_headers())
         rate = {"Retry-After": self.retry_after} if self.retry_after else {}
