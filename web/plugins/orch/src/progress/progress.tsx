@@ -1,11 +1,12 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "../crumbs";
-import { useProgress } from "../hooks";
+import { usePageProject, useProgress } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { asSize, type FeatureProgress, type ModelRow, type RecentTask } from "../model";
 import { Page, Said } from "../page";
 import { SizeChip } from "../sizeChip";
+import { hasProjectChoice } from "../stores/project";
 import { BurnUp, dayLabel, longDayLabel } from "./burnUp";
 
 /** The page's own route, which its project and day are written onto (`ctx.navigate`'s path of
@@ -59,7 +60,7 @@ function progressPath(
 	const next = { ...current, ...change };
 	const query = new URLSearchParams();
 	for (const [key, value] of Object.entries(next)) {
-		if (value !== "") {
+		if (value !== "" && (key !== "project" || hasProjectChoice())) {
 			query.set(key, value);
 		}
 	}
@@ -192,9 +193,11 @@ function ModelRowView({ row }: { readonly row: ModelRow }) {
  * send. A page opened without them is the only project, from udl's own thirty days.
  */
 export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
-	const project = search.project ?? "";
+	const page = usePageProject(ctx, "progress", search, true);
+	const project = page.project;
 	const since = search.since ?? "";
-	const { projects, report, loaded, error } = useProgress(ctx, project, since);
+	const ready = page.loaded && page.error === null;
+	const { report, loaded, error } = useProgress(ctx, project, since, ready);
 	const now = new Date();
 	const sinceChoices = [
 		{ value: "", label: `Since ${dayLabel(new Date(now.getTime() - 30 * 86_400_000))}` },
@@ -203,9 +206,10 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 			label: `Since ${dayLabel(new Date(now.getTime() - days * 86_400_000))}`,
 		})),
 	];
-	// (What the pickers show and what a change carries: the project the page is of — the one it
-	// was opened with, or the one udl took for an empty URL — and the day it starts at.)
+	// (What the day picker carries: the project the page is of, and the day it starts at.)
 	const shown = { project: project !== "" ? project : (report?.project ?? ""), since };
+	const shownError = page.error ?? error;
+	const shownLoaded = page.loaded && (page.error !== null || loaded);
 	const merged = report?.merged ?? 0;
 	const scope = report?.points ?? 0;
 	// (What was merged before the series' first day: a window cannot hold it, and the line that
@@ -227,23 +231,6 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 				</Said>
 				<div className="flex flex-wrap items-end gap-2">
 					<label className="flex flex-col gap-1 text-xs">
-						Project
-						<select
-							aria-label="Project"
-							className="select select-sm select-bordered"
-							onChange={(event) => {
-								ctx.navigate?.(progressPath(shown, { project: event.target.value }));
-							}}
-							value={shown.project}
-						>
-							{projects.map((one) => (
-								<option key={one} value={one}>
-									{`project ${one}`}
-								</option>
-							))}
-						</select>
-					</label>
-					<label className="flex flex-col gap-1 text-xs">
 						Since
 						<select
 							aria-label="Since"
@@ -262,12 +249,12 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 					</label>
 				</div>
 			</div>
-			{error !== null && <p className="text-error">{error}</p>}
-			{!loaded && <Said>Reading the progress…</Said>}
-			{loaded && error === null && report === null && (
+			{shownError !== null && <p className="text-error">{shownError}</p>}
+			{!shownLoaded && <Said>Reading the progress…</Said>}
+			{shownLoaded && shownError === null && report === null && (
 				<Said>No project yet, so there is nothing to measure.</Said>
 			)}
-			{loaded && error === null && report !== null && forecast !== undefined && (
+			{shownLoaded && shownError === null && report !== null && forecast !== undefined && (
 				<>
 					<div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
 						<Stat

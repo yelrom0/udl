@@ -251,7 +251,7 @@
 		},
 		"HeaderItem": {
 			"additionalProperties": false,
-			"description": "Something the shell draws in the navbar, beside the theme switch (29.16).",
+			"description": "Something the shell draws in the navbar (29.16): beside the workspace, or beside the theme\nswitch.",
 			"properties": {
 				"id": {
 					"description": "Which of the plugin's header contributions it is (its entry's `header` key).",
@@ -263,6 +263,16 @@
 					"description": "What it is announced by.",
 					"minLength": 1,
 					"title": "Title",
+					"type": "string"
+				},
+				"place": {
+					"default": "end",
+					"description": "`start` stands beside the workspace (at the top of a phone's menu); `end` is beside the\ntheme switch, as before.",
+					"enum": [
+						"start",
+						"end"
+					],
+					"title": "Place",
 					"type": "string"
 				}
 			},
