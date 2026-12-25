@@ -351,19 +351,23 @@ async def test_stopping_a_program_uses_stop_process(monkeypatch: pytest.MonkeyPa
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
     )
-    calls: list[tuple[float, bool]] = []
+    calls: list[tuple[float, bool, bool]] = []
     original = stop_process
 
     async def spy(
-        proc: asyncio.subprocess.Process, grace: float, *, terminate: bool = True
+        proc: asyncio.subprocess.Process,
+        grace: float,
+        *,
+        terminate: bool = True,
+        group: bool = False,
     ) -> None:
-        calls.append((grace, terminate))
-        await original(proc, grace, terminate=terminate)
+        calls.append((grace, terminate, group))
+        await original(proc, grace, terminate=terminate, group=group)
 
     monkeypatch.setattr("udl.process.stop_process", spy)
     await _stop(process, grace=1.0)
 
-    assert calls == [(1.0, True)]
+    assert calls == [(1.0, True, False)]
 
 
 async def test_stop_process_leaves_an_ended_program_alone() -> None:

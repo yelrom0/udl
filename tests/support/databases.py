@@ -54,3 +54,21 @@ def connection_for(
     return DBConnectionConfig(
         name=name, plugin=plugin, url=CONNECTIONS[plugin](request), primary=primary
     )
+
+
+class BatchRecordingSQLite(SQLitePlugin):
+    """SQLite that keeps every batch written through `upsert_records`, and can fail one."""
+
+    def __init__(self, connection: DBConnectionConfig) -> None:
+        super().__init__(connection)
+        self.batches: list[list[Record]] = []
+        self.batch_error: Callable[[list[Record]], Exception | None] | None = None
+
+    async def upsert_records[R: Record](self, records: Sequence[R]) -> list[R]:
+        batch: list[Record] = list(records)
+        self.batches.append(batch)
+        if self.batch_error is not None:
+            error = self.batch_error(batch)
+            if error is not None:
+                raise error
+        return await super().upsert_records(records)

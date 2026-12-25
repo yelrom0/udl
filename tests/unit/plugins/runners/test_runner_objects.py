@@ -50,7 +50,7 @@ class Hosts:
 async def hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Hosts]:
     shell = ScriptedShell(Host.local(str(tmp_path)))
 
-    def shell_for(found: Host, seen: object = None) -> ScriptedShell:
+    def shell_for(found: Host, *_args: object) -> ScriptedShell:
         return shell
 
     monkeypatch.setattr("udl.hosts.manager.shell_for", shell_for)

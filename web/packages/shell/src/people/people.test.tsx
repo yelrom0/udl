@@ -9,6 +9,7 @@ import { registerGenerated, registerPlugins, shellRegistry } from "../plugins/sh
 import { BASE } from "../router";
 import { safeNext } from "../routes/login";
 import { routeTree } from "../routeTree.gen";
+import { answerConfirmation, confirmations } from "../stores/confirmation";
 import { setGenerated } from "../stores/generated";
 import { clear } from "../stores/live";
 import { plugins, setPlugins, type UIPluginInfo } from "../stores/plugins";
@@ -118,6 +119,7 @@ function account(overrides: Partial<Account> = {}): Account {
 			"orch",
 		],
 		manages: [],
+		signed_in_with: null,
 		...overrides,
 	};
 }
@@ -149,6 +151,7 @@ function noPasskeys() {
 }
 
 beforeEach(() => {
+	confirmations.setState({ asked: [] });
 	startFakingMatchMedia();
 	window.history.replaceState({}, "", "/");
 	session.setState({ state: "unknown" });
@@ -607,6 +610,34 @@ describe("signing in to a hub", () => {
 		expect(session.getState().state).toBe("signed-out");
 	});
 
+	it("shows no alert when a sign-in confirmation is cancelled", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/sign-in") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/login");
+		fireEvent.change(await screen.findByLabelText("Handle or email"), {
+			target: { value: "alice" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+		fireEvent.change(screen.getByLabelText("Code or recovery code"), {
+			target: { value: "000000" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	});
+
 	it("signs in with a passkey", async () => {
 		const keys = fakePasskeys();
 		let signedIn = false;
@@ -737,6 +768,27 @@ describe("accepting an invitation", () => {
 			token: "bad-token",
 		});
 		expect(screen.queryByLabelText("Handle")).toBeNull();
+	});
+
+	it("shows no alert when an invitation lookup's confirmation is cancelled", async () => {
+		window.history.replaceState({}, "", "/ui/invite#good-token");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/invite/lookup") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(401, { message: "no" });
+		});
+		draw("/ui/invite");
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 	});
 
 	it("says a link has no token and asks nothing", async () => {
@@ -1698,7 +1750,7 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		const remove = await screen.findByRole("button", { name: "Remove passkey" });
+		const remove = await screen.findByRole("button", { name: "Remove passkey Laptop" });
 		expect((remove as HTMLButtonElement).disabled).toBe(true);
 		expect(screen.getByText(/only way in/)).toBeTruthy();
 		expect(screen.getByText(/Add another passkey first/)).toBeTruthy();
@@ -1734,13 +1786,386 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		fireEvent.click(await screen.findByRole("button", { name: "Remove passkey" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Remove passkey Laptop" }));
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog.textContent).toContain('Remove the passkey "Laptop"');
 		fireEvent.click(within(dialog).getByRole("button", { name: "Remove passkey" }));
 		await waitFor(() => {
 			expect(calls.some((call) => call.method === "DELETE")).toBe(true);
 		});
+	});
+
+	it("names each passkey's rename and remove buttons for a screen reader", async () => {
+		const passkeys = [
+			{
+				id: "p1",
+				credential_id: "cred-1",
+				name: "Laptop",
+				transports: ["internal"],
+				rp_id: "localhost",
+				sign_count: 1,
+				created_at: "2026-01-01T00:00:00Z",
+				last_used_at: null,
+			},
+			{
+				id: "p2",
+				credential_id: "cred-2",
+				name: "Phone",
+				transports: ["internal"],
+				rp_id: "localhost",
+				sign_count: 1,
+				created_at: "2026-01-02T00:00:00Z",
+				last_used_at: null,
+			},
+		];
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ passkeys, has_password: true }));
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		expect(await screen.findByRole("button", { name: "Rename Laptop" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Rename Phone" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Remove passkey Laptop" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Remove passkey Phone" })).toBeTruthy();
+	});
+
+	it("renames a passkey in place, keeps the name, and cancels on Escape", async () => {
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Passkey",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		let current = account({ passkeys: [passkey], has_password: true });
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, current);
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.method === "PATCH" && call.path === "/auth/account/passkeys/cred-1") {
+				const body = call.body as { name?: string };
+				current = account({
+					passkeys: [{ ...passkey, name: body.name ?? passkey.name }],
+					has_password: true,
+				});
+				return answer(200, { renamed: true });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		const rename = await screen.findByRole("button", { name: "Rename Passkey" });
+		expect(screen.getByText(/kept in udl only/)).toBeTruthy();
+		fireEvent.click(rename);
+		const field = screen.getByLabelText("New name for Passkey");
+		fireEvent.change(field, { target: { value: "1Password" } });
+		fireEvent.keyDown(field, { key: "Enter" });
+		await waitFor(() => {
+			expect(calls.some((call) => call.method === "PATCH")).toBe(true);
+		});
+		expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ name: "1Password" });
+		expect(await screen.findByText("Passkey renamed.")).toBeTruthy();
+		expect(await screen.findByText("1Password")).toBeTruthy();
+		await waitFor(() => {
+			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename 1Password" }));
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Rename 1Password" }));
+		const again = screen.getByLabelText("New name for 1Password");
+		fireEvent.change(again, { target: { value: "Nope" } });
+		fireEvent.keyDown(again, { key: "Escape" });
+		expect(screen.queryByLabelText("New name for 1Password")).toBeNull();
+		expect(screen.getByText("1Password")).toBeTruthy();
+		await waitFor(() => {
+			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename 1Password" }));
+		});
+	});
+
+	it("says why a rename was refused and keeps the field", async () => {
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Passkey",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ passkeys: [passkey], has_password: true }));
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.method === "PATCH") {
+				return answer(400, { message: "A passkey's name must be 1 to 100 characters" });
+			}
+			if (call.path === "/hub/notices") {
+				return answer(200, { notices: [], unseen: 0 });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		fireEvent.click(await screen.findByRole("button", { name: "Rename Passkey" }));
+		const field = screen.getByLabelText("New name for Passkey");
+		fireEvent.change(field, { target: { value: "Too long" } });
+		const save = screen.getByRole("button", { name: "Save" });
+		save.focus();
+		expect(document.activeElement).toBe(save);
+		fireEvent.click(save);
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"A passkey's name must be 1 to 100 characters",
+		);
+		expect((screen.getByLabelText("New name for Passkey") as HTMLInputElement).value).toBe(
+			"Too long",
+		);
+		await waitFor(() => {
+			expect(document.activeElement).toBe(screen.getByLabelText("New name for Passkey"));
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		await waitFor(() => {
+			expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename Passkey" }));
+		});
+	});
+
+	it("caps passkey names at 100 characters and refuses an empty rename", async () => {
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Passkey",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account({ passkeys: [passkey], has_password: true }));
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices") {
+				return answer(200, { notices: [], unseen: 0 });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		const addField = await screen.findByLabelText("Passkey name");
+		expect((addField as HTMLInputElement).maxLength).toBe(100);
+		fireEvent.click(await screen.findByRole("button", { name: "Rename Passkey" }));
+		const field = screen.getByLabelText("New name for Passkey") as HTMLInputElement;
+		expect(field.maxLength).toBe(100);
+		fireEvent.change(field, { target: { value: "   " } });
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			"Enter a name for the passkey.",
+		);
+		expect(calls.some((call) => call.method === "PATCH")).toBe(false);
+		expect(screen.getByLabelText("New name for Passkey")).toBeTruthy();
+	});
+
+	it("says in the passkey question that removing the one signed in with signs you out", async () => {
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Laptop",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		let current = account({
+			passkeys: [passkey],
+			has_password: true,
+			signed_in_with: "passkey:cred-1",
+		});
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, current);
+			}
+			if (call.method === "DELETE" && call.path === "/auth/account/passkeys/cred-1") {
+				current = account({ passkeys: [], has_password: true, signed_in_with: "passkey:cred-1" });
+				return answer(200, { signed_out: true });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		fireEvent.click(await screen.findByRole("button", { name: "Remove passkey Laptop" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("signs you out of this browser");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+	});
+
+	it("cancelling the confirmation leaves the account page as it was and shows no error", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/password") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices") {
+				return answer(200, { notices: [], unseen: 0 });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		const passwordCard = (await screen.findByRole("heading", { name: "Password" })).closest(
+			"section",
+		) as HTMLElement;
+		fireEvent.change(within(passwordCard).getByLabelText("New password"), {
+			target: { value: "a new password" },
+		});
+		fireEvent.click(within(passwordCard).getByRole("button", { name: "Change password" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("Confirm it's you");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(screen.queryByText(/Confirm it's you before/)).toBeNull();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect((within(passwordCard).getByLabelText("New password") as HTMLInputElement).value).toBe(
+			"a new password",
+		);
+	});
+
+	it("lists changes by others on the account page and marks them seen by keyboard", async () => {
+		const notice = {
+			id: "n1",
+			what: "member_added",
+			workspace: "a",
+			by: "owner",
+			at: "2026-01-02T03:04:05Z",
+			seen: false,
+		};
+		let current = [notice];
+		let noticeReads = 0;
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ memberships: [{ workspace: "a", role: "member" }] }));
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices" && call.method === "GET") {
+				noticeReads += 1;
+				return answer(200, {
+					notices: current,
+					unseen: current.filter((one) => !one.seen).length,
+				});
+			}
+			if (call.path === "/hub/notices/seen" && call.method === "POST") {
+				current = current.map((one) => ({ ...one, seen: true, workspace: "from the server" }));
+				return answer(200, { marked: 1, unseen: 0 });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({
+			available: true,
+			viewer: "person",
+			hubAdmin: false,
+			unseenNotices: 1,
+		});
+		draw("/ui/account");
+
+		const list = await screen.findByRole("list", { name: "Changes by others" });
+		expect(within(list).getByRole("listitem")).toBeTruthy();
+		expect(within(list).getByText("You were added to a workspace: a")).toBeTruthy();
+		expect(
+			within(list).getByLabelText(/You were added to a workspace: a, by owner, .*, unseen/),
+		).toBeTruthy();
+		const mark = screen.getByRole("button", { name: "Mark as seen" });
+		mark.focus();
+		expect(document.activeElement).toBe(mark);
+		const readsBefore = noticeReads;
+		fireEvent.keyDown(mark, { key: "Enter" });
+		mark.click();
+		expect(await screen.findByText("1 change marked as seen.")).toBeTruthy();
+		expect(calls.find((call) => call.path === "/hub/notices/seen")?.method).toBe("POST");
+		expect(await screen.findByText("You were added to a workspace: from the server")).toBeTruthy();
+		expect(noticeReads).toBe(readsBefore + 1);
+		expect(usePeople.getState().unseenNotices).toBe(0);
+		expect(screen.queryByRole("button", { name: "Mark as seen" })).toBeNull();
+	});
+
+	it("still shows changes by others after being removed from the last workspace", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account({ memberships: [] }));
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices") {
+				return answer(200, {
+					notices: [
+						{
+							id: "n2",
+							what: "member_removed",
+							workspace: "a",
+							by: "owner",
+							at: "2026-01-02T03:04:05Z",
+							seen: false,
+						},
+					],
+					unseen: 1,
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		expect(await screen.findByText("You were removed from a workspace: a")).toBeTruthy();
+		expect(screen.getByText("No workspaces yet.")).toBeTruthy();
 	});
 
 	it("adds a passkey, and says when adding one was cancelled", async () => {
@@ -1801,16 +2226,12 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		fireEvent.change(await screen.findByLabelText("Current password"), {
-			target: { value: "old password" },
-		});
-		fireEvent.change(screen.getByLabelText("New password"), {
+		fireEvent.change(await screen.findByLabelText("New password"), {
 			target: { value: "new password" },
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Change password" }));
 		expect(await screen.findByText("Password changed. 2 other sessions ended.")).toBeTruthy();
 		expect(calls.find((call) => call.path === "/auth/account/password")?.body).toEqual({
-			current_password: "old password",
 			new_password: "new password",
 		});
 	});
@@ -1859,7 +2280,7 @@ describe("the account page", () => {
 		});
 	});
 
-	it("replaces a confirmed second factor only with its current code", async () => {
+	it("replaces a confirmed second factor after confirmation", async () => {
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -1877,15 +2298,10 @@ describe("the account page", () => {
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
 		draw("/ui/account");
-		const replace = await screen.findByRole("button", { name: "Replace second factor" });
-		expect((replace as HTMLButtonElement).disabled).toBe(true);
-		fireEvent.change(screen.getByLabelText("Current code"), { target: { value: "654321" } });
-		fireEvent.click(screen.getByRole("button", { name: "Replace second factor" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Replace second factor" }));
 		expect(await screen.findByText("NEWSECRET")).toBeTruthy();
 		expect(screen.queryByText("NEW-CODE-1")).toBeNull();
-		expect(calls.find((call) => call.path === "/auth/account/totp/setup")?.body).toEqual({
-			code: "654321",
-		});
+		expect(calls.find((call) => call.path === "/auth/account/totp/setup")?.body).toEqual({});
 	});
 
 	it("ends one session and all others, and signing out this session goes to login", async () => {
@@ -2028,6 +2444,9 @@ describe("the account page", () => {
 			if (call.path === "/auth/account/oauth/grants") {
 				return answer(200, { grants: [] });
 			}
+			if (call.path === "/hub/notices") {
+				return answer(200, { notices: [], unseen: 0 });
+			}
 			return answer(200, EMPTY);
 		});
 		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
@@ -2164,10 +2583,9 @@ describe("the account page", () => {
 		draw("/ui/account");
 		await screen.findByText("Alice");
 		fireEvent.click(screen.getByRole("button", { name: "Change password" }));
-		expect(await screen.findByText("Enter your current password and a new password.")).toBeTruthy();
+		expect(await screen.findByText("Enter a new password.")).toBeTruthy();
 		expect(calls.some((call) => call.path === "/auth/account/password")).toBe(false);
 
-		fireEvent.change(screen.getByLabelText("Current password"), { target: { value: "old" } });
 		fireEvent.change(screen.getByLabelText("New password"), { target: { value: "new" } });
 		fireEvent.click(screen.getByRole("button", { name: "Change password" }));
 		expect(await screen.findByText("Password changed. 1 other session ended.")).toBeTruthy();
@@ -2322,6 +2740,9 @@ describe("the account page", () => {
 			}
 			if (call.path === "/auth/account/oauth/grants") {
 				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices") {
+				return answer(200, { notices: [], unseen: 0 });
 			}
 			return answer(200, EMPTY);
 		});
@@ -3312,6 +3733,35 @@ describe("allowing a program to connect", () => {
 		});
 	});
 
+	it("shows no alert when an allow confirmation is cancelled", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-cancel");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-cancel" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-cancel" && call.method === "POST") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	});
+
 	it("sends both scopes when Read and change is chosen", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-both");
 		const assign = fakeAssign();
@@ -3765,6 +4215,36 @@ describe("the device sign-in page", () => {
 			workspace: "acme",
 			scopes: ["read"],
 		});
+	});
+
+	it("shows no alert when a device allow confirmation is cancelled", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "GET") {
+				return answer(200, device());
+			}
+			if (call.path === "/auth/oauth/device" && call.method === "POST") {
+				return answer(403, { code: "confirmation_required", message: "Confirm it's you first" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, { password: true, totp: true, passkeys: [], passkey: null });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/device");
+		fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "CODE-1" } });
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		await screen.findByRole("heading", { name: "Allow laptop to sign in?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(1));
+		answerConfirmation(false);
+		await waitFor(() => expect(confirmations.getState().asked.length).toBe(0));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 	});
 
 	it("shows an empty code field and asks nothing when opened with #CODE", async () => {

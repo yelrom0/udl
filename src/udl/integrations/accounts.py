@@ -246,6 +246,9 @@ class AccountManager:
         self._locks: defaultdict[UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._flows: dict[str, _Flow] = {}  # (the authorizations waited for, by their state)
         self._listening: dict[UUID, _Listening] = {}  # (by account id)
+        # (Account ids removed in this process: a hint that holds for this process only; the
+        # check in the database, not this set, is what counts.)
+        self._gone: set[UUID] = set()
         self.callback_url: str | None = None
         """Where OAuth authorizations send the browser back to, when this udl serves HTTP (`udl
         serve`): its /accounts/callback. None: a listener on 127.0.0.1, in this process."""
@@ -286,7 +289,11 @@ class AccountManager:
         """The accounts (of `integration`, or of every one), by integration and name."""
         where = {} if integration is None else {"integration": integration}
         found = await self._service.db.list_records(Account, RecordQuery(where=where))
-        current = [await self._current(account) for account in found]
+        current: list[Account] = []
+        for account in found:
+            shown = await self._current(account)
+            if shown is not None:
+                current.append(shown)
         return sorted(current, key=lambda account: (account.integration, account.name))
 
     async def names(self) -> dict[UUID, str]:
@@ -300,27 +307,58 @@ class AccountManager:
         found = await self._service.db.get_record(Account, account_id)
         return found.ref if found is not None else None
 
-    async def save(self, account: Account) -> Account:
-        """Store `account`. Raises DuplicateKey for a name its integration has another of."""
-        saved = await self._service.db.upsert_record(account)
+    def _changed(self) -> None:
         self._service.bus.subscriptions_changed()  # (it knows the accounts by name)
         self._service.watchers.changed()
+
+    async def save(self, account: Account) -> Account:
+        """Store `account`, answering the record as stored. Raises DuplicateKey for a name its
+        integration has another of."""
+        if account.id in self._gone:
+            raise DoesNotExist(f"{account.ref} is no longer connected")
+        stored = await self._save_existing(account)
+        if stored is not None:
+            return stored
+        if account.id in self._gone:
+            raise DoesNotExist(f"{account.ref} is no longer connected")
+        saved = await self._service.db.upsert_record(account)
+        self._changed()
         return saved
+
+    async def _save_existing(self, account: Account) -> Account | None:
+        """Store `account` only if it is still there, answering the stored record as read back
+        (or None when it is gone)."""
+        if account.id in self._gone:
+            return None
+        if not await self._service.db.update_record(account):
+            return None
+        self._changed()
+        return await self._service.db.get_record(Account, account.id)
+
+    async def save_if_present(self, account: Account) -> Account | None:
+        """Store `account` only if it is still there, answering the stored record or None."""
+        return await self._save_existing(account)
 
     async def remove(self, account: Account) -> bool:
         """Delete an account and forget its credentials. Returns whether it was there."""
+        self._gone.add(account.id)
         await self._service.secrets.delete_prefix(SecretRef.of("accounts", account.id))
         removed = await self._service.db.delete_record(Account, account.id)
-        self._service.bus.subscriptions_changed()
-        self._service.watchers.changed()
+        self._changed()
         return removed
 
-    async def keep_credentials(self, account: Account, credentials: BaseModel) -> Account:
+    async def keep_credentials(
+        self, account: Account, credentials: BaseModel, *, new: bool = False
+    ) -> Account:
         """`account`, with `credentials` (its tokens) kept in the secret store, saved. Stores
         them before saving and restores what was there if the save is refused."""
         async with self._locks[account.id]:
             ref = SecretRef.of("accounts", account.id, CREDENTIALS)
             old = await self._service.secrets.get(ref)
+            if not new:
+                current = await self._service.db.get_record(Account, account.id)
+                if current is None:
+                    raise DoesNotExist(f"{account.ref} is no longer connected")
             await self._service.secrets.set(ref, SecretStr(revealed(credentials)))
             try:
                 return await self._saved(account.model_copy(update={"secret_ref": ref}))
@@ -417,7 +455,11 @@ class AccountManager:
         update: dict[str, Any] = {"options": _options(plugin, account.name, given)}
         if request.enabled is not None:
             update["enabled"] = request.enabled
-        return await self.save(account.model_copy(update=update))
+        changed = account.model_copy(update=update)
+        stored = await self._save_existing(changed)
+        if stored is None:
+            raise DoesNotExist(f"No {account.integration} account called {account.name!r}")
+        return stored
 
     async def check(self, ref: str) -> AccountHealth:
         """Whether an account works, as its integration finds."""
@@ -447,20 +489,24 @@ class AccountManager:
             except UDLError as e:
                 revoked = False
                 log.warning("Could not give %s's credentials back: %s", account.ref, e.message)
-        await self._forget(account.id)
-        await self._service.watchers.forget(account)
-        await self.remove(account)
-        log.info("Disconnected %s", account.ref)
-        subscriptions = await self._service.db.list_records(Subscription, RecordQuery())
-        return Disconnected(
-            deleted=True,
-            revoked=revoked,
-            subscriptions=sorted(
-                found.name
-                for found in subscriptions
-                if found.accounts is not None and account.ref in found.accounts
-            ),
-        )
+        async with self._locks[account.id]:
+            current = await self._service.db.get_record(Account, account.id)
+            if current is None:
+                return Disconnected(deleted=False)
+            await self._forget(current.id)
+            await self._service.watchers.forget(current)
+            await self.remove(current)
+            log.info("Disconnected %s", current.ref)
+            subscriptions = await self._service.db.list_records(Subscription, RecordQuery())
+            return Disconnected(
+                deleted=True,
+                revoked=revoked,
+                subscriptions=sorted(
+                    found.name
+                    for found in subscriptions
+                    if found.accounts is not None and current.ref in found.accounts
+                ),
+            )
 
     async def _kept(self, account: Account) -> BaseModel | None:
         """An account's credentials as they are kept (not refreshed), if it has any here."""
@@ -507,7 +553,9 @@ class AccountManager:
         options = _options(plugin, request.name, request.options or kept)
         account = existing or Account(integration=plugin.name, name=request.name, method=method)
         if method is ConnectMethod.OAUTH:
-            return await self._authorize(integration, account, access, options, request.return_to)
+            return await self._authorize(
+                integration, account, access, options, request.return_to, new=existing is None
+            )
         credentials = _tokens(plugin, request.tokens) if method is ConnectMethod.TOKENS else None
         identity = await integration.identify(
             None
@@ -522,6 +570,7 @@ class AccountManager:
             options=options,
             identity=identity,
             credentials=credentials,
+            new=existing is None,
         )
         return Connection(account=AccountInfo.of(connected))
 
@@ -570,6 +619,7 @@ class AccountManager:
             options=flow.options,
             identity=identity,
             credentials=tokens,
+            new=False,
         )
         return Completed(connected, flow.return_to)
 
@@ -591,6 +641,8 @@ class AccountManager:
         access: list[str],
         options: JsonObject,
         return_to: str | None,
+        *,
+        new: bool,
     ) -> Connection:
         """Start the OAuth authorization of `account`: it is pending until it is answered."""
         request = integration.oauth_request(frozenset(access))
@@ -604,9 +656,14 @@ class AccountManager:
                 oauth = OAuthClient(request.provider, http=client, clock=self._service.clock)
                 authorization = oauth.authorize(request.scopes, redirect, extra=request.extra)
             until = self._service.clock.now() + PENDING_FOR
-            pending = await self._saved(
-                account.model_copy(update={"pending_until": until, "last_error": None})
-            )
+            authorizing = account.model_copy(update={"pending_until": until, "last_error": None})
+            if new:
+                pending = await self._saved(authorizing)
+            else:
+                stored = await self._save_existing(authorizing)
+                if stored is None:
+                    raise DoesNotExist(f"{account.ref} is no longer connected")
+                pending = stored
         except BaseException:
             if listener is not None:
                 await listener.close()
@@ -671,6 +728,7 @@ class AccountManager:
         options: JsonObject,
         identity: AccountIdentity,
         credentials: BaseModel | None,
+        new: bool,
     ) -> Account:
         """`account`, connected (with its credentials kept), and said so."""
         connected = account.model_copy(
@@ -686,10 +744,17 @@ class AccountManager:
             }
         )
         if credentials is not None:
-            saved = await self.keep_credentials(connected, credentials)
+            saved = await self.keep_credentials(connected, credentials, new=new)
         else:
             async with self._locks[account.id]:
-                saved = await self._saved(connected.model_copy(update={"secret_ref": None}))
+                without = connected.model_copy(update={"secret_ref": None})
+                if new:
+                    saved = await self._saved(without)
+                else:
+                    stored = await self._save_existing(without)
+                    if stored is None:
+                        raise DoesNotExist(f"{account.ref} is no longer connected")
+                    saved = stored
                 await self._service.secrets.delete_prefix(SecretRef.of("accounts", account.id))
         log.info("Connected %s (%s)", saved.ref, identity.display)
         await self.tell("udl.account.connected", saved)
@@ -708,15 +773,19 @@ class AccountManager:
         if account is not None:
             await self._failing(account, error)
 
-    async def _failing(self, account: Account, error: UDLError) -> Account:
+    async def _failing(self, account: Account, error: UDLError) -> Account | None:
         update: dict[str, Any] = {"pending_until": None, "last_error": error.to_info()}
         if account.connected_at is None:
             update["status"] = AccountStatus.ERROR
+        failed = account.model_copy(update=update)
+        stored = await self._save_existing(failed)
+        if stored is None:
+            return None
         log.warning("Connecting %s failed: %s", account.ref, error.message)
-        return await self.save(account.model_copy(update=update))
+        return stored
 
-    async def _current(self, account: Account) -> Account:
-        """`account`, failed if the authorization connecting it expired."""
+    async def _current(self, account: Account) -> Account | None:
+        """`account`, failed if the authorization connecting it expired; None when it is gone."""
         until = account.pending_until
         if until is None or until > self._service.clock.now():
             return account
@@ -744,19 +813,26 @@ class AccountManager:
                 await self._mark(current, error)
 
     async def _refused(self, account: Account, error: ReauthRequired) -> NoReturn:
-        await self._mark(account, error)
+        marked = await self._mark(account, error)
+        if marked is None:
+            raise ReauthRequired(
+                f"{account.ref} is no longer connected",
+                hint=f"`udl accounts add {account.integration} {account.name}` connects it.",
+            )
         raise error
 
-    async def _mark(self, account: Account, error: ReauthRequired) -> None:
+    async def _mark(self, account: Account, error: ReauthRequired) -> Account | None:
         if account.status is AccountStatus.NEEDS_REAUTH:  # (the streak goes on)
-            return
-        marked = await self.save(
-            account.model_copy(
-                update={"status": AccountStatus.NEEDS_REAUTH, "last_error": error.to_info()}
-            )
+            return account
+        marked = account.model_copy(
+            update={"status": AccountStatus.NEEDS_REAUTH, "last_error": error.to_info()}
         )
+        stored = await self._save_existing(marked)
+        if stored is None:
+            return None
         log.warning("%s needs connecting again: %s", account.ref, error.message)
-        await self.tell("udl.account.needs_reauth", marked, error)
+        await self.tell("udl.account.needs_reauth", stored, error)
+        return stored
 
     async def tell(self, event_type: str, account: Account, error: UDLError | None = None) -> None:
         """Publish what happened to `account` (a udl.account.* event)."""

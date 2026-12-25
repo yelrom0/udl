@@ -10,11 +10,13 @@ it is dropped.
 
 # System Imports
 from collections.abc import Callable
+from uuid import UUID
 
 # Local Imports
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.people.records import AccessToken, Invite, Membership, OAuthGrant, User
+from udl.people.access_changes import notify_access_changed
+from udl.people.records import AccessNotice, AccessToken, Invite, Membership, OAuthGrant, User
 
 __all__ = ["forget_workspace"]
 
@@ -26,22 +28,32 @@ async def forget_workspace(
 ) -> None:
     """Take away every hub record that names `workspace`, and call `forget_oauth` for its live
     OAuth state."""
-    for membership in await hub.list_records(
-        Membership, RecordQuery(where={"workspace": workspace})
-    ):
+    memberships = await hub.list_records(Membership, RecordQuery(where={"workspace": workspace}))
+    handles = {membership.user for membership in memberships}
+    for membership in memberships:
         await hub.delete_record(Membership, membership.id)
+    changed_users: set[UUID] = {
+        user.id for user in await hub.list_records(User, RecordQuery()) if user.handle in handles
+    }
     for invite in await hub.list_records(Invite, RecordQuery(where={"workspace": workspace})):
         await hub.delete_record(Invite, invite.id)
+    for notice in await hub.list_records(AccessNotice, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(AccessNotice, notice.id)
     for grant in await hub.list_records(OAuthGrant, RecordQuery(where={"workspace": workspace})):
         await hub.delete_record(OAuthGrant, grant.id)
+        notify_access_changed(user_id=grant.user_id, credential=grant.client_id)
     for token in await hub.list_records(AccessToken, RecordQuery()):
         if token.workspaces is None or workspace not in token.workspaces:
             continue
         left = [name for name in token.workspaces if name != workspace]
         if left:
             await hub.upsert_record(token.model_copy(update={"workspaces": left}))
+            notify_access_changed(user_id=token.user_id, credential=token.prefix)
         else:
             await hub.delete_record(AccessToken, token.id)
+            notify_access_changed(user_id=token.user_id, credential=token.prefix)
+    for user_id in changed_users:
+        notify_access_changed(user_id=user_id)
     for user in await hub.list_records(User, RecordQuery(where={"default_workspace": workspace})):
         await hub.upsert_record(user.model_copy(update={"default_workspace": None}))
     if forget_oauth is not None:

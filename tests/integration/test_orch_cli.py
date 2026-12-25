@@ -52,6 +52,94 @@ def config(tmp_path: Path) -> Path:
     return path
 
 
+async def test_the_cli_keeps_a_repos_named_checks(tmp_path: Path) -> None:
+    settings = Settings.load(config(tmp_path))
+    plugins = PluginRegistry.discover(builtin_only=True)
+    async with UDLService(settings, registry=plugins) as service:
+        await service.call("orch_set_project", {"name": "udl", "title": "udl"})
+
+    runner = CliRunner(env={"COLUMNS": "200"})
+    saved = await asyncio.to_thread(
+        runner.invoke,
+        app,
+        [
+            "--config",
+            str(config(tmp_path)),
+            "orch",
+            "repos",
+            "set",
+            "--project",
+            "udl",
+            "--name",
+            "udl",
+            "--github",
+            "yelrom0/udl",
+            "--account",
+            "github:yelrom0",
+            "--checks",
+            '{"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}',
+            "--json",
+        ],
+    )
+    shown = await asyncio.to_thread(
+        runner.invoke,
+        app,
+        ["--config", str(config(tmp_path)), "orch", "projects", "show", "udl", "--json"],
+    )
+
+    assert saved.exit_code == 0, saved.output
+    assert json.loads(saved.stdout)["checks"] == {
+        "unit": ["make", "test-unit"],
+        "e2e": ["make", "e2e"],
+    }
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.stdout)["repos"][0]["checks"] == {
+        "unit": ["make", "test-unit"],
+        "e2e": ["make", "e2e"],
+    }
+
+
+async def test_the_cli_keeps_a_repos_test_commands(tmp_path: Path) -> None:
+    settings = Settings.load(config(tmp_path))
+    plugins = PluginRegistry.discover(builtin_only=True)
+    async with UDLService(settings, registry=plugins) as service:
+        await service.call("orch_set_project", {"name": "udl", "title": "udl"})
+
+    runner = CliRunner(env={"COLUMNS": "200"})
+    saved = await asyncio.to_thread(
+        runner.invoke,
+        app,
+        [
+            "--config",
+            str(config(tmp_path)),
+            "orch",
+            "repos",
+            "set",
+            "--project",
+            "udl",
+            "--name",
+            "udl",
+            "--github",
+            "yelrom0/udl",
+            "--account",
+            "github:yelrom0",
+            "--tests",
+            '{"unit": {"argv": ["make", "test-unit"], "minutes": 5}}',
+            "--json",
+        ],
+    )
+    shown = await asyncio.to_thread(
+        runner.invoke,
+        app,
+        ["--config", str(config(tmp_path)), "orch", "projects", "show", "udl", "--json"],
+    )
+
+    assert saved.exit_code == 0, saved.output
+    assert json.loads(saved.stdout)["tests"]["unit"]["argv"] == ["make", "test-unit"]
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.stdout)["repos"][0]["tests"]["unit"]["minutes"] == 5
+
+
 async def test_the_cli_finds_a_task_from_its_pull(tmp_path: Path) -> None:
     settings = Settings.load(config(tmp_path))
     # (udl's own plugins, as a real `udl` run loads them: the sqlite database and orch.)
