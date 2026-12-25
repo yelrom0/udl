@@ -2376,17 +2376,12 @@ async def test_a_hub_admin_sets_up_a_security_key_for_somebody(tmp_path: Path) -
             headers=headers,
         )
         assert verified.status_code == 200, verified.text
-        notices = await hub.list_records(
-            AccessNotice, RecordQuery(where={"user_id": bob.id})
-        )
-        stored = await hub.list_records(
-            PasskeyCredential, RecordQuery(where={"user": "bob"})
-        )
+        notices = await hub.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+        stored = await hub.list_records(PasskeyCredential, RecordQuery(where={"user": "bob"}))
     assert len(stored) == 1
     assert stored[0].name == "Bob's YubiKey"
     assert any(
-        notice.what is AccessNoticeKind.PASSKEY_ADDED and notice.by == "alice"
-        for notice in notices
+        notice.what is AccessNoticeKind.PASSKEY_ADDED and notice.by == "alice" for notice in notices
     )
 
 
@@ -2399,9 +2394,7 @@ async def test_a_member_and_a_guest_cannot_set_up_a_key_for_somebody_else(
         await add_user(hub, harness, handle="carol", hub_admin=False)
         await hub.upsert_record(Membership(user="carol", workspace="default", role=Role.GUEST))
         for who, secret in (("bob", SECRET), ("carol", SECRET)):
-            await harness.secrets.set(
-                SecretRef.of("hub", "auth", who, "totp"), SecretStr(secret)
-            )
+            await harness.secrets.set(SecretRef.of("hub", "auth", who, "totp"), SecretStr(secret))
         for who in ("bob", "carol"):
             answer = await sign_in(client, clock, user=who)
             headers = write_headers(session_cookie(answer))
@@ -2437,12 +2430,9 @@ async def test_the_server_owner_sets_up_a_key_and_the_notice_names_the_owner(
             headers=HEADERS,
         )
         assert verified.status_code == 200, verified.text
-        notices = await hub.list_records(
-            AccessNotice, RecordQuery(where={"user_id": bob.id})
-        )
+        notices = await hub.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
     assert any(
-        notice.what is AccessNoticeKind.PASSKEY_ADDED
-        and notice.by == "the server's owner"
+        notice.what is AccessNoticeKind.PASSKEY_ADDED and notice.by == "the server's owner"
         for notice in notices
     )
 
