@@ -80,7 +80,7 @@ _HOST_REFS: Final = (
 _LOCKS: dict[Path, asyncio.Lock] = {}
 
 
-def _lock(path: Path) -> asyncio.Lock:
+def lock_for(path: Path) -> asyncio.Lock:
     lock = _LOCKS.get(path)
     if lock is None:
         lock = asyncio.Lock()
@@ -251,7 +251,7 @@ async def _lines(pieces: AsyncIterator[bytes]) -> AsyncIterator[str]:
         yield buffer.decode("utf-8", "replace")
 
 
-async def _receive(pieces: AsyncIterator[bytes], into: Path, *, max_mib: int) -> int:
+async def receive(pieces: AsyncIterator[bytes], into: Path, *, max_mib: int) -> int:
     """Write the base64 stream of a host's bundle into `into`, checking the framed size and end.
 
     Stops at once when the announced size or what has arrived passes the limit or the size."""
@@ -393,7 +393,7 @@ async def fetch_to_host(
     path = bare_path(service, repo)
     url = await app_url(service, repo)
     hex_sha = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
-    async with _lock(path):
+    async with lock_for(path):
         await _ensure_bare(local, path, within)
         await _local(
             local,
@@ -516,15 +516,15 @@ async def push_from_host(
     local = await service.hosts.shell("local")
     path = bare_path(service, repo)
     url = await app_url(service, repo)
-    async with _lock(path):
+    async with lock_for(path):
         await _ensure_bare(local, path, within)
-    async with _lock(path):
+    async with lock_for(path):
         with tempfile.NamedTemporaryFile(
             prefix="udl-push-", suffix=".bundle", delete=False
         ) as file:
             bundle = Path(file.name)
         try:
-            total = await _receive(
+            total = await receive(
                 shell.stream(
                     [
                         "sh",
@@ -643,9 +643,9 @@ async def push_from_host(
                             url=url,
                         )
                     except PluginFailed as again:
-                        raise NotAllowed(_refusal(again)) from again
+                        raise NotAllowed(refusal(again)) from again
                 else:
-                    raise NotAllowed(_refusal(failed)) from failed
+                    raise NotAllowed(refusal(failed)) from failed
             await _local(
                 local,
                 ["-C", str(path), "update-ref", f"refs/heads/{branch}", sha],
@@ -663,7 +663,7 @@ async def push_from_host(
                 )
 
 
-def _refusal(failed: PluginFailed) -> str:
+def refusal(failed: PluginFailed) -> str:
     """GitHub's refusal of an app's push, in plain words when its message is known."""
     text = f"{failed.message}\n{failed.hint or ''}"
     low = text.lower()

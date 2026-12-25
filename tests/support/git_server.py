@@ -141,3 +141,16 @@ def make_git_server(
 ) -> GitServer:
     """A `GitServer` over `root`, which must hold `<owner>/<repo>.git` bare repositories."""
     return GitServer(root, token)
+
+
+def git(cwd: Path, *args: str) -> str:
+    """Run git in `cwd` with the user's global and system config off, and return its stdout."""
+    done = subprocess.run(  # noqa: S603
+        ["git", *args],  # noqa: S607
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"},
+    )
+    return done.stdout.strip()

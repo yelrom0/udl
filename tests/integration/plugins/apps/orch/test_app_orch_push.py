@@ -16,10 +16,10 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
-from integration.plugins.apps.orch.test_app_push import _git
 from support.clock import FakeClock
 from support.engine import registry, settings
 from support.git_server import GitServer
+from support.git_server import git as _git
 from support.github import FakeGitHub
 from support.integrations import http_to
 from udl.core.service import UDLService
@@ -346,7 +346,7 @@ async def test_receive_joins_pieces_cut_in_the_middle_of_a_line(tmp_path: Path) 
     text = base64.b64encode(raw)
     framed = b"size " + str(len(raw)).encode() + b"\n" + text[:8] + b"\n" + text[8:] + b"\nend 0\n"
     into = tmp_path / "out.bundle"
-    total = await appgit._receive(
+    total = await appgit.receive(
         _pieces(framed[:5], framed[5:31], framed[31:80], framed[80:]), into, max_mib=1
     )
     assert total == len(raw)
@@ -358,7 +358,7 @@ async def test_receive_refuses_a_missing_end_line(tmp_path: Path) -> None:
     raw = b"abc"
     text = base64.b64encode(raw)
     with pytest.raises(NotAllowed):
-        await appgit._receive(
+        await appgit.receive(
             _pieces(b"size 3\n" + text + b"\n"), tmp_path / "out.bundle", max_mib=1
         )
 
@@ -367,7 +367,7 @@ async def test_receive_refuses_a_missing_end_line(tmp_path: Path) -> None:
 async def test_receive_refuses_a_wrong_size(tmp_path: Path) -> None:
     text = base64.b64encode(b"abc")
     with pytest.raises(NotAllowed):
-        await appgit._receive(
+        await appgit.receive(
             _pieces(b"size 10\n" + text + b"\nend 0\n"), tmp_path / "out.bundle", max_mib=1
         )
 
@@ -375,7 +375,7 @@ async def test_receive_refuses_a_wrong_size(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_receive_reports_gits_words_on_an_error(tmp_path: Path) -> None:
     with pytest.raises(PluginFailed) as caught:
-        await appgit._receive(
+        await appgit.receive(
             _pieces(b"fatal: not a git repository\nend 128\n"), tmp_path / "out.bundle", max_mib=1
         )
     assert "not a git repository" in (caught.value.hint or "")
@@ -450,7 +450,7 @@ async def test_receive_stops_a_stream_that_never_ends_and_passes_its_limit(tmp_p
             yield b"AAAA\n"
 
     with pytest.raises(NotAllowed):
-        await appgit._receive(endless(), tmp_path / "out.bundle", max_mib=1)
+        await appgit.receive(endless(), tmp_path / "out.bundle", max_mib=1)
 
 
 @pytest.mark.anyio

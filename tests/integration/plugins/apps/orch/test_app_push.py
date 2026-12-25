@@ -14,6 +14,7 @@ import pytest
 
 from support.engine import registry, settings
 from support.git_server import GitServer as _GitServer
+from support.git_server import git as _git
 from support.git_server import make_git_server
 from udl.core.service import UDLService
 from udl.errors import NotAllowed
@@ -25,18 +26,6 @@ from udl.plugins.integrations.github.plugin import GitHubIntegration
 from udl.plugins.registry import INTEGRATIONS
 
 TOKEN = "ghs_secret_app_token"  # noqa: S105
-
-
-def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(  # noqa: S603
-        ["git", *args],  # noqa: S607
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"},
-    )
-    return done.stdout.strip()
 
 
 @pytest.fixture
@@ -709,7 +698,7 @@ async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_re
     server.hold_receive = False
     await asyncio.sleep(0.2)
     path = appgit.bare_path(service, _repo())
-    assert not appgit._lock(path).locked()
+    assert not appgit.lock_for(path).locked()
     after = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))  # noqa: ASYNC240
     assert after == before
     bare = server.root / "acme" / "widgets.git"
@@ -742,19 +731,19 @@ async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_re
 def test_github_refusals_are_said_in_plain_words() -> None:
     from udl.errors import PluginFailed
 
-    assert "no access to this repository" in appgit._refusal(
+    assert "no access to this repository" in appgit.refusal(
         PluginFailed(
             "git push failed",
             hint="remote: Permission to acme/widgets.git denied to app[bot].\nfatal: unable to access: The requested URL returned error: 403",  # noqa: E501
         )
     )
-    assert "workflow files" in appgit._refusal(
+    assert "workflow files" in appgit.refusal(
         PluginFailed(
             "git push failed",
             hint="remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: error: refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission.",  # noqa: E501
         )
     )
-    assert "protected" in appgit._refusal(
+    assert "protected" in appgit.refusal(
         PluginFailed(
             "git push failed",
             hint="remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: error: Changes must be made through a pull request.",  # noqa: E501
