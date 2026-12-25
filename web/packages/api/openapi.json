@@ -4008,6 +4008,12 @@
             "title": "Name",
             "type": "string"
           },
+          "output": {
+            "default": "",
+            "description": "What the check printed (its output's title and summary) and its annotations.",
+            "title": "Output",
+            "type": "string"
+          },
           "started_at": {
             "anyOf": [
               {
@@ -4297,6 +4303,7 @@
         "enum": [
           "oauth",
           "tokens",
+          "app",
           "none"
         ],
         "title": "ConnectMethod",
@@ -4321,6 +4328,17 @@
             ],
             "description": "The page to open in a browser to finish connecting it (OAuth): its answer is waited for\n10 minutes. None: it is connected.",
             "title": "Authorization Url"
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonObject"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a GitHub App account: the manifest the browser posts to authorization_url."
           }
         },
         "required": [
@@ -4936,6 +4954,18 @@
             "description": "False when there was nothing to delete.",
             "title": "Deleted",
             "type": "boolean"
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What to tell the person about what stays at the service (e.g. where to delete an app).",
+            "title": "Notice"
           },
           "revoked": {
             "anyOf": [
@@ -8061,6 +8091,58 @@
         "title": "GetTaskRequest",
         "type": "object"
       },
+      "GitHubInstallation": {
+        "additionalProperties": false,
+        "description": "One installation of a GitHub App, with the repositories it may use.",
+        "properties": {
+          "account": {
+            "description": "The GitHub account (user or organisation) it is installed on.",
+            "title": "Account",
+            "type": "string"
+          },
+          "id": {
+            "description": "The installation's id.",
+            "title": "Id",
+            "type": "integer"
+          },
+          "repos": {
+            "description": "The repositories (owner/name) it may use.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "suspended": {
+            "default": false,
+            "description": "Whether GitHub has suspended it.",
+            "title": "Suspended",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "account"
+        ],
+        "title": "GitHubInstallation",
+        "type": "object"
+      },
+      "GitHubInstallations": {
+        "additionalProperties": false,
+        "description": "The installations of a GitHub App account.",
+        "properties": {
+          "installations": {
+            "description": "The installations, own account and organisations.",
+            "items": {
+              "$ref": "#/components/schemas/GitHubInstallation"
+            },
+            "title": "Installations",
+            "type": "array"
+          }
+        },
+        "title": "GitHubInstallations",
+        "type": "object"
+      },
       "GithubCommentRequest": {
         "additionalProperties": false,
         "description": "Comment on a pull request.",
@@ -8137,6 +8219,26 @@
         "title": "GithubGetPullRequest",
         "type": "object"
       },
+      "GithubInstallationsRequest": {
+        "additionalProperties": false,
+        "description": "A request with no fields.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          }
+        },
+        "title": "GithubInstallationsRequest",
+        "type": "object"
+      },
       "GithubListPullsRequest": {
         "additionalProperties": false,
         "description": "List a repository's pull requests.",
@@ -8206,6 +8308,31 @@
           "repo"
         ],
         "title": "GithubListPullsRequest",
+        "type": "object"
+      },
+      "GithubMakeSigningKeyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          },
+          "replace": {
+            "default": false,
+            "description": "Whether to replace the key the account has.",
+            "title": "Replace",
+            "type": "boolean"
+          }
+        },
+        "title": "GithubMakeSigningKeyRequest",
         "type": "object"
       },
       "GithubMergePullRequest": {
@@ -8336,6 +8463,26 @@
         "title": "GithubOpenPullRequest",
         "type": "object"
       },
+      "GithubRemoveSigningKeyRequest": {
+        "additionalProperties": false,
+        "description": "A request with no fields.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          }
+        },
+        "title": "GithubRemoveSigningKeyRequest",
+        "type": "object"
+      },
       "GithubRerunChecksRequest": {
         "additionalProperties": false,
         "description": "Run a pull request's failed checks again.",
@@ -8369,6 +8516,26 @@
           "number"
         ],
         "title": "GithubRerunChecksRequest",
+        "type": "object"
+      },
+      "GithubSigningKeyRequest": {
+        "additionalProperties": false,
+        "description": "A request with no fields.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          }
+        },
+        "title": "GithubSigningKeyRequest",
         "type": "object"
       },
       "Glob": {
@@ -13731,6 +13898,18 @@
             "title": "Head Sha",
             "type": "string"
           },
+          "head_unverified": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why GitHub does not show the commit at its head as verified (None: verified, not said,\nor unsigned).",
+            "title": "Head Unverified"
+          },
           "html_url": {
             "description": "Its page on GitHub.",
             "title": "Html Url",
@@ -13949,6 +14128,12 @@
               "merged"
             ],
             "title": "State",
+            "type": "string"
+          },
+          "unverified": {
+            "default": "",
+            "description": "Why GitHub does not show its head as verified (empty: verified, not said, or unsigned).",
+            "title": "Unverified",
             "type": "string"
           }
         },
@@ -14838,6 +15023,18 @@
           "project": {
             "$ref": "#/components/schemas/Name",
             "description": "The project it belongs to."
+          },
+          "sign_commits": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether udl signs the commits it pushes (None: as soon as its account has a signing key).",
+            "title": "Sign Commits"
           },
           "tests": {
             "additionalProperties": {
@@ -19615,6 +19812,46 @@
           "expires_at"
         ],
         "title": "SignInResetLink",
+        "type": "object"
+      },
+      "SigningKey": {
+        "description": "The public half of an account's signing key, and the steps to put it on GitHub.",
+        "properties": {
+          "made_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Made At"
+          },
+          "public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Key"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "title": "SigningKey",
         "type": "object"
       },
       "Site": {
@@ -32198,6 +32435,103 @@
         ]
       }
     },
+    "/integrations/github/installations": {
+      "post": {
+        "description": "The repositories the GitHub App may use (after choosing them on GitHub).",
+        "operationId": "github_installations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubInstallationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubInstallations"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The repositories the GitHub App may use (after choosing them on GitHub).",
+        "tags": [
+          "github"
+        ]
+      }
+    },
     "/integrations/github/list_pulls": {
       "post": {
         "description": "List a repository's pull requests, a page at a time: open ones by default, most\nrecently updated first.",
@@ -32290,6 +32624,103 @@
           }
         ],
         "summary": "List a repository's pull requests, a page at a time: open ones by default, most",
+        "tags": [
+          "github"
+        ]
+      }
+    },
+    "/integrations/github/make_signing_key": {
+      "post": {
+        "description": "Make a signing key for the account, or replace the one it has.",
+        "operationId": "github_make_signing_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubMakeSigningKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKey"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Make a signing key for the account, or replace the one it has.",
         "tags": [
           "github"
         ]
@@ -32489,6 +32920,103 @@
         ]
       }
     },
+    "/integrations/github/remove_signing_key": {
+      "post": {
+        "description": "Remove the account's signing key from udl.",
+        "operationId": "github_remove_signing_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubRemoveSigningKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKey"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Remove the account's signing key from udl.",
+        "tags": [
+          "github"
+        ]
+      }
+    },
     "/integrations/github/rerun_checks": {
       "post": {
         "description": "Run again the failed jobs of a pull request's head: one Actions run per check that\nfailed (nothing when they all passed).",
@@ -32581,6 +33109,103 @@
           }
         ],
         "summary": "Run again the failed jobs of a pull request's head: one Actions run per check that",
+        "tags": [
+          "github"
+        ]
+      }
+    },
+    "/integrations/github/signing_key": {
+      "post": {
+        "description": "The public half of the account's signing key, if it has one.",
+        "operationId": "github_signing_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubSigningKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKey"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The public half of the account's signing key, if it has one.",
         "tags": [
           "github"
         ]

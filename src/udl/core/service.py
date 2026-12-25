@@ -210,7 +210,7 @@ from udl.hosts.models import (
     SetHostRequest,
 )
 from udl.http import HttpClientFactory, api_client
-from udl.integrations.accounts import AccountManager, Integrations
+from udl.integrations.accounts import AccountManager, Integrations, usual_way
 from udl.integrations.models import (
     AccountInfo,
     AccountList,
@@ -258,8 +258,9 @@ from udl.people.operations import (
     UnbindRoleRequest,
 )
 from udl.people.policy import Statement
-from udl.people.principals import Principal, current_principal
+from udl.people.principals import Principal, browser_caller, current_principal
 from udl.people.records import AccessRule, Group, GroupMember, RoleBinding
+from udl.people.sessions import require_confirmed
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,
@@ -273,7 +274,7 @@ from udl.plugins.ai.process import close_default_pool
 from udl.plugins.ai.providers import AIProviders
 from udl.plugins.downloaders.auth import AuthCookies
 from udl.plugins.downloaders.base import Cookie, ProbeContext, ProbeResult, raw_option_fields
-from udl.plugins.integrations.base import AccountHealth
+from udl.plugins.integrations.base import AccountHealth, ConnectMethod
 from udl.plugins.registry import (
     ACTIONS,
     AI,
@@ -912,10 +913,18 @@ class UDLService:
                         f"This principal is not allowed for workspace {self.workspace!r}",
                         hint="Use a token or session that includes this workspace.",
                     )
+            if op.hints.browser_only and not browser_caller(who):
+                raise NotAllowed(
+                    f"{name} is done in a browser",
+                    hint="Ask a person signed in to the browser, or use the server's own key.",
+                )
             await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
             statements = await _call_statements(self, who)
-            if isinstance(request, Mapping):
+            was_mapping = isinstance(request, Mapping)
+            if was_mapping:
                 await _check_permission(self, op, statements, None)
+                if op.hints.browser_only:
+                    await require_confirmed(self.hub_db, who, self.clock.now())
                 request = op.request.model_validate(request)
             elif not isinstance(request, op.request):
                 raise TypeError(
@@ -923,6 +932,8 @@ class UDLService:
                     f"not a {type(request).__name__}"
                 )
             await _check_permission(self, op, statements, request)
+            if op.hints.browser_only and not was_mapping:
+                await require_confirmed(self.hub_db, who, self.clock.now())
             token = _checked_call.set((name, request))
             try:
                 if on_event is not None:
@@ -2069,6 +2080,20 @@ class UDLService:
         with its options. A name that is taken is refused unless reconnect is set: the account
         is then connected again, keeping its options and subscriptions.
         """
+        who = current_principal.get()
+        plugin = self.integrations.plugin(request.integration)
+        existing = await self.accounts.find(plugin.name, request.name)
+        method = request.method or usual_way(
+            plugin, tokens=request.tokens is not None, existing=existing
+        )
+        if (
+            method is ConnectMethod.APP
+            or (existing is not None and existing.method is ConnectMethod.APP)
+        ) and not browser_caller(who):
+            raise NotAllowed(
+                "Creating or reconnecting a GitHub App is done in a browser",
+                hint="Open Settings, Accounts, GitHub in a browser and sign in.",
+            )
         return await self.accounts.connect(request)
 
     @operation(
@@ -2115,6 +2140,16 @@ class UDLService:
         """Disconnect an account: give its credentials back to its service (OAuth tokens are
         revoked), forget them, stop its watcher and delete the account. The subscriptions that
         name it are kept, and listed."""
+        who = current_principal.get()
+        try:
+            account = await self.accounts.get(request.account)
+        except DoesNotExist:
+            return await self.accounts.disconnect(request.account)
+        if account.method is ConnectMethod.APP and not browser_caller(who):
+            raise NotAllowed(
+                "Disconnecting a GitHub App is done in a browser",
+                hint="Open Settings, Accounts, GitHub in a browser and sign in.",
+            )
         return await self.accounts.disconnect(request.account)
 
     # -- hosts ---------------------------------------------------------------------------------

@@ -104,6 +104,10 @@ A pull may be merged when all of these hold, and `udl orch readiness --key 12.1`
 
 A held task is ready but not merged: built now, merged later.
 
+When a failed required check says the bot may not create pull requests, readiness names udl's own
+app bot (`<slug>[bot]`) in `allowed_bots`; add `allowed_bots: '<slug>[bot]'` under
+`jobs.<job>.steps[].with` in the workflow on GitHub.
+
 ### Merging
 
 `udl orch merge --key 12.1 --confirm yelrom0/udl#42` merges a ready pull, and only a ready one: readiness is
@@ -177,6 +181,10 @@ on_breach = "act_and_tell"          # hold the host, and say why
 ```sh
 udl secrets onepassword login                       # a service account token, for op:// references
 
+# GitHub: create udl's own GitHub App in the browser, under Settings → Accounts → GitHub →
+# "Create an app for udl", then choose the repos it may use. A GitHub App reaches only the
+# repos chosen for it, and udl renews its access itself, an hour at a time; the app's private
+# key goes into the secret store. A personal token stays possible:
 # A token or key given as an op:// reference is read when it is used, and udl keeps only the
 # reference (never the secret). --tokens-stdin reads the tokens as one JSON object:
 printf '{"token": "op://udl/GitHub/credential"}' | \
@@ -191,6 +199,13 @@ udl ai providers set openrouter-ds-a --plugin openrouter --api-key
 udl hosts list                                      # `local` is always there; SSH hosts are added here
 udl orch runners                                    # which harnesses each host has, and how they are
 ```
+
+For a GitHub account, Settings → Accounts → GitHub → **Signing key** makes a signing key that udl
+keeps in the secret store. It can only sign commits, nothing else. Add its public half on GitHub
+under Settings → SSH and GPG keys → New SSH key, choosing **Signing Key** as the key type (not
+"Authentication Key"); commits then show as **Verified** on GitHub when the committer's address is
+one of that account's. Set `sign_commits` on a repository (`true` or `false`) to choose whether udl
+signs that repository's pushed commits; it is on by default when the account has a key.
 
 An `op://` reference needs a vault udl may read: `[secrets.onepassword] vaults`.
 

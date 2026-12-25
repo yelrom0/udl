@@ -64,5 +64,10 @@ async def test_an_account_is_disconnected(fakes: Fakes, client: httpx.AsyncClien
     gone = await client.get("/accounts/fake:work")
 
     assert answer.status_code == 200
-    assert answer.json() == {"deleted": True, "revoked": True, "subscriptions": ["work-things"]}
+    assert answer.json() == {
+        "deleted": True,
+        "revoked": True,
+        "subscriptions": ["work-things"],
+        "notice": None,
+    }
     assert gone.status_code == 404

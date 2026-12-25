@@ -760,6 +760,8 @@ class Repo(_Model):
     """The github account udl reaches it through (25.4)."""
     base_branch: BranchName = "main"
     """The branch PRs go into."""
+    sign_commits: bool | None = None
+    """Whether udl signs the commits it pushes (None: as soon as its account has a signing key)."""
     gate: Gate = Field(default_factory=lambda: list(DEFAULT_GATE))
     """The argv that is its gate (e.g. ["make", "check"]), run before a push."""
     checks: dict[Name, Gate] = Field(default_factory=dict)
@@ -873,6 +875,8 @@ class PullState(_Model):
     """How its checks are: pass, fail, pending or none."""
     review: PullReviewWord = "none"
     """How its review is: approved, changes, pending or none."""
+    unverified: str = ""
+    """Why GitHub does not show its head as verified (empty: verified, not said, or unsigned)."""
 
 
 class Link(_Model):

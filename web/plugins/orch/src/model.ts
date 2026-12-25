@@ -28,6 +28,7 @@ export function asSize(value: JsonValue | undefined): Size | null {
 export interface PullState {
 	readonly checks?: string;
 	readonly review?: string;
+	readonly unverified?: string;
 }
 
 /** One task in a merge list (28.3). */
@@ -1585,6 +1586,7 @@ function pullStateOf(state: JsonValue): PullState {
 	return {
 		...(typeof one.checks === "string" ? { checks: one.checks } : {}),
 		...(typeof one.review === "string" ? { review: one.review } : {}),
+		...(typeof one.unverified === "string" ? { unverified: one.unverified } : {}),
 	};
 }
 

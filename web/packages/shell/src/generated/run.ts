@@ -73,23 +73,28 @@ async function runOnce(
 	return api.callNamed(name, body, params);
 }
 
+/** Run `run`, asking the signed-in person to confirm it's them when udl asks. */
+export async function confirming<T>(run: () => Promise<T>): Promise<T> {
+	try {
+		return await run();
+	} catch (error) {
+		if (needsConfirmation(error)) {
+			if (await askConfirmation()) {
+				return run();
+			}
+			throw new ConfirmationCancelled();
+		}
+		throw error;
+	}
+}
+
 /** Run `operation`, asking the signed-in person to confirm it's them when udl asks. */
 export async function runOperation(
 	api: UdlApi,
 	operation: GeneratedOperation | string,
 	values: JsonObject,
 ): Promise<unknown> {
-	try {
-		return await runOnce(api, operation, values);
-	} catch (error) {
-		if (needsConfirmation(error)) {
-			if (await askConfirmation()) {
-				return runOnce(api, operation, values);
-			}
-			throw new ConfirmationCancelled();
-		}
-		throw error;
-	}
+	return confirming(() => runOnce(api, operation, values));
 }
 
 /** `value` as JSON (`null` for anything JSON cannot hold): what a page draws a result from. */

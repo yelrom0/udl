@@ -20,20 +20,27 @@ an agent is never offered it, and it refuses an MCP or automation caller itself.
 
 # System Imports
 import hashlib
+import ipaddress
 import json
+import logging
 import re
+import secrets
+import string
 from collections.abc import Sequence
 from datetime import timedelta
 from typing import Annotated, Any, Final
+from urllib.parse import urlsplit
 
 # Package Imports
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, SecretStr
 
 # Local Imports
 from udl.automations.events import EventType
-from udl.clock import pause
+from udl.clock import Clock, pause
 from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
+from udl.http import HttpClientFactory
 from udl.plugins.integrations.base import (
+    Account,
     AccountHandle,
     AccountHealth,
     AccountIdentity,
@@ -46,12 +53,19 @@ from udl.plugins.integrations.base import (
     Integration,
     IntegrationSettings,
     ItemsPage,
+    JsonObject,
     OperationHints,
     StateStore,
     UISpec,
     account_resource,
     integration_operation,
     ui_field,
+)
+from udl.plugins.integrations.github.app import (
+    AppTokens,
+    GitHubAppCredentials,
+    GitHubInstallations,
+    convert_manifest,
 )
 from udl.plugins.integrations.github.client import (
     DEFAULT_API_URL,
@@ -80,7 +94,18 @@ from udl.plugins.integrations.github.models import (
     GhReviewComment,
 )
 
-__all__ = ["GitHubIntegration", "GitHubOptions", "GitHubSettings", "GitHubState", "GitHubToken"]
+from . import signing
+
+log = logging.getLogger(__name__)
+
+__all__ = [
+    "GitHubAppCredentials",
+    "GitHubIntegration",
+    "GitHubOptions",
+    "GitHubSettings",
+    "GitHubState",
+    "GitHubToken",
+]
 
 # An Actions run's page, which is where a check run's id is: /actions/runs/12345.
 _RUN: Final = re.compile(r"/actions/runs/(\d+)")
@@ -88,6 +113,10 @@ _RUN: Final = re.compile(r"/actions/runs/(\d+)")
 
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+
+
+class _NoRequest(_Model):
+    """A request with no fields."""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -112,6 +141,7 @@ class GitHubOptions(AccountOptions):
             widget="lines",
             placeholder="acme/widgets",
             help="The repositories it works in, owner/name, one per line.",
+            methods=("tokens",),
         ),
     )
     """The repositories it works in (owner/name, e.g. acme/widgets): its operations and its
@@ -120,6 +150,44 @@ class GitHubOptions(AccountOptions):
     """Where GitHub's API is: it may be given by the server's own key or by a person signed in
     through the browser when the account is connected, and changed later only by the server's
     own key; never over MCP or by an automation."""
+    app_owner: str | None = Field(
+        default=None,
+        json_schema_extra=ui_field(
+            label="For whom",
+            placeholder="organisation name, blank for your own account",
+            help="The organisation to create the app in; leave blank for your own GitHub account.",
+            methods=("app",),
+        ),
+    )
+    """For creating a GitHub App: the organisation it is created in (None: the person's own)."""
+    app_name: str | None = Field(
+        default=None,
+        json_schema_extra=ui_field(
+            label="App name",
+            placeholder="udl-abcd",
+            help=(
+                "A name unique on all of GitHub, 34 characters at most; "
+                "blank picks udl-<4 letters>."
+            ),
+            methods=("app",),
+        ),
+    )
+    """For creating a GitHub App: its name (default udl-<4 letters>)."""
+    app_workflows: bool = Field(
+        default=True,
+        json_schema_extra=ui_field(
+            label="May change workflow files",
+            help="Without this, a push touching .github/workflows/ is refused by GitHub.",
+            methods=("app",),
+        ),
+    )
+    """For creating a GitHub App: whether it may change workflow files."""
+    app_id: int | None = Field(default=None, json_schema_extra=ui_field(filled=True))
+    """The created GitHub App's numeric id."""
+    app_slug: str | None = Field(default=None, json_schema_extra=ui_field(filled=True))
+    """The created GitHub App's slug."""
+    client_id: str | None = Field(default=None, json_schema_extra=ui_field(filled=True))
+    """The created GitHub App's OAuth client id."""
 
 
 class GitHubToken(BaseModel):
@@ -248,15 +316,36 @@ class CheckInfo(_Model):
     started_at: AwareDatetime | None = None
     """When it started (None: GitHub did not say). The earliest of a head's checks is when its
     push was: what a review bot's comment without a sha is compared against (27.6)."""
+    output: str = ""
+    """What the check printed (its output's title and summary) and its annotations."""
 
     @classmethod
-    def of(cls, run: GhCheckRun) -> CheckInfo:
+    def of(cls, run: GhCheckRun, *, annotations: list[str] | None = None) -> CheckInfo:
+        parts = [
+            run.output.title if run.output else None,
+            run.output.summary if run.output else None,
+            *(annotations or []),
+        ]
         return cls(
             name=run.name,
             status=run.status,
             conclusion=run.conclusion,
             started_at=run.started_at,
+            output=" ".join(part for part in parts if part)[:2000],
         )
+
+
+async def _annotations(client: GitHubClient, repo: str, run: GhCheckRun) -> list[str]:
+    """A failed check's annotations, or none when GitHub will not give them."""
+    if run.id == 0 or run.status != "completed":
+        return []
+    if (run.conclusion or "") in ("success", "neutral", "skipped"):
+        return []
+    try:
+        return await client.check_annotations(repo, run.id)
+    except (UDLError, TimeoutError, OSError) as error:
+        log.warning("%s check %s: annotations could not be read (%s)", repo, run.name, error)
+        return []
 
 
 class CommentInfo(_Model):
@@ -291,6 +380,32 @@ def _committed_at(commit: GhCommit | None) -> AwareDatetime | None:
     return commit.commit.committer.date
 
 
+_UNVERIFIED_ADDRESS: Final = (
+    "The committer's address isn't a confirmed address of the GitHub account that has the key."
+)
+
+
+def _head_unverified(commit: GhCommit | None) -> str | None:
+    """Why GitHub does not show `commit` as verified, in words a person can act on; None when
+    it is verified, when GitHub said nothing, or when the reason is `unsigned`."""
+    if commit is None:
+        return None
+    verification = commit.commit.verification
+    if verification is None or verification.verified:
+        return None
+    reason = verification.reason
+    if reason == "unsigned":
+        return None
+    if reason == "unknown_key":
+        return (
+            "GitHub doesn't know the signing key: add its public half to the account "
+            "(Accounts → this account → Signing key)."
+        )
+    if reason in {"no_user", "unverified_email", "bad_email"}:
+        return _UNVERIFIED_ADDRESS
+    return f"GitHub doesn't show the commit as verified (`{reason}`)."
+
+
 class ReviewCommentInfo(CommentInfo):
     """A comment on a line of a pull request's diff."""
 
@@ -317,6 +432,9 @@ class PullDetail(PullInfo):
     head_committed_at: AwareDatetime | None = None
     """When the commit at its head was committed (None: GitHub did not say). A review bot's
     first comment counts only if it was written after this (27.6)."""
+    head_unverified: str | None = None
+    """Why GitHub does not show the commit at its head as verified (None: verified, not said,
+    or unsigned)."""
     checks: list[CheckInfo] = Field(default_factory=list[CheckInfo])
     """Its checks."""
     comments: list[CommentInfo] = Field(default_factory=list[CommentInfo])
@@ -433,6 +551,10 @@ class MergePullRequest(_Model):
 # ---------------------------------------------------------------------------------------------
 
 
+class _MakeSigningKey(BaseModel):
+    replace: bool = Field(default=False, description="Whether to replace the key the account has.")
+
+
 class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     """GitHub: the pull requests of the repositories an account names."""
 
@@ -441,9 +563,48 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     summary = "Pull requests: list them, read one, open one, comment, rerun its checks, merge it."
     settings_model = GitHubSettings
     account_model = GitHubOptions
-    connect = (ConnectMethod.TOKENS,)
+    connect = (ConnectMethod.APP, ConnectMethod.TOKENS)
+    fixed_options = ("app_id", "app_slug", "client_id", "app_owner", "app_name", "app_workflows")
     token_model = GitHubToken
+    app_model = GitHubAppCredentials
     state_model = GitHubState
+
+    def __init__(self, settings: GitHubSettings, *, http: HttpClientFactory, clock: Clock) -> None:
+        super().__init__(settings, http=http, clock=clock)
+        self.app_tokens: dict[tuple[int, str], AppTokens] = {}
+
+    def forget_app(self, credentials: Credentials = None) -> None:
+        """Drop the cached keys and tokens of this app (when its account is forgotten or
+        connected again), or of every app when none is named."""
+        wanted = credentials.app_id if isinstance(credentials, GitHubAppCredentials) else None
+        for key, tokens in list(self.app_tokens.items()):
+            if wanted is None or key[0] == wanted:
+                tokens.clear()
+                del self.app_tokens[key]
+
+    async def app_git_token(
+        self,
+        credentials: GitHubAppCredentials,
+        options: GitHubOptions,
+        repo: str,
+        *,
+        write: bool = True,
+    ) -> SecretStr:
+        """An installation token for udl's own git access to `repo` (contents read or write)."""
+        tokens = self.app_tokens_for(credentials, options.api_url)
+        return await tokens.token(None, repo, {"contents": "write" if write else "read"})
+
+    def refresh_app_repo(self, credentials: GitHubAppCredentials, api_url: str, repo: str) -> None:
+        """Ask GitHub again about a repository's installation and permissions."""
+        self.app_tokens_for(credentials, api_url).refresh_repo(repo)
+
+    def app_tokens_for(self, credentials: GitHubAppCredentials, api_url: str) -> AppTokens:
+        key = (credentials.app_id, api_url)
+        found = self.app_tokens.get(key)
+        if found is None:
+            found = AppTokens(credentials, http=self.http, clock=self.clock, api_url=api_url)
+            self.app_tokens[key] = found
+        return found
 
     @classmethod
     def event_types(cls) -> Sequence[EventType[Any]]:
@@ -456,6 +617,18 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         pull requests to. Raises ConfigError when the account names no repository, and NotAllowed
         for a repository it cannot see or may not write."""
         client = self._client_with(credentials, options)
+        if isinstance(credentials, GitHubAppCredentials):
+            if options.repos:
+                problems = await self._problems(client, options.repos)
+                if problems:
+                    raise NotAllowed(
+                        "The GitHub App cannot work in every one of the account's repositories",
+                        hint=" ".join(problems),
+                    )
+            return AccountIdentity(
+                id=str(credentials.app_id),
+                display=f"{credentials.slug} ({', '.join(options.repos) or 'GitHub App'})",
+            )
         user = await client.user()
         if not options.repos:
             raise ConfigError(
@@ -471,6 +644,150 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         return AccountIdentity(
             id=str(user.id), display=f"{user.login} ({', '.join(options.repos)})"
         )
+
+    async def start_app(
+        self,
+        *,
+        name: str,
+        options: JsonObject,
+        callback_url: str,
+        setup_url: str,
+    ) -> tuple[str, JsonObject]:
+        """The manifest for a new GitHub App, and the page the browser posts it to."""
+        raw_name = options.get("app_name")
+        if raw_name is not None and len(str(raw_name)) > 34:
+            raise ConfigError(
+                "A GitHub App's name is 34 characters at most",
+                hint="Choose a shorter name (or leave it blank for udl-<4 letters>).",
+            )
+        chosen = raw_name or "udl-" + "".join(
+            secrets.choice(string.ascii_lowercase) for _ in range(4)
+        )
+        owner = options.get("app_owner")
+        if owner is not None and not re.fullmatch(
+            r"(?!.*--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", str(owner)
+        ):
+            raise ConfigError(
+                "That is not a GitHub account or organisation name",
+                hint="Use letters, digits and single hyphens, at most 39 characters.",
+            )
+        workflows = bool(options.get("app_workflows", True))
+        permissions: dict[str, JsonValue] = {
+            "contents": "write",
+            "pull_requests": "write",
+            "actions": "write",
+            "checks": "read",
+            "statuses": "read",
+            "metadata": "read",
+        }
+        if workflows:
+            permissions["workflows"] = "write"
+        base = callback_url.split("/accounts/callback")[0]
+        parsed = urlsplit(base)
+        host = parsed.hostname or ""
+        try:
+            local = (
+                ipaddress.ip_address(host).is_loopback or ipaddress.ip_address(host).is_unspecified
+            )
+        except ValueError:
+            local = host == "localhost"
+        public = parsed.scheme == "https" and not local
+        manifest: JsonObject = {
+            "name": str(chosen)[:34],
+            "url": base,
+            **({"hook_attributes": {"url": f"{base}/webhook", "active": False}} if public else {}),
+            "redirect_url": callback_url,
+            "setup_url": setup_url,
+            "public": False,
+            "default_permissions": permissions,
+            "default_events": [],
+        }
+        if owner:
+            action = f"https://github.com/organizations/{owner}/settings/apps/new"
+        else:
+            action = "https://github.com/settings/apps/new"
+        return action, manifest
+
+    async def finish_app(
+        self,
+        *,
+        code: str,
+        options: JsonObject,
+    ) -> tuple[BaseModel, JsonObject, AccountIdentity]:
+        """Exchange GitHub's manifest code, keeping the private key in the credentials."""
+        model = GitHubOptions.model_validate(options)
+        credentials, changed = await convert_manifest(self.http, model.api_url, code)
+        merged = {**options, **changed}
+        return (
+            credentials,
+            merged,
+            AccountIdentity(id=str(credentials.app_id), display=f"{credentials.slug} (GitHub App)"),
+        )
+
+    def disconnect_note(self, account: Account, credentials: BaseModel | None) -> str | None:
+        """Where the person deletes the app on GitHub: disconnecting only forgets it here."""
+        if isinstance(credentials, GitHubAppCredentials):
+            owner = account.options.get("app_owner")
+            page = (
+                f"https://github.com/organizations/{owner}/settings/apps/{credentials.slug}"
+                if owner
+                else f"https://github.com/settings/apps/{credentials.slug}"
+            )
+            return f"udl forgot this app's key. Delete the app itself on GitHub: {page}"
+        return (
+            "udl forgot this account's token. If you added udl's signing key on GitHub, "
+            "delete it too: https://github.com/settings/ssh"
+        )
+
+    @integration_operation(
+        "installations",
+        title="GitHub App installations and repositories",
+        hints=OperationHints(read_only=True, open_world=True),
+    )
+    async def installations(
+        self, account: AccountHandle[GitHubOptions], request: _NoRequest
+    ) -> GitHubInstallations:
+        """The repositories the GitHub App may use (after choosing them on GitHub)."""
+        credentials = await account.credentials()
+        if not isinstance(credentials, GitHubAppCredentials):
+            raise ConfigError("Only a GitHub App account has installations")
+        tokens = self.app_tokens_for(credentials, account.options.api_url)
+        return await tokens.installations()
+
+    @integration_operation(
+        "signing_key",
+        title="GitHub account's signing key",
+        hints=OperationHints(read_only=True),
+    )
+    async def signing_key(
+        self, account: AccountHandle[GitHubOptions], request: _NoRequest
+    ) -> signing.SigningKey:
+        """The public half of the account's signing key, if it has one."""
+        return await signing.read(account)
+
+    @integration_operation(
+        "make_signing_key",
+        title="Make or replace a signing key",
+        hints=OperationHints(admin=True, browser_only=True, mcp=False, destructive=True),
+    )
+    async def make_signing_key(
+        self, account: AccountHandle[GitHubOptions], request: _MakeSigningKey
+    ) -> signing.SigningKey:
+        """Make a signing key for the account, or replace the one it has."""
+        async with account.lock:
+            return await signing.make(account, self.clock, replace=request.replace)
+
+    @integration_operation(
+        "remove_signing_key",
+        title="Remove a signing key",
+        hints=OperationHints(admin=True, browser_only=True, mcp=False, destructive=True),
+    )
+    async def remove_signing_key(
+        self, account: AccountHandle[GitHubOptions], request: _NoRequest
+    ) -> signing.SigningKey:
+        """Remove the account's signing key from udl."""
+        async with account.lock:
+            return await signing.remove(account)
 
     async def check(self, account: AccountHandle[GitHubOptions]) -> AccountHealth:
         """Whether the token still works in each of the account's repositories."""
@@ -733,7 +1050,14 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             mergeable=pull.mergeable,
             mergeable_state=pull.mergeable_state,
             head_committed_at=_committed_at(committed),
-            checks=[CheckInfo.of(run) for run in checks],
+            head_unverified=_head_unverified(committed),
+            checks=[
+                CheckInfo.of(
+                    run,
+                    annotations=await _annotations(client, repo, run),
+                )
+                for run in checks
+            ],
             comments=[CommentInfo.of(note) for note in comments],
             review_comments=[ReviewCommentInfo.on_a_line(note) for note in review],
         )
@@ -857,6 +1181,15 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         return self._client_with(await account.credentials(), account.options)
 
     def _client_with(self, credentials: Credentials, options: GitHubOptions) -> GitHubClient:
+        if isinstance(credentials, GitHubAppCredentials):
+            tokens = self.app_tokens_for(credentials, options.api_url)
+            return new_client(
+                None,
+                api_url=options.api_url,
+                http=self.http,
+                clock=self.clock,
+                app_tokens=tokens,
+            )
         if not isinstance(credentials, GitHubToken):
             raise ReauthRequired(
                 "A github account is connected with a token, and this one has none",
