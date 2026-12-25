@@ -153,7 +153,13 @@ export function registerOwn(registry: Registry): void {
 		return;
 	}
 	for (const item of OWN_NAV) {
-		registry.nav.push({ plugin: UDL, title: item.title, to: item.to, area: item.area });
+		registry.nav.push({
+			plugin: UDL,
+			title: item.title,
+			to: item.to,
+			area: item.area,
+			...(item.section === undefined ? {} : { section: item.section }),
+		});
 	}
 	if (registry.point("operationViews").at("list_sign_in_locks").length === 0) {
 		registry.point("operationViews").add("list_sign_in_locks", {

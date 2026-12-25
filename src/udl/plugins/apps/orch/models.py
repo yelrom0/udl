@@ -340,10 +340,11 @@ the agent is working (63.3)."""
 
 
 class GatePurpose(StrEnum):
-    """What a gate job is for (63.1): a push's gate, or a check named by 63.2."""
+    """What a gate job is for (63.1): a push's gate, a named check, or a test (63.7)."""
 
     PUSH = "push"
     CHECKS = "checks"
+    TEST = "test"
 
 
 class GateState(StrEnum):
@@ -617,6 +618,8 @@ class Repo(_Model):
     checks: dict[Name, Gate] = Field(default_factory=dict)
     """Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
     `gate` is refused: it is the repo's own gate."""
+    tests: dict[Name, TestCommand] = Field(default_factory=dict)
+    """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
     """An argv run in the worktree after a gate that was stopped (by its memory cap or its time,
     27.12): what such a run leaves behind is cleared before the agent is told. None: nothing."""
@@ -1189,6 +1192,30 @@ class RunChecksRequest(_Model):
     """Hold until the check's gate job has ended (else answer at once with the queued job)."""
 
 
+class RunTestRequest(_Model):
+    """Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree."""
+
+    key: Key
+    """The task whose worktree it runs in."""
+    test: Name
+    """The test name from the repo's `tests`."""
+    args: list[str] = Field(default_factory=list[str])
+    """Arguments appended to the test's argv, each a plain argument."""
+    project: Name | None = None
+    """The project it is in (None: the only one, while udl has one)."""
+    wait: bool = True
+    """Hold until the test job has ended (else answer at once with the queued job)."""
+
+
+class TestCommand(_Model):
+    """A test command a person set on a repo (63.7): an argv, and how long it may run."""
+
+    argv: list[str] = Field(default_factory=list[str])
+    """The command, as an argv (never a shell line)."""
+    minutes: int = Field(default=10, ge=1, le=1440)
+    """How long it may run before the reaper ends it."""
+
+
 class GateRun(_Model):
     """The gate a push ran: how it ended, and the end of what it printed."""
 
@@ -1282,6 +1309,56 @@ class StopGateRequest(_Model):
     """The job's id."""
     reason: str = ""
     """Why it was stopped (kept in the job's `why`)."""
+
+
+class FoundTestSummary(_Model):
+    """A test an agent of udl started that udl found (63.8)."""
+
+    id: UUID
+    """udl's own id for it."""
+    host: HostName
+    """The host it runs on."""
+    agent: Name
+    """The agent whose session started it."""
+    project: Name
+    """The project the task is in."""
+    task: Key
+    """The task whose worktree it runs in."""
+    name: str
+    """The repo test's name."""
+    command: str
+    """The command it runs."""
+    first_seen: AwareDatetime
+    """When udl first saw it."""
+    ended: bool = False
+    """Whether stopping it ended the run (False: it was already gone)."""
+
+
+class FoundTestsRequest(_Model):
+    """The found tests to list (63.8)."""
+
+    project: Name | None = None
+    """The project whose found tests are listed."""
+    task: Key | None = None
+    """Only this task's found tests."""
+    limit: PositiveInt = 50
+    """How many to list at most."""
+
+
+class FoundTests(_Model):
+    """Found tests, newest first (63.8)."""
+
+    items: list[FoundTestSummary] = Field(default_factory=list[FoundTestSummary])
+    """The found tests."""
+
+
+class StopTestRequest(_Model):
+    """Stop a found test (63.8)."""
+
+    test: UUID
+    """udl's id for it."""
+    reason: str = ""
+    """Why it was stopped."""
 
 
 class PushResult(_Model):
@@ -2103,6 +2180,18 @@ class SetRepoRequest(_Model):
         ),
     )
     """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
+    tests: dict[Name, TestCommand] | None = Field(
+        default=None,
+        json_schema_extra=ui_field(
+            label="Tests",
+            widget="json",
+            help=(
+                "Named test commands an agent may run: name → {argv, minutes}"
+                ' (e.g. {"unit": {"argv": ["make", "test-unit"], "minutes": 10}}).'
+            ),
+        ),
+    )
+    """Named test commands an agent may run (63.7): name → command."""
     checkouts: dict[HostName, str] | None = None
     """Host name → the main checkout's path there."""
     branch_pattern: CheckedBranchPattern | None = None

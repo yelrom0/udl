@@ -257,7 +257,7 @@ test("an agent's fallback models are edited on its page and kept in order (44.2)
 	const { agent } = await seed(page, run(testInfo));
 	await page.goto(`/ui/p/orch/agents/${agent}`);
 
-	await page.getByRole("button", { name: "Edit" }).click();
+	await page.getByRole("button", { name: "Edit", exact: true }).click();
 	const form = page.getByRole("form", { name: `Edit ${agent}` });
 	await form.getByLabel("Fallback models").selectOption("sonnet");
 	await form.getByRole("button", { name: "Add fallback" }).click();
@@ -278,7 +278,7 @@ test("an agent's fallback models are edited on its page and kept in order (44.2)
 		)
 		.toEqual(["sonnet", "haiku"]);
 
-	await page.getByRole("button", { name: "Edit" }).click();
+	await page.getByRole("button", { name: "Edit", exact: true }).click();
 	const list = page.getByRole("list", { name: "Fallbacks in order" });
 	await expect(list.getByRole("listitem")).toHaveCount(2);
 	await expect(list.getByRole("listitem", { name: "sonnet" })).toBeVisible();
