@@ -733,7 +733,9 @@ test("a guest on one project sees that project's board and none of another", asy
 	await expect(page.getByText("Beta work")).toHaveCount(0);
 
 	await gotoWorkspace(page, `${url}/ui/p/orch/board?project=beta`);
-	await expect(page.getByText(/There is no project called 'beta'/)).toBeVisible();
+	await expect(
+		page.getByText(/That project isn't available\. Choose another project\./),
+	).toBeVisible();
 	await expect(page.getByText("Beta work")).toHaveCount(0);
 
 	await gotoWorkspace(page, `${url}/ui/downloads`);

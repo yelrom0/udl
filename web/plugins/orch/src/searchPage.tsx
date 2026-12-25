@@ -1,7 +1,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "./crumbs";
-import { useSearch } from "./hooks";
+import { usePageProject, useSearch } from "./hooks";
 import { KeyLink } from "./keyLink";
 import { Page, Said } from "./page";
 import { queryOf } from "./search";
@@ -26,8 +26,11 @@ const WORDS: Readonly<Record<string, string>> = {
  */
 export const SearchPage: Component<RouteProps> = ({ ctx, search }) => {
 	const query = queryOf(search);
-	const { tasks, error } = useSearch(ctx, query);
-	const reading = tasks === null && error === null;
+	const page = usePageProject(ctx, "search", search, true);
+	const ready = page.loaded && page.error === null;
+	const { tasks, error } = useSearch(ctx, query, page.project, ready);
+	const shownError = page.error ?? error;
+	const reading = shownError === null && (tasks === null || !page.loaded);
 	return (
 		<Page
 			crumbs={pageCrumbs(query === "" ? "Search" : `Search: ${query}`)}
@@ -35,7 +38,7 @@ export const SearchPage: Component<RouteProps> = ({ ctx, search }) => {
 			query={query}
 			title={query === "" ? "Search" : `Search: ${query}`}
 		>
-			{error !== null && <p className="text-error">{error}</p>}
+			{shownError !== null && <p className="text-error">{shownError}</p>}
 			{query === "" && (
 				<Said>
 					Type a task's key, a word of its title, or <code>tag:bug</code> for what is tagged so.

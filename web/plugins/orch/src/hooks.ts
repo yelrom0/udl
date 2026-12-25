@@ -1,6 +1,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { asArray, asObject, asText } from "./json";
+import { createStore } from "zustand/vanilla";
+import { asArray, asObject, asText, messageOf } from "./json";
 import { mergeListOf, progressOf, type Session } from "./model";
 import { type AgentState, type AgentsState, agentStore, agentsStore } from "./stores/agents";
 import { type BoardState, boardStore } from "./stores/board";
@@ -14,6 +15,16 @@ import {
 import { type FeatureState, featureStore } from "./stores/feature";
 import { type InboxState, inboxStore, type Loaded } from "./stores/inbox";
 import { type ProgressState, progressStore } from "./stores/progress";
+import {
+	chooseProject,
+	needsProject,
+	type ProjectOption,
+	projectsOf,
+	putProjectInAddress,
+	setProjectCount,
+	useProjectCount,
+	useSelectedProject,
+} from "./stores/project";
 import { type QuestionsState, questionsStore } from "./stores/questions";
 import { type RunnersState, runnersStore } from "./stores/runners";
 import { type SearchState, searchStore } from "./stores/search";
@@ -93,9 +104,26 @@ function useLoaded<T>(
 	return { ...state, refresh };
 }
 
+/** A store that does nothing yet, while a page waits for its project. */
+function idleLoaded<T>(initial: T): Loaded<T> {
+	return {
+		store: createStore<T>(() => initial),
+		refresh: async () => {},
+		stop: () => {},
+	};
+}
+
 /** The inbox (28.4), as a page or the widget reads it: the default `who` when none is given. */
-export function useInbox(ctx: UIContext, who?: "me" | "all"): Refreshable<InboxState> {
-	const make = useCallback((context: UIContext) => inboxStore(context, who), [who]);
+export function useInbox(
+	ctx: UIContext,
+	who?: "me" | "all",
+	project = "",
+	ready = true,
+): Refreshable<InboxState> {
+	const make = useCallback(
+		(context: UIContext) => (ready ? inboxStore(context, who, project) : idleLoaded(NO_INBOX)),
+		[who, project, ready],
+	);
 	return useLoaded(ctx, make, NO_INBOX);
 }
 
@@ -134,20 +162,39 @@ export function useTask(ctx: UIContext, key: string): Refreshable<TaskState> {
 const NO_SEARCH: SearchState = { project: "", query: "", tasks: null, error: null };
 
 /** What a search finds (29.15): one read per query, again when a task changes. */
-export function useSearch(ctx: UIContext, query: string): Refreshable<SearchState> {
-	const make = useCallback((inner: UIContext) => searchStore(inner, query), [query]);
+export function useSearch(
+	ctx: UIContext,
+	query: string,
+	project = "",
+	ready = true,
+): Refreshable<SearchState> {
+	const make = useCallback(
+		(inner: UIContext) => (ready ? searchStore(inner, query, project) : idleLoaded(NO_SEARCH)),
+		[query, project, ready],
+	);
 	return useLoaded(ctx, make, NO_SEARCH);
 }
 
 /** Every question, as the Q&A page reads them (29.7). */
-export function useQuestions(ctx: UIContext): Refreshable<QuestionsState> {
-	return useLoaded(ctx, questionsStore, NO_QUESTIONS);
+export function useQuestions(
+	ctx: UIContext,
+	project = "",
+	ready = true,
+): Refreshable<QuestionsState> {
+	const make = useCallback(
+		(inner: UIContext) => (ready ? questionsStore(inner, project) : idleLoaded(NO_QUESTIONS)),
+		[project, ready],
+	);
+	return useLoaded(ctx, make, NO_QUESTIONS);
 }
 
 /** The board's four lists (29.4). */
-export function useBoard(ctx: UIContext, project = ""): Refreshable<BoardState> {
+export function useBoard(ctx: UIContext, project = "", ready = true): Refreshable<BoardState> {
 	// (A stable maker: the store is remade when the project does, not on every draw.)
-	const make = useCallback((one: UIContext) => boardStore(one, project), [project]);
+	const make = useCallback(
+		(one: UIContext) => (ready ? boardStore(one, project) : idleLoaded(NO_BOARD)),
+		[project, ready],
+	);
 	return useLoaded(ctx, make, NO_BOARD);
 }
 
@@ -160,17 +207,136 @@ const NO_PROGRESS: ProgressState = {
 	error: null,
 };
 
+/** An idle progress store, before the page knows its project. */
+function idleProgress(project: string): Loaded<ProgressState> {
+	return {
+		store: createStore<ProgressState>(() => ({ ...NO_PROGRESS, project })),
+		refresh: async () => {},
+		stop: () => {},
+	};
+}
+
 /** A project's progress (29.11): its burn-up, forecast, features and learned hours. */
 export function useProgress(
 	ctx: UIContext,
 	project: string,
 	since: string,
+	ready = true,
 ): Refreshable<ProgressState> {
 	const make = useCallback(
-		(one: UIContext) => progressStore(one, project, since),
-		[project, since],
+		(one: UIContext) => (ready ? progressStore(one, project, since) : idleProgress(project)),
+		[project, since, ready],
 	);
 	return useLoaded(ctx, make, NO_PROGRESS);
+}
+
+/** What a page that works in a project has: the project, the visible ones, and any refusal. */
+export interface PageProject {
+	/** Whether this page works in a project at all. */
+	readonly needed: boolean;
+	/** The project its calls name, or "" while it is being worked out or when none is available. */
+	readonly project: string;
+	/** The projects the person may see, by name. */
+	readonly projects: readonly ProjectOption[];
+	/** Whether the list of projects has been answered. */
+	readonly loaded: boolean;
+	/** What is wrong, in one sentence, or null. */
+	readonly error: string | null;
+}
+
+const NO_PAGE_PROJECT: PageProject = {
+	needed: false,
+	project: "",
+	projects: [],
+	loaded: false,
+	error: null,
+};
+
+/**
+ * The project a page works in (45.12): its address first, else the workspace's chosen project,
+ * else the only one, else the first by name. A page that says what it is of needs none.
+ */
+export function usePageProject(
+	ctx: UIContext,
+	path: string,
+	search: Readonly<Record<string, string>>,
+	write = false,
+): PageProject {
+	const needed = needsProject(path);
+	const requested = needed ? (search.project ?? "").trim() : "";
+	const selected = useSelectedProject();
+	const choices = useProjectCount();
+	const [projects, setProjects] = useState<readonly ProjectOption[]>([]);
+	const [loaded, setLoaded] = useState(false);
+	const [listError, setListError] = useState<string | null>(null);
+	useEffect(() => {
+		if (!needed) {
+			return;
+		}
+		let active = true;
+		setLoaded(false);
+		setListError(null);
+		void (async () => {
+			try {
+				const answer = await ctx.call("orch_list_projects", {});
+				if (!active) {
+					return;
+				}
+				const listed = projectsOf(answer);
+				setProjects(listed);
+				setProjectCount(listed.length);
+				setLoaded(true);
+			} catch (error) {
+				if (!active) {
+					return;
+				}
+				setProjects([]);
+				setProjectCount(0);
+				setListError(messageOf(error));
+				setLoaded(true);
+			}
+		})();
+		return () => {
+			active = false;
+		};
+	}, [ctx, needed]);
+	let project = "";
+	let error = listError;
+	if (needed && loaded && listError === null) {
+		if (requested !== "") {
+			if (projects.some((one) => one.name === requested)) {
+				project = requested;
+			} else {
+				// (The requested name is not repeated: it may be one the person may not see.)
+				error = "That project isn't available. Choose another project.";
+			}
+		} else {
+			const kept = projects.some((one) => one.name === selected) ? selected : "";
+			project = kept !== "" ? kept : (projects[0]?.name ?? "");
+			if (project === "") {
+				error = "There is no project to work in yet.";
+			}
+		}
+	}
+	useEffect(() => {
+		if (!write || !needed || !loaded || listError !== null) {
+			return;
+		}
+		if (requested !== "" && projects.some((one) => one.name === requested)) {
+			if (selected !== requested) {
+				chooseProject(requested);
+			}
+			return;
+		}
+		if (requested !== "" || project === "" || choices <= 1) {
+			return;
+		}
+		putProjectInAddress(project);
+	}, [write, needed, loaded, listError, requested, project, projects, selected, choices]);
+	if (!needed) {
+		return NO_PAGE_PROJECT;
+	}
+	return { needed, project, projects, loaded, error };
 }
 
 /** The harnesses an agent may be given (29.6, 25.11). */
@@ -208,10 +374,11 @@ async function keysOf(
 	name: string,
 	collection: string,
 	field: string,
+	project: string,
 ): Promise<string[]> {
 	try {
 		// (Each list operation answers its own collection: `tasks`, `features`, `questions`.)
-		const answer = asObject(await ctx.call(name, {}));
+		const answer = asObject(await ctx.call(name, project === "" ? {} : { project }));
 		return asArray(answer[collection])
 			.map((item) => asText(asObject(item)[field]))
 			.filter((key) => key !== "");
@@ -227,14 +394,20 @@ async function keysOf(
  * are what a person names.
  */
 export function useKeys(ctx: UIContext): readonly string[] {
+	const page = usePageProject(ctx, "chat", {});
+	const project = page.project;
+	const ready = page.loaded && page.error === null;
 	const [keys, setKeys] = useState<readonly string[]>(NO_KEYS);
 	useEffect(() => {
+		if (!ready) {
+			return;
+		}
 		let stopped = false;
 		const read = async (): Promise<void> => {
 			const found = [
-				...(await keysOf(ctx, "orch_list_tasks", "tasks", "key")),
-				...(await keysOf(ctx, "orch_list_features", "features", "key")),
-				...(await keysOf(ctx, "orch_list_questions", "questions", "key")),
+				...(await keysOf(ctx, "orch_list_tasks", "tasks", "key", project)),
+				...(await keysOf(ctx, "orch_list_features", "features", "key", project)),
+				...(await keysOf(ctx, "orch_list_questions", "questions", "key", project)),
 			];
 			if (!stopped) {
 				setKeys([...new Set(found)]);
@@ -244,7 +417,7 @@ export function useKeys(ctx: UIContext): readonly string[] {
 		return () => {
 			stopped = true;
 		};
-	}, [ctx]);
+	}, [ctx, project, ready]);
 	return keys;
 }
 

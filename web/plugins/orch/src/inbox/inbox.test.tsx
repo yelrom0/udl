@@ -123,6 +123,9 @@ function given(
 ): RouteProps & { ctx: ReturnType<typeof fakeCtx>["ctx"] } {
 	let index = 0;
 	const fake = fakeCtx((name, request) => {
+		if (name === "orch_list_projects") {
+			return { projects: [{ name: "udl", title: "UDL" }] };
+		}
 		if (name === "orch_answer") {
 			calls?.push(request);
 			return {};
@@ -182,7 +185,7 @@ describe("the inbox (29.3)", () => {
 		});
 
 		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
-			[{}],
+			[{ project: "udl" }],
 		);
 		const mine = screen.getByRole("button", { name: "Mine" });
 		const all = screen.getByRole("button", { name: "All" });
@@ -194,7 +197,7 @@ describe("the inbox (29.3)", () => {
 			expect(fake.calls.filter((one) => one.name === "orch_inbox")).toHaveLength(2);
 		});
 		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
-			[{}, { who: "all" }],
+			[{ project: "udl" }, { who: "all", project: "udl" }],
 		);
 		await waitFor(() => {
 			expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
@@ -206,7 +209,7 @@ describe("the inbox (29.3)", () => {
 			expect(fake.calls.filter((one) => one.name === "orch_inbox")).toHaveLength(3);
 		});
 		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
-			[{}, { who: "all" }, { who: "me" }],
+			[{ project: "udl" }, { who: "all", project: "udl" }, { who: "me", project: "udl" }],
 		);
 		await waitFor(() => {
 			expect(screen.getByRole("button", { name: "Mine" }).getAttribute("aria-pressed")).toBe(
@@ -272,6 +275,9 @@ describe("the inbox (29.3)", () => {
 		});
 		let reads = 0;
 		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
 			if (name === "orch_answer") {
 				return held;
 			}
@@ -307,6 +313,9 @@ describe("the inbox (29.3)", () => {
 		});
 		let reads = 0;
 		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
 			if (name === "orch_answer") {
 				return {};
 			}

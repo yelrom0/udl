@@ -36,6 +36,9 @@ const props = { path: "questions", params: {}, search: {} };
 describe("the Q&A page (29.7)", () => {
 	it("says what is being asked, blocking first, and what was answered", async () => {
 		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
 			if (name === "orch_list_questions") {
 				return listed(
 					question({ key: "Q-9", title: "Which key?", blocking: false, task: null, options: [] }),
@@ -75,6 +78,9 @@ describe("the Q&A page (29.7)", () => {
 		// draws is what udl would say next.)
 		let answered = false;
 		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
 			if (name === "orch_list_questions") {
 				return listed(
 					answered
@@ -106,6 +112,9 @@ describe("the Q&A page (29.7)", () => {
 
 	it("keeps a refusal and says it, rather than answering", async () => {
 		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
 			if (name === "orch_list_questions") {
 				return listed(question());
 			}

@@ -79,6 +79,8 @@ export interface Contribution<P> {
 	/** The icon a panel's button draws, and the key that opens it (29.12). */
 	readonly icon?: string;
 	readonly shortcut?: string;
+	/** Where a header contribution stands: beside the workspace or beside the theme switch. */
+	readonly place?: "start" | "end";
 	/** The key its bundle's record has it under (a widget's id; else the key). */
 	readonly entry?: string;
 	/** What draws it, when the shell itself does (a plugin's comes from its bundle). */

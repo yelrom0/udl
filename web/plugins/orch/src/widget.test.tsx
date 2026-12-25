@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fakeCtx, settle } from "./testing/fake";
 import { Widget } from "./widget";
 
@@ -49,6 +49,27 @@ describe("the dashboard widget", () => {
 		await settle();
 
 		expect((await screen.findByText("2 questions")).textContent).toBe("2 questions");
+	});
+
+	it("does not write the chosen project into the dashboard address", async () => {
+		const replace = vi.spyOn(window.history, "replaceState");
+		const fake = fakeCtx((name) =>
+			name === "orch_list_projects"
+				? {
+						projects: [
+							{ name: "alpha", title: "Alpha" },
+							{ name: "beta", title: "Beta" },
+						],
+					}
+				: INBOX,
+		);
+		try {
+			render(<Widget slot="dashboard" plugin={fake.ctx.plugin} ctx={fake.ctx} />);
+			await settle();
+			expect(replace).not.toHaveBeenCalled();
+		} finally {
+			replace.mockRestore();
+		}
 	});
 
 	it("says when it cannot read them", async () => {

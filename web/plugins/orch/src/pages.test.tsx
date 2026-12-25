@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import type { RouteProps } from "@udl/ui-sdk";
 import { describe, expect, it } from "vitest";
 import { pages } from "./pages";
@@ -165,9 +165,10 @@ describe("every route the manifest contributes", () => {
 		}));
 
 		render(<Page {...{ ...given("questions/Q-8", { key: "Q-8" }), ctx: fake.ctx }} />);
-		await settle();
+		await waitFor(() => {
+			expect(screen.getByRole("heading", { level: 2, name: "Which colour?" })).toBeTruthy();
+		});
 
 		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Q&A");
-		expect(screen.getByRole("heading", { level: 2, name: "Which colour?" })).toBeTruthy();
 	});
 });
