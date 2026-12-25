@@ -22,13 +22,13 @@ from pydantic import ValidationError
 # Local Imports
 from support.engine import settings
 from support.orch import orch_registry
-from udl.core.operations import OperationRegistry
+from udl.core.operations import OperationRegistry, Touches
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery, RecordScope
 from udl.errors import ConfigError, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
-from udl.people.grants import statements_for
+from udl.people.grants import ceiling_for, permitted, statements_for
 from udl.people.memberships import Memberships
 from udl.people.permissions import validate_role_statements
 from udl.people.policy import WORKSPACE, Statement, evaluate
@@ -65,6 +65,10 @@ def deny(*permissions: str, resources: tuple[str, ...] = (WORKSPACE,)) -> Statem
 
 
 async def seed_member(hub: DBManager, user: str = "alice", role: Role = Role.MEMBER) -> None:
+    if not await hub.list_records(User, RecordQuery(where={"handle": user}, limit=1)):
+        await hub.upsert_record(
+            User(handle=user, email=f"{user}@example.com", status=UserStatus.ACTIVE)
+        )
     await hub.upsert_record(Membership(user=user, workspace="acme", role=role))
 
 
@@ -451,7 +455,9 @@ async def test_an_agent_gets_a_group_role_only_while_its_owner_can_use_it(tmp_pa
             on_behalf_of=Principal(kind=PrincipalKind.USER, name="alice"),
         )
         refused = await statements_for(bot, "acme", hub=hub, db=db, registry=registry)
-        assert not evaluate(refused, "decide.merge", "project:udl").allowed
+        ceiling = await ceiling_for(bot, "acme", hub=hub, db=db, registry=registry)
+        touches = Touches(on=("project:udl",))
+        assert not permitted(refused, "decide.merge", touches, ceiling=ceiling)
         await hub.upsert_record(
             RoleBinding(
                 workspace="acme",
@@ -461,7 +467,8 @@ async def test_an_agent_gets_a_group_role_only_while_its_owner_can_use_it(tmp_pa
             )
         )
         allowed = await statements_for(bot, "acme", hub=hub, db=db, registry=registry)
-        assert evaluate(allowed, "decide.merge", "project:udl").allowed
+        ceiling = await ceiling_for(bot, "acme", hub=hub, db=db, registry=registry)
+        assert permitted(allowed, "decide.merge", touches, ceiling=ceiling)
 
 
 async def test_an_agent_gets_nothing_its_owner_cannot_do(tmp_path: Path) -> None:
@@ -506,7 +513,8 @@ async def test_an_agent_gets_nothing_its_owner_cannot_do(tmp_path: Path) -> None
             registry=registry,
         )
         assert not evaluate(owner, "decide.merge", "project:secret").allowed
-        assert not evaluate(agent, "decide.merge", "project:secret").allowed
+        touches = Touches(on=("project:secret",))
+        assert not permitted(agent, "decide.merge", touches, ceiling=owner)
 
 
 async def test_an_agent_s_own_deny_still_denies(tmp_path: Path) -> None:
@@ -599,7 +607,7 @@ def test_whatever_is_bound_to_an_agent_never_allows_more_than_its_owner(
                 registry=registry,
             )
             for target in _PROBED_RESOURCES:
-                if evaluate(agent, permission, target).allowed:
+                if permitted(agent, permission, Touches(on=(target,)), ceiling=owner):
                     assert evaluate(owner, permission, target).allowed
 
     asyncio.run(run())

@@ -41,6 +41,14 @@ A workspace role says what somebody may do in that workspace:
 | `admin` | `*.read`, `*.write`, `*.admin`, `decide.*`, `audit.read`, `analytics.read`, `pages.publish`, `sessions.read`, `local.run`, `mcp.connect` — everything except deleting the workspace, changing its owners, or the hub itself |
 | `member` | `*.read`, `*.write`, `mcp.connect` — read and write in the workspace, and connect MCP clients |
 | `guest` | Nothing from the workspace role; only what a project role gives |
+| `agent-worker` | `orch.work`, `github.pull` — an implementer's own work |
+| `agent-supervisor` | `orch.work`, `github.pull`, `orch.supervise` — a manager's work and passing up or closing its reports' questions |
+| `agent-assigns` | `orch.assigns` — assigning work to its reports |
+| `agent-answers` | `orch.answers` — answering its reports' questions |
+| `agent-reviews` | `orch.review` — reviewing its reports' pulls |
+| `agent-plans` | `orch.plan` — sizing and planning its reports' work |
+| `agent-reviewer` | `orch.work`, `orch.supervise`, `orch.assigns`, `orch.answers`, `orch.review`, `orch.plan`, `orch.review_all` — a reviewer, which may call every non-admin orch operation |
+| `automation-basic` | `*.read`, `*.write`, `decide.answer`, `decide.assign`, `decide.merge`, `decide.done`, `orch.work`, `orch.supervise`, `orch.assigns`, `orch.answers`, `orch.review`, `orch.plan`, `github.pull` — what an automation does by default |
 
 Project roles add access inside one project: `maintainer`, `contributor` or `viewer`. A
 workspace `guest` has only what those give, so without a project role a guest can see almost

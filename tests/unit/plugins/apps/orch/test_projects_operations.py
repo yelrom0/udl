@@ -55,10 +55,10 @@ def test_orch_offers_the_projects_operations() -> None:
     # (Reading a project changes nothing; setting one again replaces it; a delete is a delete.)
     assert offered["list_projects"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(read_only=True)
+    ) == OperationHints(read_only=True, narrow="orch.review_all")
     assert offered["get_project"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(read_only=True)
+    ) == OperationHints(read_only=True, narrow="orch.review_all")
     assert offered["set_project"].hints.model_copy(
         update={"resource_async": None}
     ) == OperationHints(admin=True)
