@@ -116,7 +116,7 @@ class GitHubOptions(AccountOptions):
     """The repositories it works in (owner/name, e.g. acme/widgets): its operations and its
     watcher only ever touch these."""
     api_url: Annotated[str, FileOnly()] = DEFAULT_API_URL
-    """Where GitHub's API is (set in the config file only: it is not an agent's to change)."""
+    """Where GitHub's API is (set by the server's own key only: it is not an agent's to change)."""
 
 
 class GitHubToken(BaseModel):
