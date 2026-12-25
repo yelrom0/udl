@@ -19,8 +19,8 @@ from udl.core.service import UDLService
 from udl.errors import NotAllowed, PluginFailed, ToolUnavailable, UDLError
 from udl.hosts.shell import HostShell, LocalShell, ResourceLimits, enforces, unit_name
 from udl.plugins.apps.base import AppEvents, AppRecords
+from udl.plugins.apps.orch import job_tmp, workspace
 from udl.plugins.apps.orch import reaper as reaper_module
-from udl.plugins.apps.orch import workspace
 from udl.plugins.apps.orch.events import GATE_ENDED, GATE_STARTED, GateEnded, GateStarted
 from udl.plugins.apps.orch.models import (
     BLOCKED,
@@ -91,6 +91,7 @@ class GateJobs:
         self._task_purposes: dict[UUID, GatePurpose] = {}
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._lock_waiters: dict[tuple[str, str], int] = {}
+        self._temps: dict[UUID, tuple[HostShell, str]] = {}
         self._test_lock = asyncio.Lock()
         self._reaper = reaper_module.Reaper(
             records=records, clock=clock, settings=settings, service=service, gates=self
@@ -511,9 +512,12 @@ class GateJobs:
             await self._reaper.recover()
         except Exception:
             log.warning("recovering gate jobs", exc_info=True)
-        for found in await self._jobs.running():
+        running = await self._jobs.running()
+        active = {one.id for one in running}
+        for found in running:
             await self._stop_unit_for(found)
-            if found.attempts >= 2:
+            kept = found.attempts >= 2
+            if kept:
                 await self._end(
                     found,
                     state=GateState.FAILED,
@@ -529,6 +533,23 @@ class GateJobs:
                         }
                     )
                 )
+            task = await TaskRecords(self._records).task(found.project, found.task)
+            if task is not None and task.worktree:
+                try:
+                    shell = await self._service.hosts.shell(found.host)
+                    if not kept:
+                        path = job_tmp.folder_for(task.worktree, found.id)
+                        await job_tmp.remove(shell, path, found.id)
+                    job_tmp.clean_task(
+                        shell,
+                        worktree=task.worktree,
+                        now=self._clock.now(),
+                        project=found.project,
+                        task=found.task,
+                        keep_job_ids=active if kept else active - {found.id},
+                    )
+                except Exception:
+                    log.warning("cleaning gate job %s's temporary folder", found.id, exc_info=True)
 
     async def _reap_changed(self) -> bool:
         """Stop jobs whose task was cancelled, blocked or moved to another agent.
@@ -681,6 +702,13 @@ class GateJobs:
                     state=GateState.FAILED,
                     why=f"{type(error).__name__}: {error}",
                 )
+        finally:
+            made = self._temps.pop(queued.id, None)
+            if made is not None:
+                shell, path = made
+                final = await self._jobs.job(queued.id)
+                if final is None or final.state is not GateState.FAILED:
+                    await job_tmp.remove(shell, path, queued.id)
 
     async def _watch_stopped(self, job_id: UUID) -> GateJob | None:
         """Look for a stop written by another process (the CLI), and answer the record."""
@@ -689,6 +717,25 @@ class GateJobs:
             current = await self._jobs.job(job_id)
             if current is None or current.state not in (GateState.WAITING, GateState.RUNNING):
                 return current
+
+    async def _make_temp(self, running: GateJob, task: Task, shell: HostShell) -> str | None:
+        """Make the job's own temporary folder, and keep it for cleanup when it ends."""
+        if not task.worktree:
+            return None
+        keep = {one.id for one in await self._jobs.unfinished()}
+        path = await job_tmp.create(
+            shell,
+            worktree=task.worktree,
+            job_id=running.id,
+            project=running.project,
+            task=running.task,
+            now=self._clock.now(),
+            keep_job_ids=keep,
+            same_task_cleanup=True,
+        )
+        if path is not None:
+            self._temps[running.id] = (shell, path)
+        return path
 
     async def _run_running(
         self, running: GateJob, lane: workspace.GateLane, within: timedelta
@@ -702,12 +749,14 @@ class GateJobs:
         host = await self._service.hosts.get(running.host)
         shell = await self._service.hosts.shell(running.host)
         if running.purpose is GatePurpose.TEST:
-            await self._run_test(running, task, repo=repo, shell=shell)
+            tmp_dir = await self._make_temp(running, task, shell)
+            await self._run_test(running, task, repo=repo, shell=shell, tmp_dir=tmp_dir)
             return
         problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
         if problem:
             await self._end(running, state=GateState.VOID, why=problem)
             return
+        tmp_dir = await self._make_temp(running, task, shell)
         argv: list[str] | None = None
         if running.purpose is GatePurpose.CHECKS:
             if running.check == "gate":
@@ -742,6 +791,7 @@ class GateJobs:
                 unit_name("udl-gate", running.project, running.task, running.id.hex[:8]),
                 invocation,
             ),
+            tmp_dir=tmp_dir,
         )
         problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
         if problem:
@@ -791,7 +841,13 @@ class GateJobs:
         )
 
     async def _run_test(
-        self, running: GateJob, task: Task, *, repo: Repo, shell: HostShell
+        self,
+        running: GateJob,
+        task: Task,
+        *,
+        repo: Repo,
+        shell: HostShell,
+        tmp_dir: str | None = None,
     ) -> None:
         """Run a test command in the worktree (63.7): uncommitted work is allowed."""
         command = repo.tests.get(running.check)
@@ -815,6 +871,7 @@ class GateJobs:
             shell.run(
                 argv,
                 cwd=task.worktree,
+                env={"TMPDIR": tmp_dir} if tmp_dir else None,
                 within=timedelta(minutes=running.minutes),
                 check=False,
                 tail=True,

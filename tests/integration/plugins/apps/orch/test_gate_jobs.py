@@ -48,7 +48,7 @@ from udl.hosts.shell import HostShell, ResourceLimits
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppContext, AppEvents, AppPlugin, AppRecords, AppSettings
 from udl.plugins.apps.orch import gate_jobs as gates_module
-from udl.plugins.apps.orch import reaper, workspace
+from udl.plugins.apps.orch import job_tmp, reaper, workspace
 from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.dispatcher import Dispatcher, Telling
 from udl.plugins.apps.orch.gate_jobs import GateJobs
@@ -324,12 +324,13 @@ async def serving(service: UDLService) -> AsyncIterator[None]:
 
 async def _ended(service: UDLService, job_id: UUID, states: tuple[GateState, ...]) -> GateJob:
     records = GateJobRecords(AppRecords(service.db))
+    last: GateJob | None = None
     for _ in range(400):
-        job = await records.job(job_id)
-        if job is not None and job.state in states:
-            return job
+        last = await records.job(job_id)
+        if last is not None and last.state in states:
+            return last
         await asyncio.sleep(0.02)
-    raise AssertionError(f"the gate job did not reach {states}")
+    raise AssertionError(f"the gate job did not reach {states}: {last}")
 
 
 def _gates(
@@ -1115,6 +1116,7 @@ async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
         job: GateJob | None = None,
         job_provider: Callable[[], Awaitable[GateJob | None]] | None = None,
         on_invocation: Callable[[str], Awaitable[None]] | None = None,
+        tmp_dir: str | None = None,
     ) -> GateRun:
         result = await original(
             task,
@@ -1133,6 +1135,7 @@ async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
             job=job,
             job_provider=job_provider,
             on_invocation=on_invocation,
+            tmp_dir=tmp_dir,
         )
         current = await GateJobRecords(AppRecords(service.db)).job(saved_job.id)
         assert current is not None
@@ -1527,6 +1530,242 @@ async def test_run_checks_runs_a_named_check_in_the_task_worktree(
     assert shown.state is GateState.PASSED
     assert "the check ran" in (shown.output or "")
     assert out.read_text().strip() == str(worktree)
+
+
+async def test_a_passing_gate_gets_a_temporary_folder_of_its_own_and_removes_it(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    seen = home / "tmpdir"
+    script = home / "tmp.sh"
+    script.write_text(f'printf "%s\\n" "$TMPDIR" > {seen}\nexit 0\n')
+    await set_gate(service, ["sh", str(script)])
+
+    result = PushResult.model_validate(await service.call("orch_run_checks", {"key": "F-1.1"}))
+    assert result.job is not None
+    await _ended(service, result.job, (GateState.PASSED,))
+
+    path = Path(seen.read_text().strip())
+    assert path.is_relative_to(worktree / ".udl" / "tmp")
+    assert result.job.hex[:8] in path.name
+    assert not path.exists()  # noqa: ASYNC240
+
+
+async def test_a_failing_gate_keeps_its_folder_until_the_next_job_of_the_task(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    seen = home / "tmpdir"
+    script = home / "tmp-fail.sh"
+    script.write_text(f'printf "%s\\n" "$TMPDIR" > {seen}\nexit 1\n')
+    await set_gate(service, ["sh", str(script)])
+    failed = PushResult.model_validate(await service.call("orch_run_checks", {"key": "F-1.1"}))
+    assert failed.job is not None
+    await _ended(service, failed.job, (GateState.FAILED,))
+    old = Path(seen.read_text().strip())
+    assert old.exists()  # noqa: ASYNC240
+
+    seen2 = home / "tmpdir2"
+    script2 = home / "tmp-ok.sh"
+    script2.write_text(f'printf "%s\\n" "$TMPDIR" > {seen2}\nexit 0\n')
+    await set_gate(service, ["sh", str(script2)])
+    passed = PushResult.model_validate(await service.call("orch_run_checks", {"key": "F-1.1"}))
+    assert passed.job is not None
+    await _ended(service, passed.job, (GateState.PASSED,))
+    assert not old.exists()  # noqa: ASYNC240
+    new = Path(seen2.read_text().strip())
+    assert new != old
+    assert not new.exists()  # noqa: ASYNC240
+
+
+async def test_a_gate_that_sets_its_own_tmpdir_keeps_it(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    own = home / "own-tmp"
+    own.mkdir()
+    seen = home / "tmpdir"
+    script = home / "tmp-own.sh"
+    script.write_text(f'TMPDIR="{own}"\nprintf "%s\\n" "$TMPDIR" > {seen}\nexit 0\n')
+    await set_gate(service, ["sh", str(script)])
+
+    result = PushResult.model_validate(await service.call("orch_run_checks", {"key": "F-1.1"}))
+    assert result.job is not None
+    await _ended(service, result.job, (GateState.PASSED,))
+    assert Path(seen.read_text().strip()) == own
+    assert own.exists()
+
+
+async def test_two_test_jobs_at_the_same_time_do_not_share_a_folder(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    a_out = home / "a-tmp"
+    b_out = home / "b-tmp"
+    a_script = home / "a.sh"
+    b_script = home / "b.sh"
+    a_script.write_text(
+        f'printf "%s\\n" "$TMPDIR" > {a_out}\n'
+        f"i=0; while [ ! -f {b_out} ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i+1)); done\n"
+    )
+    b_script.write_text(
+        f'printf "%s\\n" "$TMPDIR" > {b_out}\n'
+        f"i=0; while [ ! -f {a_out} ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i+1)); done\n"
+    )
+    await set_tests(
+        service,
+        {
+            "a": RepoTest(argv=["sh", str(a_script)], minutes=1),
+            "b": RepoTest(argv=["sh", str(b_script)], minutes=1),
+        },
+    )
+    records = GateJobRecords(AppRecords(service.db))
+    jobs = [_job(service, purpose=GatePurpose.TEST, check=name) for name in ("a", "b")]
+    for job in jobs:
+        await records.save(job)
+    gates = _gates(service)
+    await asyncio.gather(*(execute(gates, job) for job in jobs))
+    a_path = Path(a_out.read_text().strip())
+    b_path = Path(b_out.read_text().strip())
+    assert a_path != b_path
+    assert not a_path.exists()  # noqa: ASYNC240
+    assert not b_path.exists()  # noqa: ASYNC240
+
+
+async def test_a_stopped_job_removes_its_temporary_folder(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    seen = home / "tmpdir"
+    script = home / "tmp-sleep.sh"
+    script.write_text(
+        f'printf "%s\\n" "$TMPDIR" > {seen}\n'
+        "i=0; while [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\n"
+    )
+    await set_tests(service, {"slow": RepoTest(argv=["sh", str(script)], minutes=1)})
+    result = PushResult.model_validate(
+        await service.call("orch_run_test", {"key": "F-1.1", "test": "slow", "wait": False})
+    )
+    assert result.job is not None
+    job_id = result.job
+    for _ in range(200):
+        if seen.exists():
+            break
+        await asyncio.sleep(0.02)
+    assert seen.exists()
+    path = Path(seen.read_text().strip())
+    assert path.exists()  # noqa: ASYNC240
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    assert app.gate_jobs is not None
+    await app.gate_jobs.stop(job_id, "cut off")
+    await _ended(service, job_id, (GateState.STOPPED,))
+    for _ in range(100):
+        if not path.exists():  # noqa: ASYNC240
+            break
+        await asyncio.sleep(0.02)
+    assert not path.exists()  # noqa: ASYNC240
+
+
+async def test_a_job_that_outlives_a_restart_loses_its_folder_or_keeps_it_when_failed(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    records = GateJobRecords(AppRecords(service.db))
+    shell = await service.hosts.shell("local")
+    now = datetime.now(UTC)
+    first = _job(service, state=GateState.RUNNING, started_at=now)
+    await records.save(first)
+    first_path = await job_tmp.create(
+        shell,
+        worktree=str(worktree),
+        job_id=first.id,
+        project="udl",
+        task="F-1.1",
+        now=now,
+        same_task_cleanup=False,
+    )
+    assert first_path is not None
+    assert Path(first_path).exists()  # noqa: ASYNC240
+    gates = _gates(service)
+    await gates.recover()
+    found = await records.job(first.id)
+    assert found is not None
+    assert found.state is GateState.WAITING
+    assert not Path(first_path).exists()  # noqa: ASYNC240
+
+    await records.save(found.model_copy(update={"state": GateState.RUNNING, "attempts": 2}))
+    second_path = await job_tmp.create(
+        shell,
+        worktree=str(worktree),
+        job_id=first.id,
+        project="udl",
+        task="F-1.1",
+        now=now,
+        same_task_cleanup=False,
+    )
+    assert second_path is not None
+    assert Path(second_path).exists()  # noqa: ASYNC240
+    await gates.recover()
+    failed = await records.job(first.id)
+    assert failed is not None
+    assert failed.state is GateState.FAILED
+    assert Path(second_path).exists()  # noqa: ASYNC240
+
+
+async def test_a_folder_without_a_marker_a_symlink_and_someone_elses_folder_are_never_touched(
+    service: UDLService, worktree: Path, home: Path, as_agent: None
+) -> None:
+    shell = await service.hosts.shell("local")
+    now = datetime.now(UTC)
+    root = worktree / ".udl" / "tmp"
+    root.mkdir(parents=True, exist_ok=True)
+    stray = root / "stray"
+    stray.mkdir()
+    (stray / "keep.txt").write_text("keep")
+    assert not await job_tmp.remove(shell, str(stray))
+    assert stray.exists()
+
+    other = root / "other"
+    other.mkdir()
+    (other / ".job.json").write_text("job=00000000-0000-0000-0000-000000000000\n")
+    assert not await job_tmp.remove(shell, str(other))
+    assert other.exists()
+
+    target = home / "target"
+    target.mkdir()
+    (target / "keep.txt").write_text("keep")
+    link_id = uuid4()
+    link = root / link_id.hex[:8]
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(NotAllowed):
+        await job_tmp.create(
+            shell,
+            worktree=str(worktree),
+            job_id=link_id,
+            project="udl",
+            task="F-1.1",
+            now=now,
+            same_task_cleanup=False,
+        )
+    assert link.is_symlink()
+    assert (target / "keep.txt").read_text() == "keep"
+
+    # A job of the same task does not remove any of them.
+    fresh_id = uuid4()
+    fresh = await job_tmp.create(
+        shell,
+        worktree=str(worktree),
+        job_id=fresh_id,
+        project="udl",
+        task="F-1.1",
+        now=now,
+        keep_job_ids=set(),
+        same_task_cleanup=True,
+    )
+    assert fresh is not None
+    assert stray.exists()
+    assert other.exists()
+    assert link.is_symlink()
+    assert await job_tmp.remove(shell, fresh, fresh_id)
+    assert not Path(fresh).exists()  # noqa: ASYNC240
+    assert stray.exists()
+    assert other.exists()
+    assert link.is_symlink()
 
 
 async def test_run_checks_refuses_an_unknown_check_and_names_the_repos_checks(

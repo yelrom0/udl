@@ -35,6 +35,7 @@ from udl.hosts import Host, HostName, HostShell, HostTransport
 from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import job_tmp
 from udl.plugins.apps.orch.links import pull_ref
 from udl.plugins.apps.orch.models import (
     MERGED,
@@ -477,6 +478,7 @@ async def run_gate(
     job: JobLike | None = None,
     job_provider: Callable[[], Awaitable[JobLike | None]] | None = None,
     on_invocation: Callable[[str], Awaitable[None]] | None = None,
+    tmp_dir: str | None = None,
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
 
@@ -499,6 +501,18 @@ async def run_gate(
     started = service.clock.now()
 
     chosen_argv = list(argv) if argv is not None else repo.gate
+    temp_created = False
+    if tmp_dir is None and task.worktree:
+        temp_created = True
+        tmp_dir = await job_tmp.create(
+            shell,
+            worktree=task.worktree,
+            job_id=job.id if job is not None else uuid4(),
+            project=task.project,
+            task=task.key,
+            now=service.clock.now(),
+            same_task_cleanup=False,
+        )
 
     async def run() -> ProcessResult:
         return await _gate(
@@ -513,14 +527,22 @@ async def run_gate(
             job=job,
             job_provider=job_provider,
             on_invocation=on_invocation,
+            tmp_dir=tmp_dir,
         )
 
-    if lane is not None:
-        gate = await run()
-    else:
-        async with chosen.held():
+    try:
+        if lane is not None:
             gate = await run()
+        else:
+            async with chosen.held():
+                gate = await run()
+    except BaseException:
+        if temp_created and tmp_dir:
+            await job_tmp.remove(shell, tmp_dir)
+        raise
     capped = over_cap(gate, limits)
+    if temp_created and tmp_dir and (capped is not None or gate.returncode == 0):
+        await job_tmp.remove(shell, tmp_dir)
     output = _tails(gate.stdout, gate.stderr)
     if capped is not None and cleanup:
         output = _said(output, await _cleanup(shell, cleanup, task.worktree or ""))
@@ -790,6 +812,7 @@ async def _gate(
     job: JobLike | None = None,
     job_provider: Callable[[], Awaitable[JobLike | None]] | None = None,
     on_invocation: Callable[[str], Awaitable[None]] | None = None,
+    tmp_dir: str | None = None,
 ) -> ProcessResult:
     """Run the repo's gate in the worktree, and answer how it ended: a failing gate is an
     answer, not an error (its exit code and the end of its output are what the agent is told),
@@ -808,9 +831,17 @@ async def _gate(
         if present.returncode != 0:
             raise ToolUnavailable(f"{gate[0]} is not installed")
     try:
+        gate_env = {"TMPDIR": tmp_dir} if tmp_dir else None
         running: asyncio.Future[ProcessResult] = asyncio.ensure_future(
             shell.run(
-                gate, cwd=path, within=within, check=False, tail=True, limits=limits, unit=unit
+                gate,
+                cwd=path,
+                env=gate_env,
+                within=within,
+                check=False,
+                tail=True,
+                limits=limits,
+                unit=unit,
             )
         )
         watcher: asyncio.Task[None] | None = None
