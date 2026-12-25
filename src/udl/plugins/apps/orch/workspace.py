@@ -641,6 +641,7 @@ async def run_gate(
     image: str | None = None,
     sha: str | None = None,
     network: str = "open",
+    run_key: str | None = None,
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
 
@@ -693,7 +694,7 @@ async def run_gate(
             remember_container_host(host.name)
             if tmp_dir is None:
                 raise NotAllowed("A container guard needs the job's own folder")
-            copy_path = f"{tmp_dir}/copy"
+            copy_path = f"{tmp_dir}/copy-{run_key}" if run_key else f"{tmp_dir}/copy"
             await make_copy(shell, source=task.worktree or "", sha=sha, dest=copy_path)
             if engine.name == "docker":
                 user = await docker_user(shell, engine=engine.binary)
