@@ -1018,10 +1018,10 @@ async def test_get_audit_entry_hides_contents_the_caller_could_not_read(
         monkeypatch.setattr("udl.people.grants.statements_for", allowed)
         original_required = required_permission
 
-        def audit_required(op: object) -> str:
-            if getattr(op, "name", "") == "get_audit_entry":
+        def audit_required(op: Operation) -> str:
+            if op.name == "get_audit_entry":
                 return "audit.read"
-            return original_required(op)  # type: ignore[arg-type]
+            return original_required(op)
 
         monkeypatch.setattr("udl.people.permissions.required_permission", audit_required)
         token = current_principal.set(Principal(kind=PrincipalKind.USER, name="bob"))
@@ -1098,10 +1098,10 @@ async def test_without_the_calls_own_permission_request_shows_only_field_names(
         monkeypatch.setattr("udl.people.grants.statements_for", allowed)
         original = required_permission
 
-        def audit_required(op: object) -> str:
-            if getattr(op, "name", "") == "get_audit_entry":
+        def audit_required(op: Operation) -> str:
+            if op.name == "get_audit_entry":
                 return "audit.read"
-            return original(op)  # type: ignore[arg-type]
+            return original(op)
 
         monkeypatch.setattr("udl.people.permissions.required_permission", audit_required)
         token = current_principal.set(Principal(kind=PrincipalKind.USER, name="bob"))

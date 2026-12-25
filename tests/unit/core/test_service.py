@@ -1839,13 +1839,14 @@ async def test_an_audit_write_that_takes_too_long_blocks_the_log(
 ) -> None:
     from udl.audit import writer
     from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
 
     service = await make()
     original = AuditLog.append
 
-    async def slow(self: AuditLog, entry: object) -> object:
+    async def slow(self: AuditLog, entry: AuditEntry) -> AuditEntry:
         await asyncio.sleep(1)
-        return await original(self, entry)  # type: ignore[arg-type]
+        return await original(self, entry)
 
     monkeypatch.setattr(AuditLog, "append", slow)
     monkeypatch.setattr(writer, "AUDIT_WRITE_SECONDS", 0.05)
@@ -1860,11 +1861,12 @@ async def test_two_calls_at_once_when_the_log_can_be_written_again_both_go_throu
     make: Make, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry
 
     service = await make()
     original = AuditLog.append
 
-    async def fail(self: AuditLog, entry: object) -> object:
+    async def fail(self: AuditLog, entry: AuditEntry) -> AuditEntry:
         raise DatabaseError("audit storage is down")
 
     monkeypatch.setattr(AuditLog, "append", fail)
@@ -1873,13 +1875,13 @@ async def test_two_calls_at_once_when_the_log_can_be_written_again_both_go_throu
     release = asyncio.Event()
     calls = 0
 
-    async def slow(self: AuditLog, entry: object) -> object:
+    async def slow(self: AuditLog, entry: AuditEntry) -> AuditEntry:
         nonlocal calls
         calls += 1
         if calls == 1:
             started.set()
             await release.wait()
-        return await original(self, entry)  # type: ignore[arg-type]
+        return await original(self, entry)
 
     monkeypatch.setattr(AuditLog, "append", slow)
     first = asyncio.create_task(service.call("download", DownloadRequest(urls=[A])))
