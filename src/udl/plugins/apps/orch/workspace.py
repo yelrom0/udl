@@ -16,7 +16,7 @@ remade: an agent's uncommitted work is never thrown away by asking where it work
 import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Literal, Protocol, runtime_checkable
@@ -156,6 +156,7 @@ async def prepare(
     path = f"{host.work_dir.rstrip('/')}/{task.project}/{task.key}-{repo.name}"
     found = Worktree(host=host.name, path=path, branch=branch, base=base)
     if await _branch_of(shell, path) == branch:
+        await _configure_signing(shell, checkout, path, signs=await _signs(service, repo))
         return await _saved(found, task=task, tasks=tasks)
     if service is not None and await appgit.is_app_repo(service, repo):
         await appgit.fetch_to_host(service, repo, shell, checkout, within=GIT)
@@ -169,7 +170,30 @@ async def prepare(
     await _git(
         shell, ["-C", checkout, "worktree", "add", path, "-b", branch, _off(stacked_on, base)]
     )
+    await _configure_signing(shell, checkout, path, signs=await _signs(service, repo))
     return await _saved(found, task=task, tasks=tasks)
+
+
+async def _signs(service: UDLService | None, repo: RepoLike) -> bool:
+    """Whether udl signs this repo's commits: a service, signing not off, and a key."""
+    if service is None or repo.sign_commits is False:
+        return False
+    account = await service.accounts.get(repo.account)
+    handle = await service.accounts.handle(account)
+    return await signing.private_half(handle) is not None
+
+
+async def _configure_signing(shell: HostShell, checkout: str, path: str, *, signs: bool) -> None:
+    """Turn the worktree's own commit signing off when udl signs, or take it away when not."""
+    if signs:
+        await _git(shell, ["-C", checkout, "config", "extensions.worktreeConfig", "true"])
+        await _git(shell, ["-C", path, "config", "--worktree", "commit.gpgsign", "false"])
+    else:
+        with suppress(PluginFailed):
+            await shell.run(
+                ["git", "-C", path, "config", "--worktree", "--unset", "commit.gpgsign"],
+                within=GIT_QUIET,
+            )
 
 
 async def session_folder(agent: str, *, host: Host, shell: HostShell) -> str:
@@ -430,7 +454,7 @@ async def _sign(
     base: str,
 ) -> None:
     """Sign the branch's commits with its account's key, when it has one and signing is on."""
-    if service is None or repo.sign_commits is False:
+    if not await _signs(service, repo) or service is None:
         return
     account = await service.accounts.get(repo.account)
     handle = await service.accounts.handle(account)

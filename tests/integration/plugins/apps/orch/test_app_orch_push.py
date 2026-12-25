@@ -723,3 +723,55 @@ async def test_a_repo_that_signs_nothing_gets_the_commits_as_they_are(
     await service.call("orch_push", {"key": "F-1.1", "title": "It"})
     bare = server.root / "acme" / "widgets.git"
     assert _git(bare, "rev-list", "--reverse", f"main..refs/heads/{branch}").split() == mine
+
+
+def _signs(path: Path) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(path), "config", "--get", "commit.gpgsign"],  # noqa: S607
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+async def _prepared_again(service: UDLService, tmp_path: Path) -> Path:
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert task is not None
+    assert repo is not None
+    made = await prepare(
+        task,
+        repo=repo,
+        host=Host.local(str(tmp_path / "work")),
+        shell=await service.hosts.shell("local"),
+        service=service,
+    )
+    return Path(made.path)
+
+
+async def test_with_a_key_an_agent_commits_without_the_persons_own(
+    service: UDLService, tmp_path: Path
+) -> None:
+    """(The person's git signs with a program that is locked: only udl's own signature counts.)"""
+    checkout = tmp_path / "checkout"
+    _git(checkout, "config", "commit.gpgsign", "true")
+    _git(checkout, "config", "gpg.format", "ssh")
+    _git(checkout, "config", "gpg.ssh.program", "/bin/false")
+    _git(checkout, "config", "user.signingkey", "/nowhere/key.pub")
+    path = await _prepared_again(service, tmp_path)
+    assert _signs(path) == "true"  # (no key of udl's: nothing is changed)
+
+    await _with_key(service)
+    path = await _prepared_again(service, tmp_path)
+
+    assert _signs(path) == "false"
+    assert _signs(checkout) == "true"  # (the person's own checkout still signs)
+    _git(path, "config", "--worktree", "user.name", "A")
+    _git(path, "config", "--worktree", "user.email", "a@b.test")
+    await _commit_again(service, "one.txt")
+
+    await service.call("github_remove_signing_key", {"account": "github:work"})
+    path = await _prepared_again(service, tmp_path)
+    assert _signs(path) == "true"
