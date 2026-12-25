@@ -83,6 +83,9 @@ export interface Contribution<P> {
 	readonly entry?: string;
 	/** What draws it, when the shell itself does (a plugin's comes from its bundle). */
 	readonly mount?: Mount<P>;
+	/** Whether it draws anything for these props; a point that draws one per row hides its
+	 * column when no row has one (57.9). */
+	readonly visible?: (props: P) => boolean;
 }
 
 /** A page in the shell's navigation: the shell's own, or one a plugin brings. */

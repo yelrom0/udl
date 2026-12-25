@@ -169,7 +169,7 @@ async def test_registration_rejects_a_bad_body_and_an_unknown_user(tmp_path: Pat
         )
 
     assert missing_user.status_code == 400
-    assert unknown.status_code == 401
+    assert unknown.status_code == 404
 
 
 async def test_sign_in_options_and_verify_sign_in_with_a_passkey(tmp_path: Path) -> None:

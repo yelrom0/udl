@@ -18,6 +18,7 @@ import { useMemo, useState } from "react";
 import { JsonTree } from "../components/JsonTree";
 import { Paged } from "../components/Paged";
 import { TimeAgo } from "../components/TimeAgo";
+import { usePeople } from "../people/store";
 import type { Registry } from "../plugins/registry";
 import { contributed, shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
@@ -49,6 +50,7 @@ export function ResultView({
 	operation,
 	registry = shellRegistry,
 }: ResultViewProps) {
+	usePeople((people) => people.hubAdmin);
 	const shape = useMemo(() => shapeOf(schema, value, document), [schema, value, document]);
 	const rowActions = operation !== undefined && contributed("rowActions", operation.name, registry);
 
@@ -67,10 +69,12 @@ export function ResultView({
 			rowActions && typeof value === "object" && value !== null && !Array.isArray(value)
 				? value
 				: null;
+		const showsActions =
+			row !== null && operation !== undefined && rowActionsFor(operation, row, registry);
 		return (
 			<div>
 				<DescriptionList fields={shape.fields} value={value} />
-				{row !== null && operation !== undefined && (
+				{showsActions && row !== null && operation !== undefined && (
 					<PluginSlot
 						point="rowActions"
 						lookup={operation.name}
@@ -82,6 +86,17 @@ export function ResultView({
 		);
 	}
 	return <JsonTree value={value} />;
+}
+
+/** Whether any row-action contribution draws something for this row. */
+function rowActionsFor(operation: GuidedOperation, row: Row, registry: Registry): boolean {
+	return registry
+		.point("rowActions")
+		.at(operation.name)
+		.some(
+			(contribution) =>
+				contribution.visible === undefined || contribution.visible({ operation, row }),
+		);
 }
 
 interface TableProps {
@@ -156,6 +171,8 @@ function Table({ shape, pageSize, operation, registry = shellRegistry }: TablePr
 	const current = Math.min(page, pages);
 	const shown = rows.slice((current - 1) * pageSize, current * pageSize);
 	const failures = shape.failures ?? [];
+	const hasActions =
+		operation !== undefined && shape.rows.some((row) => rowActionsFor(operation, row, registry));
 
 	const change = (column: string): void => {
 		setPage(1);
@@ -198,7 +215,7 @@ function Table({ shape, pageSize, operation, registry = shellRegistry }: TablePr
 								</th>
 							);
 						})}
-						{operation !== undefined && <th scope="col">Actions</th>}
+						{hasActions && <th scope="col">Actions</th>}
 					</tr>
 				</thead>
 				<tbody>
@@ -209,14 +226,16 @@ function Table({ shape, pageSize, operation, registry = shellRegistry }: TablePr
 									<Value field={column} value={row[column.name]} />
 								</td>
 							))}
-							{operation !== undefined && (
+							{hasActions && operation !== undefined && (
 								<td>
-									<PluginSlot
-										point="rowActions"
-										lookup={operation.name}
-										registry={registry}
-										props={{ operation, row }}
-									/>
+									{rowActionsFor(operation, row, registry) ? (
+										<PluginSlot
+											point="rowActions"
+											lookup={operation.name}
+											registry={registry}
+											props={{ operation, row }}
+										/>
+									) : null}
 								</td>
 							)}
 						</tr>

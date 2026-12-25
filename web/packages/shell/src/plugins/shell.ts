@@ -8,6 +8,7 @@ import { generatedNav } from "../generated/nav";
 import type { GeneratedUI } from "../generated/spec";
 import { MembersRowActions } from "../people/MembersRowActions";
 import { SignInLocksView } from "../people/SignInLocks";
+import { usePeople } from "../people/store";
 import { plugins, type UIPluginInfo } from "../stores/plugins";
 import { OWN_NAV, UDL } from "./own";
 import { type Point, Registry } from "./registry";
@@ -177,6 +178,10 @@ export function registerOwn(registry: Registry): void {
 				key: name,
 				entry: name,
 				mount: react(MembersRowActions),
+				visible: ({ row }) =>
+					usePeople.getState().hubAdmin &&
+					row.status === "active" &&
+					typeof row.handle === "string",
 			});
 		}
 	}

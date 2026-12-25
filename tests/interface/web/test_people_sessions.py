@@ -2453,7 +2453,7 @@ async def test_a_disabled_or_removed_person_cannot_get_a_security_key(tmp_path: 
         await hub.upsert_record(disabled.model_copy(update={"status": UserStatus.DISABLED}))
         removed = await add_user(hub, harness, handle="carol", hub_admin=False)
         await hub.delete_record(User, removed.id)
-        for who, expected in (("bob", 403), ("carol", 401)):
+        for who, expected in (("bob", 403), ("carol", 404)):
             options = await client.post(
                 "/auth/passkeys/register/options", json={"user": who}, headers=HEADERS
             )
