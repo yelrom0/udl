@@ -4,6 +4,7 @@
  */
 
 import { type BundleProblem, setPlugins, type UIPluginInfo } from "../stores/plugins";
+import { workspaceFetch } from "../workspace";
 import { registerPlugins } from "./shell";
 
 /** Where udl lists the UI plugins (18.7). */
@@ -64,7 +65,7 @@ function pluginList(value: unknown): PluginList | null {
 
 /** The list, or a problem that says why the page has none. */
 export async function loadPlugins(
-	fetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init),
+	fetch: typeof globalThis.fetch = (input, init) => workspaceFetch(input, init),
 ): Promise<void> {
 	try {
 		const response = await fetch(PLUGINS_URL, { credentials: "same-origin" });

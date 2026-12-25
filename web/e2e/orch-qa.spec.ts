@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 /**
  * 29.7's proof, in a real browser: a question asked while the page is open arrives on the Q&A
@@ -44,11 +45,11 @@ async function asked(page: Page): Promise<string> {
 test("the Q&A page shows a question asked while it is open, answers it, and the decision is on the task (29.7)", async ({
 	page,
 }) => {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await seeded(page);
 
 	// (Asked while the page is open: 28.5's `orch.question.asked` is what makes it appear.)
-	await page.goto("/ui/p/orch/questions");
+	await gotoWorkspace(page, "/ui/p/orch/questions");
 	await expect(page.getByRole("heading", { level: 1, name: "Q&A" })).toBeVisible();
 	const key = await asked(page);
 
@@ -90,7 +91,7 @@ test("the Q&A page shows a question asked while it is open, answers it, and the 
 	});
 	const open = (await openResponse.json()) as { key?: string };
 	expect([200, 201]).toContain(openResponse.status());
-	await page.goto("/ui/p/orch/questions");
+	await gotoWorkspace(page, "/ui/p/orch/questions");
 	const free = page.getByRole("region", { name: "Being asked" });
 	const freeRow = free
 		.locator("li")
@@ -113,7 +114,7 @@ test("the Q&A page shows a question asked while it is open, answers it, and the 
 	expect(decision, `a decision note for ${key} on the task`).toBeTruthy();
 	expect(decision?.text).toContain("A decision note");
 
-	await page.goto("/ui/p/orch/tasks/29.7");
+	await gotoWorkspace(page, "/ui/p/orch/tasks/29.7");
 	const notes = page.getByRole("list", { name: "Notes" });
 	// (Its own question's note, on the task's page as well: the list holds every note, and the
 	// note names the question it answers.)

@@ -40,9 +40,9 @@ describe("<Notes>", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Add note" }));
 
 		expect(add).toHaveBeenCalledWith({ note_kind: "decision", text: "We chose the board." });
-		await waitFor(() =>
-			expect(screen.getByRole("textbox", { name: "Note" })).toHaveProperty("value", ""),
-		);
+		await waitFor(() => {
+			expect(screen.getByRole("textbox", { name: "Note" })).toHaveProperty("value", "");
+		});
 	});
 
 	it("says nothing to add when the box is empty", () => {

@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { API_KEY, SIGNED_OUT } from "./helpers";
+import { API_KEY, gotoWorkspace, SIGNED_OUT } from "./helpers";
 
 // The card's own check: `/ui/` loads in both themes, from the build `make web` makes (which
 // `make e2e` runs first). The browser is signed in by `auth.setup.ts`.
 test("the shell loads", async ({ page }) => {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 
 	await expect(page.getByRole("link", { name: "udl" })).toBeVisible();
 	await expect(page.locator("html")).toHaveAttribute("data-theme", /light|dark/);
@@ -12,7 +12,7 @@ test("the shell loads", async ({ page }) => {
 
 // 18.6: the page follows udl's events stream, in a real browser.
 test("the page is live", async ({ page }) => {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 
 	await expect(
 		page.getByText("udl is telling the page what happens, as it happens."),
@@ -22,7 +22,7 @@ test("the page is live", async ({ page }) => {
 // 18.6's "done when": something udl does shows up on the page, live — an event udl stores,
 // sent from outside the browser, appears in the page's list without a reload.
 test("an event shows up live", async ({ page }) => {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await expect(
 		page.getByText("udl is telling the page what happens, as it happens."),
 	).toBeVisible();
@@ -67,7 +67,7 @@ test.describe("a browser pairs itself", () => {
 			return;
 		}
 
-		await page.goto(link);
+		await gotoWorkspace(page, link);
 		await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 		expect(page.url()).not.toContain("#");
 

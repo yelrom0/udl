@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import {
 	acceptPasswordInvite,
+	gotoWorkspace,
 	hub,
 	mcpInitialize,
 	registerClient,
@@ -48,7 +49,7 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 	const { requestId, verifier } = await startAuthorization(playwright, url, clientId, "st-allow");
 
 	await page.setViewportSize({ width: 360, height: 800 });
-	await page.goto(`${url}/ui/authorize#${requestId}`);
+	await gotoWorkspace(page, `${url}/ui/authorize#${requestId}`);
 	await expect(page).toHaveURL(/\/ui\/login\?next=/);
 	expect(page.url()).not.toContain(requestId);
 	await signIn(page, handle, password, codes[0] ?? "");
@@ -75,7 +76,7 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 	const continueLink = page.getByRole("link", { name: "Continue to Test app" });
 	await expect(continueLink).toHaveAttribute("target", "_blank");
 	const [opened] = await Promise.all([page.context().waitForEvent("page"), continueLink.click()]);
-	await opened.waitForURL(/\/ui\/account\?code=/);
+	await opened.waitForURL(/\/ui\/w\/default\/account\?code=/);
 	const returned = new URL(opened.url());
 	const code = returned.searchParams.get("code") ?? "";
 	expect(code).not.toBe("");
@@ -98,7 +99,7 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 		const token = (JSON.parse(text) as { access_token: string }).access_token;
 		expect((await mcpInitialize(playwright, url, token)).status).toBe(200);
 
-		await page.goto(`${url}/ui/account`);
+		await gotoWorkspace(page, `${url}/ui/account`);
 		await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 		const connected = section(page, "Connected programs");
 		await expect(connected.getByText("Test app")).toBeVisible();
@@ -112,7 +113,7 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 		expect((await mcpInitialize(playwright, url, token)).status).toBe(401);
 
 		const refused = await startAuthorization(playwright, url, clientId, "st-deny");
-		await page.goto(`${url}/ui/authorize#${refused.requestId}`);
+		await gotoWorkspace(page, `${url}/ui/authorize#${refused.requestId}`);
 		await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
 		await pressByKeyboard(page, "Don't allow");
 		await expect(page.getByRole("heading", { name: "Not allowed" })).toBeVisible();
@@ -122,7 +123,7 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 			page.context().waitForEvent("page"),
 			refusalLink.click(),
 		]);
-		await refusedPage.waitForURL(/\/ui\/account\?/);
+		await refusedPage.waitForURL(/\/ui\/w\/default\/account\?/);
 		const refusal = new URL(refusedPage.url());
 		expect(refusal.searchParams.get("error")).toBe("access_denied");
 		expect(refusal.searchParams.get("state")).toBe("st-deny");
@@ -141,10 +142,10 @@ test("a program on this computer stays on udl with a copyable address that finis
 	const password = "correct horse battery";
 	const codes = await acceptPasswordInvite(page, handle, password);
 	await signOut(page);
-	await page.goto(`${url}/ui/login`);
+	await gotoWorkspace(page, `${url}/ui/login`);
 	await signIn(page, handle, password, codes[0] ?? "");
 	await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-	await page.goto(`${url}/ui/account`);
+	await gotoWorkspace(page, `${url}/ui/account`);
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 	for (const width of [1280, 360]) {
@@ -155,8 +156,8 @@ test("a program on this computer stays on udl with a copyable address that finis
 		const { requestId, verifier } = await startAuthorization(playwright, url, clientId, state, {
 			redirectUri,
 		});
-		await page.goto(`${url}/ui/`);
-		await page.goto(`${url}/ui/authorize#${requestId}`);
+		await gotoWorkspace(page, `${url}/ui/`);
+		await gotoWorkspace(page, `${url}/ui/authorize#${requestId}`);
 		await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
 		const historyBefore = await page.evaluate(() => window.history.length);
 		await page.getByRole("button", { name: "Allow", exact: true }).click();
@@ -220,7 +221,7 @@ test("a guest is refused on the consent page and cannot allow the program", asyn
 	await acceptPasswordInvite(page, handle, password, { role: "guest" });
 	const clientId = await registerClient(playwright, url);
 	const { requestId } = await startAuthorization(playwright, url, clientId, "st-guest");
-	await page.goto(`${url}/ui/authorize#${requestId}`);
+	await gotoWorkspace(page, `${url}/ui/authorize#${requestId}`);
 	await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
 	await expect(page.getByText(/mcp\.connect/)).toBeVisible();
 	await expect(page.getByText(/workspace admin or owner/)).toBeVisible();
@@ -252,7 +253,7 @@ test("device page approves and refuses codes from signed out at 360px by keyboar
 	};
 	const allowed = await start("my-laptop");
 	await page.setViewportSize({ width: 360, height: 800 });
-	await page.goto(`${url}/ui/device`);
+	await gotoWorkspace(page, `${url}/ui/device`);
 	await expect(page).toHaveURL(/\/ui\/login\?next=/);
 	await signIn(page, handle, password, codes[0] ?? "");
 	await expect(page.getByRole("heading", { name: "Connect a program" })).toBeVisible();
@@ -281,8 +282,8 @@ test("device page approves and refuses codes from signed out at 360px by keyboar
 		expect(token.startsWith("udl_pat_")).toBe(true);
 
 		const denied = await start("other-box");
-		await page.goto(`${url}/ui/account`);
-		await page.goto(`${url}/ui/device#${denied.user_code}`);
+		await gotoWorkspace(page, `${url}/ui/account`);
+		await gotoWorkspace(page, `${url}/ui/device#${denied.user_code}`);
 		await expect(page.getByRole("heading", { name: "Connect a program" })).toBeVisible();
 		await expect(page.getByLabel("Code")).toHaveValue("");
 		expect(page.url()).not.toContain(denied.user_code);

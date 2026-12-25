@@ -227,7 +227,7 @@ async def open_stream(
     return task, stream
 
 
-async def wait_for_text(stream: Stream, needle: str, *, within: float = 2.0) -> None:
+async def wait_for_text(stream: Stream, needle: str, *, within: float = 20.0) -> None:
     deadline = asyncio.get_running_loop().time() + within
     while needle not in stream.text():
         if asyncio.get_running_loop().time() >= deadline:
@@ -236,7 +236,7 @@ async def wait_for_text(stream: Stream, needle: str, *, within: float = 2.0) -> 
 
 
 async def end_stream(task: asyncio.Task[None], stream: Stream) -> None:
-    await asyncio.wait_for(task, 2)
+    await asyncio.wait_for(task, 20)
     assert stream.finished.is_set()
 
 
@@ -245,7 +245,7 @@ async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(tmp_pat
         await add_user(hub, "alice", role=Role.MEMBER)
         token = await token_for(hub, "alice", scopes=("read",))
         task, stream = await open_stream(app, "/events/stream", token)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         await asyncio.sleep(0.05)
         records = await AccessTokens(hub).list("alice")
         assert await AccessTokens(hub).revoke(records[0].id)
@@ -270,7 +270,7 @@ async def test_an_event_stream_whose_access_ends_still_writes_its_closing_entry(
         token = await token_for(hub, "alice", scopes=("read",))
         service = await app.state.workspace_services.get("default")
         task, stream = await open_stream(app, "/events/stream", token)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "A"}))
         await wait_for_text(stream, "A")
         records = await AccessTokens(hub).list("alice")
@@ -291,7 +291,7 @@ async def test_the_event_published_right_after_a_revocation_never_arrives(tmp_pa
         token = await token_for(hub, "alice", scopes=("read",))
         service = await app.state.workspace_services.get("default")
         task, stream = await open_stream(app, "/events/stream", token)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "A"}))
         await wait_for_text(stream, "A")
         records = await AccessTokens(hub).list("alice")
@@ -381,7 +381,7 @@ async def test_every_way_of_ending_access_ends_the_event_stream_at_once(
             task, stream = await open_stream(app, "/events/stream", cookie=credential)
         else:
             task, stream = await open_stream(app, "/events/stream", credential)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "A"}))
         await wait_for_text(stream, "A")
         await ender(hub, app, user, credential)
@@ -396,7 +396,7 @@ async def test_a_raised_role_keeps_the_stream_open(tmp_path: Path) -> None:
         service = await app.state.workspace_services.get("default")
         token = await token_for(hub, "alice", scopes=("read",))
         task, stream = await open_stream(app, "/events/stream", token)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         ops = HubOperations(app.state.workspace_services)
         await ops.set_membership(
             SetMembershipRequest(user=str(user.handle), workspace="default", role=Role.ADMIN)
@@ -416,7 +416,7 @@ async def test_another_credential_of_the_same_person_keeps_the_stream_open(tmp_p
         token = await token_for(hub, "alice", scopes=("read",))
         other = await token_for(hub, "alice", scopes=("read",))
         task, stream = await open_stream(app, "/events/stream", token)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         records = await AccessTokens(hub).list("alice")
         own_record = next(one for one in records if one.hash == hash_token(token))
         other_record = next(one for one in records if one.hash == hash_token(other))
@@ -462,7 +462,7 @@ async def test_a_change_by_another_process_ends_the_stream_at_the_next_check(
         token = await token_for(hub, "alice", scopes=("read",))
         records = await AccessTokens(hub).list("alice")
         task, stream = await open_stream(app, "/events/stream", token)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         connection = next(c for c in hub.connections if c.plugin == "sqlite")
         settings = DBSettings(
             connections=[

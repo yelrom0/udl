@@ -1,5 +1,5 @@
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 29.6's proof, in a real browser: the agents' page draws who reports to whom from the humans
@@ -65,7 +65,7 @@ test.afterEach(async ({ page }) => {
 /** A project, a feature, a manager, an implementer and one task on it. */
 async function seed(page: Page, run: string, taskNumber = 1): Promise<Seeded> {
 	// (A page first: a write says where it comes from, and that is the server's own address.)
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	// (Names of this spec's own: the board's spec seeds `fake-${run}` too, and both run at once.)
 	const feature = `agents-${run}`;
 	const manager = `boss-agents-${run}`;
@@ -119,7 +119,7 @@ test("the tree draws who reports to whom, and a drag gives an agent to a manager
 }, testInfo) => {
 	const { manager, agent } = await seed(page, run(testInfo));
 
-	await page.goto("/ui/p/orch/agents");
+	await gotoWorkspace(page, "/ui/p/orch/agents");
 
 	// (The tree: the humans at the root, the manager under them, the implementer under it.)
 	await expect(named(page, "Humans")).toBeVisible();
@@ -163,7 +163,7 @@ test("an agent's page draws its queue, its sizes and its points (29.6)", async (
 }, testInfo) => {
 	const { agent, task } = await seed(page, run(testInfo));
 
-	await page.goto(`/ui/p/orch/agents/${agent}`);
+	await gotoWorkspace(page, `/ui/p/orch/agents/${agent}`);
 
 	// (Its title, its role, and what it runs on.)
 	await expect(page.locator(".udl-plugin-slot h1").first()).toHaveText("Fake");
@@ -183,7 +183,7 @@ test("an agent is made through the page's own form, and paused from it (29.6)", 
 	const { manager } = await seed(page, name);
 	const made = `made-agents-${name}`;
 
-	await page.goto("/ui/p/orch/agents");
+	await gotoWorkspace(page, "/ui/p/orch/agents");
 	await page.getByRole("button", { name: "New agent" }).click();
 	const form = page.getByRole("form", { name: "New agent" });
 	await form.getByLabel("Name").fill(made);
@@ -211,13 +211,13 @@ test("an agent is made through the page's own form, and paused from it (29.6)", 
 	});
 
 	// (A person may pause it from its own page, and resume it again.)
-	await page.goto(`/ui/p/orch/agents/${made}`);
+	await gotoWorkspace(page, `/ui/p/orch/agents/${made}`);
 	await page.getByRole("button", { name: "Pause" }).click();
 	await expect(page.getByRole("button", { name: "Resume" })).toBeVisible({ timeout: 15_000 });
 	await expect(named(page, "paused")).toBeVisible();
 
 	// (Its manager's page still draws what it may do.)
-	await page.goto(`/ui/p/orch/agents/${manager}`);
+	await gotoWorkspace(page, `/ui/p/orch/agents/${manager}`);
 	await expect(named(page, "Its powers")).toContainText("Assign");
 });
 
@@ -226,7 +226,7 @@ test("a manager takes two reports by a drag, and both are drawn under it (29.6)"
 }, testInfo) => {
 	const { manager, agent, spare } = await seed(page, run(testInfo));
 
-	await page.goto("/ui/p/orch/agents");
+	await gotoWorkspace(page, "/ui/p/orch/agents");
 	// (Both start under the humans; one is given to the manager, and the other follows it.)
 	await expect(named(page, "The humans' reports").locator(`[aria-label="${spare}"]`)).toBeVisible();
 	await named(page, agent).dispatchEvent("dragstart");
@@ -261,7 +261,7 @@ test("a manager takes two reports by a drag, and both are drawn under it (29.6)"
 	}
 
 	// (Its own page says where it sits: one line up to its manager.)
-	await page.goto(`/ui/p/orch/agents/${agent}`);
+	await gotoWorkspace(page, `/ui/p/orch/agents/${agent}`);
 	await expect(named(page, "Session")).toBeVisible();
 	await expect(
 		page.locator(".udl-plugin-slot").filter({ hasText: "Session" }).first(),
@@ -272,7 +272,7 @@ test("an agent's fallback models are edited on its page and kept in order (44.2)
 	page,
 }, testInfo) => {
 	const { agent } = await seed(page, run(testInfo));
-	await page.goto(`/ui/p/orch/agents/${agent}`);
+	await gotoWorkspace(page, `/ui/p/orch/agents/${agent}`);
 
 	await page.getByRole("button", { name: "Edit", exact: true }).click();
 	const form = page.getByRole("form", { name: `Edit ${agent}` });
@@ -331,7 +331,7 @@ test("an agent's page says its current model, what it switched from, and clears 
 	page.on("load", () => {
 		loads += 1;
 	});
-	await page.goto(`/ui/p/orch/agents/${agent}`);
+	await gotoWorkspace(page, `/ui/p/orch/agents/${agent}`);
 	const slot = page
 		.locator(".udl-plugin-slot")
 		.filter({ has: page.locator("h1") })
@@ -362,7 +362,7 @@ test("says what each agent has left, from udl's own usage (29.6-usage)", async (
 }, testInfo) => {
 	const { agent, spare } = await seed(page, run(testInfo));
 
-	await page.goto("/ui/p/orch/agents");
+	await gotoWorkspace(page, "/ui/p/orch/agents");
 	const row = named(page, spare);
 	await expect(row).toBeVisible();
 
