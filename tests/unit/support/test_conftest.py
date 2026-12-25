@@ -57,6 +57,10 @@ RETAINS_TEMP = "tests/unit/support/probes/retains_temp.py"
 """A passed test and a failed test, each with its own temporary folder."""
 SLOW = "tests/unit/support/probes/slow.py"
 """Tests that stand still, for the watchdog that names a slow test and its asyncio tasks."""
+MONGO_SHARED = "tests/unit/support/probes/mongo_shared.py"
+"""A probe that uses the shared MongoDB database and changes its shape, run in one worker."""
+MONGO_FAILED = "tests/unit/support/probes/mongo_failed.py"
+"""A probe whose MongoDB test fails after writing a document, then checks the next test is empty."""
 
 
 def child_pytest(
@@ -340,3 +344,25 @@ def test_a_slow_test_keeps_naming_itself_when_collecting_tasks_raises() -> None:
     assert f"{SLOW}::test_a_slow_test_when_collecting_tasks_raises" in done.stderr
     assert "RuntimeError" in done.stderr
     assert done.stderr.index("=== slow test") < done.stderr.index("RuntimeError")
+
+
+def test_the_mongodb_tests_share_one_database_emptied_after_each(tmp_path: Path) -> None:
+    """(Every MongoDB test in a worker uses the same database, emptied after each test; a test
+    that adds a collection or drops an index gets a fresh one, and a direct `mongodb_url` still
+    gets a new database every time.)"""
+    said = tmp_path / "mongo"
+    done = child_pytest(MONGO_SHARED, env={**os.environ, "PROBE_SAID": str(said)})
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "8 passed" in done.stdout, done.stdout + done.stderr
+
+
+def test_a_failed_mongodb_use_is_cleaned_up_too(tmp_path: Path) -> None:
+    """(A MongoDB test that fails after writing a document leaves the next test in the worker an
+    empty database.)"""
+    said = tmp_path / "mongo"
+    done = child_pytest(MONGO_FAILED, "-rA", env={**os.environ, "PROBE_SAID": str(said)})
+
+    out = done.stdout + done.stderr
+    assert "FAILED " + MONGO_FAILED + "::test_a_failed_use_leaves_a_document" in out, out
+    assert "1 failed, 1 passed" in out, out
