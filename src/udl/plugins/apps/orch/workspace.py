@@ -390,9 +390,10 @@ async def check_push(
     seen = await _sha_of(shell, path, _pushed(branch))
     if service is not None and await appgit.is_app_repo(service, repo):
         await appgit.fetch_to_host(service, repo, shell, path, within=GIT)
+        moved = await appgit.remote_branch_sha(service, repo, branch, within=GIT) or ""
     else:
         await _git(shell, ["-C", path, "fetch", "origin"])
-    moved = await _sha_of(shell, path, f"origin/{branch}")
+        moved = await _sha_of(shell, path, f"origin/{branch}")
     if moved and moved != seen and not await _contains(shell, path, moved):
         raise NotAllowed(
             f"{branch!r} has commits this worktree does not",
@@ -656,6 +657,7 @@ async def finish_push(
     title: str | None,
     body: str | None,
     ran: GateRun,
+    max_mib: int = 512,
 ) -> PushResult:
     """Finish a push after its gate passed: git push with the lease pinned to origin's tip,
     `refs/udl/pushed`, the pull request and its link on the task (27.5)."""
@@ -671,6 +673,7 @@ async def finish_push(
             base=check.base,
             origin_sha=check.origin_sha,
             within=GIT,
+            max_mib=max_mib,
         )
     else:
         await _git(

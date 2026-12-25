@@ -42,12 +42,17 @@ _SAFE_ENV: Final = {
     "SSH_ASKPASS": "true",
     "GIT_SSH_COMMAND": "false",
 }
+_UNSET_GIT: Final = (
+    "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY "
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS "
+    "GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_PROXY_COMMAND; "
+)
 _SAFE_GIT: Final = (
     "git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c credential.helper= "
     "-c core.sshCommand=false -c http.proxy= -c core.askPass=true"
 )
 _HOST_BUNDLE: Final = (
-    "f=$(mktemp) || exit 1; "
+    _UNSET_GIT + "f=$(mktemp) || exit 1; "
     f'out=$({_SAFE_GIT} -C "$1" bundle create "$f" "$2" "^$3" 2>&1); rc=$?; '
     'if [ $rc -eq 0 ]; then base64 -w0 "$f"; '
     'elif echo "$out" | grep -q "Refusing to create empty bundle"; then exit 0; '
@@ -55,7 +60,7 @@ _HOST_BUNDLE: Final = (
     'rm -f "$f"; exit 0'
 )
 _HOST_FETCH: Final = (
-    'f=$(mktemp) || exit 1; base64 -d > "$f"; '
+    _UNSET_GIT + 'f=$(mktemp) || exit 1; base64 -d > "$f"; '
     f'{_SAFE_GIT} -C "$1" fetch "$f" "+refs/heads/*:refs/remotes/origin/*"; rc=$?; rm -f "$f"; exit $rc'
 )
 
@@ -123,7 +128,34 @@ async def _local(
             "http.followRedirects=false",
         )
     done = await shell.run(
-        ["git", *helper, *args],
+        [
+            "env",
+            "-u",
+            "GIT_DIR",
+            "-u",
+            "GIT_WORK_TREE",
+            "-u",
+            "GIT_INDEX_FILE",
+            "-u",
+            "GIT_OBJECT_DIRECTORY",
+            "-u",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "-u",
+            "GIT_CONFIG",
+            "-u",
+            "GIT_CONFIG_COUNT",
+            "-u",
+            "GIT_CONFIG_PARAMETERS",
+            "-u",
+            "GIT_CEILING_DIRECTORIES",
+            "-u",
+            "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+            "-u",
+            "GIT_PROXY_COMMAND",
+            "git",
+            *helper,
+            *args,
+        ],
         env=_bare_env(),
         secret_env={"UDL_GIT_TOKEN": token},
         within=within,
@@ -204,7 +236,9 @@ async def fetch_to_host(
                 token="",
                 within=within,
             )
-        except PluginFailed:
+        except PluginFailed as failed:
+            if "Refusing to create empty bundle" not in f"{failed.message}\n{failed.hint or ''}":
+                raise
             return
         data = base64.b64encode(bundle.read_bytes()).decode("ascii")
     finally:
@@ -215,6 +249,26 @@ async def fetch_to_host(
         stdin=data.encode("ascii"),
         within=within,
     )
+
+
+async def remote_branch_sha(
+    service: UDLService, repo: RepoLike, branch: str, *, within: timedelta
+) -> str | None:
+    """The branch's commit in udl's bare repository (read under the repository's lock)."""
+    local = await service.hosts.shell("local")
+    path = bare_path(repo.project, repo.github)
+    async with _lock(path):
+        await _ensure_bare(local, path, within)
+        try:
+            found = await _local(
+                local,
+                ["-C", str(path), "rev-parse", "--verify", f"refs/heads/{branch}"],
+                token="",
+                within=within,
+            )
+        except PluginFailed:
+            return None
+        return found.strip() or None
 
 
 async def push_from_host(
@@ -228,6 +282,7 @@ async def push_from_host(
     base: str,
     origin_sha: str | None,
     within: timedelta,
+    max_mib: int = 512,
 ) -> None:
     """Take the commits `base..sha` out of `worktree` as a bundle, verify them in udl's bare
     repository and push exactly `sha` to `branch` with the lease `origin_sha`."""
@@ -249,7 +304,6 @@ async def push_from_host(
             "The commits could not be put into a bundle for udl",
             hint=str(error),
         ) from error
-    max_mib = 512
     if len(raw) > max_mib * 1024 * 1024:
         raise NotAllowed(
             f"The push is larger than {max_mib} MiB",
@@ -294,16 +348,7 @@ async def push_from_host(
         got = await _local(local, ["-C", str(path), "rev-parse", incoming], token="", within=within)
         if got != sha:
             raise NotAllowed("The bundle's commits are not the commit the push asked for")
-        try:
-            current: str = await _local(
-                local,
-                ["-C", str(path), "rev-parse", "--verify", f"refs/heads/{branch}"],
-                token="",
-                within=within,
-            )
-        except PluginFailed:
-            current = ""
-        lease_value = current.strip() or origin_sha or ""
+        lease_value = origin_sha or ""
         lease = f"--force-with-lease=refs/heads/{branch}:{lease_value}"
         try:
             await _local(

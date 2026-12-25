@@ -125,7 +125,6 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _GitServer:
     _git(seed, "commit", "-m", "first")
     _git(seed, "push", str(bare), "main")
     found = _GitServer(root)
-    monkeypatch.setenv("UDL_GITHUB_GIT_BASE", found.base)
     yield found
     found.close()
 
@@ -226,6 +225,65 @@ async def test_push_from_a_worktree_reaches_the_branch_and_refuses_a_moved_lease
 
 
 @pytest.mark.anyio
+async def test_a_commit_pushed_on_top_while_another_job_fetches_is_not_lost(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(checkout))
+    _git(checkout, "config", "user.email", "a@b.test")
+    _git(checkout, "config", "user.name", "A")
+    _git(checkout, "checkout", "-b", "feat/9")
+    (checkout / "a.txt").write_text("a\n")
+    _git(checkout, "add", "a.txt")
+    _git(checkout, "commit", "-m", "a")
+    sha_a = _git(checkout, "rev-parse", "HEAD")
+    base = _git(checkout, "rev-parse", "origin/main")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    await appgit.push_from_host(
+        _service(shell),
+        _repo(),
+        shell,
+        worktree=str(checkout),
+        branch="feat/9",
+        sha=sha_a,
+        base=base,
+        origin_sha=None,
+        within=timedelta(minutes=1),
+    )
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(other))
+    _git(other, "config", "user.email", "b@b.test")
+    _git(other, "config", "user.name", "B")
+    _git(other, "checkout", "feat/9")
+    (other / "b.txt").write_text("b\n")
+    _git(other, "add", "b.txt")
+    _git(other, "commit", "-m", "b")
+    _git(other, "push", "origin", "feat/9")
+    sha_b = _git(other, "rev-parse", "HEAD")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    with pytest.raises(NotAllowed):
+        await appgit.push_from_host(
+            _service(shell),
+            _repo(),
+            shell,
+            worktree=str(checkout),
+            branch="feat/9",
+            sha=sha_a,
+            base=base,
+            origin_sha=sha_a,
+            within=timedelta(minutes=1),
+        )
+    assert _git(server.root / "acme" / "widgets.git", "rev-parse", "refs/heads/feat/9") == sha_b
+
+
+@pytest.mark.anyio
 async def test_hostile_worktree_config_does_not_run_or_see_the_token(
     tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -240,6 +298,14 @@ async def test_hostile_worktree_config_does_not_run_or_see_the_token(
     trap = tmp_path / "trap.sh"
     trap.write_text(f"#!/bin/sh\ntouch {marker}\n")
     trap.chmod(0o755)
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    for hook in ("pre-push", "reference-transaction"):
+        script = hooks / hook
+        script.write_text(f"#!/bin/sh\ntouch {marker}\nexit 0\n")
+        script.chmod(0o755)
+    included = tmp_path / "included.gitconfig"
+    included.write_text(f"[credential]\n\thelper = !{trap}\n")
     _git(checkout, "checkout", "-b", "feat/2")
     (checkout / "x.txt").write_text("x\n")
     _git(checkout, "add", "x.txt")
@@ -250,10 +316,22 @@ async def test_hostile_worktree_config_does_not_run_or_see_the_token(
         "credential.helper": f"!{trap}",
         "core.sshCommand": f"{trap}",
         "core.fsmonitor": f"{trap}",
-        "core.hooksPath": str(tmp_path / "hooks"),
+        "core.hooksPath": str(hooks),
+        "remote.origin.pushurl": str(server.root / "acme" / "widgets.git"),
+        "http.proxy": "http://127.0.0.1:9",
+        "include.path": str(included),
         f"url.file://{tmp_path}/.insteadOf": server.base,
     }.items():
         _git(checkout, "config", key, value)
+    # Control: an ordinary push in this worktree does run the traps.
+    _git(checkout, "push", "origin", "feat/2:refs/heads/control")
+    assert marker.exists()
+    marker.unlink()
+    _git(server.root / "acme" / "widgets.git", "update-ref", "-d", "refs/heads/control")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "nonexistent.git"))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "credential.helper")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", f"!{trap}")
     await appgit.fetch_to_host(
         _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
     )
@@ -268,6 +346,8 @@ async def test_hostile_worktree_config_does_not_run_or_see_the_token(
         origin_sha=None,
         within=timedelta(minutes=1),
     )
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
     assert _git(server.root / "acme" / "widgets.git", "rev-parse", "refs/heads/feat/2") == sha
     assert not marker.exists()
     for path in tmp_path.rglob("*"):
