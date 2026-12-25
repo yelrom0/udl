@@ -344,7 +344,11 @@ class SQLAlchemyDatabase(DatabasePlugin):
                 # connection: it sets `_connection = None` after queueing the close. The open
                 # runs in a task of its own, which is never cancelled, and closes the connection
                 # as soon as it has one.)
-                opening.add_done_callback(lambda _task: connection.stop())  # pyright: ignore[reportUnknownMemberType]
+
+                def stop_when_opened(_task: object) -> None:
+                    connection.stop()  # pyright: ignore[reportUnknownMemberType]
+
+                opening.add_done_callback(stop_when_opened)
                 raise
             self._aiosqlite_connections = [
                 one
