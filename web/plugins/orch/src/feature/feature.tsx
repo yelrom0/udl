@@ -2,7 +2,7 @@ import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import type { Entry } from "../contents";
 import { featureCrumbs } from "../crumbs";
-import { useReading, useFeature } from "../hooks";
+import { useFeature, useReading } from "../hooks";
 import { specHeadings } from "../markdown";
 import { Page, Said } from "../page";
 import { Links } from "../parts/links";

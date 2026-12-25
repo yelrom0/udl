@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { Entry } from "../contents";
 import { agentCrumbs } from "../crumbs";
 import { counted } from "../format";
-import { useReading, useAgent, useSession } from "../hooks";
+import { useAgent, useReading, useSession } from "../hooks";
 import { asObject, asText, messageOf } from "../json";
 import { type AgentUsage, switchedNote } from "../model";
 import { Page, Said } from "../page";

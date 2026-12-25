@@ -139,6 +139,7 @@ let listGeneration = 0;
 let listInFlight: Promise<void> | null = null;
 let listRefs = 0;
 let listCtx: UIContext | null = null;
+let listOwner: UIContext | null = null;
 let listEventStop: (() => void) | null = null;
 const listListeners = new Set<() => void>();
 
@@ -210,8 +211,20 @@ export function subscribeProjectList(listener: () => void): () => void {
 }
 
 /** Attach a reader to the shared list, and let it go when the last one leaves. */
+function resetForCtx(ctx: UIContext): void {
+	// (A new page context (another tab, or a test) starts with no list; the same one keeps it.)
+	if (listRefs === 0 && listOwner !== ctx) {
+		listOwner = ctx;
+		listGeneration += 1;
+		listInFlight = null;
+		listState = NO_LIST;
+		projectCount = 0;
+	}
+}
+
 function attachProjectList(ctx: UIContext): () => void {
 	syncProjectWorkspace();
+	resetForCtx(ctx);
 	listRefs += 1;
 	listCtx = ctx;
 	if (listEventStop === null) {
@@ -232,10 +245,6 @@ function attachProjectList(ctx: UIContext): () => void {
 			listEventStop?.();
 			listEventStop = null;
 			listCtx = null;
-			listGeneration += 1;
-			listInFlight = null;
-			listState = NO_LIST;
-			projectCount = 0;
 		}
 	};
 }
@@ -248,6 +257,7 @@ function attachProjectList(ctx: UIContext): () => void {
 export function useProjectList(ctx: UIContext, active = true): ProjectListState {
 	const key = listKey();
 	syncProjectWorkspace();
+	resetForCtx(ctx);
 	const state = useSyncExternalStore(
 		subscribeProjectList,
 		() => listState,
