@@ -20,6 +20,7 @@ import { PluginSlot } from "../plugins/slot";
 import { ask } from "../stores/confirms";
 import { jsonObject, saidBy } from "./run";
 import { SchemaForm } from "./SchemaForm";
+import { SigningKey } from "./SigningKey";
 import type { GeneratedAccounts, GeneratedPlugin } from "./spec";
 
 /** What udl says an account is (`AccountInfo`, as the page reads it). */
@@ -164,7 +165,12 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 						<tbody>
 							{accounts.map((account) => (
 								<tr key={account.id}>
-									<td>{account.account}</td>
+									<td>
+										{account.account}
+										{account.integration === "github" && (
+											<SigningKey account={account.account} api={api} />
+										)}
+									</td>
 									<td>{account.access.join(", ") || "—"}</td>
 									<td>
 										{checked[account.id] === undefined ? (
