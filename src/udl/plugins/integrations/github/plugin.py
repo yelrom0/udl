@@ -705,7 +705,11 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         "get_pull",
         title="Read a pull request",
         hints=OperationHints(
-            read_only=True, idempotent=True, open_world=True, resource=account_resource
+            read_only=True,
+            idempotent=True,
+            open_world=True,
+            resource=account_resource,
+            narrow="github.pull",
         ),
         ui=UISpec(group="Pulls", order=1),
     )

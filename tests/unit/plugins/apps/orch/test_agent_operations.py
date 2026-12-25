@@ -53,6 +53,7 @@ from udl.plugins.apps.orch.agents import (
     an_event,
 )
 from udl.plugins.apps.orch.models import AssignTaskRequest
+from udl.plugins.apps.orch.models import Task as TaskShape
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -149,9 +150,11 @@ def test_orch_offers_the_agents_operations() -> None:
     # idempotent: pausing a paused agent is not an error.)
     assert offered["list_agents"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(read_only=True, filters_itself=True, resource=project_resource)
+    ) == OperationHints(
+        read_only=True, filters_itself=True, narrow="orch.review_all", resource=project_resource
+    )
     assert offered["get_agent"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True
+        read_only=True, narrow="orch.review_all"
     )
     assert offered["get_session"].hints.model_copy(
         update={"resource_async": None}
@@ -175,7 +178,7 @@ def test_orch_offers_the_agents_operations() -> None:
     ) == OperationHints(admin=True, destructive=True)
     # (A turn reaches a harness on a host: that is what the open world is.)
     assert offered["send"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        open_world=True
+        open_world=True, narrow="orch.review_all"
     )
 
 
@@ -265,6 +268,69 @@ async def test_an_agent_is_set_and_then_edited(service: UDLService) -> None:
 async def test_a_new_agent_needs_a_title_and_a_runner(service: UDLService) -> None:
     with pytest.raises(NotAllowed, match="needs a title and a runner"):
         await service.call("orch_set_agent", {"name": "boss"})
+
+
+async def test_editing_an_agent_keeps_its_own_access_roles(service: UDLService) -> None:
+    """57.4: a form that sends every field does not reset access roles the agent was given."""
+    await service.call(
+        "orch_set_agent",
+        {"name": "boss", "title": "Boss", "runner": "fake", "access": ["agent-plans"]},
+    )
+    edited = await service.call(
+        "orch_set_agent",
+        {
+            "name": "boss",
+            "title": "Boss",
+            "runner": "fake",
+            "role": "implementer",
+            "manages": {"plan": True},
+            "access": ["agent-plans"],
+        },
+    )
+    assert isinstance(edited, AgentShape)
+    assert edited.access == ["agent-plans"]
+
+
+async def test_an_agent_access_role_that_does_not_exist_is_refused(service: UDLService) -> None:
+    with pytest.raises(NotAllowed, match="There is no role called 'agent-worke'"):
+        await service.call(
+            "orch_set_agent",
+            {"name": "boss", "title": "Boss", "runner": "fake", "access": ["agent-worke"]},
+        )
+
+
+async def test_a_workspace_own_role_gives_an_agent_its_manager_power(service: UDLService) -> None:
+    """57.4: the powers come from the same statements the call is checked with, so a custom role
+    bound to the agent that allows `orch.plan` really lets it size its report's task."""
+    await service.call(
+        "orch_set_agent", {"name": "boss", "title": "Boss", "runner": "fake", "role": "manager"}
+    )
+    await service.call(
+        "orch_set_agent",
+        {"name": "doer", "title": "Doer", "runner": "fake", "manager": "boss"},
+    )
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    task = await tasks.task("udl", "F-1.1")
+    assert task is not None
+    await tasks.save_task(task.model_copy(update={"assignee": "doer"}))
+    await service.call(
+        "set_role",
+        {
+            "name": "planner",
+            "statements": [
+                {"effect": "allow", "permissions": ["orch.plan"], "resources": ["workspace"]}
+            ],
+        },
+    )
+    await service.call("bind_role", {"subject": "agent:boss", "role": "planner"})
+    token = current_principal.set(Principal(kind=PrincipalKind.AGENT, name="boss", role="manager"))
+    try:
+        edited = await service.call("orch_set_task", {"key": "F-1.1", "size": "M"})
+    finally:
+        current_principal.reset(token)
+    assert isinstance(edited, TaskShape)
+    assert edited.size == "M"
 
 
 async def test_a_stored_agent_with_a_persons_name_is_still_listed(

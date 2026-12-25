@@ -56,19 +56,21 @@ def test_orch_offers_the_tasks_operations() -> None:
     assert [name for name in offered if name in TASK_OPERATIONS] == TASK_OPERATIONS
     assert offered["list_tasks"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(read_only=True, filters_itself=True, resource=project_resource)
+    ) == OperationHints(
+        read_only=True, filters_itself=True, narrow="orch.work", resource=project_resource
+    )
     assert offered["get_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, resource=project_resource
+        read_only=True, narrow="orch.work", resource=project_resource
     )
     assert offered["set_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        idempotent=True, resource=project_resource
+        idempotent=True, narrow="orch.plan", resource=project_resource
     )
     assert offered["move_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        permission="orch.write", resource=project_resource
+        permission="orch.write", narrow="orch.review_all", resource=project_resource
     )
     assert offered["split_task"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(resource=project_resource)
+    ) == OperationHints(narrow="orch.plan", resource=project_resource)
     assert offered["list_tasks"].request is ListTasksRequest
     assert offered["list_tasks"].response is Tasks
     assert offered["get_task"].request is GetTaskRequest

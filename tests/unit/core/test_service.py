@@ -2004,3 +2004,14 @@ def test_mask_secrets_walks_nested_dicts_lists_sets_and_models() -> None:
     )
     masked = service.mask_secrets("a secret-one b secret-two c secret-three d secret-four")
     assert masked == "a *** b *** c *** d ***"
+
+
+def test_an_app_service_on_a_hub_without_a_workspace_has_no_workspace_rights() -> None:
+    from udl.core.service import operation_workspace
+
+    standalone = UDLService.__new__(UDLService)
+    vars(standalone).update({"workspace": None, "hub_db": None})
+    assert operation_workspace(standalone) == "default"
+    on_hub = UDLService.__new__(UDLService)
+    vars(on_hub).update({"workspace": None, "hub_db": object()})
+    assert operation_workspace(on_hub) is None

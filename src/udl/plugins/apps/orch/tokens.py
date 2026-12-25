@@ -3,8 +3,8 @@
 - tokens.py -
 ------------
 
-An agent's token: what an agent sends to call udl as itself (27.2), and the one place roles are
-compared.
+An agent's token: what an agent sends to call udl as itself (27.2). Its access roles are what
+the permission engine checks (57.4).
 
 A token is `udl_agent_<random>`; only its SHA-256 is kept (orch.records.AgentToken), and the
 token itself is in udl's secret store at `apps/orch/agents/<name>/token`, where the dispatcher
@@ -13,12 +13,14 @@ implementer the handful of operations that are its work, a manager the same (27.
 powers it switches on), a reviewer every orch_* operation that is not admin. Everything else —
 and every operation that is not orch's — is refused, whatever its hints.
 
-udl.interfaces.security asks a book (OrchTokens) who a token belongs to; udl.core.service asks
-refused() before it runs an operation an agent called. Nothing else compares a role.
+udl.interfaces.security asks a book (OrchTokens) who a token belongs to; udl.core.service
+checks the agent's statements and its owner's ceiling before it runs an operation an agent
+called.
 """
 
 # System Imports
 import contextlib
+import functools
 import logging
 import secrets
 from datetime import timedelta
@@ -29,17 +31,18 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 
 # Local Imports
 from udl.clock import Clock, SystemClock
+from udl.core.operations import Operation
 from udl.db.records import Name
 from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError, Unauthorized
 from udl.interfaces.security import AGENT_PREFIX, credentialless_is_owner
 from udl.people.access_changes import notify_access_changed
+from udl.people.policy import Statement
 from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.people.records import UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import name_rewrite, names
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.chat import chat_secret_ref
-from udl.plugins.apps.orch.managers import switched_on
 from udl.plugins.apps.orch.records import (
     AgentRecords,
     AgentToken,
@@ -56,7 +59,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AGENT_PREFIX",
-    "ROLE_OPERATIONS",
     "IssueTokenRequest",
     "IssueTokenResponse",
     "OrchTokens",
@@ -80,49 +82,6 @@ class _Model(BaseModel):
 # ---------------------------------------------------------------------------------------------
 
 
-_IMPLEMENTER: Final = frozenset(
-    {
-        "orch_my_task",
-        "orch_get_task",
-        "orch_get_feature",
-        "orch_list_tasks",
-        "orch_add_note",
-        "orch_add_link",
-        "orch_ask",
-        "orch_block",
-        "orch_reply",
-        "orch_list_questions",
-        "orch_get_question",
-        "orch_push",
-        "orch_run_checks",
-        "orch_run_test",
-        "orch_pr_status",
-        "orch_gates",
-        "orch_get_gate",
-        "orch_stop_gate",
-        "orch_list_tests",
-        "orch_stop_test",
-        "orch_ready",
-        # (A merge is a person's, or — where the project's `merge` is `agent` — the task's own
-        # assignee's: the operation refuses anyone else (28.3).)
-        "orch_merge",
-        # (A read-only operation of another kind: an implementer reads the PR it pushed.)
-        "github_get_pull",
-    }
-)
-"""What an implementer may call: its own work, and nothing that changes udl's setup."""
-
-_MANAGER: Final = _IMPLEMENTER | frozenset(
-    {
-        # (A manager passes up what it cannot answer, and closes what nobody answered: 28.1.
-        # Answering is 27.8's `answer` power, and the subtree check is the operation's.)
-        "orch_escalate",
-        "orch_close_question",
-    }
-)
-"""What a manager may call: an implementer's work, and what it does for its reports (27.8 adds
-the powers it switches on)."""
-
 CHAT_REFUSED: Final = frozenset(
     {
         # (A chat is the person's own work, done through udl: it may do what they may, but not
@@ -141,15 +100,73 @@ CHAT_ALWAYS: Final = frozenset({"orch_chat_ask_permission"})
 Every other `orch_chat_*` is the person's, so a chat cannot start, read, stop or answer one —
 its own included: it cannot answer its own prompts."""
 
-ROLE_OPERATIONS: Final[dict[AgentRole, frozenset[str]]] = {
-    AgentRole.IMPLEMENTER: _IMPLEMENTER,
-    # (A manager may do an implementer's work, and answer its reports' questions; 27.8 adds the
-    # powers it switches on, each checked against its own subtree.)
-    AgentRole.MANAGER: _MANAGER,
-    # (A reviewer may call every orch_* operation that is not admin: see allowed().)
-    AgentRole.REVIEWER: frozenset(),
-}
-"""What each role may call: the only place a role is compared."""
+
+def agent_roles(role: AgentRole, powers: ManagerPowers | None = None) -> tuple[str, ...]:
+    """The built-in permission roles an agent of `role` with `powers` holds (57.4)."""
+    from udl.people.permissions import agent_access_roles
+
+    given: tuple[str, ...] = ()
+    if powers is not None:
+        given = tuple(
+            power for power in ("assign", "answer", "review", "plan") if getattr(powers, power)
+        )
+    return agent_access_roles(str(role), given)
+
+
+def agent_statements(role: AgentRole, powers: ManagerPowers | None = None) -> tuple[Statement, ...]:
+    """The statements an agent's roles give it (57.4), read by the permission engine."""
+    from udl.people.permissions import workspace_statements
+
+    statements: list[Statement] = []
+    for name in agent_roles(role, powers):
+        statements.extend(workspace_statements(name))
+    return tuple(statements)
+
+
+@functools.cache
+def _builtin_operations() -> dict[str, Operation | None]:
+    """udl's built-in operations by name, for the agent role check (57.4)."""
+    from udl.core.operations import OperationRegistry
+    from udl.plugins.registry import PluginRegistry
+
+    found = OperationRegistry.discover(PluginRegistry.discover(builtin_only=True))
+    return {name: found.get(name) for name in found.names()}
+
+
+def _op_allows(statements: tuple[Statement, ...] | None, name: str, admin: bool) -> bool:
+    from udl.people.permissions import evaluate_for, required_permission
+    from udl.people.policy import WORKSPACE
+
+    if statements is None:
+        return False
+    op = _builtin_operations().get(name)
+    if op is None:
+        return False
+    return evaluate_for(statements, required_permission(op), op.hints.narrow, WORKSPACE).allowed
+
+
+def agent_allowed(
+    role: AgentRole,
+    name: str,
+    *,
+    admin: bool = False,
+    powers: ManagerPowers | None = None,
+    operations: dict[str, Operation] | None = None,
+) -> bool:
+    """Whether the statements of an agent's roles allow the operation `name` (57.4)."""
+    from udl.people.permissions import evaluate_for, required_permission
+    from udl.people.policy import WORKSPACE
+
+    if admin and role is AgentRole.REVIEWER:
+        return False
+    if operations is not None:
+        op = operations.get(name)
+        if op is None:
+            return False
+        return evaluate_for(
+            agent_statements(role, powers), required_permission(op), op.hints.narrow, WORKSPACE
+        ).allowed
+    return _op_allows(agent_statements(role, powers), name, admin)
 
 
 def allowed(
@@ -159,17 +176,15 @@ def allowed(
 
     A manager's `powers` switch on more (27.8): `assign`, `answer`, `review` and `plan`, each over
     its own subtree (which the operation itself checks)."""
-    if name in ROLE_OPERATIONS.get(role, frozenset()):
-        return True
-    if role is AgentRole.MANAGER and name in switched_on(powers):
-        return True
-    return role is AgentRole.REVIEWER and name.startswith("orch_") and not admin
+    return agent_allowed(role, name, admin=admin, powers=powers)
 
 
 def refused(
     principal: Principal, name: str, *, admin: bool, powers: ManagerPowers | None = None
 ) -> None:
-    """Raise NotAllowed when `principal` (an agent) may not call `name`."""
+    """Raise NotAllowed when `principal` (an agent) may not call `name` (kept for the
+    operations' own calls and the 27.2/27.8 tests; the service checks the same roles through
+    the one permission engine)."""
     role = AgentRole(principal.role) if principal.role in tuple(AgentRole) else None
     if role is not None and allowed(role, name, admin=admin, powers=powers):
         return
@@ -184,27 +199,19 @@ def refused(
 
 
 async def refused_for(service: UDLService, principal: Principal, name: str, *, admin: bool) -> None:
-    """`refused()`, with the powers the agent's record gives it (27.8).
-
-    It reads the agent's record on every agent call, before the operation runs: one read per
-    request is the price of a power that changes without a restart. If agents ever get chatty
-    enough for it to show, cache the record per request (the service's principal is the key)."""
-    if principal.is_chat:
-        if name in CHAT_ALWAYS:
-            return
-        if admin or name in CHAT_REFUSED or name.startswith("orch_chat_"):
-            raise NotAllowed(
-                f"{name} is not one of the operations a chat's token may call",
-                hint="A chat's token does the person's work through udl; it cannot hand out "
-                "tokens, change auto merge, write the secret store, change an account or an "
-                "agent, or manage a chat (27.11).",
-            )
+    """Refuse a chat's token what it may not call (27.11). An agent's access roles are checked
+    by the permission engine (57.4), with its owner's ceiling."""
+    if not principal.is_chat:
         return
-    powers: ManagerPowers | None = None
-    if principal.name:
-        found = await AgentRecords(AppRecords(service.db)).agent(principal.name)
-        powers = found.manages if found is not None else None
-    refused(principal, name, admin=admin, powers=powers)
+    if name in CHAT_ALWAYS:
+        return
+    if admin or name in CHAT_REFUSED or name.startswith("orch_chat_"):
+        raise NotAllowed(
+            f"{name} is not one of the operations a chat's token may call",
+            hint="A chat's token does the person's work through udl; it cannot hand out "
+            "tokens, change auto merge, write the secret store, change an account or an "
+            "agent, or manage a chat (27.11).",
+        )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -384,6 +391,7 @@ class OrchTokens:
             kind=PrincipalKind.AGENT,
             name=agent.name,
             role=str(agent.role),
+            roles=agent.access_roles(),
             on_behalf_of=person,
             credential=str(found.id),
         )

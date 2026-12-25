@@ -773,6 +773,9 @@ class Agent(Record):
     """How long an outage lasts when the harness gave no time (44.1)."""
     host: HostName = "local"
     role: AgentRole = AgentRole.IMPLEMENTER
+    access: list[str] | None = None
+    """The built-in or custom access roles it holds (57.4); None: read from `role` and
+    `manages` (an empty list gives nothing)."""
     manager: Name | None = None
     manages: ManagerPowers = Field(default_factory=ManagerPowers)
     projects: list[Name] = Field(default_factory=list)
@@ -785,6 +788,27 @@ class Agent(Record):
     offline: bool = False
     """Whether its host could not be reached: what a failed `check_host` sets, so no session is
     started there until it answers again (27.7)."""
+
+    def access_roles(self) -> tuple[str, ...]:
+        """The access roles it holds (57.4): its `access` list, or the built-in roles its old
+        `role` and `manages` give it. An unknown or empty role gives nothing, never a default."""
+        if self.access is not None:
+            return tuple(self.access)
+        from udl.people.permissions import agent_access_roles
+
+        powers = tuple(
+            power
+            for power in ("assign", "answer", "review", "plan")
+            if getattr(self.manages, power)
+        )
+        return agent_access_roles(str(self.role), powers)
+
+    def powers(self) -> ManagerPowers:
+        """The manager powers its access roles give (57.4), agreeing with `manages`."""
+        from udl.plugins.apps.orch.agents import powers_for_access
+
+        return powers_for_access(self.access_roles())
+
     last_news: str = ""
     """What a manager was last told about its reports (27.8): the same news again is no turn."""
     last_merge_news: str = ""

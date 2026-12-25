@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatch
+from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from uuid import UUID, uuid4
@@ -84,6 +85,7 @@ from udl.plugins.apps.orch.agents import (
     GetAgentRequest,
     GetSessionRequest,
     ListAgentsRequest,
+    ManagerPowers,
     OpenTask,
     PauseAgentRequest,
     ResumeAgentRequest,
@@ -525,6 +527,55 @@ _CHATS: tuple[str, ...] = ("orch", "chats")
 _RUNNERS: tuple[str, ...] = ("orch", "runners")
 """The CLI words a harness's operations live under: `udl orch runners [install]`."""
 
+_AGENT_WORK_OPS: frozenset[str] = frozenset(
+    {
+        "my_task",
+        "get_task",
+        "get_feature",
+        "list_tasks",
+        "add_note",
+        "add_link",
+        "ask",
+        "block",
+        "reply",
+        "list_questions",
+        "get_question",
+        "push",
+        "run_checks",
+        "run_test",
+        "pr_status",
+        "gates",
+        "get_gate",
+        "stop_gate",
+        "list_tests",
+        "stop_test",
+        "ready",
+        "merge",
+    }
+)
+_AGENT_SUPERVISE_OPS: frozenset[str] = _AGENT_WORK_OPS | frozenset({"escalate", "close_question"})
+_AGENT_POWER_OPS: dict[str, frozenset[str]] = {
+    "orch.assigns": frozenset({"assign", "reorder_queue", "suggest"}),
+    "orch.answers": frozenset({"answer"}),
+    "orch.review": frozenset({"review_task"}),
+    "orch.plan": frozenset({"set_task", "split_task"}),
+}
+
+
+def _narrow_for(op: Operation) -> str | None:
+    """The agent role permission an operation also allows (57.4), matching the old role table."""
+    if op.name in _AGENT_WORK_OPS:
+        return "orch.work"
+    if op.name in _AGENT_SUPERVISE_OPS:
+        return "orch.supervise"
+    for permission, power_names in _AGENT_POWER_OPS.items():
+        if op.name in power_names:
+            return permission
+    if not op.hints.admin:
+        return "orch.review_all"
+    return None
+
+
 __all__ = ["Orch"]
 
 
@@ -598,7 +649,9 @@ async def _visibility_for(
         db=service.db,
         registry=service.registry,
     )
-    if evaluate(statements, "orch.read", WORKSPACE).allowed:
+    from udl.people.permissions import evaluate_read
+
+    if evaluate_read(statements, WORKSPACE).allowed:
         return _Visibility(True, statements, frozenset())
     if projects is None:
         projects = await stored.ProjectRecords(AppRecords(service.db)).projects()
@@ -958,7 +1011,7 @@ async def _host_field_resource(service: PermissionService, request: BaseModel) -
     return WORKSPACE
 
 
-async def _gates_resource(service: PermissionService, request: BaseModel) -> Touches:
+async def _gates_resource(service: PermissionService, request: BaseModel) -> Touches | str:
     resources: list[str] = []
     host = getattr(request, "host", None)
     if isinstance(host, str) and host:
@@ -1928,7 +1981,12 @@ class Orch(AppPlugin[OrchSettings]):
         return [
             replace(
                 op,
-                hints=op.hints.model_copy(update={"resource_async": _orch_resource(op.name)}),
+                hints=op.hints.model_copy(
+                    update={
+                        "resource_async": _orch_resource(op.name),
+                        "narrow": _narrow_for(op),
+                    }
+                ),
             )
             for op in ops
         ]
@@ -2292,6 +2350,51 @@ class Orch(AppPlugin[OrchSettings]):
         if found is not None:
             await self._may_control_agent(found)
         given = request.model_dump(exclude={"name", "manager", "owner"}, exclude_none=True)
+        from udl.people.permissions import BUILT_IN_ROLES, agent_access_roles
+        from udl.plugins.apps.orch.agents import powers_for_access
+
+        effective_role = request.role or (
+            found.role if found is not None else AgentRole.IMPLEMENTER
+        )
+        effective_manages = (
+            request.manages
+            if request.manages is not None
+            else (found.manages if found is not None else ManagerPowers())
+        )
+        built_in_agent_roles = {name for name in BUILT_IN_ROLES if name.startswith("agent-")}
+        if request.access is not None:
+            access = list(request.access)
+            known = set(BUILT_IN_ROLES)
+            if self.service is not None:
+                with contextlib.suppress(UDLError, PluginError):
+                    known.update(role.name for role in await self.service.roles().list_roles())
+            unknown = [name for name in access if name not in known]
+            if unknown:
+                raise NotAllowed(
+                    f"There is no role called {unknown[0]!r}",
+                    hint="Use one of the roles there are: " + ", ".join(sorted(known)) + ".",
+                )
+            given["access"] = access
+            given["manages"] = powers_for_access(access)
+        elif found is not None and (
+            (request.role is not None and request.role != found.role)
+            or (request.manages is not None and request.manages != found.manages)
+        ):
+            access = list(
+                agent_access_roles(
+                    str(effective_role),
+                    tuple(
+                        power
+                        for power in ("assign", "answer", "review", "plan")
+                        if getattr(effective_manages, power)
+                    ),
+                )
+            )
+            if found.access is not None:
+                kept = [name for name in found.access if name not in built_in_agent_roles]
+                access = kept + access
+            given["access"] = access
+            given["manages"] = powers_for_access(access)
         owner_given = request.owner is not None
         new_owner: str | None = None
         if owner_given:
@@ -2336,6 +2439,19 @@ class Orch(AppPlugin[OrchSettings]):
                 given["owner"] = new_owner
             elif maker is not None:
                 given["owner"] = maker
+            if "access" not in given:
+                access = list(
+                    agent_access_roles(
+                        str(effective_role),
+                        tuple(
+                            power
+                            for power in ("assign", "answer", "review", "plan")
+                            if getattr(effective_manages, power)
+                        ),
+                    )
+                )
+                given["access"] = access
+                given["manages"] = powers_for_access(access)
             found = stored.Agent(name=request.name, **given)
         else:
             if owner_given and new_owner != found.owner:
@@ -3313,7 +3429,11 @@ class Orch(AppPlugin[OrchSettings]):
         if caller is None or caller.kind is not principals.PrincipalKind.AGENT:
             return
         agent = await stored.AgentRecords(self.records).agent(caller.name)
-        if agent is None or agent.role is not AgentRole.MANAGER or not agent.manages.plan:
+        if (
+            agent is None
+            or agent.role is not AgentRole.MANAGER
+            or not (await self._powers_of(agent)).plan
+        ):
             raise NotAllowed(
                 f"{caller.name!r} does not size {task.key!r}: it takes the `plan` power",
                 hint="A manager's `plan` power is what sizes work; a person may size anything.",
@@ -3342,7 +3462,9 @@ class Orch(AppPlugin[OrchSettings]):
             if self.service is None:
                 raise NotAllowed("The orch app is not running on a service")
             needed = "decide.done" if request.to == DONE else "decide.merge"
-            await require_permission(self.service, needed, f"project:{project}")
+            await require_permission(
+                self.service, needed, f"project:{project}", narrow="orch.review_all"
+            )
         moved = await tasks.move(found, request.to, by=_by(principal()), note=request.note)
         return as_shape(Task, moved)
 
@@ -5164,6 +5286,15 @@ class Orch(AppPlugin[OrchSettings]):
             approval=approval,
         )
 
+    async def _powers_of(self, agent: stored.Agent) -> ManagerPowers:
+        """An agent's manager powers, from the same statements its call is checked with (57.4),
+        so a workspace's own role bound to it counts as much as a built-in one."""
+        from udl.plugins.apps.orch.agents import powers_of
+
+        if self.service is None:
+            return agent.powers()
+        return await powers_of(self.service, agent)
+
     async def _reviewed(
         self, project: str, task: stored.Task, head: str
     ) -> tuple[str | None, ManagerVerdict | None]:
@@ -5174,7 +5305,7 @@ class Orch(AppPlugin[OrchSettings]):
         agents = stored.AgentRecords(self.records)
         above = managers_of(await agents.agents(), task.assignee)
         for one in above:
-            if not one.manages.review:
+            if not (await self._powers_of(one)).review:
                 continue
             found = await stored.ReviewRecords(self.records).for_head(project, task.key, head)
             # (Only this manager's review is its OK: one saved under another name — a report's
@@ -5194,7 +5325,7 @@ class Orch(AppPlugin[OrchSettings]):
         if who is None or not who.is_agent:
             return
         found = await stored.AgentRecords(self.records).agent(who.name)
-        if found is None or not found.manages.plan:
+        if found is None or not (await self._powers_of(found)).plan:
             return
         below = await bosses.subtree(stored.AgentRecords(self.records), who.name)
         tasks = await stored.TaskRecords(self.records).tasks(project)
@@ -5231,7 +5362,7 @@ class Orch(AppPlugin[OrchSettings]):
             raise NotAllowed("a review is an agent's: a person merges, and does not need one")
         agents = stored.AgentRecords(self.records)
         found = await agents.agent(who.name)
-        if found is None or not found.manages.review:
+        if found is None or not (await self._powers_of(found)).review:
             raise NotAllowed(
                 f"{who.name} has no review power",
                 hint="A manager reviews its reports' work when its `manages.review` is on (27.8).",

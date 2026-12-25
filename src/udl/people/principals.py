@@ -48,6 +48,9 @@ class Principal(BaseModel):
     role: str | None = None
     """The agent's role (implementer, manager or reviewer), or a person's role in the workspace;
     an owner has none."""
+    roles: tuple[str, ...] | None = None
+    """The built-in roles an agent (its `access`) or an automation runs with (57.4); None is
+    the old agent shape, read from `role` and its powers."""
     chat: UUID | None = None
     """The chat a chat's token is for (None for an owner and for an agent)."""
     user_id: UUID | None = None
