@@ -47,6 +47,8 @@ from udl.plugins.apps.orch.records import (
     ChatPermission,
     ChatToken,
     HumanAction,
+    MentionRun,
+    MentionToken,
     SessionEvent,
     SessionRecords,
 )
@@ -496,6 +498,8 @@ def test_orch_brings_its_kinds() -> None:
         Chat,
         ChatPermission,
         ChatToken,
+        MentionToken,
+        MentionRun,
         SessionEvent,
         HumanAction,
         QuestionRecord,
