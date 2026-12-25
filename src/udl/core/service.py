@@ -207,6 +207,7 @@ from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
 from udl.people.policy import Statement
 from udl.people.principals import Principal, browser_caller, current_principal
+from udl.people.sessions import require_confirmed
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,
@@ -552,8 +553,11 @@ class UDLService:
             )
         await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
         statements = await _call_statements(self, who)
-        if isinstance(request, Mapping):
+        was_mapping = isinstance(request, Mapping)
+        if was_mapping:
             await _check_permission(self, op, statements, None)
+            if op.hints.browser_only:
+                await require_confirmed(self.hub_db, who, self.clock.now())
             request = op.request.model_validate(request)
         elif not isinstance(request, op.request):
             raise TypeError(
@@ -561,6 +565,8 @@ class UDLService:
                 f"not a {type(request).__name__}"
             )
         await _check_permission(self, op, statements, request)
+        if op.hints.browser_only and not was_mapping:
+            await require_confirmed(self.hub_db, who, self.clock.now())
         if on_event is not None:
             return await op.method(self, request, on_event=on_event)
         return await op.method(self, request)
