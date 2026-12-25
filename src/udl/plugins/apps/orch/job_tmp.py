@@ -123,9 +123,11 @@ def _same_task(
     same_task: bool,
     project: str | None,
     task: str | None,
+    known_job_ids: set[str],
 ) -> bool:
     return (
         same_task
+        and data.get("job") in known_job_ids
         and project is not None
         and task is not None
         and data.get("project") == project
@@ -140,6 +142,7 @@ def _create_local(
     task: str,
     now: datetime,
     keep_job_ids: set[str],
+    known_job_ids: set[str],
     same_task_cleanup: bool,
 ) -> str:
     root = _local_root()
@@ -150,6 +153,7 @@ def _create_local(
         root,
         now=now,
         keep_job_ids=keep_job_ids,
+        known_job_ids=known_job_ids,
         project=project,
         task=task,
         same_task=same_task_cleanup,
@@ -174,6 +178,7 @@ def _clean_local(
     *,
     now: datetime,
     keep_job_ids: set[str],
+    known_job_ids: set[str],
     project: str | None = None,
     task: str | None = None,
     same_task: bool = False,
@@ -184,7 +189,13 @@ def _clean_local(
         data = _marker_of(folder)
         if data is None or _keep(data, keep_job_ids):
             continue
-        if _expired(data, now) or _same_task(data, same_task=same_task, project=project, task=task):
+        if _expired(data, now) or _same_task(
+            data,
+            same_task=same_task,
+            project=project,
+            task=task,
+            known_job_ids=known_job_ids,
+        ):
             with contextlib.suppress(OSError):
                 shutil.rmtree(folder)
 
@@ -224,6 +235,7 @@ async def _clean_remote(
     *,
     now: datetime,
     keep_job_ids: set[str],
+    known_job_ids: set[str],
     project: str | None = None,
     task: str | None = None,
     same_task: bool = False,
@@ -238,7 +250,14 @@ async def _clean_remote(
         for path, data in found
         if not _keep(data, keep_job_ids)
         and (
-            _expired(data, now) or _same_task(data, same_task=same_task, project=project, task=task)
+            _expired(data, now)
+            or _same_task(
+                data,
+                same_task=same_task,
+                project=project,
+                task=task,
+                known_job_ids=known_job_ids,
+            )
         )
     ]
     await _remove_remote_paths(shell, chosen)
@@ -252,10 +271,12 @@ async def create(
     task: str,
     now: datetime,
     keep_job_ids: Collection[str | UUID] | None = None,
+    known_job_ids: Collection[str | UUID] | None = None,
     same_task_cleanup: bool = True,
-) -> str | None:
+) -> str:
     """Make the job's own temporary folder, remove old ones of the task, and answer its path."""
     keep: set[str] = set() if keep_job_ids is None else {str(one) for one in keep_job_ids}
+    known: set[str] = set() if known_job_ids is None else {str(one) for one in known_job_ids}
     if shell.host.transport is HostTransport.LOCAL:
         return _create_local(
             job_id=job_id,
@@ -263,6 +284,7 @@ async def create(
             task=task,
             now=now,
             keep_job_ids=keep,
+            known_job_ids=known,
             same_task_cleanup=same_task_cleanup,
         )
     return await _create_remote(
@@ -272,6 +294,7 @@ async def create(
         task=task,
         now=now,
         keep_job_ids=keep,
+        known_job_ids=known,
         same_task_cleanup=same_task_cleanup,
     )
 
@@ -284,6 +307,7 @@ async def _create_remote(
     task: str,
     now: datetime,
     keep_job_ids: set[str],
+    known_job_ids: set[str],
     same_task_cleanup: bool,
 ) -> str:
     root = await _remote_root(shell)
@@ -291,6 +315,7 @@ async def _create_remote(
         shell,
         now=now,
         keep_job_ids=keep_job_ids,
+        known_job_ids=known_job_ids,
         project=project,
         task=task,
         same_task=same_task_cleanup,
@@ -350,17 +375,6 @@ def _remove_local(folder: Path, job_id: UUID | None = None) -> bool:
     return True
 
 
-async def clean_expired(
-    shell: HostShell, *, now: datetime, keep_job_ids: Collection[str | UUID]
-) -> None:
-    """Remove expired job folders on the job's host (a best-effort tidy-up)."""
-    keep = {str(one) for one in keep_job_ids}
-    if shell.host.transport is HostTransport.LOCAL:
-        _clean_local(_local_root(), now=now, keep_job_ids=keep)
-        return
-    await _clean_remote(shell, now=now, keep_job_ids=keep)
-
-
 async def clean_task(
     shell: HostShell,
     *,
@@ -368,14 +382,17 @@ async def clean_task(
     project: str,
     task: str,
     keep_job_ids: Collection[str | UUID],
+    known_job_ids: Collection[str | UUID] | None = None,
 ) -> None:
     """Remove old job folders of `task` and expired ones on the job's host (best effort)."""
-    keep = {str(one) for one in keep_job_ids}
+    keep: set[str] = {str(one) for one in keep_job_ids}
+    known: set[str] = set() if known_job_ids is None else {str(one) for one in known_job_ids}
     if shell.host.transport is HostTransport.LOCAL:
         _clean_local(
             _local_root(),
             now=now,
             keep_job_ids=keep,
+            known_job_ids=known,
             project=project,
             task=task,
             same_task=True,
@@ -385,6 +402,7 @@ async def clean_task(
         shell,
         now=now,
         keep_job_ids=keep,
+        known_job_ids=known,
         project=project,
         task=task,
         same_task=True,

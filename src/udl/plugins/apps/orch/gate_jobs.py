@@ -540,12 +540,17 @@ class GateJobs:
                     if not kept:
                         path = await job_tmp.folder_for(shell, found.id)
                         await job_tmp.remove(shell, path, found.id)
+                    known = {
+                        one.id
+                        for one in await self._jobs.jobs(project=found.project, task=found.task)
+                    }
                     await job_tmp.clean_task(
                         shell,
                         now=self._clock.now(),
                         project=found.project,
                         task=found.task,
                         keep_job_ids=active if kept else active - {found.id},
+                        known_job_ids=known,
                     )
                 except Exception:
                     log.warning("cleaning gate job %s's temporary folder", found.id, exc_info=True)
@@ -704,10 +709,13 @@ class GateJobs:
         finally:
             made = self._temps.pop(queued.id, None)
             if made is not None:
-                shell, path = made
-                final = await self._jobs.job(queued.id)
-                if final is None or final.state is not GateState.FAILED:
-                    await job_tmp.remove(shell, path, queued.id)
+                try:
+                    shell, path = made
+                    final = await self._jobs.job(queued.id)
+                    if final is None or final.state is not GateState.FAILED:
+                        await job_tmp.remove(shell, path, queued.id)
+                except Exception:
+                    log.warning("removing gate job %s's temporary folder", queued.id, exc_info=True)
 
     async def _watch_stopped(self, job_id: UUID) -> GateJob | None:
         """Look for a stop written by another process (the CLI), and answer the record."""
@@ -722,6 +730,9 @@ class GateJobs:
         if not task.worktree:
             return None
         keep = {one.id for one in await self._jobs.unfinished()}
+        known = {
+            one.id for one in await self._jobs.jobs(project=running.project, task=running.task)
+        }
         path = await job_tmp.create(
             shell,
             job_id=running.id,
@@ -729,10 +740,10 @@ class GateJobs:
             task=running.task,
             now=self._clock.now(),
             keep_job_ids=keep,
+            known_job_ids=known,
             same_task_cleanup=True,
         )
-        if path is not None:
-            self._temps[running.id] = (shell, path)
+        self._temps[running.id] = (shell, path)
         return path
 
     async def _run_running(

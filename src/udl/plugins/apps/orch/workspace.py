@@ -501,11 +501,10 @@ async def run_gate(
     started = service.clock.now()
 
     chosen_argv = list(argv) if argv is not None else repo.gate
-    temp_created = False
+    created: str | None = None
     temp_job_id = job.id if job is not None else uuid4()
     if tmp_dir is None and task.worktree:
-        temp_created = True
-        tmp_dir = await job_tmp.create(
+        created = await job_tmp.create(
             shell,
             job_id=temp_job_id,
             project=task.project,
@@ -513,6 +512,7 @@ async def run_gate(
             now=service.clock.now(),
             same_task_cleanup=False,
         )
+        tmp_dir = created
 
     async def run() -> ProcessResult:
         return await _gate(
@@ -537,12 +537,13 @@ async def run_gate(
             async with chosen.held():
                 gate = await run()
     except BaseException:
-        if temp_created and tmp_dir:
-            await job_tmp.remove(shell, tmp_dir, temp_job_id)
+        if created is not None:
+            with contextlib.suppress(Exception):
+                await job_tmp.remove(shell, created, temp_job_id)
         raise
     capped = over_cap(gate, limits)
-    if temp_created and tmp_dir and (capped is not None or gate.returncode == 0):
-        await job_tmp.remove(shell, tmp_dir, temp_job_id)
+    if created is not None and (capped is not None or gate.returncode == 0):
+        await job_tmp.remove(shell, created, temp_job_id)
     output = _tails(gate.stdout, gate.stderr)
     if capped is not None and cleanup:
         output = _said(output, await _cleanup(shell, cleanup, task.worktree or ""))

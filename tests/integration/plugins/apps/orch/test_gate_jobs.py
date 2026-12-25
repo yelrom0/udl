@@ -1565,7 +1565,6 @@ async def test_a_jobs_tmpdir_is_outside_the_worktree(
         now=now,
         same_task_cleanup=False,
     )
-    assert path is not None
     found = await shell.run(["git", "rev-parse", "--show-toplevel"], cwd=path, check=False)
     assert found.returncode != 0
     assert found.stdout.strip() == ""
@@ -1577,6 +1576,57 @@ async def test_a_jobs_tmpdir_is_outside_the_worktree(
     finally:
         sock.close()
     assert (nested / "socket").exists()
+
+
+async def test_a_queued_job_does_not_remove_a_running_inline_gates_folder(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    shell = await service.hosts.shell("local")
+    inline_id = uuid4()
+    inline_path = await job_tmp.create(
+        shell,
+        job_id=inline_id,
+        project="udl",
+        task="F-1.1",
+        now=datetime.now(UTC),
+        same_task_cleanup=False,
+    )
+    script = home / "tmp-inline.sh"
+    script.write_text("exit 0\n")
+    await set_tests(service, {"quick": RepoTest(argv=["sh", str(script)], minutes=1)})
+    job = _job(service, purpose=GatePurpose.TEST, check="quick")
+    await GateJobRecords(AppRecords(service.db)).save(job)
+    gates = _gates(service)
+    await execute(gates, job)
+    final = await GateJobRecords(AppRecords(service.db)).job(job.id)
+    assert final is not None
+    assert final.state is GateState.PASSED
+    assert Path(inline_path).exists()  # noqa: ASYNC240
+
+
+async def test_a_failing_folder_removal_does_not_hide_a_gate_jobs_result(
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    serving: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = home / "tmp-boom.sh"
+    script.write_text("exit 0\n")
+    await set_tests(service, {"quick": RepoTest(argv=["sh", str(script)], minutes=1)})
+    job = _job(service, purpose=GatePurpose.TEST, check="quick")
+    await GateJobRecords(AppRecords(service.db)).save(job)
+    gates = _gates(service)
+
+    async def boom(*args: object, **kwargs: object) -> bool:
+        raise RuntimeError("ssh went away")
+
+    monkeypatch.setattr(job_tmp, "remove", boom)
+    await execute(gates, job)
+    final = await GateJobRecords(AppRecords(service.db)).job(job.id)
+    assert final is not None
+    assert final.state is GateState.PASSED
 
 
 async def test_a_failing_gate_keeps_its_folder_until_the_next_job_of_the_task(
@@ -1707,7 +1757,6 @@ async def test_a_job_that_outlives_a_restart_loses_its_folder_or_keeps_it_when_f
         now=now,
         same_task_cleanup=False,
     )
-    assert first_path is not None
     assert Path(first_path).exists()  # noqa: ASYNC240
     gates = _gates(service)
     await gates.recover()
@@ -1725,7 +1774,6 @@ async def test_a_job_that_outlives_a_restart_loses_its_folder_or_keeps_it_when_f
         now=now,
         same_task_cleanup=False,
     )
-    assert second_path is not None
     assert Path(second_path).exists()  # noqa: ASYNC240
     await gates.recover()
     failed = await records.job(first.id)
@@ -1782,7 +1830,6 @@ async def test_a_folder_without_a_marker_a_symlink_and_someone_elses_folder_are_
         keep_job_ids=set(),
         same_task_cleanup=True,
     )
-    assert fresh is not None
     assert stray.exists()
     assert other.exists()
     assert link.is_symlink()
