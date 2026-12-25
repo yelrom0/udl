@@ -279,13 +279,25 @@ def _checkpoint_verifies(candidates: list[AuditPublicKey], checkpoint: AuditChec
     return False
 
 
+def _key_is_valid_at(key: AuditPublicKey, at: datetime) -> bool:
+    """Whether `key` was in use at `at`."""
+    return key.since <= at and (key.until is None or at <= key.until)
+
+
 async def verify_database(
-    db: DBManager | DatabasePlugin, log: str, *, keys_db: DBManager | DatabasePlugin | None = None
+    db: DBManager | DatabasePlugin,
+    log: str,
+    *,
+    keys_db: DBManager | DatabasePlugin | None = None,
+    own_keys: bool = False,
 ) -> AuditVerification:
     """Verify a log's chain and every checkpoint's signature in `db`, naming the first bad
-    entry. Raises DatabaseError when anything does not hold. `keys_db` is where the signing
-    keys are kept (a workspace on a hub keeps them in the hub)."""
-    from udl.audit.keys import AuditSigningKeys, public_key_from_text
+    entry. Raises DatabaseError when the chain, contents or checkpoint hashes do not hold.
+
+    By itself the check trusts this hub's own keys and the keys it has accepted for this log.
+    `own_keys=True` is for checking an export file before it is imported: the file's own key
+    list (and its genesis key) are trusted for that one check."""
+    from udl.audit.keys import AuditSigningKeys
     from udl.audit.log import AuditLog
 
     log_object = AuditLog(db, log)
@@ -301,11 +313,27 @@ async def verify_database(
         key=lambda one: one.seq,
     )
     keys_found = await (keys_db or db).list_records(AuditSigningKeys, RecordQuery(limit=1))
-    keys = keys_found[0].keys if keys_found else []
+    own_keys_list = keys_found[0].keys if keys_found else []
+    accepted = [one for one in keys_found[0].accepted if one.log == log] if keys_found else []
     log_keys_found = await db.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
     log_keys = log_keys_found[0].keys if log_keys_found else []
     genesis_key = genesis_found[0].hub_key if genesis_found else ""
-    used_log_keys = False
+    genesis_started = genesis_found[0].started_at if genesis_found else None
+    if own_keys:
+        candidates = list(log_keys)
+        if not candidates and genesis_key:
+            since = checkpoints[0].at if checkpoints else genesis_started
+            candidates.append(AuditPublicKey(key=genesis_key, since=since or utcnow()))
+    else:
+        candidates = list(own_keys_list)
+        candidates.extend(
+            AuditPublicKey(key=one.key, since=one.since, until=one.until) for one in accepted
+        )
+    own_texts = {one.key for one in own_keys_list}
+    foreign: str | None = None
+    if genesis_key and genesis_key not in own_texts:
+        foreign = genesis_key
+    findings: list[str] = []
     for checkpoint in checkpoints:
         if checkpoint.seq < 1 or checkpoint.seq > len(entries):
             raise DatabaseError(f"Audit checkpoint at entry {checkpoint.seq} is outside the log")
@@ -313,37 +341,17 @@ async def verify_database(
             raise DatabaseError(
                 f"Audit checkpoint at entry {checkpoint.seq} does not match the log"
             )
-        hub_valid = [
-            key
-            for key in keys
-            if key.since <= checkpoint.at and (key.until is None or checkpoint.at <= key.until)
-        ]
-        if _checkpoint_verifies(hub_valid, checkpoint):
+        valid = [key for key in candidates if _key_is_valid_at(key, checkpoint.at)]
+        if _checkpoint_verifies(valid, checkpoint):
+            if any(one.key not in own_texts for one in valid):
+                foreign = foreign or valid[0].key
             continue
-        own_valid = [
-            key
-            for key in log_keys
-            if key.since <= checkpoint.at and (key.until is None or checkpoint.at <= key.until)
-        ]
-        if _checkpoint_verifies(own_valid, checkpoint):
-            used_log_keys = True
-            continue
-        if genesis_key and not log_keys and not any(one.key == genesis_key for one in keys):
-            try:
-                foreign_public = public_key_from_text(genesis_key)
-            except ValueError as error:
-                raise DatabaseError("The audit genesis names a key that cannot be read") from error
-            if verify_checkpoint(foreign_public, checkpoint):
-                used_log_keys = True
-                continue
-        raise DatabaseError(f"Audit checkpoint at entry {checkpoint.seq} has no valid signature")
-    foreign = (
-        genesis_key
-        if used_log_keys or (genesis_key and not any(one.key == genesis_key for one in keys))
-        else None
-    )
+        findings.append(
+            f"the checkpoint at entry {checkpoint.seq} is signed with a key this hub does not know"
+        )
+        if foreign is None:
+            foreign = genesis_key or (log_keys[0].key if log_keys else None)
     last = checkpoints[-1].seq if checkpoints else 0
-    findings: list[str] = []
     gaps: list[tuple[int, int]] = []
     previous = 0
     for checkpoint in checkpoints:

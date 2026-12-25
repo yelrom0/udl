@@ -58,8 +58,13 @@ by field names and error places and types only, never by value.
   report says up to which entry the log is signed (`signed_up_to`), names the entries
   after the last checkpoint as not signed yet, and fails with `no signature for entries
   M to N, though one was due` when more than 2,000 entries in a row have no checkpoint
-  (between two checkpoints or at the end). If the log's genesis names another hub's
-  signing key, its checkpoints are checked with that key and `foreign_key` says so.
+  (between two checkpoints or at the end). A checkpoint counts as signed only with this
+  hub's own published keys, or with a key this hub accepted for that log when the log was
+  imported. Any other key gives the finding `the checkpoint at entry N is signed with a key
+  this hub does not know`, `ok` is false and `foreign_key` names the unknown key. Only the
+  import's own check of an export file trusts the public keys carried in that file; the
+  import then records them as accepted for that log, with their times and who imported it.
+  Exports carry those public keys beside the log, so a rotated key still verifies.
 - If the signing key in the secret store is missing or different from the published one,
   the old key gets its `until`, the store's key becomes `current`, a warning is logged and
   shown by `get_audit_status`.

@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
-from pydantic import Field, SecretStr
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 # Local Imports
 from udl.audit.chain import AuditPublicKey
@@ -26,15 +26,31 @@ from udl.plugins.secrets.base import SecretRef, SecretStore
 SIGNING_KEY_REF = SecretRef("hub/audit/signing-key")
 
 
+class AuditAcceptedKey(BaseModel):
+    """A public key this hub accepted for one imported log, with when it signed and who
+    accepted it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    log: str
+    key: str
+    since: AwareDatetime
+    until: AwareDatetime | None = None
+    at: AwareDatetime
+    by: str
+
+
 class AuditSigningKeys(Record):
-    """The hub's audit keys: the public key it uses now and every earlier one."""
+    """The hub's audit keys: the public key it uses now, every earlier one, and the keys it
+    accepted for imported logs."""
 
     kind = "audit_signing_keys"
     scope = RecordScope.HUB
     sync = SyncRule.NEVER
 
-    current: str = Field(min_length=1)
+    current: str = ""
     keys: list[AuditPublicKey] = Field(default_factory=list[AuditPublicKey])
+    accepted: list[AuditAcceptedKey] = Field(default_factory=list[AuditAcceptedKey])
     warning: str = ""
 
     @classmethod
@@ -120,19 +136,22 @@ async def ensure_keys(db: DBManager, store: SecretStore, clock: Clock) -> AuditS
         current = found[0]
         if current.current == text:
             return current
-        warning = (
-            f"The audit signing key in the secret store is not the published one "
-            f"({current.current[:8]}… is published, {text[:8]}… is in the store); "
-            f"the store's key is now used"
-        )
-        logging.getLogger(__name__).warning("%s", warning)
         keys = [
             one.model_copy(update={"until": now})
-            if one.key == current.current and one.until is None
+            if current.current and one.key == current.current and one.until is None
             else one
             for one in current.keys
         ]
         if not any(one.key == text for one in keys):
             keys.append(AuditPublicKey(key=text, since=now))
+        if current.current:
+            warning = (
+                f"The audit signing key in the secret store is not the published one "
+                f"({current.current[:8]}… is published, {text[:8]}… is in the store); "
+                f"the store's key is now used"
+            )
+            logging.getLogger(__name__).warning("%s", warning)
+        else:
+            warning = ""
         updated = current.model_copy(update={"current": text, "keys": keys, "warning": warning})
         return await db.upsert_record(updated)
