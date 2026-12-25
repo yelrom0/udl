@@ -536,6 +536,7 @@ def test_login_with_a_browser_sign_in_approved_for_b_stores_b(
                 "udl.interfaces.cli.commands.remote.typer.echo",
                 _capture_echo(seen, url, cookie, clock, done, "b"),
             )
+
             def no_browser(_address: str) -> bool:
                 return False
 
