@@ -8327,6 +8327,7 @@
           },
           "replace": {
             "default": false,
+            "description": "Whether to replace the key the account has.",
             "title": "Replace",
             "type": "boolean"
           }
