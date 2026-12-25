@@ -596,7 +596,7 @@ async def worktree_problem(
 async def stop_gate_unit(
     shell: HostShell,
     *,
-    job: JobLike,
+    job: JobLike | None,
     cleanup: Sequence[str] | None = None,
     path: str = "",
 ) -> str:

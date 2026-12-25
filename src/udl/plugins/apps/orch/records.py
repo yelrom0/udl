@@ -82,6 +82,7 @@ from udl.plugins.apps.orch.events import (
     TaskBlocked,
     TaskChanged,
 )
+from udl.plugins.apps.orch.guard_runs import GuardResult
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
@@ -1021,6 +1022,8 @@ class GateJob(Record):
     """Whether the call that waited for it is still there (63.7)."""
     waited_at: AwareDatetime | None = None
     """When its waiter last said it was still waiting (63.7)."""
+    guards: list[GuardResult] = Field(default_factory=list[GuardResult])
+    """The guards a push ran or is running, in plan order (empty: a job from before 62.4)."""
 
     @classmethod
     def example(cls) -> Self:

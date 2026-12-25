@@ -6,9 +6,10 @@ import contextlib
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from enum import StrEnum
 from typing import Final
+from uuid import UUID
 
 # Package Imports
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 # Local Imports
 from udl.plugins.apps.orch.guard_plan import GuardPlan, GuardSource, PlacedGuard
@@ -45,6 +46,11 @@ class GuardResult(BaseModel):
     why: str | None = None
     output: str = ""
     used_again: bool = False
+    run_id: UUID | None = None
+    unit: str = ""
+    invocation: str = ""
+    started_at: AwareDatetime | None = None
+    within: int | None = None
 
 
 RunOne = Callable[[PlacedGuard], Awaitable[GuardResult]]

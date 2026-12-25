@@ -393,21 +393,43 @@ class GateJobs:
         return fresh if fresh is not None else stopped
 
     async def _stop_unit_for(self, job: GateJob) -> str:
-        """Stop the unit of a running job and run its repo's clean-up (best effort)."""
+        """Stop the units of a running job (one for each running guard, or its own), then run
+        its repo's clean-up once (best effort)."""
         if job.started_at is None:
             return ""
         try:
+            from udl.plugins.apps.orch import reaper
+
             task = await TaskRecords(self._records).task(job.project, job.task)
             if task is None:
                 return ""
             repo = await self._repo_of(task)
             shell = await self._service.hosts.shell(job.host)
-            said = await workspace.stop_gate_unit(
-                shell,
-                job=job,
-                cleanup=repo.gate_cleanup,
-                path=task.worktree or "",
-            )
+            if not job.guards:
+                said = await workspace.stop_gate_unit(
+                    shell,
+                    job=job,
+                    cleanup=repo.gate_cleanup,
+                    path=task.worktree or "",
+                )
+            else:
+                parts: list[str] = []
+                for run in reaper.runs_of(job):
+                    part = await workspace.stop_gate_unit(
+                        shell, job=run, cleanup=None, path=task.worktree or ""
+                    )
+                    if part.strip():
+                        parts.append(part)
+                if repo.gate_cleanup is not None:
+                    part = await workspace.stop_gate_unit(
+                        shell,
+                        job=None,
+                        cleanup=repo.gate_cleanup,
+                        path=task.worktree or "",
+                    )
+                    if part.strip():
+                        parts.append(part)
+                said = "\n".join(parts)
             if said.strip():
                 await self._note_output(job.id, said)
             return said
@@ -427,12 +449,20 @@ class GateJobs:
                 return
 
     async def _remember_invocation(self, job_id: UUID, unit: str, invocation: str) -> None:
-        """Store the unit's InvocationID on the running job (so only that run can be ended)."""
+        """Store the unit's InvocationID on the running job, or on its guard's line (so only
+        that run can be ended); two guards that start together never lose each other's."""
         for _ in range(5):
             fresh = await self._jobs.job(job_id)
             if fresh is None or fresh.state is not GateState.RUNNING:
                 return
-            updated = fresh.model_copy(update={"unit": unit, "invocation": invocation})
+            if not fresh.guards:
+                updated = fresh.model_copy(update={"unit": unit, "invocation": invocation})
+            else:
+                lines = [
+                    one.model_copy(update={"invocation": invocation}) if one.unit == unit else one
+                    for one in fresh.guards
+                ]
+                updated = fresh.model_copy(update={"guards": lines})
             if await self._records.swap(fresh, updated):
                 return
 
@@ -530,6 +560,7 @@ class GateJobs:
                             "state": GateState.WAITING,
                             "started_at": None,
                             "why": "given back after a restart",
+                            "guards": [],
                         }
                     )
                 )

@@ -54,6 +54,7 @@ from udl.plugins.apps.orch import job_tmp, reaper, workspace
 from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.dispatcher import Dispatcher, Telling
 from udl.plugins.apps.orch.gate_jobs import GateJobs
+from udl.plugins.apps.orch.guard_runs import GuardResult, GuardState
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
@@ -2749,3 +2750,106 @@ async def test_found_tests_say_when_they_cannot_look(
     )
     assert found == []
     assert "cannot look for tests on host thevault" in caplog.text
+
+
+# ---------------------------------------------------------------------------------------------
+# Guards of a push (62.4): one unit for each guard, stopping all of them, cleanup once
+# ---------------------------------------------------------------------------------------------
+
+
+def _guard_run(name: str, *, within: int = 5) -> GuardResult:
+    run_id = uuid4()
+    return GuardResult(
+        name=name,
+        state=GuardState.RUNNING,
+        run_id=run_id,
+        unit=f"udl-gate-udl-F-1.1-{run_id.hex[:8]}",
+        invocation=f"inv-{name}",
+        started_at=datetime.now(UTC),
+        within=within,
+    )
+
+
+async def test_a_stop_ends_every_running_guard_unit_and_runs_cleanup_once(
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gates = _gates(service)
+    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
+    assert repo is not None
+    await RepoRecords(AppRecords(service.db)).save_repo(
+        repo.model_copy(update={"gate_cleanup": ["clean-up"]})
+    )
+    guards = [_guard_run("lint"), _guard_run("test")]
+    found = _job(service, state=GateState.RUNNING, started_at=datetime.now(UTC)).model_copy(
+        update={"guards": guards}
+    )
+    await GateJobRecords(AppRecords(service.db)).save(found)
+    calls: list[tuple[str | None, Sequence[str] | None]] = []
+
+    async def record(
+        shell: HostShell,
+        *,
+        job: workspace.JobLike | None,
+        cleanup: Sequence[str] | None = None,
+        path: str = "",
+    ) -> str:
+        calls.append((None if job is None else job.unit, cleanup))
+        return ""
+
+    monkeypatch.setattr(workspace, "stop_gate_unit", record)
+    stopped = await gates.stop(found.id, "stopped by a person")
+    assert stopped is not None
+    assert stopped.state is GateState.STOPPED
+    assert calls == [
+        (guards[0].unit, None),
+        (guards[1].unit, None),
+        (None, ["clean-up"]),
+    ]
+
+
+async def test_recover_ends_both_guard_units_once_gives_the_job_back(
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gates = _gates(service)
+    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
+    assert repo is not None
+    await RepoRecords(AppRecords(service.db)).save_repo(
+        repo.model_copy(update={"gate_cleanup": ["clean-up"]})
+    )
+    guards = [_guard_run("lint"), _guard_run("test")]
+    found = _job(service, state=GateState.RUNNING, started_at=datetime.now(UTC)).model_copy(
+        update={"guards": guards}
+    )
+    await GateJobRecords(AppRecords(service.db)).save(found)
+    calls: list[tuple[str | None, Sequence[str] | None]] = []
+
+    async def record(
+        shell: HostShell,
+        *,
+        job: workspace.JobLike | None,
+        cleanup: Sequence[str] | None = None,
+        path: str = "",
+    ) -> str:
+        calls.append((None if job is None else job.unit, cleanup))
+        return ""
+
+    monkeypatch.setattr(workspace, "stop_gate_unit", record)
+    await gates.recover()
+    assert calls == [
+        (guards[0].unit, None),
+        (guards[1].unit, None),
+        (None, ["clean-up"]),
+    ]
+    given = await GateJobRecords(AppRecords(service.db)).job(found.id)
+    assert given is not None
+    assert given.state is GateState.WAITING
+    assert given.started_at is None
+    assert given.guards == []
