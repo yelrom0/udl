@@ -17,6 +17,8 @@ const PATHS: Readonly<Record<string, string>> = {
 		"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01",
 	// (lucide's `activity`.)
 	activity: "M22 12h-4l-3 9L9 3l-3 9H2",
+	// (lucide's `pencil`.)
+	pencil: "M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Zm-2 2 4 4",
 };
 
 /** `name`'s icon (`null` when the shell does not have it). */
