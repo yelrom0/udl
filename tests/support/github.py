@@ -504,8 +504,10 @@ class FakeGitHub:
         manifest = self.manifest_codes.pop(code, None)
         if manifest is None:
             return JSONResponse({"message": "Not Found"}, status_code=404)
-        app_id = 1000 + len(self.apps)
         name = str(manifest.get("name") or "udl-app")
+        if any(app.get("name") == name for app in self.apps.values()):
+            return JSONResponse({"message": "Name has already been taken"}, status_code=422)
+        app_id = 1000 + len(self.apps)
         slug = name.lower().replace(" ", "-")
         permissions = manifest.get("default_permissions")
         app: _App = {
