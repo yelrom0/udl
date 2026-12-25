@@ -31,6 +31,7 @@ from support.clock import FakeClock
 from support.engine import registry, settings
 from support.github import BASE, FakeGitHub
 from support.integrations import fake_integration, http_to
+from support.oauth import BASE as OAUTH_BASE
 from support.oauth import FakeAuthorizationServer
 from udl.config import APISettings, AutomationsSettings, WebSettings
 from udl.core.jobs import InstanceLock
@@ -102,7 +103,7 @@ class Hub:
         self.settings = hub_config(tmp_path, public_url=public_url, hub_public_url=hub_public_url)
         self.fakes = Fakes(fake_integration("fake"), FakeAuthorizationServer())
         self.registry.register(INTEGRATIONS, self.fakes.plugin)
-        self.http = http_to((BASE, self.fakes.server.app()))
+        self.http = http_to((OAUTH_BASE, self.fakes.server.app()))
         self.calls = 0
         self.app: Any = None
 
