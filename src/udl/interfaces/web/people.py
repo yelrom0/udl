@@ -76,6 +76,7 @@ from udl.people.credentials import consume_recovery_code, consume_totp
 from udl.people.grants import manageable_areas, readable_areas, statements_for
 from udl.people.lockout import Lockout
 from udl.people.oauth_server import OAuthServer
+from udl.people.permissions import may_connect
 from udl.people.principals import current_principal
 from udl.people.records import (
     AccessToken,
@@ -1047,10 +1048,15 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             if principal is not None and workspace_service is not None
             else ()
         )
+        role = next(
+            (membership.role for membership in memberships if membership.workspace == workspace_name),
+            None,
+        )
         setup = setup_for(
-            base_url=settings.public_url or f"http://{settings.api.host}:{settings.api.port}",
+            base_url=settings.public_url,
             workspace=workspace_name,
             hub=True,
+            allowed=may_connect(role, hub_admin=user.hub_admin),
         )
         return answer(
             request,

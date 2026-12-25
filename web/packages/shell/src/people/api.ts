@@ -89,6 +89,7 @@ export interface AIProgramInfo {
 }
 
 export interface AISetupInfo {
+	readonly available: boolean;
 	readonly text: string;
 	readonly address: string;
 	readonly workspace: string;
@@ -564,6 +565,7 @@ function parseAIProgram(value: unknown): AIProgramInfo {
 function parseAISetup(value: unknown): AISetupInfo {
 	const body = object(value, "ai setup");
 	return {
+		available: flag(body.available, "ai setup available"),
 		text: text(body.text, "ai setup text"),
 		address: text(body.address, "ai setup address"),
 		workspace: text(body.workspace, "ai setup workspace"),

@@ -144,25 +144,6 @@ function AccountPage() {
 		void reload().finally(() => setLoading(false));
 	}, [viewer, reload]);
 
-	useEffect(() => {
-		if (viewer !== "person" || oauthAvailable === false) {
-			return;
-		}
-		const refresh = () => {
-			if (document.visibilityState === "visible") {
-				void loadGrants();
-			}
-		};
-		const timer = window.setInterval(refresh, 2000);
-		window.addEventListener("focus", refresh);
-		document.addEventListener("visibilitychange", refresh);
-		return () => {
-			window.clearInterval(timer);
-			window.removeEventListener("focus", refresh);
-			document.removeEventListener("visibilitychange", refresh);
-		};
-	}, [viewer, oauthAvailable, loadGrants]);
-
 	if (available === false) {
 		return (
 			<PlainMessage title="Account">
@@ -280,7 +261,7 @@ function AccountPage() {
 					onNotice={setNotice}
 				/>
 			) : null}
-			<AISetupSection setup={account.ai_setup} />
+			<AISetupSection setup={account.ai_setup} grants={grants} reloadGrants={loadGrants} />
 			<TokensSection
 				account={account}
 				reload={reload}
@@ -984,10 +965,31 @@ function SessionsSection({
 	);
 }
 
-function AISetupSection({ setup }: { setup: AISetupInfo }) {
+const CONNECTION_POLL_MS = 5_000;
+const CONNECTION_POLL_LIMIT_MS = 10 * 60 * 1_000;
+
+function AISetupSection({
+	setup,
+	grants,
+	reloadGrants,
+}: {
+	setup: AISetupInfo;
+	grants: readonly OAuthGrantInfo[];
+	reloadGrants: () => Promise<void>;
+}) {
 	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+	const [selectedKey, setSelectedKey] = useState(setup.programs[0]?.key ?? "");
+	const [copiedStep, setCopiedStep] = useState<string | null>(null);
+	const [watching, setWatching] = useState(false);
+	const [connected, setConnected] = useState<string | null>(null);
+	const knownIds = useRef<Set<string>>(new Set());
+	const startedAt = useRef(0);
 
 	const copy = () => {
+		knownIds.current = new Set(grants.map((grant) => grant.id));
+		startedAt.current = Date.now();
+		setWatching(true);
+		setConnected(null);
 		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
 			setCopyState("failed");
 			return;
@@ -998,11 +1000,70 @@ function AISetupSection({ setup }: { setup: AISetupInfo }) {
 			.catch(() => setCopyState("failed"));
 	};
 
+	useEffect(() => {
+		if (!watching) {
+			return;
+		}
+		const check = () => {
+			if (Date.now() - startedAt.current >= CONNECTION_POLL_LIMIT_MS) {
+				setWatching(false);
+				return;
+			}
+			void reloadGrants();
+		};
+		const timer = window.setInterval(check, CONNECTION_POLL_MS);
+		window.addEventListener("focus", check);
+		document.addEventListener("visibilitychange", check);
+		return () => {
+			window.clearInterval(timer);
+			window.removeEventListener("focus", check);
+			document.removeEventListener("visibilitychange", check);
+		};
+	}, [watching, reloadGrants]);
+
+	useEffect(() => {
+		if (!watching) {
+			return;
+		}
+		const fresh = grants.filter((grant) => !knownIds.current.has(grant.id));
+		if (fresh.length === 0) {
+			return;
+		}
+		for (const grant of fresh) {
+			knownIds.current.add(grant.id);
+		}
+		const names = fresh.map((grant) => grant.client_name).join(", ");
+		setConnected(`${names} ${fresh.length === 1 ? "is" : "are"} connected.`);
+	}, [grants, watching]);
+
+	const copyStep = (key: string, step: string) => {
+		setCopiedStep(key);
+		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+			setCopyState("failed");
+			return;
+		}
+		void navigator.clipboard
+			.writeText(step)
+			.then(() => setCopiedStep(key))
+			.catch(() => setCopyState("failed"));
+	};
+
+	if (!setup.available) {
+		return (
+			<Card title="Set up with your AI">
+				<p>{setup.text}</p>
+			</Card>
+		);
+	}
+
+	const selected =
+		setup.programs.find((program) => program.key === selectedKey) ?? setup.programs[0];
+
 	return (
 		<Card title="Set up with your AI">
 			<p className="text-sm opacity-80">
-				Paste this prompt into your AI program. After you allow the connection in the browser, the
-				program appears under Connected programs without a reload.
+				Paste this prompt into your AI program, or follow a program's steps below by hand. After you
+				allow the connection in the browser, the program appears under Connected programs here.
 			</p>
 			<section
 				aria-label="AI setup prompt"
@@ -1020,6 +1081,63 @@ function AISetupSection({ setup }: { setup: AISetupInfo }) {
 					Could not copy. Select the prompt and copy it by hand.
 				</p>
 			) : null}
+			{connected === null ? null : (
+				<output className="alert alert-success text-sm">{connected}</output>
+			)}
+			{setup.programs.length === 0 ? null : (
+				<div className="space-y-2">
+					<div role="tablist" aria-label="Choose a program" className="flex flex-wrap gap-1">
+						{setup.programs.map((program) => (
+							<button
+								key={program.key}
+								type="button"
+								role="tab"
+								aria-selected={program.key === selected?.key}
+								className={`btn btn-xs ${program.key === selected?.key ? "btn-primary" : "btn-ghost"}`}
+								onClick={() => {
+									setSelectedKey(program.key);
+									setCopiedStep(null);
+								}}
+							>
+								{program.name}
+							</button>
+						))}
+					</div>
+					{selected === undefined ? null : (
+						<div
+							role="tabpanel"
+							aria-label={`${selected.name} steps`}
+							className="space-y-2 rounded-box bg-base-200 p-3"
+						>
+							{selected.steps.length === 0 ? null : (
+								<ol className="space-y-2">
+									{selected.steps.map((step, index) => {
+										const key = `${selected.key}:${index}`;
+										return (
+											<li key={key} className="flex flex-col gap-1 sm:flex-row sm:items-start">
+												<code className="min-w-0 flex-1 text-xs break-words whitespace-pre-wrap">
+													{step}
+												</code>
+												<button
+													type="button"
+													className="btn btn-xs self-start"
+													aria-label={`Copy ${selected.name} step ${index + 1}`}
+													onClick={() => copyStep(key, step)}
+												>
+													{copiedStep === key ? "Copied" : "Copy"}
+												</button>
+											</li>
+										);
+									})}
+								</ol>
+							)}
+							{selected.note === null ? null : (
+								<p className="text-sm opacity-80">{selected.note}</p>
+							)}
+						</div>
+					)}
+				</div>
+			)}
 		</Card>
 	);
 }

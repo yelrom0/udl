@@ -41,6 +41,7 @@ from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE, require_confirmed
+from udl.people.ai_setup import NO_PUBLIC_ADDRESS
 from udl.people.credentials import consume_totp as real_consume_totp
 from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import (
@@ -66,12 +67,12 @@ RECOVERY = "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"
 TOTP_REF = SecretRef.of("hub", "auth", "alice", "totp")
 
 
-def hub_settings(*, max_failures: int = 10) -> HubSettings:
+def hub_settings(*, max_failures: int = 10, public_url: str | None = ORIGIN) -> HubSettings:
     return HubSettings.model_validate(
         {
             "enabled": True,
             "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
-            "public_url": ORIGIN,
+            "public_url": public_url,
             "auth": {"max_failures": max_failures, "lockout": "15m"},
         }
     )
@@ -125,13 +126,14 @@ async def hub_client(
     *,
     max_failures: int = 10,
     admin: bool = True,
+    public_url: str | None = ORIGIN,
 ) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager, Harness, FakeClock, FastAPI]]:
     clock = FakeClock()
     harness = Harness(
         tmp_path,
         clock=clock,
         api=APISettings(api_key=SecretStr(KEY)),
-        hub=hub_settings(max_failures=max_failures),
+        hub=hub_settings(max_failures=max_failures, public_url=public_url),
         web=WebSettings(enabled=True),
     )
     app = create_app(harness.settings, make_service=harness.service)
@@ -219,6 +221,7 @@ async def test_the_account_carries_the_ai_setup_without_the_person_s_details(
 
     assert account.status_code == 200, account.text
     setup = account.json()["ai_setup"]
+    assert setup["available"] is True
     assert setup["address"] == f"{ORIGIN}/w/default/mcp"
     assert setup["workspace"] == "default"
     assert setup["hub"] is True
@@ -228,13 +231,16 @@ async def test_the_account_carries_the_ai_setup_without_the_person_s_details(
     assert "claude mcp add --transport http udl" in setup["text"]
     assert [program["key"] for program in setup["programs"]] == [
         "claude-code",
+        "claude-ai",
+        "claude-code-app",
         "codex",
         "opencode",
+        "gemini",
         "other",
+        "no-mcp",
         "another-computer",
     ]
     for program in setup["programs"]:
-        assert program["steps"]
         for step in program["steps"]:
             assert step in setup["text"]
     text = setup["text"]
@@ -251,6 +257,37 @@ async def test_the_account_carries_the_ai_setup_without_the_person_s_details(
         "Bearer",
     ):
         assert secret not in text
+
+
+async def test_the_account_shows_no_ai_setup_steps_without_a_public_address(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path, public_url=None) as (client, _hub, _harness, clock, _app):
+        signed_in = await sign_in(client, clock)
+        assert signed_in.status_code == 200, signed_in.text
+        client.cookies.set(SESSION_COOKIE, session_cookie(signed_in))
+        account = await client.get("/auth/account")
+    assert account.status_code == 200, account.text
+    setup = account.json()["ai_setup"]
+    assert setup["available"] is False
+    assert setup["text"] == NO_PUBLIC_ADDRESS
+    assert setup["address"] == ""
+    assert setup["programs"] == []
+
+
+async def test_the_account_refuses_ai_setup_steps_to_a_guest(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        await add_user(hub, harness, handle="bob", hub_admin=False)
+        await hub.upsert_record(Membership(user="bob", workspace="default", role=Role.GUEST))
+        signed_in = await sign_in(client, clock, user="bob")
+        assert signed_in.status_code == 200, signed_in.text
+        client.cookies.set(SESSION_COOKIE, session_cookie(signed_in))
+        account = await client.get("/auth/account")
+    assert account.status_code == 200, account.text
+    setup = account.json()["ai_setup"]
+    assert setup["available"] is False
+    assert "mcp.connect" in setup["text"]
+    assert setup["programs"] == []
 
 
 async def test_unknown_wrong_password_wrong_code_and_wrong_recovery_answer_alike(

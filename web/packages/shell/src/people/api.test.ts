@@ -23,6 +23,7 @@ afterEach(() => {
 
 const account = {
 	ai_setup: {
+		available: true,
 		text: "You are connecting an AI program to udl.",
 		address: "https://hub.example/w/default/mcp",
 		workspace: "default",

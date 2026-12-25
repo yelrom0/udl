@@ -8,9 +8,12 @@ import typer
 
 # Local Imports
 from udl.core.service import UDLService
-from udl.interfaces.cli.common import JsonOption, Runtime, run
-from udl.interfaces.remote import RemoteService
+from udl.hub.operations import HubOperations
+from udl.interfaces.cli.common import JsonOption, Runtime, run, run_hub
+from udl.interfaces.remote import RemoteHubOperations
 from udl.people.ai_setup import AISetup, setup_for
+from udl.people.operations import GetMeRequest, Me
+from udl.people.permissions import may_connect
 
 
 def setup(ctx: typer.Context, as_json: JsonOption = False) -> None:
@@ -19,26 +22,33 @@ def setup(ctx: typer.Context, as_json: JsonOption = False) -> None:
     steps and notes."""
     runtime = Runtime.of(ctx)
 
-    async def work(service: object) -> AISetup:
-        if isinstance(service, RemoteService):
-            return setup_for(
-                base_url=service.url,
-                workspace=runtime.workspace or service.workspace or "default",
-                hub=True,
-            )
-        if not isinstance(service, UDLService):
-            raise TypeError("setup needs a local service or a remote hub")
+    async def work_hub(ops: HubOperations | RemoteHubOperations) -> AISetup:
+        answer = await ops.call("get_me", GetMeRequest())
+        me = answer if isinstance(answer, Me) else Me.model_validate(answer.model_dump())
+        remote = ops.remote if isinstance(ops, RemoteHubOperations) else None
+        return setup_for(
+            base_url=remote.url if remote is not None else runtime.settings.public_url,
+            workspace=runtime.workspace
+            or (remote.workspace if remote is not None else None)
+            or "default",
+            hub=True,
+            allowed=may_connect(me.role, hub_admin=me.hub_admin),
+        )
+
+    async def work(service: UDLService) -> AISetup:
         settings = service.settings
         if settings.hub.enabled:
-            base = settings.public_url or f"http://{settings.api.host}:{settings.api.port}"
             return setup_for(
-                base_url=base,
+                base_url=settings.public_url,
                 workspace=runtime.workspace or "default",
                 hub=True,
             )
         return setup_for(base_url=None, workspace="default", hub=False)
 
-    result = run(ctx, work)
+    if runtime.hub is not None:  # noqa: SIM108
+        result = run_hub(ctx, work_hub)
+    else:
+        result = run(ctx, work, local=True)
     if as_json:
         typer.echo(result.model_dump_json(indent=2))
     else:

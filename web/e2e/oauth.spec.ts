@@ -242,47 +242,50 @@ test("the account page shows the AI setup, copies it, and lists a new connection
 	await expect(prompt).toContainText(`${url}/w/default/mcp`);
 	await expect(prompt).toContainText("`get_me`");
 	await expect(prompt).toContainText(`claude mcp add --transport http udl ${url}/w/default/mcp`);
-	await expect(page.getByText(/appears under Connected programs without a reload/)).toBeVisible();
+	await expect(page.getByText(/appears under Connected programs here/)).toBeVisible();
+	await expect(page.getByRole("tab", { name: "Claude Code" })).toBeVisible();
+	await page.getByRole("tab", { name: "Codex" }).click();
+	await expect(
+		page
+			.getByRole("tabpanel", { name: "Codex steps" })
+			.getByText(`codex mcp add udl --url ${url}/w/default/mcp`),
+	).toBeVisible();
+	await page.getByRole("tab", { name: "Claude Code" }).click();
 	await page.getByRole("button", { name: "Copy prompt" }).click();
 	await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
 	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
 		await prompt.textContent(),
 	);
 	await page.evaluate(() => {
-		(window as unknown as { marker: number }).marker = 1;
+		window.name = "marker-1";
 	});
 
-	const request = await playwright.request.newContext({ baseURL: url });
-	let deviceCode = "";
-	let deviceUserCode = "";
-	try {
-		const answer = await request.post("/oauth/device_authorization", {
-			form: { client_id: "udl-cli", scope: "read write", name: "my-laptop" },
-		});
-		const text = await answer.text();
-		expect(answer.status(), text).toBe(200);
-		const started = JSON.parse(text) as { user_code: string; device_code: string };
-		deviceUserCode = started.user_code;
-		deviceCode = started.device_code;
-	} finally {
-		await request.dispose();
-	}
+	const clientId = await registerClient(playwright, url, { name: "my-laptop" });
+	const { requestId, verifier } = await startAuthorization(playwright, url, clientId, "st-setup");
 	const second = await context.newPage();
-	await second.goto(`${url}/ui/device#${deviceUserCode}`);
-	await expect(second.getByRole("heading", { name: "Connect a program" })).toBeVisible();
-	await second.getByLabel("Code").fill(deviceUserCode);
-	await second.getByRole("button", { name: "Continue" }).click();
-	await expect(second.getByRole("heading", { name: "Allow my-laptop to sign in?" })).toBeVisible();
+	await second.goto(`${url}/ui/authorize#${requestId}`);
+	await expect(second.getByRole("heading", { name: "Allow my-laptop to connect?" })).toBeVisible();
 	await second.getByRole("button", { name: "Allow", exact: true }).click();
-	await expect(second.getByText("Approved. You can return to the program.")).toBeVisible();
+	await expect(second.getByRole("heading", { name: "Where is my-laptop running?" })).toBeVisible();
+	const [opened] = await Promise.all([
+		second.context().waitForEvent("page"),
+		second.getByRole("link", { name: "Continue to my-laptop" }).click(),
+	]);
+	await opened.waitForURL(/\/ui\/account\?code=/);
+	const code = new URL(opened.url()).searchParams.get("code") ?? "";
+	expect(code).not.toBe("");
+	await opened.close();
 	await second.close();
 	const tokenRequest = await playwright.request.newContext({ baseURL: url });
 	try {
 		const exchanged = await tokenRequest.post("/oauth/token", {
 			form: {
-				grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-				device_code: deviceCode,
-				client_id: "udl-cli",
+				grant_type: "authorization_code",
+				code,
+				redirect_uri: `${url}/ui/account`,
+				client_id: clientId,
+				code_verifier: verifier,
+				resource: `${url}/w/default/mcp`,
 			},
 		});
 		const text = await exchanged.text();
@@ -291,8 +294,9 @@ test("the account page shows the AI setup, copies it, and lists a new connection
 		await tokenRequest.dispose();
 	}
 	await page.bringToFront();
-	await expect(page.getByText("my-laptop")).toBeVisible({ timeout: 10_000 });
-	expect(await page.evaluate(() => (window as unknown as { marker: number }).marker)).toBe(1);
+	await expect(page.getByText("my-laptop is connected.")).toBeVisible({ timeout: 10_000 });
+	await expect(section(page, "Connected programs").getByText("my-laptop")).toBeVisible();
+	expect(await page.evaluate(() => window.name)).toBe("marker-1");
 });
 
 test("device page approves and refuses codes from signed out at 360px by keyboard", async ({
