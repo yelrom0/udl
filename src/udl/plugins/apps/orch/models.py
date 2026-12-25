@@ -2929,12 +2929,12 @@ class PushGuard(_Model):
     """Its exit code, when it ran to one."""
     seconds: float | None = None
     """How long it took."""
-    why: str = ""
+    why: str | None = None
     """Why it ended as it did."""
     used_again: bool = False
     """Whether a result from an earlier push was used again."""
     output: str = ""
-    """The end of what it printed."""
+    """The end of what it printed, for a guard that failed or was stopped."""
 
 
 class LastPush(_Model):

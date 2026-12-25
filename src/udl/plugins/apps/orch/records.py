@@ -2482,6 +2482,7 @@ class GateJobRecords:
         task: str | None = None,
         host: str | None = None,
         state: GateState | None = None,
+        purpose: GatePurpose | None = None,
         limit: int | None = None,
     ) -> list[GateJob]:
         """The jobs matching the given fields, newest first by when they were queued."""
@@ -2494,6 +2495,8 @@ class GateJobRecords:
             where["host"] = host
         if state is not None:
             where["state"] = state
+        if purpose is not None:
+            where["purpose"] = purpose
         found = await self._records.list(GateJob, RecordQuery(where=where, limit=limit))
         return sorted(found, key=lambda one: (one.queued_at, one.created_at), reverse=True)
 

@@ -268,11 +268,13 @@ function LastPushCard({ last }: { readonly last: LastPush | null }) {
 									<span className="text-xs opacity-70">{`exit ${guard.exit_code}`}</span>
 								)}
 								{guard.seconds !== null && (
-									<span className="text-xs opacity-70">{`${guard.seconds.toFixed(1)} s`}</span>
+									<span className="text-xs opacity-70">{durationOf(`PT${guard.seconds}S`)}</span>
 								)}
-								{guard.why !== "" && <span className="text-xs opacity-70">{guard.why}</span>}
+								{guard.why !== null && guard.why !== "" && (
+									<span className="text-xs opacity-70">{guard.why}</span>
+								)}
 							</div>
-							{guard.output !== "" && (
+							{guard.output !== "" && (guard.state === "failed" || guard.state === "stopped") && (
 								<details open={guard.state === "failed"}>
 									<summary className="cursor-pointer text-xs opacity-70">Output</summary>
 									<pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-base-300 p-2 text-xs">

@@ -69,6 +69,7 @@ from udl.plugins.apps.orch.models import (
     Role,
     State,
     StopGateRequest,
+    TaskInfo,
     WaitKind,
 )
 from udl.plugins.apps.orch.models import Principal as Who
@@ -3648,24 +3649,79 @@ async def test_a_tasks_last_push_answers_its_guards_and_output(
 ) -> None:
     records = AppRecords(service.db)
     job = _job(service, state=GateState.FAILED)
-    guard = GuardResult(
-        name="lint",
-        title="Lint",
-        source="repo",
-        step=1,
-        required=True,
-        state=GuardState.FAILED,
-        exit_code=1,
-        seconds=2.5,
-        why="lint failed",
-        output="the last words of lint",
-    )
+    guards = [
+        GuardResult(
+            name="lint",
+            title="Lint",
+            source="repo",
+            step=1,
+            required=True,
+            state=GuardState.FAILED,
+            exit_code=1,
+            seconds=2.5,
+            why="lint failed",
+            output="the last words of lint",
+        ),
+        GuardResult(
+            name="unit",
+            title="Unit",
+            source="repo",
+            step=2,
+            required=True,
+            state=GuardState.PASSED,
+            exit_code=0,
+            seconds=1.0,
+            why=None,
+            output="lots of passing output",
+        ),
+        GuardResult(
+            name="e2e",
+            title="E2E",
+            source="repo",
+            step=3,
+            required=False,
+            state=GuardState.STOPPED,
+            exit_code=None,
+            seconds=0.2,
+            why="stopped",
+            output="stopped output",
+        ),
+        GuardResult(
+            name="docs",
+            title="Docs",
+            source="repo",
+            step=4,
+            required=False,
+            state=GuardState.LEFT_OUT,
+            exit_code=None,
+            seconds=None,
+            why="no file of its paths changed",
+            output="",
+        ),
+        GuardResult(
+            name="later",
+            title="Later",
+            source="repo",
+            step=5,
+            required=True,
+            state=GuardState.NOT_RUN,
+            exit_code=None,
+            seconds=None,
+            why="`lint` failed",
+            output="",
+        ),
+    ]
     await GateJobRecords(records).save(
-        job.model_copy(update={"guards": [guard], "guard_files": ["Makefile"]})
+        job.model_copy(update={"guards": guards, "guard_files": ["Makefile"]})
     )
-    answer = await service.call("orch_get_task", {"project": "udl", "key": "F-1.1"})
+    raw = await service.call("orch_get_task", {"project": "udl", "key": "F-1.1"})
+    answer = TaskInfo.model_validate(raw)
     last = answer.last_push
     assert last is not None
     assert last.guard_files == ["Makefile"]
-    assert last.guards[0].name == "lint"
+    assert [one.name for one in last.guards] == ["lint", "unit", "e2e", "docs", "later"]
     assert last.guards[0].output == "the last words of lint"
+    assert last.guards[1].why is None
+    assert last.guards[1].output == ""
+    assert last.guards[2].output == "stopped output"
+    assert last.guards[3].why == "no file of its paths changed"

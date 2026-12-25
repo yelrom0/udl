@@ -3736,14 +3736,16 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def _last_push(self, project: str, task: str) -> LastPush | None:
         """The task's newest push job with its guards and their output, or None."""
-        jobs = await stored.GateJobRecords(self.records).jobs(project=project, task=task, limit=200)
-        job = next((one for one in jobs if one.purpose is GatePurpose.PUSH), None)
-        if job is None:
+        found = await stored.GateJobRecords(self.records).jobs(
+            project=project, task=task, purpose=GatePurpose.PUSH, limit=1
+        )
+        if not found:
             return None
+        newest = found[0]
         return LastPush(
-            job=job.id,
-            state=job.state,
-            guard_files=list(job.guard_files),
+            job=newest.id,
+            state=newest.state,
+            guard_files=list(newest.guard_files),
             guards=[
                 PushGuard(
                     name=one.name,
@@ -3754,9 +3756,11 @@ class Orch(AppPlugin[OrchSettings]):
                     seconds=one.seconds,
                     why=one.why,
                     used_again=one.used_again,
-                    output=one.output[-4000:],
+                    output=one.output[-2000:]
+                    if one.state in (GuardState.FAILED, GuardState.STOPPED)
+                    else "",
                 )
-                for one in job.guards
+                for one in newest.guards
             ],
         )
 
