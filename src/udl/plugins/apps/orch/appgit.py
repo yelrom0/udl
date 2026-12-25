@@ -61,16 +61,16 @@ _HOST_BUNDLE: Final = (
     'rm -f "$f"; exit 0'
 )
 _HOST_FETCH: Final = (
-    _UNSET_GIT + "f=$(mktemp) || exit 1; rc=0; data=$(cat); "
-    'if [ -n "$data" ]; then printf "%s" "$data" | base64 -d > "$f"; '
+    _UNSET_GIT + "f=$(mktemp) || exit 1; r=$(mktemp) || exit 1; rc=0; "
+    'IFS= read -r n; head -c "$n" | base64 -d > "$f"; '
+    'tail -c +$((n + 2)) > "$r"; '
+    'if [ -s "$f" ]; then '
     f'{_SAFE_GIT} -C "$1" fetch "$f" "+refs/heads/*:refs/remotes/origin/*" || rc=$?; fi; '
-    'rm -f "$f"; [ $rc -ne 0 ] && exit $rc; '
-    'printf "%s\n" "$UDL_REFS" | while IFS=" " read -r ref sha; do '
-    '[ -n "$ref" ] && [ -n "$sha" ] && '
+    'if [ $rc -eq 0 ] && [ -s "$r" ]; then '
     + _SAFE_GIT
-    + ' -C "$1" update-ref "$ref" "$sha"; done; exit 0'
+    + ' -C "$1" update-ref --stdin < "$r" || rc=$?; fi; '
+    'rm -f "$f" "$r"; exit $rc'
 )
-
 
 _LOCKS: dict[Path, asyncio.Lock] = {}
 
@@ -118,7 +118,13 @@ def _bare_env() -> dict[str, str]:
 
 
 async def _local(
-    shell: HostShell, args: list[str], *, token: str, within: timedelta, url: str = ""
+    shell: HostShell,
+    args: list[str],
+    *,
+    token: str,
+    within: timedelta,
+    url: str = "",
+    stdin: str | None = None,
 ) -> str:
     helper = _CREDENTIAL
     if url:
@@ -165,6 +171,7 @@ async def _local(
         ],
         env=_bare_env(),
         secret_env={"UDL_GIT_TOKEN": token},
+        stdin=stdin.encode("utf-8") if stdin is not None else None,
         within=within,
     )
     return done.stdout.strip()
@@ -220,10 +227,13 @@ async def fetch_to_host(
 ) -> None:
     """Fetch `repo` on this machine with its app, then hand the branches to `checkout` as
     refs/remotes/origin/* through a bundle."""
+    import re
+
     token = await _token(service, repo, write=False)
     local = await service.hosts.shell("local")
     path = bare_path(repo.project, repo.github)
     url = await app_url(service, repo)
+    hex_sha = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     async with _lock(path):
         await _ensure_bare(local, path, within)
         await _local(
@@ -233,89 +243,77 @@ async def fetch_to_host(
             within=within,
             url=url,
         )
-    known = await shell.run(
-        [
-            "sh",
-            "-c",
-            _UNSET_GIT
-            + _SAFE_GIT
-            + ' -C "$1" for-each-ref --format="%(objectname)" refs/remotes/origin/',
-            "sh",
-            checkout,
-        ],
-        env=_bare_env(),
-        within=within,
-    )
-    negatives: list[str] = []
-    for line in known.stdout.splitlines():
-        candidate = line.strip()
-        if not candidate:
-            continue
-        try:
-            await _local(
+        known = await shell.run(
+            [
+                "sh",
+                "-c",
+                _UNSET_GIT
+                + _SAFE_GIT
+                + ' -C "$1" for-each-ref --format="%(objectname)" refs/remotes/origin/',
+                "sh",
+                checkout,
+            ],
+            env=_bare_env(),
+            within=within,
+        )
+        candidates = [
+            line.strip() for line in known.stdout.splitlines() if hex_sha.match(line.strip())
+        ]
+        negatives: list[str] = []
+        if candidates:
+            checked = await _local(
                 local,
-                ["-C", str(path), "cat-file", "-e", candidate],
+                ["-C", str(path), "cat-file", "--batch-check"],
                 token="",
                 within=within,
+                stdin="\n".join(candidates) + "\n",
             )
-        except PluginFailed:
-            continue
-        negatives.append(f"^{candidate}")
-    with tempfile.NamedTemporaryFile(prefix="udl-bundle-", suffix=".bundle", delete=False) as made:
-        bundle = Path(made.name)
-    data = ""
-    try:
+            for line in checked.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1] == "commit" and hex_sha.match(parts[0]):
+                    negatives.append(f"^{parts[0]}")
+        with tempfile.NamedTemporaryFile(
+            prefix="udl-bundle-", suffix=".bundle", delete=False
+        ) as made:
+            bundle = Path(made.name)
+        data = ""
         try:
-            await _local(
-                local,
-                ["-C", str(path), "bundle", "create", str(bundle), "--branches", *negatives],
-                token="",
-                within=within,
-            )
-            data = base64.b64encode(bundle.read_bytes()).decode("ascii")
-        except PluginFailed as failed:
-            if "Refusing to create empty bundle" not in f"{failed.message}\n{failed.hint or ''}":
-                raise
-    finally:
-        bundle.unlink(missing_ok=True)
-    heads = await _local(
-        local,
-        ["-C", str(path), "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"],
-        token="",
-        within=within,
-    )
-    refs = "\n".join(
-        f"refs/remotes/origin/{line.split(' ', 1)[0].removeprefix('refs/heads/')} {line.split(' ', 1)[1]}"
-        for line in heads.splitlines()
-        if " " in line
-    )
-    host_env = {**_bare_env(), "UDL_REFS": refs}
-    await shell.run(
-        ["sh", "-c", _HOST_FETCH, "sh", checkout],
-        env=host_env,
-        stdin=data.encode("ascii"),
-        within=within,
-    )
-
-
-async def remote_branch_sha(
-    service: UDLService, repo: RepoLike, branch: str, *, within: timedelta
-) -> str | None:
-    """The branch's commit in udl's bare repository (read under the repository's lock)."""
-    local = await service.hosts.shell("local")
-    path = bare_path(repo.project, repo.github)
-    async with _lock(path):
-        await _ensure_bare(local, path, within)
-        try:
-            found = await _local(
-                local,
-                ["-C", str(path), "rev-parse", "--verify", f"refs/heads/{branch}"],
-                token="",
-                within=within,
-            )
-        except PluginFailed:
-            return None
-        return found.strip() or None
+            try:
+                await _local(
+                    local,
+                    ["-C", str(path), "bundle", "create", str(bundle), "--branches", "--stdin"],
+                    token="",
+                    within=within,
+                    stdin=("\n".join(negatives) + "\n") if negatives else "",
+                )
+                data = base64.b64encode(bundle.read_bytes()).decode("ascii")
+            except PluginFailed as failed:
+                if (
+                    "Refusing to create empty bundle"
+                    not in f"{failed.message}\n{failed.hint or ''}"
+                ):
+                    raise
+        finally:
+            bundle.unlink(missing_ok=True)
+        heads = await _local(
+            local,
+            ["-C", str(path), "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"],
+            token="",
+            within=within,
+        )
+        refs = "\n".join(
+            f"update refs/remotes/origin/{line.split(' ', 1)[0].removeprefix('refs/heads/')} "
+            f"{line.split(' ', 1)[1]}"
+            for line in heads.splitlines()
+            if " " in line
+        )
+        payload = f"{len(data)}\n{data}\n{refs}\n".encode("ascii")
+        await shell.run(
+            ["sh", "-c", _HOST_FETCH, "sh", checkout],
+            env=_bare_env(),
+            stdin=payload,
+            within=within,
+        )
 
 
 async def push_from_host(
@@ -340,28 +338,32 @@ async def push_from_host(
     async with _lock(path):
         await _ensure_bare(local, path, within)
     async with _lock(path):
-        try:
-            made = await shell.run(
-                [
-                    "sh",
-                    "-c",
-                    _HOST_BUNDLE,
-                    "sh",
-                    worktree,
-                    f"refs/heads/{branch}",
-                    base,
-                    str(max_mib * 1024 * 1024),
-                ],
-                env=_bare_env(),
-                within=within,
+        made = await shell.run(
+            [
+                "sh",
+                "-c",
+                _HOST_BUNDLE,
+                "sh",
+                worktree,
+                f"refs/heads/{branch}",
+                base,
+                str(max_mib * 1024 * 1024),
+            ],
+            env=_bare_env(),
+            within=within,
+            check=False,
+        )
+        if made.returncode == 9:
+            raise NotAllowed(
+                f"The push is larger than {max_mib} MiB",
+                hint="Push fewer commits at once, or raise [apps.orch] push_max_mib.",
             )
-        except PluginFailed as failed:
-            if "exit code 9" in failed.message:
-                raise NotAllowed(
-                    f"The push is larger than {max_mib} MiB",
-                    hint="Push fewer commits at once, or raise [apps.orch] push_max_mib.",
-                ) from failed
-            raise
+        if made.returncode != 0:
+            lines = (made.stderr or made.stdout).strip().splitlines()
+            raise PluginFailed(
+                f"sh failed with exit code {made.returncode}",
+                hint="\n".join(lines[-5:]) or None,
+            )
         try:
             raw = base64.b64decode(made.stdout.strip(), validate=True)
         except (binascii.Error, ValueError) as error:

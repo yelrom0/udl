@@ -588,3 +588,167 @@ async def test_two_pushes_and_a_fetch_of_one_repo_at_once_all_finish(
     bare = server.root / "acme" / "widgets.git"
     assert _git(bare, "rev-parse", "refs/heads/feat/c1") == sha1
     assert _git(bare, "rev-parse", "refs/heads/feat/c2") == sha2
+
+
+@pytest.mark.anyio
+async def test_an_account_lookup_error_is_raised_and_nothing_is_pushed(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(_service: object, _repo: object, *, write: bool = True) -> str:
+        raise RuntimeError("account store is broken")
+
+    monkeypatch.setattr(appgit, "_token", broken)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = tmp_path / "lookup"
+    _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(checkout))
+    _git(checkout, "config", "user.email", "a@b.test")
+    _git(checkout, "config", "user.name", "A")
+    _git(checkout, "checkout", "-b", "feat/lookup")
+    (checkout / "x.txt").write_text("x\n")
+    _git(checkout, "add", "x.txt")
+    _git(checkout, "commit", "-m", "x")
+    sha = _git(checkout, "rev-parse", "HEAD")
+    base = _git(checkout, "rev-parse", "origin/main")
+    with pytest.raises(RuntimeError):
+        await appgit.push_from_host(
+            _service(shell),
+            _repo(),
+            shell,
+            worktree=str(checkout),
+            branch="feat/lookup",
+            sha=sha,
+            base=base,
+            origin_sha=None,
+            within=timedelta(minutes=1),
+        )
+    bare = server.root / "acme" / "widgets.git"
+    assert (
+        subprocess.run(
+            ["git", "-C", str(bare), "rev-parse", "--verify", "refs/heads/feat/lookup"],
+            capture_output=True,
+        ).returncode
+        != 0
+    )
+
+
+@pytest.mark.anyio
+async def test_a_disconnected_app_account_refuses_the_push(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.errors import ReauthRequired
+
+    async def gone(_service: object, _repo: object, *, write: bool = True) -> str:
+        raise ReauthRequired("github:work needs to be connected again")
+
+    monkeypatch.setattr(appgit, "_token", gone)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = tmp_path / "gone"
+    _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(checkout))
+    _git(checkout, "config", "user.email", "a@b.test")
+    _git(checkout, "config", "user.name", "A")
+    _git(checkout, "checkout", "-b", "feat/gone")
+    (checkout / "g.txt").write_text("g\n")
+    _git(checkout, "add", "g.txt")
+    _git(checkout, "commit", "-m", "g")
+    sha = _git(checkout, "rev-parse", "HEAD")
+    base = _git(checkout, "rev-parse", "origin/main")
+    with pytest.raises(ReauthRequired):
+        await appgit.push_from_host(
+            _service(shell),
+            _repo(),
+            shell,
+            worktree=str(checkout),
+            branch="feat/gone",
+            sha=sha,
+            base=base,
+            origin_sha=None,
+            within=timedelta(minutes=1),
+        )
+
+
+@pytest.mark.anyio
+async def test_a_redirecting_server_gets_no_password(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+
+    class Sink(BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("Authorization", ""))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_POST = do_GET
+
+    sink = ThreadingHTTPServer(("127.0.0.1", 0), Sink)
+    threading.Thread(target=sink.serve_forever, daemon=True).start()
+    sink_url = f"http://127.0.0.1:{sink.server_address[1]}"
+
+    class Redirect(BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", sink_url + self.path)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_POST = do_GET
+
+    redirect = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=redirect.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(appgit, "_token", _token)
+
+        async def app_url(_service: object, _repo: object) -> str:
+            return f"http://127.0.0.1:{redirect.server_address[1]}/acme/widgets.git"
+
+        monkeypatch.setattr(appgit, "app_url", app_url)
+        shell = LocalShell(Host.local(str(tmp_path)))
+        with pytest.raises(Exception):
+            await appgit.fetch_to_host(
+                _service(shell), _repo(), shell, str(tmp_path / "r"), within=timedelta(minutes=1)
+            )
+        assert all("Authorization" not in item for item in seen)
+    finally:
+        redirect.shutdown()
+        redirect.server_close()
+        sink.shutdown()
+        sink.server_close()
+
+
+@pytest.mark.anyio
+async def test_app_url_comes_from_the_three_forms_of_api_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from udl.plugins.integrations.github.plugin import GitHubIntegration, GitHubOptions
+
+    class Accounts:
+        def __init__(self, api: str) -> None:
+            self.api = api
+
+        async def get(self, name: str) -> SimpleNamespace:
+            return SimpleNamespace(integration="github", options={"api_url": self.api})
+
+    class Integrations:
+        async def get(self, name: str) -> GitHubIntegration:
+            found = object.__new__(GitHubIntegration)
+            found.account_model = GitHubOptions
+            return found
+
+    cases = {
+        "https://api.github.com": "https://github.com/acme/widgets.git",
+        "https://ghe.test/api/v3": "https://ghe.test/acme/widgets.git",
+        "https://ghe.test/api/v3/": "https://ghe.test/acme/widgets.git",
+    }
+    for api, expected in cases.items():
+        service = SimpleNamespace(accounts=Accounts(api), integrations=Integrations())
+        assert await appgit.app_url(service, _repo()) == expected
+
