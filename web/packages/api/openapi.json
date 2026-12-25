@@ -2305,11 +2305,6 @@
             "title": "Automations",
             "type": "boolean"
           },
-          "changed": {
-            "default": true,
-            "title": "Changed",
-            "type": "boolean"
-          },
           "changes": {
             "default": true,
             "title": "Changes",
@@ -2422,17 +2417,6 @@
               }
             ],
             "title": "Ai Contents"
-          },
-          "changed": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Changed"
           },
           "credential": {
             "anyOf": [
@@ -18348,17 +18332,6 @@
               }
             ],
             "title": "Automations"
-          },
-          "changed": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Changed"
           },
           "changes": {
             "anyOf": [
