@@ -64,13 +64,21 @@ def _usable(store: SecretStore) -> None:
         )
 
 
-async def load_signing_key(store: SecretStore) -> Ed25519PrivateKey:
-    """The hub's audit signing key from `store`, made and stored on first use."""
+async def get_signing_key(store: SecretStore) -> Ed25519PrivateKey | None:
+    """The hub's audit signing key from `store`, or None when it has none."""
     _usable(store)
     stored = await store.get(SIGNING_KEY_REF)
-    if stored is not None:
-        raw = base64.b64decode(stored.get_secret_value())
-        return Ed25519PrivateKey.from_private_bytes(raw)
+    if stored is None:
+        return None
+    raw = base64.b64decode(stored.get_secret_value())
+    return Ed25519PrivateKey.from_private_bytes(raw)
+
+
+async def load_signing_key(store: SecretStore) -> Ed25519PrivateKey:
+    """The hub's audit signing key from `store`, made and stored on first use."""
+    key = await get_signing_key(store)
+    if key is not None:
+        return key
     key = Ed25519PrivateKey.generate()
     raw = key.private_bytes(
         serialization.Encoding.Raw,
@@ -90,6 +98,10 @@ async def ensure_keys(db: DBManager, store: SecretStore, clock: Clock) -> AuditS
     `current`, and a warning is logged and kept on the record."""
     async with _KEYS_LOCK:
         key = await load_signing_key(store)
+        # (Read it again: what is in the store now is the key this hub publishes.)
+        stored_key = await get_signing_key(store)
+        if stored_key is not None:
+            key = stored_key
         text = public_key_text(key.public_key())
         found = await db.list_records(AuditSigningKeys, RecordQuery(limit=1))
         now = clock.now()

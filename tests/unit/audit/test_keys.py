@@ -98,6 +98,55 @@ async def test_a_lost_or_changed_store_key_rotates_the_published_key(tmp_path: P
         assert len(third.keys) == 3
 
 
+async def test_a_lost_key_while_running_rotates_and_the_old_checkpoint_verifies(
+    tmp_path: Path,
+) -> None:
+    from datetime import timedelta
+
+    from udl.audit import writer
+    from udl.audit.chain import verify_database
+    from udl.audit.keys import SIGNING_KEY_REF
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry, AuditOutcome, AuditVia, DecidedBy
+
+    async with await _a_manager(tmp_path) as db:
+        clock = FakeClock()
+        store = MemorySecretStore(SecretsSettings())
+        first = await ensure_keys(db, store, clock)
+        log = AuditLog(db, "hub")
+        await log.append(
+            AuditEntry(
+                log="hub",
+                actor="user:owner",
+                via=AuditVia.API,
+                action="get_config",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.RULE,
+            )
+        )
+        await writer.checkpoint(db, "hub", store, clock)
+        assert (await verify_database(db, "hub")).ok
+        await store.delete(SIGNING_KEY_REF)
+        await clock.advance(timedelta(hours=2))
+        await log.append(
+            AuditEntry(
+                log="hub",
+                actor="user:owner",
+                via=AuditVia.API,
+                action="get_config",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.RULE,
+            )
+        )
+        await writer.checkpoint(db, "hub", store, clock)
+        report = await verify_database(db, "hub")
+        assert report.ok
+        published = (await db.list_records(AuditSigningKeys, RecordQuery()))[0]
+        old = next(one for one in published.keys if one.key == first.current)
+        assert old.until == clock.now()
+        assert published.current != first.current
+
+
 async def test_two_first_starts_publish_one_key_the_store_one(tmp_path: Path) -> None:
     import asyncio
 

@@ -106,6 +106,25 @@ class AuditKeys(BaseModel):
     keys: list[AuditPublicKey] = Field(default_factory=list[AuditPublicKey])
 
 
+class AuditLogKeys(Record):
+    """The public signing keys of one log, with their times, carried beside the log when it
+    is exported or imported. Append-only like the log's entries and checkpoints."""
+
+    kind = "audit_log_keys"
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+    append_only = True
+    indexed = ("log",)
+    unique = (("log",),)
+
+    log: str = Field(min_length=1)
+    keys: list[AuditPublicKey] = Field(default_factory=list[AuditPublicKey])
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(log="hub", keys=[])
+
+
 def genesis_hash(log: str, started_at: datetime, hub_key: str) -> str:
     """The hash of a log's genesis: `{log, started_at, hub_key}` in canonical JSON."""
     data = {"log": log, "started_at": started_at.isoformat(), "hub_key": hub_key}
@@ -245,6 +264,21 @@ class AuditVerification(BaseModel):
     """The genesis key when it is not one of this hub's keys."""
 
 
+def _checkpoint_verifies(candidates: list[AuditPublicKey], checkpoint: AuditCheckpoint) -> bool:
+    """Whether any candidate key verifies `checkpoint`; an unreadable key is not valid."""
+    from udl.audit.keys import public_key_from_text
+
+    for key in candidates:
+        public = None
+        try:
+            public = public_key_from_text(key.key)
+        except Exception:  # noqa: BLE001 - a key that cannot be read is not valid
+            public = None
+        if public is not None and verify_checkpoint(public, checkpoint):
+            return True
+    return False
+
+
 async def verify_database(
     db: DBManager | DatabasePlugin, log: str, *, keys_db: DBManager | DatabasePlugin | None = None
 ) -> AuditVerification:
@@ -268,18 +302,10 @@ async def verify_database(
     )
     keys_found = await (keys_db or db).list_records(AuditSigningKeys, RecordQuery(limit=1))
     keys = keys_found[0].keys if keys_found else []
+    log_keys_found = await db.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
+    log_keys = log_keys_found[0].keys if log_keys_found else []
     genesis_key = genesis_found[0].hub_key if genesis_found else ""
-    foreign = (
-        genesis_key
-        if genesis_key and not any(one.key == genesis_key for one in keys)
-        else None
-    )
-    foreign_public = None
-    if foreign is not None:
-        try:
-            foreign_public = public_key_from_text(foreign)
-        except ValueError as error:
-            raise DatabaseError("The audit genesis names a key that cannot be read") from error
+    used_log_keys = False
     for checkpoint in checkpoints:
         if checkpoint.seq < 1 or checkpoint.seq > len(entries):
             raise DatabaseError(f"Audit checkpoint at entry {checkpoint.seq} is outside the log")
@@ -287,21 +313,35 @@ async def verify_database(
             raise DatabaseError(
                 f"Audit checkpoint at entry {checkpoint.seq} does not match the log"
             )
-        if foreign_public is not None:
-            if not verify_checkpoint(foreign_public, checkpoint):
-                raise DatabaseError(
-                    f"Audit checkpoint at entry {checkpoint.seq} has no valid signature"
-                )
-            continue
-        valid = [
+        hub_valid = [
             key
             for key in keys
             if key.since <= checkpoint.at and (key.until is None or checkpoint.at <= key.until)
         ]
-        if not valid or not verify_checkpoint(public_key_from_text(valid[-1].key), checkpoint):
-            raise DatabaseError(
-                f"Audit checkpoint at entry {checkpoint.seq} has no valid signature"
-            )
+        if _checkpoint_verifies(hub_valid, checkpoint):
+            continue
+        own_valid = [
+            key
+            for key in log_keys
+            if key.since <= checkpoint.at and (key.until is None or checkpoint.at <= key.until)
+        ]
+        if _checkpoint_verifies(own_valid, checkpoint):
+            used_log_keys = True
+            continue
+        if genesis_key and not log_keys and not any(one.key == genesis_key for one in keys):
+            try:
+                foreign_public = public_key_from_text(genesis_key)
+            except ValueError as error:
+                raise DatabaseError("The audit genesis names a key that cannot be read") from error
+            if verify_checkpoint(foreign_public, checkpoint):
+                used_log_keys = True
+                continue
+        raise DatabaseError(f"Audit checkpoint at entry {checkpoint.seq} has no valid signature")
+    foreign = (
+        genesis_key
+        if used_log_keys or (genesis_key and not any(one.key == genesis_key for one in keys))
+        else None
+    )
     last = checkpoints[-1].seq if checkpoints else 0
     findings: list[str] = []
     gaps: list[tuple[int, int]] = []
@@ -313,9 +353,7 @@ async def verify_database(
     if len(entries) - last > 2000:
         gaps.append((last + 1, len(entries)))
     for start, end in gaps:
-        findings.append(
-            f"no signature for entries {start} to {end}, though one was due"
-        )
+        findings.append(f"no signature for entries {start} to {end}, though one was due")
     unsigned_from = last + 1 if len(entries) > last else None
     unsigned_to = len(entries) if len(entries) > last else None
     return AuditVerification(

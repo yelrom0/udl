@@ -342,3 +342,37 @@ async def test_verify_checks_a_foreign_genesis_key_and_says_so(tmp_path: Path) -
         report = await verify_database(target, "hub")
         assert report.ok
         assert report.foreign_key is not None
+
+
+async def test_verify_uses_the_logs_own_keys_when_the_genesis_names_none(tmp_path: Path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import (
+        AuditLogKeys,
+        AuditPublicKey,
+        verify_database,
+        write_checkpoint,
+    )
+    from udl.audit.keys import public_key_text
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig
+    from udl.db.manager import DBManager
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    clock = FakeClock()
+    db = DBManager(settings(tmp_path / "one", connections=[connection]).db, registry(), clock=clock)
+    key = Ed25519PrivateKey.generate()
+    async with db:
+        await AuditLog(db, "hub").append(_entry(0))
+        await write_checkpoint(db, "hub", key, clock)
+        await db.upsert_record(
+            AuditLogKeys(
+                log="hub",
+                keys=[AuditPublicKey(key=public_key_text(key.public_key()), since=clock.now())],
+            )
+        )
+        report = await verify_database(db, "hub")
+        assert report.ok
+        assert report.foreign_key is not None

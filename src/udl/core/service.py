@@ -164,6 +164,7 @@ from udl.db.models import DownloadQuery, JobStatus, Site, SiteQuery, Strategy, S
 from udl.db.records import RecordQuery
 from udl.db.sync import sync
 from udl.errors import (
+    AuditAnswerWithheld,
     AuthRequired,
     DatabaseError,
     DoesNotExist,
@@ -458,6 +459,7 @@ class UDLService:
                 self._checkpoint_stop,
                 state=self.audit_state,
                 audit=self.settings.audit,
+                keys_db=self.audit_keys_db or self.db,
             )
         )
 
@@ -557,9 +559,7 @@ class UDLService:
             key_store=self.audit_key_store or self._lazy_secrets,
             keys_db=self.audit_keys_db or self.db,
         )
-        return AuditStatus(
-            enabled=enabled, configured=configured, signed=signed, warning=warning
-        )
+        return AuditStatus(enabled=enabled, configured=configured, signed=signed, warning=warning)
 
     async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
         from udl.audit.switch import switch_audit
@@ -609,6 +609,7 @@ class UDLService:
             error=None,
             workspace=self.workspace or "default",
             key_store=self.audit_key_store or self._lazy_secrets,
+            keys_db=self.audit_keys_db or self.db,
             hub_key_reader=self._audit_hub_key,
             secret_store=self._lazy_secrets,
         )
@@ -809,13 +810,14 @@ class UDLService:
                         service=self,
                         workspace=self.workspace or "default",
                         key_store=self.audit_key_store or self._lazy_secrets,
+                        keys_db=self.audit_keys_db or self.db,
                         hub_key_reader=self._audit_hub_key,
                         secret_store=self._lazy_secrets,
                     )
 
                 try:
                     await finished(write_entry(), seconds=AUDIT_WRITE_SECONDS * 4)
-                except DatabaseError:
+                except AuditAnswerWithheld:
                     raise
                 except Exception as write_error:  # noqa: BLE001 - a failed entry never loses the result
                     log.error("Could not write the audit entry for %s: %s", name, write_error)

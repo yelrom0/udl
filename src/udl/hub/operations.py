@@ -32,6 +32,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
+from udl.audit.chain import AuditLogKeys
 from udl.audit.log import move_log
 
 # Local Imports
@@ -54,9 +55,9 @@ from udl.db.models import DownloadQuery, SiteQuery
 from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
     AlreadyExists,
+    AuditAnswerWithheld,
     ConfigError,
     ConfirmationRequired,
-    DatabaseError,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
@@ -496,12 +497,13 @@ class HubOperations:
                         error=outcome_error,
                         workspace=None,
                         key_store=self.services.base_store(),
+                        keys_db=self.services.hub,
                         secret_store=self.services.base_store(),
                     )
 
                 try:
                     await finished(write_entry(), seconds=AUDIT_WRITE_SECONDS * 4)
-                except DatabaseError:
+                except AuditAnswerWithheld:
                     raise
                 except Exception as write_error:  # noqa: BLE001 - a failed entry never loses the result
                     log.error("Could not write the audit entry for %s: %s", name, write_error)
@@ -516,9 +518,7 @@ class HubOperations:
             key_store=self.services.base_store(),
             keys_db=self.services.hub,
         )
-        return AuditStatus(
-            enabled=enabled, configured=configured, signed=signed, warning=warning
-        )
+        return AuditStatus(enabled=enabled, configured=configured, signed=signed, warning=warning)
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
         from udl.audit.contents import entry_view, may_see_entry_contents
@@ -1575,7 +1575,9 @@ class HubOperations:
         service: UDLService,
     ) -> ExportWorkspaceResponse:
         source = service.db.database(service.db.primary)
-        logs = await _verified_logs(service.db, service.audit_keys_db or service.db)
+        keys_db = service.audit_keys_db or service.db
+        logs = await _verified_logs(service.db, keys_db)
+        log_keys = {log: await _log_keys_to_write(source, keys_db, log) for log in logs}
         secrets = list(await service.secrets.list())
         exported_at = self.services.clock.now()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1604,6 +1606,13 @@ class HubOperations:
                 counts = await _copy_workspace(source, target)
                 for log in logs:
                     await move_log(source, target, log)
+                    keys_record = log_keys.get(log)
+                    if keys_record is not None:
+                        existing = await target.list_records(
+                            AuditLogKeys, RecordQuery(where={"log": log}, limit=1)
+                        )
+                        if not existing:
+                            await target.upsert_record(keys_record)
             finally:
                 await target.close()
             manifest = WorkspaceExportManifest(
@@ -1973,6 +1982,23 @@ async def _verified_logs(
     for log in logs:
         await verify_database(source, log, keys_db=keys_db)
     return logs
+
+
+async def _log_keys_to_write(
+    source: DBManager | DatabasePlugin,
+    keys_db: DBManager | DatabasePlugin,
+    log: str,
+) -> AuditLogKeys | None:
+    """The public keys to put beside an exported log: its own list when it carries one,
+    otherwise this hub's published keys."""
+    from udl.audit.keys import AuditSigningKeys
+    from udl.db.records import RecordQuery
+
+    found = await source.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
+    if found:
+        return None
+    keys_found = await keys_db.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    return AuditLogKeys(log=log, keys=keys_found[0].keys if keys_found else [])
 
 
 async def _copy_workspace(source: DatabasePlugin, target: DatabasePlugin) -> _Counts:

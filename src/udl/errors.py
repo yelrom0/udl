@@ -132,6 +132,10 @@ class DatabaseError(UDLError):
     code = ErrorCode.DATABASE_ERROR
 
 
+class AuditAnswerWithheld(DatabaseError):
+    """An AI's read answer was withheld because its audit entry could not be written."""
+
+
 class DuplicateKey(DatabaseError):
     """A record has a unique key (e.g. a name) that another record of its kind already has."""
 

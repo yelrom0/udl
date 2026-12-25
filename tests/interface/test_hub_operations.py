@@ -279,7 +279,7 @@ async def test_export_then_import_round_trips_every_kind_and_keeps_secrets_out(
         service = await services.get("a")
         examples: dict[str, Record] = {}
         for kind in record_kinds():
-            if kind.scope is RecordScope.HUB:
+            if kind.scope is RecordScope.HUB or kind.kind.startswith("audit_"):
                 continue
             stored = await service.db.upsert_record(kind.example())
             examples[kind.kind] = stored
@@ -406,6 +406,32 @@ async def test_a_hub_call_whose_audit_raises_an_unexpected_error_keeps_its_resul
         created = await ops.call("create_workspace", CreateWorkspaceRequest(name="kept"))
         assert isinstance(created, Workspace)
         assert services.audit_state.blocked == "audit exploded"
+
+
+async def test_a_failed_entry_build_keeps_a_small_pending_entry_and_blocks_until_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = Hub(tmp_path)
+    await hub.seed()
+    async with await hub.services() as services:
+        await services.hub.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=True))
+        ops = HubOperations(services)
+        from udl.audit.redact import redact as original
+
+        def explode(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("audit exploded")
+
+        monkeypatch.setattr("udl.audit.writer.redact", explode)
+        created = await ops.call("create_workspace", CreateWorkspaceRequest(name="kept"))
+        assert isinstance(created, Workspace)
+        assert services.audit_state.blocked == "audit exploded"
+        assert len(services.audit_state.pending) == 1
+        monkeypatch.setattr("udl.audit.writer.redact", original)
+        third = await ops.call("create_workspace", CreateWorkspaceRequest(name="second"))
+        assert isinstance(third, Workspace)
+        entries = await AuditLog(services.hub, "hub").entries()
+        assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
+        assert entries[0].request.get("left_out") == "the entry could not be built"
 
 
 @pytest.mark.parametrize("times", [1, 2])
@@ -2358,7 +2384,117 @@ async def test_export_and_import_verify_and_move_a_workspace_audit_log(tmp_path:
                 conn.close()
             with pytest.raises(DatabaseError):
                 await ops.import_workspace(ImportWorkspaceRequest(file=bad, name=label))
-            found = await services.hub.list_records(
-                Workspace, RecordQuery(where={"name": label})
-            )
+            found = await services.hub.list_records(Workspace, RecordQuery(where={"name": label}))
             assert not found
+
+
+async def test_export_and_import_verify_and_move_a_workspace_audit_log_on_postgres(
+    tmp_path: Path, postgres_url: str
+) -> None:
+    from udl.audit.chain import verify_database
+    from udl.people.operations import SetAuditEnabledRequest
+    from udl.plugins.databases.postgres import PostgresPlugin
+    from udl.plugins.registry import DATABASES
+
+    hub = Hub(tmp_path)
+    hub.registry.register(DATABASES, PostgresPlugin)
+    hub.settings = hub.settings.model_copy(
+        update={
+            "hub": hub.settings.hub.model_copy(
+                update={"workspace_db": f"{postgres_url}?udl_schema=ws_{{workspace}}"}
+            ),
+            "audit": hub.settings.audit.model_copy(update={"reads": True}),
+        }
+    )
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+        workspace = (
+            await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        )[0]
+        service = await services.get("a")
+        token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            await service.call("get_config", {})
+        finally:
+            current_principal.reset(token)
+        log_name = str(workspace.id)
+        file = tmp_path / "export.db"
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        await ops.import_workspace(ImportWorkspaceRequest(file=file, name="copy"))
+        target = await services.get("copy")
+        entries = await AuditLog(target.db, log_name).entries()
+        assert [entry.action for entry in entries if entry.action == "get_config"]
+        report = await verify_database(target.db, log_name)
+        assert report.ok
+        assert report.foreign_key is not None
+
+
+async def test_export_and_import_keep_a_rotated_keys_list_and_verify_on_another_hub(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    from udl.audit.chain import verify_database
+    from udl.audit.keys import SIGNING_KEY_REF, ensure_keys
+    from udl.people.operations import SetAuditEnabledRequest
+
+    hub = Hub(tmp_path)
+    hub.settings = hub.settings.model_copy(
+        update={"audit": hub.settings.audit.model_copy(update={"reads": True})}
+    )
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+        workspace = (
+            await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        )[0]
+        service = await services.get("a")
+        token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            await service.call("get_config", {})
+        finally:
+            current_principal.reset(token)
+        log_name = str(workspace.id)
+        store = services.base_store()
+        await store.delete(SIGNING_KEY_REF)
+        await hub.clock.advance(timedelta(seconds=10))
+        rotated = await ensure_keys(services.hub, store, hub.clock)
+        assert len(rotated.keys) >= 2
+        await hub.clock.advance(timedelta(hours=2))
+        token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            await service.call("get_config", {})
+        finally:
+            current_principal.reset(token)
+        file = tmp_path / "export.db"
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        await ops.import_workspace(ImportWorkspaceRequest(file=file, name="copy"))
+        target = await services.get("copy")
+        report = await verify_database(target.db, log_name)
+        assert report.ok
+        other = Hub(tmp_path / "other")
+        await other.seed()
+        async with await other.services() as other_services:
+            foreign = await verify_database(target.db, log_name, keys_db=other_services.hub)
+            assert foreign.ok
+            assert foreign.foreign_key is not None
+
+        bad = tmp_path / "bad-keys.db"
+        bad.write_bytes(file.read_bytes())
+        conn = sqlite3.connect(bad)
+        try:
+            for (name,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+            ).fetchall():
+                conn.execute(f'DROP TRIGGER "{name}"')
+            conn.execute(
+                "UPDATE record_audit_log_keys SET data = json_set(data, '$.keys[0].key', 'bad')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        with pytest.raises(DatabaseError):
+            await ops.import_workspace(ImportWorkspaceRequest(file=bad, name="badkeys"))

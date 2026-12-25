@@ -4,7 +4,13 @@
 import hashlib
 
 # Local Imports
-from udl.audit.chain import AuditCheckpoint, AuditGenesis, verify_chain, verify_entries
+from udl.audit.chain import (
+    AuditCheckpoint,
+    AuditGenesis,
+    AuditLogKeys,
+    verify_chain,
+    verify_entries,
+)
 from udl.audit.jcs import jcs
 from udl.audit.models import AuditContent, AuditEntry
 from udl.db.manager import DBManager
@@ -110,6 +116,19 @@ async def move_log(source: Store, target: Store, log: str) -> int:
                 )
             continue
         await target.upsert_record(checkpoint)
+    source_keys = await source.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
+    if source_keys:
+        target_keys = await target.list_records(
+            AuditLogKeys, RecordQuery(where={"log": log}, limit=1)
+        )
+        if target_keys:
+            if not _same_record(target_keys[0], source_keys[0]):
+                raise Conflict(
+                    f"Audit log {log!r} has another published key list in the target database",
+                    hint="Keep one copy of the log.",
+                )
+        else:
+            await target.upsert_record(source_keys[0])
     return len(entries)
 
 
