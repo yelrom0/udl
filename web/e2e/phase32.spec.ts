@@ -251,10 +251,14 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 			page.getByRole("heading", { name: "Allow Phase 32 app to connect?" }),
 		).toBeVisible();
 		await page.getByRole("button", { name: "Allow", exact: true }).click();
-		await expect(page.getByRole("heading", { name: "Almost done" })).toBeVisible();
-		await page.getByRole("button", { name: "Continue to Phase 32 app" }).click();
-		await expect(page).toHaveURL(/\/ui\/account\?code=/);
-		const returned = new URL(page.url());
+		await expect(
+			page.getByRole("heading", { name: "Where is Phase 32 app running?" }),
+		).toBeVisible();
+		const continueLink = page.getByRole("link", { name: "Continue to Phase 32 app" });
+		await expect(continueLink).toHaveAttribute("target", "_blank");
+		const [opened] = await Promise.all([page.context().waitForEvent("page"), continueLink.click()]);
+		await opened.waitForURL(/\/ui\/account\?code=/);
+		const returned = new URL(opened.url());
 		const code = returned.searchParams.get("code") ?? "";
 		expect(code).not.toBe("");
 		expect(returned.searchParams.get("state")).toBe("phase32-oauth");

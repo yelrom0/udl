@@ -143,6 +143,8 @@ test("a program on this computer stays on udl with a copyable address that finis
 	await signOut(page);
 	await page.goto(`${url}/ui/login`);
 	await signIn(page, handle, password, codes[0] ?? "");
+	await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+	await page.goto(`${url}/ui/account`);
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 	for (const width of [1280, 360]) {
@@ -153,6 +155,7 @@ test("a program on this computer stays on udl with a copyable address that finis
 		const { requestId, verifier } = await startAuthorization(playwright, url, clientId, state, {
 			redirectUri,
 		});
+		await page.goto(`${url}/ui/`);
 		await page.goto(`${url}/ui/authorize#${requestId}`);
 		await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
 		const historyBefore = await page.evaluate(() => window.history.length);

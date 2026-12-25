@@ -3995,6 +3995,46 @@ describe("allowing a program to connect", () => {
 		expect(screen.getByRole("alert").textContent).toContain("copy it by hand");
 	});
 
+	it("selects the address instead when the clipboard refuses the copy", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-1");
+		const writeText = vi.fn(async () => {
+			throw new Error("clipboard refused");
+		});
+		Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+		fakeAssign();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "POST") {
+				return answer(200, {
+					redirect_to: "http://localhost:12345/callback?code=abc",
+					expires_in: 600,
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
+		const field = screen.getByLabelText("Address to paste into the terminal") as HTMLInputElement;
+		fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+		expect(writeText).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc");
+		await waitFor(() => {
+			expect(screen.getByRole("alert").textContent).toContain("copy it by hand");
+		});
+		expect(document.activeElement).toBe(field);
+		expect(field.selectionStart).toBe(0);
+		expect(field.selectionEnd).toBe(field.value.length);
+	});
+
 	it("counts down how long the address works, then forgets it and says to start again", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-1");
 		const assign = fakeAssign();
