@@ -17,8 +17,9 @@ from uuid import UUID, uuid4
 import pytest
 
 # Local Imports
+from support.databases import OlderRecordHook
 from support.records import Detail, HubNote, Note, NoteStatus, Tally
-from udl.db.records import Lease, Record, RecordQuery, record_kinds
+from udl.db.records import RECORD_KINDS, Lease, Record, RecordQuery, record_kinds
 from udl.errors import DuplicateKey
 from udl.people.records import (
     AccessToken,
@@ -384,6 +385,33 @@ async def test_records_are_listed_since_and_until_when_they_were_made(db: Databa
     assert between == records[2:0:-1]
 
 
+@pytest.mark.parametrize(
+    ("missing", "where"),
+    [("status", {"status": NoteStatus.OPEN}), ("owner", {"owner": None})],
+)
+async def test_an_older_record_missing_an_indexed_field_is_filled_and_found(
+    db: DatabasePlugin,
+    store_older: OlderRecordHook,
+    missing: str,
+    where: dict[str, object],
+) -> None:
+    older = note("inbox", f"older-{missing}", due=T0, created_at=T0, updated_at=T0)
+    await store_older(Note, older, [missing])
+
+    await db.close()
+    await db.connect()
+
+    assert await db.get_record(Note, older.id) == older
+    assert await db.list_records(Note, RecordQuery(where=where)) == [older]
+    assert await db.list_records(Note, RecordQuery(before={"due": T0 + MINUTE})) == [older]
+
+    saved = older.model_copy(update={"count": 1, "updated_at": T0 + MINUTE})
+    assert await db.upsert_record(saved) == saved
+    swapped = saved.model_copy(update={"count": 2, "updated_at": T0 + 2 * MINUTE})
+    assert await db.swap_record(saved, swapped) is True
+    assert await db.get_record(Note, older.id) == swapped
+
+
 async def test_records_are_listed_before_an_indexed_time(db: DatabasePlugin) -> None:
     records = await stored(
         db,
@@ -546,11 +574,15 @@ async def test_a_kind_defined_after_connecting_is_stored_too(db: DatabasePlugin)
         def example(cls) -> Later:
             return cls(name="example")
 
-    record = await db.upsert_record(Later(name="late"))
+    try:
+        record = await db.upsert_record(Later(name="late"))
 
-    assert await db.list_records(Later, RecordQuery(where={"name": "late"})) == [record]
-    with pytest.raises(DuplicateKey):
-        await db.upsert_record(Later(name="late"))
+        assert await db.list_records(Later, RecordQuery(where={"name": "late"})) == [record]
+        with pytest.raises(DuplicateKey):
+            await db.upsert_record(Later(name="late"))
+    finally:
+        # (The class registered itself globally; leave the registry as the test found it.)
+        RECORD_KINDS.pop(fresh, None)
 
 
 async def test_migrate_keeps_records(db: DatabasePlugin) -> None:

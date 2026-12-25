@@ -53,6 +53,33 @@ The config and env files can be kept elsewhere with `UDL_CONFIG`, `UDL_ENV_FILE`
 `UDL_POSTGRES_ENV_FILE`, for example
 `UDL_CONFIG=/etc/udl/config.toml UDL_ENV_FILE=/etc/udl/env UDL_POSTGRES_ENV_FILE=/etc/udl/postgres.env docker compose ...`.
 
+## Signing a client in
+
+A udl client on another machine signs in through the browser:
+
+```sh
+udl login https://hub.example.com
+```
+
+udl asks the hub for a device code, prints the address (`/ui/device`) and the code, opens the
+browser, and waits until a person allows the program for a workspace. `udl login <url> --token`
+asks for a personal access token instead (hidden, or one line from stdin), for scripts.
+
+The hub's remote MCP authorization server is on by default (`[hub.oauth] enabled = true`) and
+needs `[hub] public_url`. A program asking to connect is sent to `/ui/authorize`, where a signed-in
+person chooses the workspace and permissions and allows or denies it; `/ui/device` is the device
+code page. A person may connect MCP clients in a workspace only with the `mcp.connect` permission:
+owners, admins and members have it, guests do not, and the consent page offers only workspaces
+where the person has it. A person can see and disconnect connected programs under **Account →
+Connected programs**. Set `[hub.oauth] enabled = false` to turn the server off.
+
+## People, roles and signing in
+
+People sign in to the hub's web UI with a passkey or a password and authenticator app; the first
+hub admin is invited on the hub's machine with `udl users invite you@example.com --hub-admin`.
+Inviting people, workspace roles, sign-in resets and lockouts, personal tokens and connected
+programs are in [docs/people.md](people.md).
+
 ## The image
 
 The image is built, checked and published after every merge into `main`, on every `v*` version

@@ -20,9 +20,9 @@ answers), or stand on its own (`"plugin": null`: a page, a widget, a theme of it
 | `generated` | How it guides the page udl generates for its plugin (below). |
 
 `contributes` points: `nav`, `routes`, `settings`, `accountSetup`, `eventViews`, `filterEditors`,
-`actionEditors`, `widgets`, `themes`, `operationViews`, `resultViews`, `fieldWidgets`. Each mount the
-manifest names must exist in the entry under the same key, and the shell says which one is missing
-when it is not.
+`actionEditors`, `widgets`, `themes`, `operationViews`, `resultViews`, `fieldWidgets`, `panels`,
+`header`. Each mount the manifest names must exist in the entry under the same key, and the shell
+says which one is missing when it is not.
 
 ## The generated page, and who draws what
 
@@ -64,7 +64,8 @@ All of it optional; what a plugin does not say stays as udl answered it.
 }
 ```
 
-- `nav`: its drawer entry's title and icon, or `false` for no entry at all.
+- `nav`: its drawer entry's title and icon, or `false` for no entry at all; `section: "settings"`
+  puts a page that is only settings in the Settings list instead of the main menu.
 - `tabs`: which of `operations`, `settings`, `accounts`, `events` stay, in this order.
 - `hide`, `groups`, `order`, `labels`: operation names, or a `*` prefix (`gmail_send_*`).
 - `show`: operations to keep even so — what a `hide` matches and the page should have anyway. A plugin
@@ -76,7 +77,11 @@ All of it optional; what a plugin does not say stays as udl answered it.
 `ui_field()` in its model (`Field(json_schema_extra=ui_field(label=…, placeholder=…, help=…,
 widget=…))`): its label, what goes in its box, the line under it, and which control draws it —
 `text`, `textarea`, `markdown`, `password`, `number`, `switch`, `select`, `multiselect`, `lines`
-(a `list[str]`, one item a line), `path`, `url`, `datetime`, `duration`, `json`, `account`, `code`. An
+(a `list[str]`, one item a line), `path`, `url`, `datetime`, `duration`, `json`, `account`, `code`,
+`workspace` (a person picks one of their memberships, starting at their default; a hub admin or an
+API key types a workspace, or leaves it empty for the whole hub) and `workspaces` (a person ticks
+boxes of their memberships; a hub admin or an API key types names, and none ticked means all of
+theirs). An
 operation says its group and place in it the same way (`UISpec(group=…, order=…)`). So a plugin's page
 reads well without a UI plugin at all — and a UI plugin's `fieldWidgets` replaces one of those controls,
 not the field's own words.
@@ -96,3 +101,11 @@ guidance with the plugin's on top. A name no operation matches is listed on the 
 `pnpm build` writes the bundle folder (`dist/<name>/`), and `pnpm test` type-checks and tests it. The
 shell's own Vitest suite covers what a contribution is given and when it is drawn; `web/e2e` covers it
 in a browser, in both themes.
+
+## The header point
+
+`header: { bell: … }` draws one icon (2rem high) beside the shell's own controls on every page —
+orch's bell, which says how many things wait on a person. The contribution is given `{}` and no
+context of its own; it is a button or a link with a name for screen readers and a tooltip, and the
+shell draws every contribution in the registry's order. A header contribution is drawn only when
+the person may read its plugin's area, and nothing is drawn when no plugin fills the point.

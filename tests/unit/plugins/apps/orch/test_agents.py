@@ -36,6 +36,7 @@ from udl.plugins.apps.orch.agents import (
     AgentStatus,
     ManagerPowers,
     SessionState,
+    SetAgentRequest,
 )
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import Agent as AgentRecord
@@ -59,6 +60,9 @@ from udl.plugins.apps.orch.records import (
     Feature as FeatureRecord,
 )
 from udl.plugins.apps.orch.records import (
+    GateJob as GateJobRecord,
+)
+from udl.plugins.apps.orch.records import (
     HostIssue as HostIssueRecord,
 )
 from udl.plugins.apps.orch.records import (
@@ -66,6 +70,12 @@ from udl.plugins.apps.orch.records import (
 )
 from udl.plugins.apps.orch.records import (
     Message as MessageRecord,
+)
+from udl.plugins.apps.orch.records import (
+    ModelOutage as ModelOutageRecord,
+)
+from udl.plugins.apps.orch.records import (
+    NameRewrite as NameRewriteRecord,
 )
 from udl.plugins.apps.orch.records import (
     Note as NoteRecord,
@@ -160,6 +170,23 @@ def test_an_agent_needs_a_name_a_title_and_a_runner() -> None:
 def test_a_name_that_cannot_name_one_is_refused(name: str) -> None:
     with pytest.raises(ValidationError):
         agent(name=name)
+
+
+@pytest.mark.parametrize("name", ["user:alice", "human:alice"])
+def test_a_new_agent_cannot_be_called_like_a_person(name: str) -> None:
+    with pytest.raises(ValidationError):
+        SetAgentRequest(name=name, title="Fake A", runner="fake")
+
+
+@pytest.mark.parametrize("name", ["user:alice", "human:alice"])
+async def test_a_stored_agent_with_a_person_like_name_is_still_listed(
+    agents: AgentRecords, name: str
+) -> None:
+    await agents.save_agent(AgentRecord(name=name, title="Fake A", runner="fake"))
+
+    listed = await agents.agents()
+
+    assert [one.name for one in listed] == [name]
 
 
 def test_its_runner_options_are_json() -> None:
@@ -458,6 +485,7 @@ def test_orch_brings_its_kinds() -> None:
         ProjectMemberRecord,
         RepoRecord,
         FeatureRecord,
+        GateJobRecord,
         TaskRecord,
         NoteRecord,
         CounterRecord,
@@ -474,6 +502,8 @@ def test_orch_brings_its_kinds() -> None:
         MessageRecord,
         ReviewRecord,
         HostIssueRecord,
+        NameRewriteRecord,
+        ModelOutageRecord,
     }
 
 

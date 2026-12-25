@@ -42,6 +42,7 @@ const WATCHED: readonly string[] = [
 	"orch.session.ended",
 	"orch.session.failed",
 	"orch.agent.limited",
+	"orch.agent.model_switched",
 	"orch.task.changed",
 	"orch.task.blocked",
 ];

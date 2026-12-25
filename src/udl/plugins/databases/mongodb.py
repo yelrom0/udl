@@ -15,7 +15,12 @@ sort as text and lose nothing (BSON dates keep milliseconds).
 
 Schema versioning: the schema_version collection holds the version of udl's documents in the
 database, and a newer one is refused. A change to the documents needs SCHEMA_VERSION raised and
-a step that brings older documents up to date.
+a step that brings older documents up to date. Independently of the version, when an indexed
+field is new to a kind, older documents that lack it are filled from the model before the unique
+indexes are made (the filled_fields collection remembers which fields have been filled, so the
+look runs once per new field). A document that an older udl writes after a field was noted as
+filled isn't filled again, as with a new column in the SQL databases; all udls on one database
+should be the same version.
 
 pymongo is imported when it is used, so udl starts (and `udl plugins list` says what is missing)
 without it.
@@ -28,7 +33,7 @@ import re
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, ClassVar, Final
+from typing import TYPE_CHECKING, Any, ClassVar, Final, TypeGuard
 from urllib.parse import parse_qsl, urlsplit
 from uuid import UUID
 
@@ -74,6 +79,8 @@ _AFTER: Final = True  # (pymongo.ReturnDocument.AFTER: return the document as up
 # The types of the values an indexed field is stored as (text, a number, yes or no): a unique
 # key counts only documents with one of these in each of its fields.
 _VALUED: Final = {"$type": ["string", "number", "bool"]}
+_FILL_BATCH: Final = 500  # (documents read and filled at a time)
+_FILL_COLLECTION: Final = "filled_fields"  # (which indexed fields have been filled, by kind)
 
 
 class _Duplicate(Exception):
@@ -128,6 +135,18 @@ def _model[M: SQLModel](model_type: type[M], document: Document) -> M:
     """The model a document holds."""
     fields = {name: value for name, value in document.items() if name != "_id"}
     return model_type.model_validate({**fields, "id": document["_id"]})
+
+
+def _is_list(value: object) -> TypeGuard[list[object]]:
+    """Whether `value` is a list, its items typed as objects."""
+    return isinstance(value, list)
+
+
+def _field_names(value: object) -> set[str]:
+    """The field names in a stored `fields` list (anything else ignored)."""
+    if not _is_list(value):
+        return set()
+    return {item for item in value if isinstance(item, str)}
 
 
 class MongoDBPlugin(DatabasePlugin):
@@ -252,6 +271,7 @@ class MongoDBPlugin(DatabasePlugin):
             "strategies",
             "downloads",
             "schema_version",
+            _FILL_COLLECTION,
             *(_collection(kind) for kind in record_kinds()),
         ]
         try:
@@ -265,10 +285,12 @@ class MongoDBPlugin(DatabasePlugin):
         with self._errors():
             # Stamp a new database; every udl that connects to it at once stamps the same.
             versions = self._database["schema_version"]
-            await versions.update_one(
-                {"_id": 1}, {"$setOnInsert": {"version": SCHEMA_VERSION}}, upsert=True
-            )
             stamped = await versions.find_one({"_id": 1})
+            if stamped is None:
+                await versions.update_one(
+                    {"_id": 1}, {"$setOnInsert": {"version": SCHEMA_VERSION}}, upsert=True
+                )
+                stamped = await versions.find_one({"_id": 1})
             stored: int = stamped["version"] if stamped else SCHEMA_VERSION
             if stored > SCHEMA_VERSION:
                 raise DatabaseError(
@@ -280,11 +302,23 @@ class MongoDBPlugin(DatabasePlugin):
             await self._strategies.create_index("site_key")
             await self._downloads.create_index("site_key")
             await self._downloads.create_index([("started_at", _DESCENDING), ("_id", _DESCENDING)])
+        with self._errors():
+            filled_docs = [document async for document in self._database[_FILL_COLLECTION].find({})]
+        known: dict[str, set[str]] = {}
+        for document in filled_docs:
+            known[str(document["_id"])] = _field_names(document.get("fields"))
         for kind in record_kinds():
-            await self._index_records(kind)
+            await self._index_records(kind, known.get(kind.kind, set()))
 
-    async def _index_records(self, kind: type[Record]) -> None:
-        """Make the indexes of `kind`'s collection (when they are not made yet)."""
+    async def _filled_fields(self, kind: type[Record]) -> set[str]:
+        """The indexed fields of `kind` already filled for older documents."""
+        with self._errors():
+            document = await self._database[_FILL_COLLECTION].find_one({"_id": kind.kind})
+        return _field_names(document.get("fields")) if document is not None else set()
+
+    async def _index_records(self, kind: type[Record], filled: set[str] | None = None) -> None:
+        """Make the indexes of `kind`'s collection (when they are not made yet), filling any
+        indexed fields older documents lack first (before the unique indexes only)."""
         collection = self._database[_collection(kind)]
         alone = {together[0] for together in kind.unique if len(together) == 1}
         with self._errors():
@@ -292,14 +326,95 @@ class MongoDBPlugin(DatabasePlugin):
             for name in kind.indexed:
                 if name not in alone:  # (a unique index of its own is its index)
                     await collection.create_index(name)
-            for together in kind.unique:
+        if filled is None:
+            filled = await self._filled_fields(kind)
+        missing = [name for name in kind.indexed if name not in filled]
+        if missing:
+            await self._fill_missing_fields(kind, collection, missing)
+            with self._errors():
+                await self._database[_FILL_COLLECTION].update_one(
+                    {"_id": kind.kind},
+                    {"$addToSet": {"fields": {"$each": missing}}},
+                    upsert=True,
+                )
+        from pymongo.errors import DuplicateKeyError, PyMongoError
+
+        for together in kind.unique:
+            try:
                 await collection.create_index(
                     [(name, _ASCENDING) for name in together],
                     name=f"uq_{'_'.join(together)}",
                     unique=True,
                     partialFilterExpression=dict.fromkeys(together, _VALUED),
                 )
+            except DuplicateKeyError as e:
+                fields = ", ".join(together)
+                raise DatabaseError(
+                    f"The {self.connection.name!r} database cannot add the unique rule on "
+                    f"{fields} to {_collection(kind)}: two documents have the same {fields}",
+                    hint=(
+                        f"Remove one of the two documents in {_collection(kind)} with the same "
+                        f"{fields}, then open the {self.connection.name!r} database again."
+                    ),
+                ) from e
+            except PyMongoError as e:
+                raise self._error(e) from e
         self._record_kinds.add(kind.kind)
+
+    async def _fill_missing_fields(
+        self, kind: type[Record], collection: AsyncCollection[Document], missing: Sequence[str]
+    ) -> None:
+        """Give each document of `kind` that lacks one of the indexed fields in `missing` the
+        value its model says it has, in batches, without touching fields another udl wrote
+        meanwhile."""
+        if not missing:
+            return
+        from pymongo import UpdateOne
+
+        batch = _FILL_BATCH
+        last: Any = None
+        while True:
+            found: Document = {"$or": [{name: {"$exists": False}} for name in missing]}
+            if last is not None:
+                found["_id"] = {"$gt": last}
+            with self._errors():
+                documents = [
+                    document
+                    async for document in collection.find(found)
+                    .sort("_id", _ASCENDING)
+                    .limit(batch)
+                ]
+            if not documents:
+                break
+            updates: list[Any] = []
+            for document in documents:
+                last = document["_id"]
+                try:
+                    model = _model(kind, document)
+                except (KeyError, TypeError, ValueError) as e:
+                    log.warning(
+                        "The %s record %s could not be read while filling its missing indexed "
+                        "fields (%s); it stays as it is",
+                        kind.kind,
+                        document.get("_id"),
+                        type(e).__name__,
+                    )
+                    continue
+                values = _document(model)
+                for name in missing:
+                    if name in document:
+                        continue
+                    updates.append(
+                        UpdateOne(
+                            {"_id": document["_id"], name: {"$exists": False}},
+                            {"$set": {name: values[name]}},
+                        )
+                    )
+            if updates:
+                with self._errors():
+                    await collection.bulk_write(updates)
+            if len(documents) < batch:
+                break
 
     async def _records_of(self, kind: type[Record]) -> AsyncCollection[Document]:
         """The collection of `kind`, indexed first if it is not yet (a kind udl did not know

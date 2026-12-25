@@ -86,6 +86,8 @@ Widget = Literal[
     "json",
     "account",
     "code",
+    "workspace",
+    "workspaces",
 ]
 """How a form shows a field (what ui_field's widget= may be)."""
 
@@ -319,6 +321,9 @@ class OperationHints(BaseModel):
     mcp: bool = True
     """It is an MCP tool (False: a merge, or a power command, is the person's own: no tool, and
     it refuses an MCP or automation caller itself)."""
+    browser_only: bool = False
+    """Only a signed-in browser session (a user whose scopes are None) or the server's own key
+    may call it: it makes an account, a credential or a hub admin."""
     owner_only: bool = False
     """Only the server's owner (the API key, or a request with no key set) may call it."""
     permission: str | None = None
@@ -360,6 +365,11 @@ class APISpec:
     status: int = 200
 
 
+type HubRule = Literal["own", "workspace", "hub"]
+"""How a hub operation is checked for the person calling it (32.10): on their own account, on
+the workspace named in the request, or on the hub itself (hub.admin)."""
+
+
 @dataclass(frozen=True)
 class Operation:
     """One operation: udl's own, or one a plugin adds."""
@@ -379,6 +389,7 @@ class Operation:
     )
     api: APISpec | None = None  # its generated route, where not the default
     ui: UISpec | None = None  # how the generated UI shows it (None: the defaults)
+    hub_rule: HubRule | None = None  # how a hub operation is checked (None: not a hub operation)
 
     @classmethod
     def of(

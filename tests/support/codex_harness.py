@@ -20,7 +20,8 @@ It answers the way Codex 0.171 does:
 - `exec resume <id> --json -` prints the resumed session's events.
 
 `CODEX_HARNESS_LIMITED=1` (or the contract's own `FAKE_HARNESS_LIMITED=1`) makes the turn fail
-with a usage limit that says when it lifts; `CODEX_HARNESS_FAILS=1` makes it fail;
+with a usage limit that says when it lifts; `CODEX_HARNESS_MODEL_GONE=1` says the model is gone;
+`CODEX_HARNESS_FAILS=1` makes it fail;
 `CODEX_HARNESS_SLOW=1` (or `FAKE_HARNESS_SLOW=1`) makes it wait before it answers, so a runner's
 stop can end it. Its argv and environment are appended to `$CODEX_HARNESS_LOG` when it
 is set, so a test can read what the runner passed (a secret must be in the environment, never in
@@ -104,6 +105,9 @@ def turn(*, resume: str | None = None) -> int:
             ),
             flush=True,
         )
+        return 1
+    if _flag("MODEL_GONE"):
+        print(json.dumps({"type": "error", "message": "the model is not there"}), flush=True)
         return 1
     if _flag("FAILS"):
         print(json.dumps({"type": "error", "message": "the fake failed"}), flush=True)

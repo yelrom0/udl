@@ -50,11 +50,16 @@ export function generatedNav(ui: GeneratedUI | null, infos: readonly UIPluginInf
 		if (!hasSomething(guided(plugin, guidanceOf(infos, plugin.name)))) {
 			continue;
 		}
+		const needs = plugin.needs ?? "read";
+		const section = asked?.section ?? plugin.section ?? "main";
 		entries.push({
 			plugin: { name: plugin.name, version: "", baseUrl: "/ui/" },
 			title: asked?.title ?? plugin.title,
 			...(asked?.icon === null || asked?.icon === undefined ? {} : { icon: asked.icon }),
 			to: `/p/${plugin.name}/`,
+			area: plugin.area === undefined ? plugin.name : plugin.area,
+			...(needs === "admin" ? { needs } : {}),
+			...(section === "settings" ? { section } : {}),
 		});
 	}
 	return entries;

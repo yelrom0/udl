@@ -20,8 +20,8 @@ from pydantic import AwareDatetime, Field, StringConstraints, field_validator
 # Local Imports
 from udl.auth.passwords import hash_password
 from udl.auth.recovery import generate_recovery_codes, hash_recovery_code
-from udl.db.models import utcnow
-from udl.db.records import Name, Record, RecordScope
+from udl.db.models import JsonObject, utcnow
+from udl.db.records import Name, Record, RecordScope, SyncRule
 from udl.hub.records import WorkspaceName
 from udl.plugins.secrets.base import SecretRef
 
@@ -33,6 +33,21 @@ type UserHandle = Annotated[str, StringConstraints(pattern=USER_HANDLE_PATTERN)]
 
 INVITE_LIFETIME = timedelta(days=7)
 """How long an invitation works."""
+
+RESET_LIFETIME = timedelta(hours=24)
+"""How long a sign-in reset link works."""
+
+OAUTH_ACCESS_PREFIX: Final = "udl_oat_"
+"""What every OAuth access token starts with."""
+
+OAUTH_REFRESH_PREFIX: Final = "udl_ort_"
+"""What every OAuth refresh token starts with: `udl_ort_<family>.<secret>`."""
+
+PREFERENCE_KEY_PATTERN: Final = r"^[a-z0-9._-]{1,80}$"
+"""What a web UI preference is keyed by: lowercase letters, digits, `.`, `_` and `-`."""
+
+type PreferenceKey = Annotated[str, StringConstraints(pattern=PREFERENCE_KEY_PATTERN)]
+"""The key of one web UI preference (at most 80 characters)."""
 
 TOKEN_PREFIX: Final = "udl_pat_"  # noqa: S105 - (a prefix, not a key)
 """What every personal access token starts with."""
@@ -160,6 +175,7 @@ class Invite(Record):
     expires_at: AwareDatetime = Field(default_factory=lambda: utcnow() + INVITE_LIFETIME)
     created_by: UserHandle
     used_by: UserHandle | None = None
+    hub_admin: bool = False
 
     @field_validator("email", mode="after")
     @classmethod
@@ -176,6 +192,33 @@ class Invite(Record):
             role=Role.MEMBER,
             email="bob@example.com",
             token_hash=hashlib.sha256(b"example-invite-token").hexdigest(),
+            created_by="admin",
+        )
+
+
+class SignInReset(Record):
+    """A link that lets a person replace their sign-in methods and sign in (32.16): it lasts
+    24 hours, is stored only as a hash, and is refused once used or when its sender loses
+    hub.admin."""
+
+    kind = "sign_in_reset"
+    indexed = ("user", "user_id", "token_hash", "expires_at", "created_by", "used")
+    unique = (("token_hash",),)
+    scope = RecordScope.HUB
+
+    user: UserHandle
+    user_id: UUID
+    token_hash: TokenHash
+    expires_at: AwareDatetime = Field(default_factory=lambda: utcnow() + RESET_LIFETIME)
+    created_by: UserHandle
+    used: bool = False
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            user="alice",
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            token_hash=hashlib.sha256(b"example-reset-token").hexdigest(),
             created_by="admin",
         )
 
@@ -197,6 +240,8 @@ class PersonSession(Record):
     last_seen_at: AwareDatetime
     ip: str = Field(default="", max_length=64)
     user_agent: str = Field(default="", max_length=80)
+    signed_in_with: str | None = None
+    confirmed_at: AwareDatetime | None = None
 
     @classmethod
     def example(cls) -> Self:
@@ -211,6 +256,29 @@ class PersonSession(Record):
                 "ip": "203.0.113.5",
                 "user_agent": "Firefox on Linux",
             }
+        )
+
+
+class PersonPreference(Record):
+    """What one person's browser remembers about the web UI (45.6), kept in the hub's database
+    by the person's user_id so it follows them to another browser and workspace."""
+
+    kind = "person_preference"
+    indexed = ("user_id", "key")
+    unique = (("user_id", "key"),)
+    scope = RecordScope.HUB
+    sync = SyncRule.NEVER
+
+    user_id: UUID
+    key: PreferenceKey
+    value: JsonObject = Field(default_factory=dict)
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            key="menu.favourites",
+            value={"entries": ["sites"]},
         )
 
 
@@ -362,4 +430,122 @@ class TotpCredential(Record):
             confirmed=True,
             last_step=1,
             recovery_hashes=[hash_recovery_code(code) for code in generate_recovery_codes()],
+        )
+
+
+class OAuthClientSource(StrEnum):
+    """Where an OAuth client's metadata came from."""
+
+    DOCUMENT = "document"
+    REGISTERED = "registered"
+
+
+class OAuthClient(Record):
+    """An OAuth client (32.9): a document client (CIMD) or one registered through
+    `/oauth/register`, with its redirect addresses and whether an admin has allowed it."""
+
+    kind = "oauth_client"
+    indexed = ("client_id", "source", "approved", "last_used_at")
+    unique = (("client_id",),)
+    scope = RecordScope.HUB
+
+    client_id: Annotated[str, Field(min_length=1, max_length=2048)]
+    name: Annotated[str, Field(max_length=80)] = ""
+    redirect_uris: Annotated[list[str], Field(min_length=1, max_length=20)]
+    source: OAuthClientSource
+    approved: bool = False
+    last_used_at: AwareDatetime | None = None
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            client_id="https://client.example/oauth/client.json",
+            name="Example client",
+            redirect_uris=["http://localhost:12345/callback"],
+            source=OAuthClientSource.DOCUMENT,
+            approved=True,
+        )
+
+
+class OAuthGrant(Record):
+    """An OAuth grant (32.9): one person, client, workspace and MCP resource, with the hashes
+    of its current access token and its rotating refresh token's family and secret."""
+
+    kind = "oauth_grant"
+    indexed = (
+        "user_id",
+        "client_id",
+        "workspace",
+        "family_hash",
+        "access_hash",
+        "refresh_hash",
+        "access_expires_at",
+        "refresh_expires_at",
+    )
+    unique = (("family_hash",), ("access_hash",), ("refresh_hash",))
+    scope = RecordScope.HUB
+
+    user_id: UUID
+    client_id: Annotated[str, Field(min_length=1, max_length=2048)]
+    workspace: WorkspaceName
+    scopes: Annotated[list[TokenScope], Field(min_length=1)]
+    resource: Annotated[str, Field(min_length=1, max_length=2048)]
+    access_hash: TokenHash
+    access_expires_at: AwareDatetime
+    refresh_hash: TokenHash
+    refresh_expires_at: AwareDatetime
+    family_hash: TokenHash
+    last_used_at: AwareDatetime | None = None
+
+    @classmethod
+    def example(cls) -> Self:
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        return cls(
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            client_id="https://client.example/oauth/client.json",
+            workspace="acme",
+            scopes=["read", "write"],
+            resource="https://hub.example.com/w/acme/mcp",
+            access_hash=hashlib.sha256(b"example-access").hexdigest(),
+            access_expires_at=now + timedelta(hours=1),
+            refresh_hash=hashlib.sha256(b"example-refresh").hexdigest(),
+            refresh_expires_at=now + timedelta(days=30),
+            family_hash=hashlib.sha256(b"example-family").hexdigest(),
+        )
+
+
+class AccessNoticeKind(StrEnum):
+    """What kind of change to a person's access a notice is about."""
+
+    PASSKEY_ADDED = "passkey_added"
+    PASSKEY_REMOVED = "passkey_removed"
+    SIGN_IN_RESET = "sign_in_reset"
+    MEMBER_ADDED = "member_added"
+    ROLE_CHANGED = "role_changed"
+    MEMBER_REMOVED = "member_removed"
+    HUB_ADMIN_GIVEN = "hub_admin_given"
+    HUB_ADMIN_TAKEN = "hub_admin_taken"
+
+
+class AccessNotice(Record):
+    """A change somebody else made to a person's access, for them to see in udl (32.28)."""
+
+    kind = "access_notice"
+    indexed = ("user_id", "what", "workspace", "seen_at", "at")
+    scope = RecordScope.HUB
+
+    user_id: UUID
+    what: AccessNoticeKind
+    workspace: WorkspaceName | None = None
+    by: str
+    at: AwareDatetime = Field(default_factory=utcnow)
+    seen_at: AwareDatetime | None = None
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            what=AccessNoticeKind.MEMBER_ADDED,
+            workspace="acme",
+            by="admin",
         )

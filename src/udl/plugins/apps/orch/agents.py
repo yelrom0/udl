@@ -21,7 +21,7 @@ holds them as records, with the same fields, so a stored agent is the same shape
 """
 
 # System Imports
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Final, Literal
@@ -36,12 +36,24 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     TypeAdapter,
+    ValidationInfo,
+    field_validator,
+    model_validator,
 )
 
 # Local Imports
+from udl.config import Duration
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Name
-from udl.plugins.apps.orch.models import AgentRole, AgentStatus, HostName, QueueEntry, Title
+from udl.plugins.apps.orch import names
+from udl.plugins.apps.orch.models import (
+    AgentRole,
+    AgentStatus,
+    HostName,
+    ModelOutageShape,
+    QueueEntry,
+    Title,
+)
 from udl.plugins.runners.base import (
     AgentEvent,
     RunnerFailed,
@@ -62,6 +74,7 @@ __all__ = [
     "AgentStatus",
     "Agents",
     "AnAgentEvent",
+    "ClearOutageRequest",
     "DeleteAgentRequest",
     "GetAgentRequest",
     "GetSessionRequest",
@@ -77,6 +90,7 @@ __all__ = [
     "SessionState",
     "SetAgentRequest",
     "StopSessionRequest",
+    "fallback_problem",
 ]
 
 
@@ -118,6 +132,7 @@ class SessionState(StrEnum):
     STARTING = "starting"
     RUNNING = "running"
     IDLE = "idle"  # it answered a turn and waits for the next
+    WAITING = "waiting"  # set aside: the agent works another task, or it waits on time (63.3)
     LIMITED = "limited"  # its harness is out of quota (see limited_until)
     FAILED = "failed"  # its harness failed (a question is raised, 27.7)
     ENDED = "ended"  # it is over
@@ -143,6 +158,17 @@ class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
 
+def fallback_problem(model: str, fallbacks: list[str]) -> str | None:
+    """What is wrong with a model's fallback list, or None when it is fine."""
+    if any(not one.strip() for one in fallbacks):
+        return "a fallback model must not be empty"
+    if len(set(fallbacks)) != len(fallbacks):
+        return "fallback models must not repeat"
+    if model and model in fallbacks:
+        return "the model cannot also be one of its fallbacks"
+    return None
+
+
 class Agent(_Model):
     """An agent: the harness it runs, where and how, its role and its place in the hierarchy.
 
@@ -151,6 +177,14 @@ class Agent(_Model):
 
     name: Name
     """What it is called (unique; e.g. deepseek-b)."""
+    owner: Name | None = None
+    """The handle of the user who owns it (None: the server's owner)."""
+
+    @field_validator("owner", mode="before")
+    @classmethod
+    def _owner_or_none(cls, value: object) -> object:
+        return None if value == "" else value
+
     title: Title
     """How it is shown (e.g. deepseek-b)."""
     runner: Name
@@ -159,6 +193,12 @@ class Agent(_Model):
     """What its runner is given (its own options' fields; a secret is a reference)."""
     model: str = ""
     """The model it runs (empty: its runner's default)."""
+    fallbacks: list[str] = Field(default_factory=list[str])
+    """Other models to try, in order, when this one is out of quota or gone (44.1)."""
+    fallback_after: Duration = timedelta(minutes=10)
+    """How long a limit may be before another model is tried (44.1): a shorter one waits."""
+    fallback_retry: Duration = timedelta(hours=1)
+    """How long an outage lasts when the harness gave no time (44.1)."""
     host: HostName = "local"
     """The host it runs on (udl.hosts; local is where udl runs)."""
     role: AgentRole = AgentRole.IMPLEMENTER
@@ -173,10 +213,26 @@ class Agent(_Model):
     """What it is told of itself, as markdown, added to its instructions."""
     max_nudges: PositiveInt = 3
     """How many times it may be nudged towards finishing a task before a person is asked."""
+    max_open_tasks: int = Field(default=3, ge=1, le=10)
+    """How many tasks it may have in progress at once (63.3): more wait on its queue."""
     enabled: bool = True
     """Whether udl starts sessions for it at all."""
     paused: bool = False
     """Whether a person paused it: nothing is dispatched to it until it is resumed."""
+
+    @model_validator(mode="after")
+    def _fallbacks_are_models(self) -> Agent:
+        problem = fallback_problem(self.model, self.fallbacks)
+        if problem is not None:
+            raise ValueError(problem)
+        return self
+
+    @field_validator("fallback_after", "fallback_retry")
+    @classmethod
+    def _positive_fallback_duration(cls, value: timedelta, info: ValidationInfo) -> timedelta:
+        if value <= timedelta(0):
+            raise ValueError(f"{info.field_name} must be greater than zero")
+        return value
 
     def status(
         self,
@@ -204,7 +260,7 @@ class Agent(_Model):
             )
         if session.state in (SessionState.STARTING, SessionState.RUNNING):
             return AgentStatus.WORKING
-        if session.state in (SessionState.IDLE, SessionState.FAILED):
+        if session.state in (SessionState.IDLE, SessionState.FAILED, SessionState.WAITING):
             return AgentStatus.WAITING
         return AgentStatus.IDLE  # (ended: it has nothing running)
 
@@ -229,6 +285,12 @@ class AgentSession(_Model):
     """How many times it has been nudged towards finishing."""
     limited_until: AwareDatetime | None = None
     """When its harness's quota is back, when it said (None: it did not say)."""
+    model: str = ""
+    """What model this session was started with (44.1)."""
+    switched_from: str = ""
+    """The model this session took over from, when it switched (44.1)."""
+    switched_at: AwareDatetime | None = None
+    """When it switched (the clock's time, 44.1)."""
     tokens_in: NonNegativeInt = 0
     """The tokens it was given, over its turns."""
     tokens_out: NonNegativeInt = 0
@@ -277,6 +339,12 @@ class SessionInfo(_Model):
     """How many times it has been nudged."""
     limited_until: AwareDatetime | None = None
     """When its harness's quota is back, when it said."""
+    model: str = ""
+    """What model this session was started with (44.1)."""
+    switched_from: str = ""
+    """The model this session took over from, when it switched (44.1)."""
+    switched_at: AwareDatetime | None = None
+    """When it switched (the clock's time, 44.1)."""
     tokens_in: NonNegativeInt = 0
     """The tokens it was given, over its turns."""
     tokens_out: NonNegativeInt = 0
@@ -311,6 +379,21 @@ class AgentInfo(_Model):
     usage: str = ""
     """What it has left, in one line (27.14: `$3.36 of $8 left`, or `412 of 1,000 requests
     left, resets 11:00`); empty for an agent with nothing to measure."""
+    current_model: str = ""
+    """The model it is on now: its session's, or its first choice when it has none (44.2)."""
+    switched_from: str = ""
+    """The model it switched from, when its session is on another model (44.2)."""
+    outages: list[ModelOutageShape] = Field(default_factory=list[ModelOutageShape])
+    """The models that are out for it now, earliest back first (44.2)."""
+
+
+class ClearOutageRequest(_Model):
+    """Trying a model again after an outage (44.2): the first choice unless `model` names one."""
+
+    name: Name
+    """The agent whose outage is cleared."""
+    model: str = ""
+    """The model to try again (empty: its first choice)."""
 
 
 class ListAgentsRequest(_Model):
@@ -338,8 +421,17 @@ class SetAgentRequest(_Model):
     """Creating or editing an agent: what is not given is kept, and a new one needs a title and
     a runner. `manager` set to `""` clears it (the agent reports to the humans)."""
 
+    @field_validator("name")
+    @classmethod
+    def _not_a_person(cls, value: str) -> str:
+        return names.agent_name(value)
+
     name: Name
     """The agent's name (unique)."""
+    owner: Name | Literal[""] | None = None
+    """The handle of the user who owns it. Left out: kept, or for a new agent whoever makes it;
+    `""`: the server's owner (on a hub with an active admin, orch gives such an agent to the
+    first admin at its next start)."""
     title: Title | None = None
     """How it is shown."""
     runner: Name | None = None
@@ -348,6 +440,13 @@ class SetAgentRequest(_Model):
     """What its runner is given (its own options' fields; a secret is a reference)."""
     model: str | None = None
     """The model it runs (empty: its runner's default)."""
+    fallbacks: list[str] | None = None
+    """Other models to try, in order, when its own is out of quota or gone (44.1). To clear the
+    list from the CLI, pass an empty list with `--input '{"fallbacks": []}'`."""
+    fallback_after: Duration | None = None
+    """How long a limit may be before another model is tried (44.1)."""
+    fallback_retry: Duration | None = None
+    """How long an outage lasts when the harness gave no time (44.1)."""
     host: HostName | None = None
     """The host it runs on."""
     role: AgentRole | None = None
@@ -362,10 +461,32 @@ class SetAgentRequest(_Model):
     """What it is told of itself, as markdown."""
     max_nudges: PositiveInt | None = None
     """How many times it may be nudged before a person is asked."""
+    max_open_tasks: Annotated[PositiveInt, Field(le=10)] | None = None
+    """How many tasks it may have in progress at once (63.3), 1 to 10."""
     enabled: bool | None = None
     """Whether udl starts sessions for it at all."""
     paused: bool | None = None
     """Whether a person paused it."""
+
+    @field_validator("fallbacks")
+    @classmethod
+    def _no_repeats(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        if any(not one.strip() for one in value):
+            raise ValueError("a fallback model must not be empty")
+        if len(set(value)) != len(value):
+            raise ValueError("fallback models must not repeat")
+        return value
+
+    @field_validator("fallback_after", "fallback_retry")
+    @classmethod
+    def _positive_fallback_duration(
+        cls, value: timedelta | None, info: ValidationInfo
+    ) -> timedelta | None:
+        if value is not None and value <= timedelta(0):
+            raise ValueError(f"{info.field_name} must be greater than zero")
+        return value
 
 
 class DeleteAgentRequest(_Model):

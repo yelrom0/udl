@@ -24,6 +24,7 @@ from support.engine import databases, registry, settings
 from support.interfaces import Harness
 from udl.config import APISettings
 from udl.errors import DoesNotExist, NotAllowed
+from udl.hub.config import HubSettings
 from udl.interfaces.security import AGENT_PREFIX
 from udl.people.principals import OWNER, Principal, PrincipalKind
 from udl.plugins.apps.base import AppRecords
@@ -207,6 +208,33 @@ async def test_issuing_one_through_a_service_is_kept_in_the_secret_store(
             await issue_token(service, "fake-b")
 
 
+def _hub_settings(tmp_path: Path) -> HubSettings:
+    return HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        }
+    )
+
+
+@pytest.mark.parametrize("key", [None, SecretStr("s3cret")])
+async def test_a_token_is_issued_on_a_hub_whatever_its_api_key(
+    tmp_path: Path, key: SecretStr | None
+) -> None:
+    harness = Harness(tmp_path, api=APISettings(api_key=key), hub=_hub_settings(tmp_path))
+    async with harness.service() as service:
+        agents = AgentRecords(AppRecords(service.db))
+        await agents.save_agent(
+            AgentRecord.model_validate({"name": "fake-a", "title": "Fake A", "runner": "fake"})
+        )
+
+        token = await issue_token(service, "fake-a")
+
+        assert token.startswith(AGENT_PREFIX)
+        assert await agents.tokens.by_hash(hash_token(token)) is not None
+
+
 async def test_a_token_is_not_issued_on_a_server_without_an_api_key(tmp_path: Path) -> None:
     """A token only means something on a server that needs a key: without one every request is
     the owner's, so a token would limit nothing (an agent could drop it and do everything)."""
@@ -246,6 +274,7 @@ def test_every_operation_an_implementer_may_call_is_named_as_one(name: str) -> N
         "orch_get_task",
         "orch_add_note",
         "orch_push",
+        "orch_run_checks",
         "orch_ready",
         "github_get_pull",
     ],
@@ -388,7 +417,7 @@ async def test_deleting_an_agent_that_had_no_token_is_fine(agents: AgentRecords)
 
 async def a_chat(records: AppRecords) -> Chat:
     """A chat of the owner's, with a token issued for it."""
-    chat = await records.save(Chat(owner="human:owner", runner="claude-code"))
+    chat = await records.save(Chat(owner="user:owner", runner="claude-code"))
     await ChatTokenRecords(records).issue(chat, CHAT_TOKEN)
     return chat
 
@@ -404,7 +433,21 @@ async def test_a_chat_s_token_is_its_chat_while_it_is_used(tmp_path: Path) -> No
     who = await OrchTokens(records, clock=clock).principal_for(CHAT_TOKEN)
 
     assert who is not None
-    assert (who.kind, who.name, who.chat) == (PrincipalKind.CHAT, "human:owner", chat.id)
+    assert (who.kind, who.name, who.chat) == (PrincipalKind.CHAT, "user:owner", chat.id)
+
+
+async def test_a_chat_s_token_keeps_the_stored_owner_spelling(tmp_path: Path) -> None:
+    clock = FakeClock(NOW)
+    db = databases(settings(tmp_path), registry(), clock=clock)
+    await db.connect()
+    records = AppRecords(db)
+    chat = await records.save(Chat(owner="human:alice", runner="claude-code"))
+    await ChatTokenRecords(records).issue(chat, CHAT_TOKEN)
+
+    who = await OrchTokens(records, clock=clock).principal_for(CHAT_TOKEN)
+
+    assert who is not None
+    assert who.name == "human:alice"
 
 
 async def test_a_chat_s_token_untouched_for_a_day_is_refused_and_taken_away(

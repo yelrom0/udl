@@ -79,6 +79,36 @@ __all__ = [
 ]
 
 
+_record_hooks: dict[str, Callable[[Record], None]] = {}
+
+
+def watch_records[R: Record](kind: type[R], hook: Callable[[R], None]) -> None:
+    """Call `hook(record)` after a record of `kind` is saved, swapped or deleted.
+
+    One hook per kind on purpose: a second would quietly change who is told, so a second is
+    refused loudly with `PluginError`."""
+    name = kind.kind
+
+    def apply(record: Record) -> None:
+        if isinstance(record, kind):
+            hook(record)
+
+    if name in _record_hooks:
+        raise PluginError(f"a record hook is already watching {name!r}")
+    _record_hooks[name] = apply
+
+
+def unwatch_records[R: Record](kind: type[R]) -> None:
+    """Forget the hook watching records of `kind`, if one is set."""
+    _record_hooks.pop(kind.kind, None)
+
+
+def notify_record_changed(record: Record) -> None:
+    hook = _record_hooks.get(record.kind)
+    if hook is not None:
+        hook(record)
+
+
 async def _ended(waiter: asyncio.Future[AppEvent]) -> AppEvent | None:
     """`waiter`'s answer, or None when the subscription ended (nothing is coming)."""
     try:
@@ -130,16 +160,34 @@ class AppRecords:
         """Where the app publishes (None when these records were made without it)."""
         return self._events
 
+    @property
+    def db(self) -> DBManager:
+        """The database these records are kept in."""
+        return self._db
+
     async def save[R: Record](self, record: R) -> R:
         """Store `record` (by its id, so storing one again replaces it) and give it back, stamped
         with when it was made and last changed."""
-        return await self._db.upsert_record(record)
+        saved = await self._db.upsert_record(record)
+        notify_record_changed(saved)
+        return saved
 
     async def save_all[R: Record](self, records: Sequence[R]) -> list[R]:
         """Store records as one write — all of them, or none — and give them back, stamped with
         when they were made and last changed. A queue's positions are written this way (27.3a):
         half of one is a queue with two tasks in one place."""
-        return await self._db.upsert_records(records)
+        saved = await self._db.upsert_records(records)
+        for one in saved:
+            notify_record_changed(one)
+        return saved
+
+    async def swap[R: Record](self, old: R, new: R) -> bool:
+        """Replace `old` with `new` only if the stored record is still `old` (the same id,
+        created_at and updated_at); returns whether it did."""
+        swapped = await self._db.swap_record(old, new)
+        if swapped:
+            notify_record_changed(new)
+        return swapped
 
     async def get[R: Record](self, kind: type[R], record_id: UUID) -> R | None:
         """The record of `kind` with that id, or None when there is none."""
@@ -151,7 +199,11 @@ class AppRecords:
 
     async def delete[R: Record](self, kind: type[R], record_id: UUID) -> bool:
         """Delete the record of `kind` with that id. Returns whether there was one."""
-        return await self._db.delete_record(kind, record_id)
+        old = await self._db.get_record(kind, record_id) if kind.kind in _record_hooks else None
+        deleted = await self._db.delete_record(kind, record_id)
+        if deleted and old is not None:
+            notify_record_changed(old)
+        return deleted
 
     async def prune[R: Record](self, kind: type[R], before: datetime) -> int:
         """Delete the records of `kind` created before `before` (an app's history, kept as long

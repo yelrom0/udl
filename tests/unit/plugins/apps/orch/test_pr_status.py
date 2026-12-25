@@ -256,7 +256,7 @@ async def test_ready_s_move_is_on_the_app_s_clock(service: UDLService, clock: Fa
     records = AppRecords(service.db)
     task = await TaskRecords(records).task("udl", "F-1.1")
     assert task is not None
-    await clock.advance(timedelta(hours=2))
+    await clock.jump(timedelta(hours=2))
 
     await service.call("orch_ready", {"key": "F-1.1"})
 

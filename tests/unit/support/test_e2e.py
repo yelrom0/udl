@@ -8,7 +8,7 @@ delivers a mail, posts a Slack message or scripts the AI through it), and the pr
 """
 
 # System Imports
-import hashlib
+import inspect
 import json
 import os
 import re
@@ -18,11 +18,13 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Package Imports
@@ -31,9 +33,13 @@ import pytest
 # Local Imports
 from support.e2e import (
     E2E_UI_PLUGINS,
+    HARNESS_STOP_TIMEOUT,
+    JOIN_TIMEOUT,
+    KILL_TIMEOUT,
     SELF_STOP,
+    STOP_TIMEOUT,
     Control,
-    create_invite,
+    create_project,
     environment,
     free_port,
     github,
@@ -44,17 +50,72 @@ from support.e2e import (
     repo,
     serving,
     stop,
+    wait_for_stop,
     wait_until,
     write_config,
 )
+from support.fixture_site import STOP_TIMEOUT as FIXTURE_SITE_STOP_TIMEOUT
+from support.fixture_site import FixtureSite, Page
 from support.git import git
-from udl.config import APISettings
+from udl.config import APISettings, Settings
+from udl.plugins.apps.orch.health import issues_of
+from udl.plugins.apps.orch.models import DiskHealth, HealthKind, HostHealth
+from udl.plugins.apps.orch.settings import OrchSettings
 
 E2E_PLUGINS = Path(__file__).resolve().parents[2] / "support" / "e2e_plugins"
 # (28.6's scripted runner, which 29.12's chat runs its turns on.)
 ORCH_E2E_PLUGINS = Path(__file__).resolve().parents[2] / "support" / "orch_e2e_plugins"
 # (The module under test runs `udl` from the checkout; tests start it as a module.)
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def _wait_for_exit(
+    started: subprocess.Popen[str], timeout: float, *, what: str = "the harness"
+) -> int:
+    """Wait for `started` to end; when it does not, put its stack and output in the failure."""
+    try:
+        return started.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        with suppress(ProcessLookupError):
+            started.send_signal(signal.SIGUSR1)
+        collected: list[str] = []
+        ready = threading.Event()
+        header = threading.Event()
+        last_line = [time.monotonic()]
+
+        def read() -> None:
+            stream = started.stdout
+            if stream is None:
+                ready.set()
+                return
+            try:
+                for line in stream:
+                    collected.append(line)
+                    last_line[0] = time.monotonic()
+                    if "Current thread" in line:
+                        header.set()
+                        ready.set()
+            finally:
+                ready.set()
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        if header.wait(5):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if time.monotonic() - last_line[0] >= 0.5:
+                    break
+                time.sleep(0.05)
+        else:
+            ready.wait(5)
+        if started.poll() is None:
+            started.kill()
+        started.wait(timeout=10)
+        reader.join(timeout=10)
+        output = "".join(collected)
+        raise AssertionError(
+            f"{what} did not end in {timeout:g}s; it printed:\n{output or '(nothing)'}"
+        ) from None
 
 
 def post(port: int, path: str, body: object) -> None:
@@ -113,6 +174,32 @@ def test_the_config_is_what_the_server_reads(tmp_path: Path) -> None:
     assert f'ui_plugin_dirs = ["{E2E_UI_PLUGINS}"' in text
     assert (E2E_UI_PLUGINS / "hello" / "manifest.json").is_file()
     assert (E2E_UI_PLUGINS / "boom" / "manifest.json").is_file()
+
+
+def test_the_harness_health_limits_ignore_a_machine_at_its_worst(tmp_path: Path) -> None:
+    settings = Settings.load(write_config(tmp_path, port=9123))
+    orch = OrchSettings.model_validate(settings.apps.get("orch", {}))
+    worst = HostHealth(
+        host="h",
+        memory_available=1,
+        swap_used=2 * 1024**3,
+        swap_total=2 * 1024**3,
+        io_pressure=100.0,
+        disks=[
+            DiskHealth(
+                path="/work",
+                filesystem="btrfs",
+                free=0,
+                size=10**12,
+                unallocated=1,
+                metadata_used=1,
+                metadata_total=1,
+            )
+        ],
+        at=datetime(2026, 12, 23, tzinfo=UTC),
+    )
+    found = issues_of(worst, orch.health)
+    assert [issue.kind for issue in found] == [HealthKind.DISK]
 
 
 def test_a_hub_config_enables_the_hub_and_its_database(tmp_path: Path) -> None:
@@ -386,52 +473,87 @@ def test_a_control_with_no_udl_refuses_a_restart() -> None:
     assert control.restart is None
 
 
-def test_the_hub_control_makes_an_invitation_through_the_records(tmp_path: Path) -> None:
+def test_create_project_seeds_a_project_and_a_persons_role(tmp_path: Path) -> None:
+    made = create_project(
+        tmp_path, workspace="default", name="alpha", title="Alpha", user="gina", role="viewer"
+    )
+    create_project(
+        tmp_path,
+        workspace="default",
+        name="alpha",
+        title="Alpha renamed",
+        user="gina",
+        role="guest",
+    )
+
+    db = sqlite3.connect(tmp_path / "workspaces" / "default.db")
+    try:
+        projects = db.execute("select name, data from record_orch_project").fetchall()
+        members = db.execute(
+            "select project, user, data from record_orch_project_member"
+        ).fetchall()
+    finally:
+        db.close()
+
+    assert made == {"workspace": "default", "project": "alpha", "user": "gina", "role": "viewer"}
+    assert [(name, json.loads(data)["title"]) for name, data in projects] == [
+        ("alpha", "Alpha renamed")
+    ]
+    assert [(project, user, json.loads(data)["role"]) for project, user, data in members] == [
+        ("alpha", "gina", "guest")
+    ]
+
+
+def test_create_project_uses_the_node_database_of_the_default_workspace(
+    tmp_path: Path,
+) -> None:
+    from udl.config import DBConnectionConfig, DBSettings
+    from udl.db.manager import DBManager, DBRole
+    from udl.hub.records import Workspace
+    from udl.plugins.registry import PluginRegistry
+
+    connection = DBConnectionConfig(
+        name="hub", plugin="sqlite", url=f"sqlite:///{tmp_path / 'hub.db'}", primary=True
+    )
+    manager = DBManager(
+        DBSettings(connections=[connection]),
+        PluginRegistry.discover(builtin_only=True),
+        role=DBRole.HUB,
+    )
+
+    async def seed() -> None:
+        async with manager:
+            await manager.upsert_record(Workspace(name="default", node_db=True))
+
+    import asyncio
+
+    asyncio.run(seed())
+    create_project(tmp_path, workspace="default", name="alpha", title="Alpha", user="gina")
+
+    db = sqlite3.connect(tmp_path / "udl.db")
+    try:
+        projects = db.execute("select name from record_orch_project").fetchall()
+    finally:
+        db.close()
+    assert projects == [("alpha",)]
+
+
+def test_the_hub_control_seeds_a_project(tmp_path: Path) -> None:
     control = Control(tmp_path)
     control.hub_root = tmp_path
 
     with serving(control) as port:
         request = urllib.request.Request(
-            f"http://127.0.0.1:{port}/invite",
-            data=json.dumps({"email": "bob@example.com"}).encode(),
+            f"http://127.0.0.1:{port}/project",
+            data=json.dumps({"name": "alpha", "user": "gina", "role": "viewer"}).encode(),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=10) as answer:  # noqa: S310
             made = json.loads(answer.read())
 
-    assert made["email"] == "bob@example.com"
-    assert made["workspace"] == "default"
-    assert made["role"] == "member"
-    assert len(made["token"]) >= 20
-    assert (tmp_path / "hub.db").is_file()
-
-
-def test_create_invite_seeds_the_workspace_once_and_stores_only_the_token_hash(
-    tmp_path: Path,
-) -> None:
-    first = create_invite(tmp_path, workspace="acme", role="admin", email="a@example.com")
-    second = create_invite(tmp_path, workspace="acme", email="b@example.com")
-
-    db = sqlite3.connect(tmp_path / "hub.db")
-    try:
-        workspaces = db.execute("select name from record_workspace").fetchall()
-        invites = db.execute(
-            "select email, role, token_hash, data from record_invite order by email"
-        ).fetchall()
-    finally:
-        db.close()
-
-    assert workspaces == [("acme",)]
-    assert [(email, role) for email, role, _, _ in invites] == [
-        ("a@example.com", "admin"),
-        ("b@example.com", "member"),
-    ]
-    assert [token_hash for _, _, token_hash, _ in invites] == [
-        hashlib.sha256(first["token"].encode()).hexdigest(),
-        hashlib.sha256(second["token"].encode()).hexdigest(),
-    ]
-    assert all(first["token"] not in data and second["token"] not in data for *_, data in invites)
+    assert made["project"] == "alpha"
+    assert (tmp_path / "workspaces" / "default.db").is_file()
 
 
 def test_the_hub_control_refuses_a_bad_role(tmp_path: Path) -> None:
@@ -439,14 +561,14 @@ def test_the_hub_control_refuses_a_bad_role(tmp_path: Path) -> None:
     control.hub_root = tmp_path
 
     with serving(control) as port:
-        refuses(port, "/invite", {"role": "superuser"}, 400)
+        refuses(port, "/project", {"role": "superuser"}, 400)
 
 
-def test_a_control_with_no_hub_refuses_an_invitation() -> None:
+def test_a_control_with_no_hub_refuses_a_project() -> None:
     control = Control()
 
     with serving(control) as port:
-        refuses(port, "/invite", {"email": "bob@example.com"}, 400)
+        refuses(port, "/project", {"name": "alpha"}, 400)
 
     assert control.hub_root is None
 
@@ -530,6 +652,40 @@ def test_a_server_that_never_answers_is_a_timeout() -> None:
         stop(asleep)
 
 
+def test_wait_for_stop_sees_a_signal_that_arrives_as_the_wait_starts() -> None:
+    """(A signal handler can set the event between `Event.wait`'s check and its wait, and that
+    notification is lost; the wait must not sleep through it.)"""
+
+    class Lost(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            self.set()
+            return False
+
+    stopping = Lost()
+    started = time.monotonic()
+    assert wait_for_stop(stopping, 60) is True
+    assert time.monotonic() - started < 1
+
+
+def test_wait_for_stop_ends_after_its_time() -> None:
+    stopping = threading.Event()
+    started = time.monotonic()
+    assert wait_for_stop(stopping, 0.2) is False
+    assert time.monotonic() - started >= 0.15
+
+
+def test_wait_until_gives_up_when_the_harness_is_stopping() -> None:
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    stopping = threading.Event()
+    stopping.set()
+    try:
+        started = time.monotonic()
+        wait_until("http://127.0.0.1:1/", sleeper, timeout=30, stopping=stopping)
+        assert time.monotonic() - started < 1
+    finally:
+        stop(sleeper)
+
+
 def test_a_server_is_asked_to_stop_and_waited_for() -> None:
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
 
@@ -545,6 +701,74 @@ def test_stopping_what_already_stopped_is_quiet() -> None:
     stop(done)
 
     assert done.returncode == 0
+
+
+def test_stop_does_not_raise_when_a_killed_process_is_slow_to_reap() -> None:
+    class SlowReap(subprocess.Popen[bytes]):
+        slow_reaps = 2
+
+        def wait(self, timeout: float | None = None) -> int:
+            if self.slow_reaps:
+                self.slow_reaps -= 1
+                raise subprocess.TimeoutExpired(self.args, timeout or 0)
+            return super().wait(timeout)
+
+    slow = SlowReap([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        stop(slow, within=0.01)
+    finally:
+        slow.kill()
+        slow.wait(timeout=10)
+
+
+def test_a_restart_gives_udl_more_time_than_the_harness_ending() -> None:
+    assert inspect.signature(stop).parameters["within"].default == STOP_TIMEOUT
+    source = inspect.getsource(main)
+    assert "stop(running[-1])" in source
+    assert "stop(one, within=HARNESS_STOP_TIMEOUT)" in source
+    ignorer = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); time.sleep(30)",
+        ],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert ignorer.stdout is not None
+        assert ignorer.stdout.readline().strip() == b"ready"
+        started = time.monotonic()
+        stop(ignorer, within=0.3)
+        elapsed = time.monotonic() - started
+        assert elapsed >= 0.25
+        assert elapsed < 0.3 + KILL_TIMEOUT + 1
+        assert ignorer.returncode == -signal.SIGKILL
+    finally:
+        if ignorer.stdout is not None:
+            ignorer.stdout.close()
+        if ignorer.poll() is None:  # pragma: no cover - stop must have ended it
+            ignorer.kill()
+            ignorer.wait(timeout=10)
+
+
+def test_playwright_gives_the_harness_time_to_stop() -> None:
+    text = (ROOT / "web" / "playwright.config.ts").read_text()
+    timeouts = [
+        int(one.replace("_", ""))
+        for one in re.findall(
+            r'gracefulShutdown:\s*\{\s*signal:\s*"SIGTERM",\s*timeout:\s*([0-9_]+)\s*\}',
+            text,
+        )
+    ]
+    assert len(timeouts) == 2
+    worst = HARNESS_STOP_TIMEOUT + KILL_TIMEOUT + 2 * JOIN_TIMEOUT
+    assert all(one / 1000 > worst for one in timeouts)
+
+
+def test_playwright_treats_an_empty_port_variable_as_missing() -> None:
+    text = (ROOT / "web" / "playwright.config.ts").read_text()
+    assert "portNames.filter((name) => !process.env[name])" in text
 
 
 # ---------------------------------------------------------------------------------------------
@@ -574,7 +798,7 @@ def test_main_stops_itself_when_nothing_else_stops_it(
     # half-built one is refused, so the harness is told nothing is built.)
     monkeypatch.setattr("support.e2e.SHELL_DIST", tmp_path / "no-shell")
 
-    assert main(port=free_port(), self_stop=0.3, make_site=nothing) == 0
+    assert main(self_stop=0.3, make_site=nothing) == 0
     # (A server that stopped itself says so: otherwise the log only shows "connection refused".)
     assert "stopped itself after 0.3s" in capsys.readouterr().err
 
@@ -626,9 +850,90 @@ def test_a_request_that_is_not_json_is_refused() -> None:
         assert refused.code == 400
 
 
-def test_main_says_when_its_port_is_taken() -> None:
+def test_main_says_when_its_port_is_taken(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     with taken_port() as port:
         assert main(port=port, make_site=nothing) == 1
+    assert f"e2e: {port} is taken" in capsys.readouterr().err
+
+
+def test_a_requested_port_that_is_taken_does_not_try_another(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_other_port() -> int:
+        raise AssertionError("a requested port must not fall back to another")
+
+    with taken_port() as port:
+        monkeypatch.setattr("support.e2e.free_port", no_other_port)
+        assert main(port=port, make_site=nothing) == 1
+    assert f"e2e: {port} is taken" in capsys.readouterr().err
+
+
+def test_main_tries_another_port_when_the_first_is_taken(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with taken_port() as taken:
+        free = free_port()
+        picks = iter([taken, free])
+        monkeypatch.setattr("support.e2e.free_port", lambda: next(picks))
+        assert main(self_stop=0.3, make_site=nothing) == 0
+    out = capsys.readouterr()
+    assert f"e2e: udl serve on http://127.0.0.1:{free}/docs" in out.out
+    assert f":{taken}/docs" not in out.out
+
+
+def test_main_gives_up_after_five_taken_ports(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with taken_port() as taken:
+        picks = [taken] * 5
+        monkeypatch.setattr("support.e2e.free_port", lambda: picks.pop(0))
+        assert main(make_site=nothing) == 1
+    assert "no free port after 5 tries" in capsys.readouterr().err
+
+
+def test_main_tries_another_port_when_udl_cannot_bind_the_first(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = free_port()
+    second = free_port()
+    while second == first:
+        second = free_port()
+    picks = iter([first, second])
+    monkeypatch.setattr("support.e2e.free_port", lambda: next(picks))
+    held: list[socket.socket] = []
+
+    def write_then_bind(root: Path, port: int, *, hub: bool = False) -> Path:
+        path = write_config(root, port, hub=hub)
+        if port == first:
+            sock = socket.socket()
+            sock.bind(("127.0.0.1", first))
+            sock.listen()
+            held.append(sock)
+
+            def answer() -> None:
+                while True:
+                    try:
+                        conn, _ = sock.accept()
+                    except OSError:
+                        return
+                    with conn:
+                        conn.recv(4096)
+                        conn.sendall(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        )
+
+            threading.Thread(target=answer, daemon=True).start()
+        return path
+
+    monkeypatch.setattr("support.e2e.write_config", write_then_bind)
+    try:
+        assert main(self_stop=0.3, make_site=nothing) == 0
+    finally:
+        for sock in held:
+            sock.close()
+    assert f"http://127.0.0.1:{second}/docs" in capsys.readouterr().out
 
 
 def test_the_port_can_come_from_the_command_line() -> None:
@@ -667,17 +972,10 @@ def _homes(pid: int) -> list[Path]:
 
 
 def test_main_stops_on_sigterm() -> None:
-    port = free_port()
     # (Run as a script rather than `-m`, so the harness is told this checkout's web tree is not
     # built: a half-built one is refused, which is another test's subject.)
-    script = (
-        "import pathlib\n"
-        "import support.e2e as e2e\n"
-        "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"
-        f"raise SystemExit(e2e.main(port={port}))\n"
-    )
     started = subprocess.Popen(  # noqa: S603 - the module under test
-        [sys.executable, "-c", script],
+        [sys.executable, "-c", _harness_script()],
         cwd=ROOT,
         env=environment_for_the_test(),
         stdout=subprocess.PIPE,
@@ -686,22 +984,286 @@ def test_main_stops_on_sigterm() -> None:
     )
     try:
         assert started.stdout is not None
-        # (The "udl serve on" line is printed before it waits, so it is what says it is up —
-        # and on the port it was given.)
+        # (The "udl serve on" line is printed after launch() settles the port, so it is what
+        # says it is up.)
         line = started.stdout.readline()
-        assert line.startswith(f"e2e: udl serve on http://127.0.0.1:{port}/docs"), line
+        assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
+        assert line.endswith("/docs\n"), line
         # (Its home is there while it runs — the assertion below would pass on `main` if it were
         # never made, so say it was.)
         assert _homes(started.pid), "the run's home was there before the SIGTERM"
         started.send_signal(signal.SIGTERM)
-        assert started.wait(timeout=30) == 0
-        started.stdout.close()
+        assert _wait_for_exit(started, 30) == 0
     finally:
+        if started.stdout is not None:
+            started.stdout.close()
         if started.poll() is None:  # pragma: no cover - the server must have stopped
             started.kill()
             started.wait(timeout=10)
     # (The home it made was there while it ran, and is gone after: a SIGTERM runs the `with`.)
     assert _homes(started.pid) == []
+
+
+def test_a_process_that_does_not_end_shows_its_stack() -> None:
+    script = (
+        "import faulthandler, signal, time\n"
+        "faulthandler.register(signal.SIGUSR1, all_threads=True)\n"
+        "print('ready', flush=True)\n"
+        "def stuck():\n"
+        "    time.sleep(3600)\n"
+        "stuck()\n"
+    )
+    started = subprocess.Popen(  # noqa: S603 - a process under test
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert started.stdout is not None
+        assert started.stdout.readline().strip() == "ready"
+        with pytest.raises(AssertionError) as caught:
+            _wait_for_exit(started, 0.3)
+        said = str(caught.value)
+        assert "did not end in 0.3s" in said
+        assert "stuck" in said
+    finally:
+        if started.stdout is not None:
+            started.stdout.close()
+        if started.poll() is None:  # pragma: no cover - the helper kills it
+            started.kill()
+            started.wait(timeout=10)
+
+
+def test_the_fixture_site_stops_with_a_request_that_never_ends() -> None:
+    connection: socket.socket | None = None
+    started = time.monotonic()
+    try:
+        with FixtureSite.serve() as site:
+            port = int(site.url(Page.NO_MEDIA).split(":", 2)[2].split("/", 1)[0])
+            connection = socket.create_connection(("127.0.0.1", port))
+            connection.sendall(b"GET /media/slow.mp4 HTTP/1.1\r\nHost: x\r\n\r\n")
+            assert connection.recv(1), "the fixture site did not answer"
+    finally:
+        if connection is not None:
+            connection.close()
+    assert time.monotonic() - started < 5
+
+
+def test_main_ends_when_the_fixture_site_stop_hangs() -> None:
+    extra = (
+        "import time\n"
+        "import support.fixture_site as fixture_site\n"
+        "fixture_site.HTTPServer.stop = lambda self: time.sleep(3600)\n"
+    )
+    started = subprocess.Popen(  # noqa: S603 - the module under test
+        [sys.executable, "-c", _harness_script(extra)],
+        cwd=ROOT,
+        env=environment_for_the_test(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert started.stdout is not None
+        line = started.stdout.readline()
+        assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
+        started.send_signal(signal.SIGTERM)
+        bound = HARNESS_STOP_TIMEOUT + KILL_TIMEOUT + FIXTURE_SITE_STOP_TIMEOUT + 4 * JOIN_TIMEOUT
+        assert _wait_for_exit(started, bound + 3) == 0
+    finally:
+        if started.stdout is not None:
+            started.stdout.close()
+        if started.poll() is None:  # pragma: no cover - the harness must have ended
+            started.kill()
+            started.wait(timeout=10)
+
+
+def test_main_ends_when_the_control_server_stop_hangs() -> None:
+    extra = "import time\ne2e.ThreadingHTTPServer.shutdown = lambda self: time.sleep(3600)\n"
+    started = subprocess.Popen(  # noqa: S603 - the module under test
+        [sys.executable, "-c", _harness_script(extra)],
+        cwd=ROOT,
+        env=environment_for_the_test(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert started.stdout is not None
+        line = started.stdout.readline()
+        assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
+        started.send_signal(signal.SIGTERM)
+        bound = HARNESS_STOP_TIMEOUT + KILL_TIMEOUT + FIXTURE_SITE_STOP_TIMEOUT + 4 * JOIN_TIMEOUT
+        assert _wait_for_exit(started, bound + 3) == 0
+    finally:
+        if started.stdout is not None:
+            started.stdout.close()
+        if started.poll() is None:  # pragma: no cover - the harness must have ended
+            started.kill()
+            started.wait(timeout=10)
+
+
+def test_main_reports_a_restart_that_holds_the_lock_too_long() -> None:
+    extra = (
+        "import threading\n"
+        "real_stop = e2e.stop\n"
+        "def _stop(process, *, within=e2e.STOP_TIMEOUT):\n"
+        "    if within > 0.05:\n"
+        "        print('e2e-restart-holds-the-lock', flush=True)\n"
+        "        threading.Event().wait()\n"
+        "        return\n"
+        "    real_stop(process, within=within)\n"
+        "    print('e2e-cleanup-stopped', flush=True)\n"
+        "e2e.stop = _stop\n"
+        "e2e.STOP_TIMEOUT = 0.05\n"
+        "e2e.KILL_TIMEOUT = 0.05\n"
+        "e2e.JOIN_TIMEOUT = 0.05\n"
+        "e2e.HARNESS_STOP_TIMEOUT = 0.05\n"
+    )
+    started = subprocess.Popen(  # noqa: S603 - the module under test
+        [sys.executable, "-c", _harness_script(extra)],
+        cwd=ROOT,
+        env=environment_for_the_test(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert started.stdout is not None
+        lines: list[str] = []
+        controls = ""
+        while True:
+            line = started.stdout.readline()
+            if line == "":
+                break
+            lines.append(line)
+            if "e2e: controls on :" in line:
+                controls = line.rsplit(":", 1)[1].strip()
+                break
+        assert controls.isdigit(), "".join(lines)
+        port = int(controls)
+
+        def restart() -> None:
+            with suppress(Exception):
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://127.0.0.1:{port}/restart", data=b"{}", method="POST"
+                    ),
+                ).read()
+
+        threading.Thread(target=restart, daemon=True).start()
+        while True:
+            line = started.stdout.readline()
+            if line == "":
+                break
+            lines.append(line)
+            if "e2e-restart-holds-the-lock" in line:
+                break
+        assert any("e2e-restart-holds-the-lock" in one for one in lines), "".join(lines)
+        started.send_signal(signal.SIGTERM)
+        assert _wait_for_exit(started, 10) == 0
+        said = "".join(lines) + started.stdout.read()
+        assert "e2e: a restart held the lock too long; stopping what is running" in said, said
+        assert "e2e-cleanup-stopped" in said, said
+    finally:
+        if started.stdout is not None:
+            started.stdout.close()
+        if started.poll() is None:  # pragma: no cover - the harness must have ended
+            started.kill()
+            started.wait(timeout=10)
+
+
+def _harness_script(extra: str = "", *, tail: str = "raise SystemExit(e2e.main())\n") -> str:
+    return (
+        "import faulthandler\n"
+        "import pathlib\n"
+        "import signal\n"
+        "import support.e2e as e2e\n"
+        "faulthandler.register(signal.SIGUSR1, all_threads=True)\n"
+        + extra
+        + "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"
+        + tail
+    )
+
+
+def test_main_stops_with_an_open_connection() -> None:
+    """(A request left open to udl must not keep the harness from stopping in time.)"""
+    started = subprocess.Popen(  # noqa: S603 - the module under test
+        [sys.executable, "-c", _harness_script()],
+        cwd=ROOT,
+        env=environment_for_the_test(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    connection: socket.socket | None = None
+    try:
+        assert started.stdout is not None
+        line = started.stdout.readline()
+        assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
+        port = int(line.split("http://127.0.0.1:", 1)[1].split("/", 1)[0])
+        connection = socket.create_connection(("127.0.0.1", port))
+        connection.sendall(b"GET /docs HTTP/1.1\r\nHost: x\r\n")
+        bound = HARNESS_STOP_TIMEOUT + KILL_TIMEOUT + 2 * JOIN_TIMEOUT
+        started.send_signal(signal.SIGTERM)
+        signalled = time.monotonic()
+        assert _wait_for_exit(started, bound + 2) == 0
+        assert time.monotonic() - signalled < bound
+    finally:
+        if connection is not None:
+            connection.close()
+        if started.stdout is not None:
+            started.stdout.close()
+        if started.poll() is None:  # pragma: no cover - the harness must have ended
+            started.kill()
+            started.wait(timeout=10)
+
+
+def test_main_stops_when_udl_ignores_sigterm(tmp_path: Path) -> None:
+    """(A udl that ignores SIGTERM is killed, and the harness still ends in time.)"""
+    marker = tmp_path / "ignoring"
+    ignore = (
+        "import signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"open({str(marker)!r}, 'w').write('ready')\n"
+        "time.sleep(60)"
+    )
+    extra = (
+        "import sys\n"
+        "real_popen = e2e.subprocess.Popen\n"
+        f"ignore = {ignore!r}\n"
+        "def popen(args, *a, **kw):\n"
+        "    if isinstance(args, list) and args[:2] == [sys.executable, '-m']:\n"
+        "        args = [sys.executable, '-c', ignore]\n"
+        "    return real_popen(args, *a, **kw)\n"
+        "e2e.subprocess.Popen = popen\n"
+        "e2e.wait_until = lambda *a, **kw: None\n"
+    )
+    started = subprocess.Popen(  # noqa: S603 - the module under test
+        [sys.executable, "-c", _harness_script(extra)],
+        cwd=ROOT,
+        env=environment_for_the_test(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert started.stdout is not None
+        line = started.stdout.readline()
+        assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
+        deadline = time.monotonic() + 5
+        while not marker.exists():
+            assert time.monotonic() < deadline, "the fake udl never started ignoring SIGTERM"
+            time.sleep(0.02)
+        started.send_signal(signal.SIGTERM)
+        assert _wait_for_exit(started, 10) == 0
+    finally:
+        if started.stdout is not None:
+            started.stdout.close()
+        if started.poll() is None:  # pragma: no cover - the harness must have ended
+            started.kill()
+            started.wait(timeout=10)
 
 
 def test_main_reaps_a_stale_home_as_it_starts(tmp_path: Path) -> None:
@@ -713,17 +1275,10 @@ def test_main_reaps_a_stale_home_as_it_starts(tmp_path: Path) -> None:
     (stale / "file.txt").write_text("x")
     old = time.time() - 2 * 86_400
     os.utime(stale, (old, old))
-    port = free_port()
-    script = (
-        "import pathlib\n"
-        "import support.e2e as e2e\n"
-        "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"
-        f"raise SystemExit(e2e.main(port={port}))\n"
-    )
     env = environment_for_the_test()
     env["TMPDIR"] = str(tmp_path)
     started = subprocess.Popen(  # noqa: S603 - the module under test
-        [sys.executable, "-c", script],
+        [sys.executable, "-c", _harness_script()],
         cwd=ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -733,13 +1288,14 @@ def test_main_reaps_a_stale_home_as_it_starts(tmp_path: Path) -> None:
     try:
         assert started.stdout is not None
         line = started.stdout.readline()
-        assert line.startswith(f"e2e: udl serve on http://127.0.0.1:{port}/docs"), line
+        assert line.startswith("e2e: udl serve on http://127.0.0.1:"), line
         # (The reap ran before the server came up: the stale home is gone.)
         assert not stale.exists()
         started.send_signal(signal.SIGTERM)
-        assert started.wait(timeout=30) == 0
-        started.stdout.close()
+        assert _wait_for_exit(started, 30) == 0
     finally:
+        if started.stdout is not None:
+            started.stdout.close()
         if started.poll() is None:  # pragma: no cover - the server must have stopped
             started.kill()
             started.wait(timeout=10)
@@ -748,22 +1304,20 @@ def test_main_reaps_a_stale_home_as_it_starts(tmp_path: Path) -> None:
 def test_a_first_start_that_never_answers_says_so_and_ends_with_1() -> None:
     """(A udl that never answers on the first start is the harness's own failure: it says so and
     ends with 1 — not a traceback out of `main` — and the process it started is stopped.)"""
-    port = free_port()
-    script = (
-        "import pathlib\n"
-        "import support.e2e as e2e\n"
-        "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"
+    script = _harness_script(
         "started = []\n"
         "def never(url: str, process: object, **kwargs: object) -> None:\n"
         "    started.append(process)\n"
         "    raise TimeoutError('udl serve did not answer')\n"
-        "e2e.wait_until = never\n"
-        f"code = e2e.main(port={port})\n"
-        # (What it started is ended with it: printed, because a process cannot be handed out of
-        # the one that started it, and `None` is a process still running.)
-        "for one in started:\n"
-        "    print('udl poll', one.poll())\n"
-        "raise SystemExit(code)\n"
+        "e2e.wait_until = never\n",
+        tail=(
+            "code = e2e.main()\n"
+            # (What it started is ended with it: printed, because a process cannot be handed out
+            # of the one that started it, and `None` is a process still running.)
+            "for one in started:\n"
+            "    print('udl poll', one.poll())\n"
+            "raise SystemExit(code)\n"
+        ),
     )
     started = subprocess.Popen(  # noqa: S603 - the module under test
         [sys.executable, "-c", script],
@@ -776,7 +1330,7 @@ def test_a_first_start_that_never_answers_says_so_and_ends_with_1() -> None:
     try:
         assert started.stdout is not None
         said = started.stdout.read()
-        assert started.wait(timeout=60) == 1, said
+        assert _wait_for_exit(started, 60) == 1, said
         # (Said, not raised: the harness's own line, and no traceback.)
         assert "e2e: udl serve did not answer" in said, said
         assert "Traceback" not in said, said
@@ -796,18 +1350,11 @@ def test_a_first_start_that_never_answers_says_so_and_ends_with_1() -> None:
 def test_the_log_a_test_asks_for_has_udl_s_own_lines(tmp_path: Path) -> None:
     """(29.10: a test that has to see why udl did what it did names a file, and udl's own lines
     — `--verbose` — are written to it, not to the harness's own output.)"""
-    port = free_port()
     logged = tmp_path / "udl.log"
-    script = (
-        "import pathlib\n"
-        "import support.e2e as e2e\n"
-        "e2e.SHELL_DIST = pathlib.Path('/nonexistent')\n"
-        f"raise SystemExit(e2e.main(port={port}))\n"
-    )
     env = environment_for_the_test()
     env["UDL_E2E_LOG"] = str(logged)
     started = subprocess.Popen(  # noqa: S603 - the module under test
-        [sys.executable, "-c", script],
+        [sys.executable, "-c", _harness_script()],
         cwd=ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -818,9 +1365,10 @@ def test_the_log_a_test_asks_for_has_udl_s_own_lines(tmp_path: Path) -> None:
         assert started.stdout is not None
         assert started.stdout.readline().startswith("e2e: udl serve on"), "the server came up"
         started.send_signal(signal.SIGTERM)
-        assert started.wait(timeout=30) == 0
-        started.stdout.close()
+        assert _wait_for_exit(started, 30) == 0
     finally:
+        if started.stdout is not None:
+            started.stdout.close()
         if started.poll() is None:  # pragma: no cover - the server must have stopped
             started.kill()
             started.wait(timeout=10)

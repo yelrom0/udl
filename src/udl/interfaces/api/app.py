@@ -10,8 +10,8 @@ Matrix, and one made for each operation a plugin adds: udl.interfaces.adapters),
 
 udl's errors are answered as ErrorInfo, with a status that fits (404 for what does not exist,
 400 for a tool or options that cannot work...). When api.api_key is set, every route but the
-docs (/docs, /openapi.json) and OAuth's /accounts/callback (checked by its one-time state) needs
-it, in the X-API-Key header, /mcp too. Served on localhost (the
+docs (/docs, /redoc, /api-docs/*, /openapi.json) and OAuth's /accounts/callback (checked by its
+one-time state) needs it, in the X-API-Key header, /mcp too. Served on localhost (the
 default), it answers only requests for localhost: a web page that points its own name at
 127.0.0.1 (DNS rebinding) sends that name as the Host, and is refused.
 """
@@ -21,10 +21,11 @@ import asyncio
 import importlib.metadata
 import ipaddress
 import logging
+import math
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated, Final
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 # Package Imports
 from fastapi import FastAPI, Request, Response, Security
@@ -33,7 +34,7 @@ from fastapi.security import APIKeyHeader
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.datastructures import Headers
-from starlette.routing import Route
+from starlette.routing import Match, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Local Imports
@@ -48,7 +49,9 @@ from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_hub_routes, add_routes
+from udl.interfaces.api.docs import add_docs_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
+from udl.interfaces.api.stopping import StopRequests
 from udl.interfaces.body_limit import BodyLimit
 from udl.interfaces.mcp.server import create_server
 from udl.interfaces.proxy import ForwardedHeaders
@@ -56,9 +59,12 @@ from udl.interfaces.security import (
     API_KEY_HEADER,
     WORKSPACE_HEADER,
     AgentTokens,
+    api_key_of,
     workspace_in_path,
 )
+from udl.interfaces.streams import McpAccessStream
 from udl.interfaces.web.app import add_web_routes
+from udl.interfaces.web.oauth import add_oauth_routes
 from udl.interfaces.web.passkeys import add_passkey_routes
 from udl.interfaces.web.people import add_people_routes
 from udl.interfaces.web.sessions import (
@@ -68,7 +74,11 @@ from udl.interfaces.web.sessions import (
     caller_known,
     renew_session_cookie,
 )
-from udl.people.principals import Principal, current_principal
+from udl.people.access_changes import AccessWatcher
+from udl.people.oauth_server import OAuthServer
+from udl.people.permissions import connect_refused, may_connect
+from udl.people.principals import Principal, PrincipalKind, current_principal
+from udl.people.records import OAUTH_ACCESS_PREFIX
 from udl.people.sessions import PersonSessions
 
 log = logging.getLogger(__name__)
@@ -76,6 +86,7 @@ log = logging.getLogger(__name__)
 _STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.DOES_NOT_EXIST: 404,
     ErrorCode.NOT_ALLOWED: 403,
+    ErrorCode.CONFIRMATION_REQUIRED: 403,
     ErrorCode.UNAUTHORIZED: 401,
     ErrorCode.PLUGIN_ERROR: 400,  # (the request names a tool udl does not have)
     ErrorCode.CONFIG_ERROR: 400,  # (or options the tool does not take)
@@ -163,11 +174,25 @@ class _McpRoute(Route):
 
     allows_tokens: bool = True
 
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        match, child_scope = super().matches(scope)
+        if match is not Match.NONE:
+            # (A plain Starlette Route does not put itself in the child scope, so a token
+            # could never see allows_tokens; the MCP route must name itself as the route.)
+            child_scope["route"] = self
+        return match, child_scope
 
-def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService) -> FastAPI:
+
+def create_app(
+    settings: Settings,
+    *,
+    make_service: ServiceFactory = UDLService,
+    stopping: asyncio.Event | None = None,
+) -> FastAPI:
     """The API, on a service made from `settings` (started and closed by the app's lifespan).
-    The service is made first: the operations its plugins add are routes too."""
-
+    The service is made first: the operations its plugins add are routes too. `stopping` is set
+    when the server is told to stop, so live streams end before the lifespan shutdown."""
+    stopping = stopping if stopping is not None else asyncio.Event()
     service = make_service(settings)
     public = settings.public_url
     public_host = urlsplit(public).hostname if public else None
@@ -184,7 +209,12 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     def hub_operations_for() -> HubOperations | None:
         if workspace_services is None:
             return None
-        return HubOperations(workspace_services, workspace_runtimes)
+        return HubOperations(
+            workspace_services,
+            workspace_runtimes,
+            lambda: app.state.oauth_server,
+            lambda: getattr(app.state, "lockout", None),
+        )
 
     mcp = create_server(
         mcp_service,
@@ -229,8 +259,12 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         description=_DESCRIPTION,
         lifespan=lifespan,
         dependencies=[Security(require_api_key)],
+        docs_url=None,
+        redoc_url=None,
     )
+    add_docs_routes(app)
     app.state.settings = settings
+    app.state.stopping = stopping
     app.state.service = service
     app.state.workspace_services = workspace_services
     app.state.workspace_runtimes = workspace_runtimes
@@ -244,6 +278,14 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.state.people = (
         PeopleAuth(workspace_services.hub, person_sessions, service.clock)
         if workspace_services is not None and person_sessions is not None
+        else None
+    )
+    app.state.oauth_server = (
+        OAuthServer(workspace_services.hub, settings, clock=service.clock)
+        if workspace_services is not None
+        and settings.hub.enabled
+        and settings.hub.oauth.enabled
+        and settings.hub.public_url is not None
         else None
     )
     # (Health checks call these by address, with any Host, and need no key: a status and no
@@ -271,6 +313,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     if settings.hub.enabled:
         add_passkey_routes(app, settings)  # (passkey registration and sign-in on a hub)
     add_people_routes(app, settings)  # (people sign-in, invitations and account; /auth/methods)
+    add_oauth_routes(app, settings)  # (remote MCP authorization; hub with a public URL)
     if settings.web.enabled:
         add_web_routes(app, settings)  # (the web UI at /ui, which needs no API key)
         add_session_routes(app, settings)  # (signing in, which cannot need the key)
@@ -278,8 +321,13 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     @app.exception_handler(UDLError)
     async def udl_error(request: Request, error: UDLError) -> JSONResponse:
         status = _STATUS.get(error.code, 500)
-        headers = {"WWW-Authenticate": API_KEY_HEADER} if status == 401 else None
-        return JSONResponse(error.to_info().model_dump(mode="json"), status, headers)
+        info = error.to_info()
+        headers: dict[str, str] = {}
+        if status == 401:
+            headers["WWW-Authenticate"] = API_KEY_HEADER
+        if info.retry_after is not None:
+            headers["Retry-After"] = str(max(1, math.ceil(info.retry_after)))
+        return JSONResponse(info.model_dump(mode="json"), status, headers)
 
     @app.exception_handler(Exception)
     async def bug(request: Request, error: Exception) -> JSONResponse:
@@ -292,6 +340,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.add_middleware(ForwardedHeaders, trusted_proxies=settings.hub.trusted_proxies)
     if is_local(settings.api.host) or (settings.hub.enabled and public_host is not None):
         app.add_middleware(LocalHostsOnly, public_host=public_host)
+    app.add_middleware(StopRequests, stopping=stopping)
 
     async def caller_is_known(scope: Scope) -> bool:
         return await caller_known(settings, Request(scope), tokens=tokens, people=people)
@@ -413,10 +462,41 @@ class KeyRequired:
         self.people = people
         """The hub's people stores, so a personal token reaches /mcp as it does the API."""
 
+    def _challenge(self, scope: Scope, *, invalid_token: bool = False) -> str:
+        settings = self.settings
+        if (
+            not settings.hub.enabled
+            or not settings.hub.oauth.enabled
+            or settings.hub.public_url is None
+        ):
+            return API_KEY_HEADER
+        path = quote(str(scope.get("path", "")), safe="/")
+        base = str(settings.hub.public_url).rstrip("/")
+        metadata = f"{base}/.well-known/oauth-protected-resource{path}"
+        error = 'error="invalid_token", ' if invalid_token else ""
+        return f'Bearer {error}resource_metadata="{metadata}", scope="read write"'
+
+    async def _refuse(
+        self, scope: Scope, receive: Receive, send: Send, error: Unauthorized | NotAllowed
+    ) -> None:
+        if isinstance(error, Unauthorized):
+            sent = api_key_of(Request(scope).headers) or ""
+            refused = JSONResponse(
+                error.to_info().model_dump(mode="json"),
+                401,
+                {
+                    "WWW-Authenticate": self._challenge(
+                        scope, invalid_token=sent.startswith(OAUTH_ACCESS_PREFIX)
+                    )
+                },
+            )
+        else:
+            # (A write from another origin: answered here, as the API's own handler would.)
+            refused = JSONResponse(error.to_info().model_dump(mode="json"), 403)
+        await refused(scope, receive, send)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            # (The key, a token or the owner: no page speaks MCP with a cookie. A write's origin
-            # is still checked, as everywhere.)
+        async def current_principal_for_mcp() -> Principal:
             request = Request(scope)
             principal = await authenticate(
                 self.settings,
@@ -426,27 +506,58 @@ class KeyRequired:
                 via=Caller.MCP,
                 people=self.people,
             )
-        except Unauthorized as e:
-            refused = JSONResponse(
-                e.to_info().model_dump(mode="json"), 401, {"WWW-Authenticate": API_KEY_HEADER}
-            )
-            await refused(scope, receive, send)
-            return
-        except NotAllowed as e:
-            # (A write from another origin: answered here, as the API's own handler would.)
-            refused = JSONResponse(e.to_info().model_dump(mode="json"), 403)
-            await refused(scope, receive, send)
+            if principal.kind is PrincipalKind.USER and not may_connect(
+                principal.role, hub_admin=principal.hub_admin
+            ):
+                raise connect_refused(current_workspace.get() or "default")
+            return principal
+
+        try:
+            # (The key, a token or the owner: no page speaks MCP with a cookie. A write's origin
+            # is still checked, as everywhere.)
+            principal = await current_principal_for_mcp()
+        except (Unauthorized, NotAllowed) as e:
+            await self._refuse(scope, receive, send, e)
             return
         name = current_workspace.get() or "default"
+        if (
+            self.settings.hub.enabled
+            and self.settings.hub.public_url is not None
+            and principal.workspace is not None
+            and (api_key_of(Request(scope).headers) or "").startswith(OAUTH_ACCESS_PREFIX)
+        ):
+            name = principal.workspace
+            current_workspace.set(name)
         if not self.settings.hub.enabled and name != "default":
             refused = JSONResponse(not_a_hub(name).to_info().model_dump(mode="json"), 404)
             await refused(scope, receive, send)
             return
+        state = scope.setdefault("state", {})
+        if isinstance(state, dict):
+            state["workspace"] = name
         called = current_principal.set(principal)
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            current_principal.reset(called)
+
+        async def recheck(watcher: AccessWatcher) -> Principal | Unauthorized | NotAllowed:
+            watcher.reset()
+            try:
+                return await current_principal_for_mcp()
+            except (Unauthorized, NotAllowed) as error:
+                return error
+
+        async def refuse(error: Unauthorized | NotAllowed) -> None:
+            await self._refuse(scope, receive, send, error)
+
+        stream = McpAccessStream(
+            self.app,
+            scope,
+            receive,
+            str(scope.get("method", "GET")),
+            send,
+            recheck,
+            refuse,
+            lambda: current_principal.reset(called),
+        )
+        await stream.run()
 
 
 def is_local(host: str) -> bool:

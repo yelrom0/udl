@@ -18,6 +18,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Protocol, Self, get_args
+from uuid import UUID
 
 # Package Imports
 from pydantic import (
@@ -30,6 +31,7 @@ from pydantic import (
     PositiveInt,
     StringConstraints,
     computed_field,
+    field_validator,
 )
 
 # Local Imports
@@ -95,8 +97,15 @@ __all__ = [
     "ForecastInfo",
     "Gate",
     "GateArg",
+    "GateInfo",
+    "GatePurpose",
     "GateRun",
+    "GateState",
+    "GateSummary",
+    "Gates",
+    "GatesRequest",
     "GetFeatureRequest",
+    "GetGateRequest",
     "GetProjectRequest",
     "GetQuestionRequest",
     "GetTaskRequest",
@@ -126,6 +135,7 @@ __all__ = [
     "MergePolicy",
     "MergerState",
     "Message",
+    "ModelOutageShape",
     "ModelRow",
     "MoveTaskRequest",
     "MyTaskNote",
@@ -170,6 +180,7 @@ __all__ = [
     "Split",
     "SplitTaskRequest",
     "State",
+    "StopGateRequest",
     "SuggestRequest",
     "Suggestion",
     "Suggestions",
@@ -320,9 +331,30 @@ type ManagerVerdict = Literal["approve", "changes"]
 """A manager's verdict on a report's pull (27.8): `approve` is its OK for that head, `changes`
 is what the report must do before it may be ready."""
 
-type WaitKind = Literal["ci", "bot", "limit"]
-"""Why a task's agent held no turn (27.10): its PR's checks, the review bot, or its harness's
-quota (`limit`)."""
+type WaitKind = Literal["ci", "bot", "limit", "tests", "other"]
+"""Why a task's agent held no turn (27.10): its PR's checks, the review bot, its harness's
+quota (`limit`), a gate job still running (`tests`, 63.1), or another of its own tasks that
+the agent is working (63.3)."""
+
+
+class GatePurpose(StrEnum):
+    """What a gate job is for (63.1): a push's gate, a named check, or a test (63.7)."""
+
+    PUSH = "push"
+    CHECKS = "checks"
+    TEST = "test"
+
+
+class GateState(StrEnum):
+    """Where a gate job is (63.1): waiting for a slot, running, or ended one of these ways."""
+
+    WAITING = "waiting"
+    RUNNING = "running"
+    PASSED = "passed"
+    FAILED = "failed"
+    STOPPED = "stopped"
+    VOID = "void"
+
 
 type FeatureStatus = Literal["planned", "active", "done", "parked"]
 """Where a feature is: its own setting, or what its tasks make it (orch.records)."""
@@ -581,6 +613,11 @@ class Repo(_Model):
     """The branch PRs go into."""
     gate: Gate = Field(default_factory=lambda: list(DEFAULT_GATE))
     """The argv that is its gate (e.g. ["make", "check"]), run before a push."""
+    checks: dict[Name, Gate] = Field(default_factory=dict)
+    """Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
+    `gate` is refused: it is the repo's own gate."""
+    tests: dict[Name, TestCommand] = Field(default_factory=dict)
+    """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
     """An argv run in the worktree after a gate that was stopped (by its memory cap or its time,
     27.12): what such a run leaves behind is cleared before the agent is told. None: nothing."""
@@ -595,17 +632,24 @@ class Repo(_Model):
         The slug is slugified (lower case, dashes), so a task's title is a branch's tail."""
         return render_branch(self.branch_pattern, type=type, key=key, slug=slug)
 
+    @field_validator("checks")
+    @classmethod
+    def _checks_not_named_gate(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        if "gate" in value:
+            raise ValueError("`gate` is taken: it is the repo's own gate, set in `gate`")
+        return value
+
 
 class Principal(_Model):
     """Who is acting: a person, an agent, or udl itself.
 
-    A person is `human:<name>`; an agent is one of udl's agents (`ernie-c`), or the reviewer
+    A person is `user:<handle>`; an agent is one of udl's agents (`ernie-c`), or the reviewer
     (`reviewer`), whose merge is a review."""
 
     kind: Literal["human", "agent", "system"]
     """What kind of caller it is."""
     name: str = ""
-    """Who it is: an agent's name, or `human:<name>`; empty for udl itself."""
+    """Who it is: an agent's name, or `user:<handle>`; empty for udl itself."""
     role: Role | None = None
     """What it is doing (the operation it calls: `ready`, `block`, `merge`), or None."""
 
@@ -613,7 +657,7 @@ class Principal(_Model):
     def is_human(self) -> bool:
         """Whether a person is acting (the reviewer's own merge, a human's cancel).
 
-        By its `kind`, not its name: an agent called `human:x` is an agent, and is held to the
+        By its `kind`, not its name: an agent called `user:x` is an agent, and is held to the
         rules the agents are."""
         return self.kind == "human"
 
@@ -624,7 +668,7 @@ class Principal(_Model):
 
     @property
     def who(self) -> str:
-        """How it is written in a note: an agent's name, or `human:<name>`."""
+        """How it is written in a note: an agent's name, or `user:<handle>`."""
         return self.name or "udl"
 
 
@@ -703,7 +747,7 @@ class Link(_Model):
     state: PullState = Field(default_factory=PullState)
     """What is known about it (for a pull: its state, head sha, checks and review)."""
     added_by: Text = ""
-    """Who added it (an agent, `human:<name>`, or `scan`)."""
+    """Who added it (an agent, `user:<handle>`, or `scan`)."""
 
 
 class Task(_Model):
@@ -729,7 +773,7 @@ class Task(_Model):
     repo: str | None = None
     """The repo it is done in (a repo of its project), or None."""
     assignee: str | None = None
-    """An agent's name, or `human:<name>`; None while it is nobody's."""
+    """An agent's name, or `user:<handle>`; None while it is nobody's."""
     position: int | None = None
     """Its place in its assignee's queue."""
     hold: str | None = None
@@ -827,8 +871,10 @@ class Action(_Model):
     """The task it waits for, while `when` is `after` (it becomes `now` when that one merges)."""
     task: Key | None = None
     """The task it is about, when it is about one (the result is written there)."""
+    agent: Name | None = None
+    """The agent it is about, when it is about one (44.2's model ask)."""
     assignee: str | None = None
-    """The person it is for (`human:<name>`), or None for whoever picks it up."""
+    """The person it is for (`user:<handle>`), or None for whoever picks it up."""
     state: ActionState = ActionState.OPEN
     """Where it is: open, done or dropped."""
     result: str | None = None
@@ -849,7 +895,7 @@ class SetActionRequest(_Model):
     task: Key | None = None
     """The task it is about, when it is about one."""
     assignee: str | None = None
-    """The person it is for (`human:<name>`)."""
+    """The person it is for (`user:<handle>`)."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
 
@@ -862,7 +908,7 @@ class ListActionsRequest(_Model):
     when: ActionWhen | None = None
     """Only the actions due at this time (None: now, after and later)."""
     assignee: str | None = None
-    """Only the actions of this person (`human:<name>`)."""
+    """Only the actions of this person (`user:<handle>`)."""
     project: Name | None = None
     """The project they are of (None: the only one, while udl has one)."""
 
@@ -931,7 +977,7 @@ class Question(_Model):
     project: Name
     """The project it belongs to."""
     asked_by: str = ""
-    """Who asked it: an agent's name, or `human:<name>`."""
+    """Who asked it: an agent's name, or `user:<handle>`."""
     to: str = "humans"
     """Who it is asked of: an agent's name (its manager), or `humans`."""
     title: Title
@@ -949,7 +995,7 @@ class Question(_Model):
     answer: str | None = None
     """The answer, once there is one."""
     answered_by: str | None = None
-    """Who answered it: an agent's name, or `human:<name>`."""
+    """Who answered it: an agent's name, or `user:<handle>`."""
     outcome: str | None = None
     """What was done about it, when it is closed without an answer."""
     escalated: bool = False
@@ -962,7 +1008,7 @@ class Message(_Model):
     text: str
     """What it says, as markdown."""
     author: str = ""
-    """Who said it: an agent's name, `human:<name>`, or `udl`."""
+    """Who said it: an agent's name, `user:<handle>`, or `udl`."""
     at: datetime
     """When it was said."""
 
@@ -1110,7 +1156,7 @@ class QueueEntry(_Model):
     position: int | None = None
     """Its place in its queue (0 is the next one)."""
     assignee: str | None = None
-    """An agent's name, or `human:<name>`; None while it is nobody's."""
+    """An agent's name, or `user:<handle>`; None while it is nobody's."""
     repo: str | None = None
     """The repo it is done in, or None."""
 
@@ -1126,6 +1172,46 @@ class PushRequest(_Model):
     """What the pull says, as markdown (the task's key is added to it)."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
+    wait: bool = False
+    """Hold until the gate job has ended (63.1: without it, the call answers at once with the
+    queued job; a udl that does not serve runs the job itself)."""
+
+
+class RunChecksRequest(_Model):
+    """Run a repo check (63.2): the repo's gate, or a named check, in the task's worktree."""
+
+    key: Key
+    """The task whose worktree it runs in."""
+    check: Name = "gate"
+    """The check to run: `gate` (the repo's gate), or a name from the repo's `checks`."""
+    project: Name | None = None
+    """The project it is in (None: the only one, while udl has one)."""
+    wait: bool = False
+    """Hold until the check's gate job has ended (else answer at once with the queued job)."""
+
+
+class RunTestRequest(_Model):
+    """Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree."""
+
+    key: Key
+    """The task whose worktree it runs in."""
+    test: Name
+    """The test name from the repo's `tests`."""
+    args: list[str] = Field(default_factory=list[str])
+    """Arguments appended to the test's argv, each a plain argument."""
+    project: Name | None = None
+    """The project it is in (None: the only one, while udl has one)."""
+    wait: bool = True
+    """Hold until the test job has ended (else answer at once with the queued job)."""
+
+
+class TestCommand(_Model):
+    """A test command a person set on a repo (63.7): an argv, and how long it may run."""
+
+    argv: list[str] = Field(default_factory=list[str])
+    """The command, as an argv (never a shell line)."""
+    minutes: int = Field(default=10, ge=1, le=1440)
+    """How long it may run before the reaper ends it."""
 
 
 class GateRun(_Model):
@@ -1137,11 +1223,145 @@ class GateRun(_Model):
     """The last of its output (the end, which is where a failure says why)."""
     seconds: float
     """How long it took, in seconds."""
+    ended_at: AwareDatetime | None = None
+    """When it ended (None: not recorded); a push reusing a passed gate says from when."""
+
+
+class GateSummary(_Model):
+    """One gate job in a list (63.1): what it is for and where it is."""
+
+    id: UUID
+    """The job's id."""
+    project: Name
+    """The project the task is in."""
+    task: Key
+    """The task whose gate this is."""
+    agent: Name
+    """The agent whose push or check it is."""
+    host: HostName
+    """The host whose lane runs it."""
+    purpose: GatePurpose
+    """Whether it is a push's gate or a named check."""
+    check: str
+    """The gate, or the name of a check."""
+    sha: str
+    """The commit the job runs on."""
+    origin_sha: str
+    """Origin's tip of the branch when we looked."""
+    state: GateState
+    """Where it is."""
+    queued_at: AwareDatetime
+    """When it was queued."""
+    started_at: AwareDatetime | None = None
+    """When it began running."""
+    ended_at: AwareDatetime | None = None
+    """When it ended."""
+    exit_code: int | None = None
+    """The gate's exit code, when it ran to one."""
+    why: str = ""
+    """Why it ended as it did."""
+    pull: str = ""
+    """The pull request's URL, when the push opened or updated one."""
+    attempts: NonNegativeInt = 0
+    """How many times it has started."""
+
+
+class GateInfo(GateSummary):
+    """One gate job, with the end of what it printed."""
+
+    output: str = ""
+    """The end of what it printed, through the service's secret masker."""
+
+
+class GatesRequest(_Model):
+    """The gate jobs to list (63.1), newest first."""
+
+    project: Name | None = None
+    """The project whose jobs are listed; name one when the caller may read several."""
+    task: Key | None = None
+    """Only this task's jobs."""
+    host: HostName | None = None
+    """Only this host's jobs."""
+    limit: PositiveInt = 50
+    """How many to list at most."""
+
+
+class Gates(_Model):
+    """Gate jobs, newest first (63.1)."""
+
+    items: list[GateSummary] = Field(default_factory=list[GateSummary])
+    """The jobs, newest first."""
+
+
+class GetGateRequest(_Model):
+    """One gate job, with its output (63.1)."""
+
+    job: UUID
+    """The job's id."""
+
+
+class StopGateRequest(_Model):
+    """Stop a waiting or running gate job (63.1)."""
+
+    job: UUID
+    """The job's id."""
+    reason: str = ""
+    """Why it was stopped (kept in the job's `why`)."""
+
+
+class FoundTestSummary(_Model):
+    """A test an agent of udl started that udl found (63.8)."""
+
+    id: UUID
+    """udl's own id for it."""
+    host: HostName
+    """The host it runs on."""
+    agent: Name
+    """The agent whose session started it."""
+    project: Name
+    """The project the task is in."""
+    task: Key
+    """The task whose worktree it runs in."""
+    name: str
+    """The repo test's name."""
+    command: str
+    """The command it runs."""
+    first_seen: AwareDatetime
+    """When udl first saw it."""
+    ended: bool = False
+    """Whether stopping it ended the run (False: it was already gone)."""
+
+
+class FoundTestsRequest(_Model):
+    """The found tests to list (63.8)."""
+
+    project: Name | None = None
+    """The project whose found tests are listed."""
+    task: Key | None = None
+    """Only this task's found tests."""
+    limit: PositiveInt = 50
+    """How many to list at most."""
+
+
+class FoundTests(_Model):
+    """Found tests, newest first (63.8)."""
+
+    items: list[FoundTestSummary] = Field(default_factory=list[FoundTestSummary])
+    """The found tests."""
+
+
+class StopTestRequest(_Model):
+    """Stop a found test (63.8)."""
+
+    test: UUID
+    """udl's id for it."""
+    reason: str = ""
+    """Why it was stopped."""
 
 
 class PushResult(_Model):
     """What a push did: the branch it pushed, the gate it passed, and the pull it opened (or
-    updated)."""
+    updated). Without waiting (63.1), the gate and pull may still be in the queued job."""
 
     project: Name
     """The project the task is of."""
@@ -1149,10 +1369,16 @@ class PushResult(_Model):
     """The task whose work it is."""
     branch: BranchName
     """The branch it pushed."""
-    gate: GateRun
-    """The gate it passed first."""
-    pull: str
-    """The pull request's URL."""
+    gate: GateRun | None = None
+    """The gate it passed first (None: a job is still queued or running)."""
+    pull: str | None = None
+    """The pull request's URL (None: not opened yet)."""
+    job: UUID | None = None
+    """The gate job's id (63.1)."""
+    state: GateState | None = None
+    """The job's state when the call answered."""
+    ahead: int | None = None
+    """How many gate jobs are before it on its host (63.1)."""
 
 
 class TaskQueue(_Model):
@@ -1161,7 +1387,7 @@ class TaskQueue(_Model):
     project: Name
     """The project the tasks are of."""
     agent: str
-    """Whose queue it is: an agent's name, or `human:<name>`."""
+    """Whose queue it is: an agent's name, or `user:<handle>`."""
     tasks: list[QueueEntry] = Field(default_factory=list[QueueEntry])
     """Its tasks, in the order they will be worked (empty: it has nothing to do)."""
 
@@ -1213,7 +1439,7 @@ class MyTaskNote(_Model):
     text: str
     """What it says, as markdown."""
     author: str
-    """Who wrote it: an agent's name, `human:<name>`, or `udl`."""
+    """Who wrote it: an agent's name, `user:<handle>`, or `udl`."""
     at: AwareDatetime
     """When it was written."""
 
@@ -1243,7 +1469,7 @@ class AssignTaskRequest(_Model):
     key: Key
     """The task to assign (`27.3`)."""
     agent: str
-    """Who takes it: an agent's name, or `human:<name>` for a person's task."""
+    """Who takes it: an agent's name, or `user:<handle>` for a person's task."""
     position: int | None = None
     """Where in the queue it goes (None: its end)."""
     project: Name | None = None
@@ -1254,7 +1480,7 @@ class ReorderQueueRequest(_Model):
     """Setting an agent's queue to exactly these keys, in this order."""
 
     agent: str
-    """Whose queue it is: an agent's name, or `human:<name>`."""
+    """Whose queue it is: an agent's name, or `user:<handle>`."""
     keys: list[Key]
     """Its tasks, in the order they will be worked: every one on the queue, each once."""
     project: Name | None = None
@@ -1274,7 +1500,7 @@ class QueueRequest(_Model):
     """Asking what an agent's queue is."""
 
     agent: str
-    """Whose queue it is: an agent's name, or `human:<name>`."""
+    """Whose queue it is: an agent's name, or `user:<handle>`."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
 
@@ -1625,6 +1851,19 @@ class MergeList(_Model):
     """The agent that merges them (28.7)."""
 
 
+class ModelOutageShape(_Model):
+    """One model an agent cannot use now (44.1): what is out, and when it may be back."""
+
+    model: str
+    """The model that is out."""
+    until: AwareDatetime
+    """When it may be used again."""
+    why: str = ""
+    """What the harness said was wrong."""
+    since: AwareDatetime
+    """When the outage began."""
+
+
 class AgentLine(_Model):
     """What an agent is doing, in a line (28.4's inbox strip): who it is, what it is, and what it
     is on — derived from its session, never stored."""
@@ -1647,6 +1886,15 @@ class AgentLine(_Model):
     usage: str = ""
     """What it has left, in a line (27.15: `$3.36 of $8 left`, or `412 of 1,000 requests left,
     resets …`); empty when it has nothing to measure."""
+    current_model: str = ""
+    """The model it is on now: its session's, or its first choice when it has none (44.2)."""
+    switched_from: str = ""
+    """The model it switched from, when its session is on another model (44.2)."""
+    outages: list[ModelOutageShape] = Field(default_factory=list[ModelOutageShape])
+    """The models that are out for it now, earliest back first (44.2)."""
+    models_out_until: AwareDatetime | None = None
+    """When every model it may use is out, the earliest time one is back (44.2); None when at
+    least one is usable."""
 
 
 def agent_line(name: str, role: AgentRole, state: AgentStatus, task: str | None) -> str:
@@ -1676,8 +1924,15 @@ class HostLine(_Model):
 class InboxRequest(_Model):
     """Asking for the inbox: everything that waits on a person (28.4)."""
 
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", populate_by_name=True, use_attribute_docstrings=True
+    )
+
     project: Name | None = None
     """The project it is of (None: the only one, while udl has one)."""
+    who: Literal["me", "all"] | None = None
+    """Whose inbox: `me` for the current person's own, `all` for everything. None is `me` for
+    a person and `all` for the server's owner and agents."""
 
 
 class Inbox(_Model):
@@ -1687,6 +1942,8 @@ class Inbox(_Model):
 
     project: Name
     """The project it is of."""
+    who: Literal["me", "all"]
+    """Whose inbox this is: `me` or `all` (the default the server used)."""
     merge: MergeList
     """Ready to merge (28.3's own list: ready, coming, held, done)."""
     auto_merge: bool = False
@@ -1796,7 +2053,7 @@ class NoteInfo(_Model):
     text: Spec
     """What it says, as markdown."""
     author: Text = "udl"
-    """Who wrote it: an agent, `human:<name>`, or `udl`."""
+    """Who wrote it: an agent, `user:<handle>`, or `udl`."""
     at: AwareDatetime
     """When it was written."""
 
@@ -1909,10 +2166,43 @@ class SetRepoRequest(_Model):
     """The branch PRs go into."""
     gate: Gate | None = None
     """The argv that is its gate (e.g. ["make", "check"]), run before a push."""
+    checks: dict[Name, Gate] | None = Field(
+        default=None,
+        json_schema_extra=ui_field(
+            label="Checks",
+            widget="json",
+            help=(
+                'Named checks beside the gate: name → argv (e.g. {"e2e": ["make", "e2e"]}).'
+                " `gate` is the repo's own gate."
+            ),
+        ),
+    )
+    """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
+    tests: dict[Name, TestCommand] | None = Field(
+        default=None,
+        json_schema_extra=ui_field(
+            label="Tests",
+            widget="json",
+            help=(
+                "Named test commands an agent may run: name → {argv, minutes}"
+                ' (e.g. {"unit": {"argv": ["make", "test-unit"], "minutes": 10}}).'
+            ),
+        ),
+    )
+    """Named test commands an agent may run (63.7): name → command."""
     checkouts: dict[HostName, str] | None = None
     """Host name → the main checkout's path there."""
     branch_pattern: CheckedBranchPattern | None = None
     """How its task branches are named: {type}/{key}-{slug} (23.1)."""
+
+    @field_validator("checks")
+    @classmethod
+    def _checks_not_named_gate(
+        cls, value: dict[str, list[str]] | None
+    ) -> dict[str, list[str]] | None:
+        if value is not None and "gate" in value:
+            raise ValueError("`gate` is taken: it is the repo's own gate, set in `gate`")
+        return value
 
 
 class DeleteRepoRequest(_Model):
@@ -1995,7 +2285,7 @@ class ListTasksRequest(_Model):
     state: State | None = None
     """Only the tasks in this state."""
     assignee: str | None = None
-    """Only the tasks of this agent (or `human:<name>`)."""
+    """Only the tasks of this agent (or `user:<handle>`)."""
     text: str | None = None
     """Only the tasks whose title or spec holds this text."""
     tag: Tag | None = None

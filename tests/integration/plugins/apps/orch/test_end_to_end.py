@@ -15,8 +15,8 @@ pulls are real HTTP to the fake's API.
 """
 
 # System Imports
+import asyncio
 import json
-import socket
 import subprocess
 import sys
 import threading
@@ -34,7 +34,16 @@ import uvicorn
 # Local Imports
 from support.git import git
 from support.github import TOKEN, FakeGitHub, comment_body, repo_body
+from support.ports import free_port
+from udl.config import Settings
+from udl.core.service import UDLService
+from udl.hub.manager import hub_manager
+from udl.people.records import Membership, Role, User, UserStatus
+from udl.people.tokens import AccessTokens
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.records import Agent, AgentRecords, HumanAction, Project
 from udl.plugins.integrations.github.models import GhRepo
+from udl.plugins.registry import PluginRegistry
 
 ROOT: Final[Path] = Path(__file__).resolve().parents[5]
 """The repo root (the tests' own, for the plugin folder they load)."""
@@ -91,12 +100,19 @@ btrfs_metadata_max_ratio = 1.0
 io_pressure_max = 100.0
 """
 
+HUB_CONFIG: Final[str] = """\
 
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-        return port
+[hub]
+enabled = true
+public_url = "http://127.0.0.1:{port}"
+workspace_db = "sqlite:///{root}/workspaces/{{workspace}}.db"
+
+[[hub.db]]
+name = "hub"
+plugin = "sqlite"
+url = "sqlite:///{root}/hub.db"
+primary = true
+"""
 
 
 @dataclass
@@ -214,6 +230,63 @@ def served(tmp_path: Path) -> Iterator[Served]:
     served.stop()
 
 
+async def _seed_two_people(served: Served) -> dict[str, str]:
+    """Two people on a hub, each with their own agent, and one action assigned to each."""
+    settings = Settings.load(served.config)
+    registry = PluginRegistry.discover(settings.plugin_dirs)
+    hub = hub_manager(settings.hub, registry)
+    tokens: dict[str, str] = {}
+    async with hub:
+        for handle in ("alice", "bob"):
+            await hub.upsert_record(
+                User(
+                    handle=handle,
+                    display_name=handle.title(),
+                    email=f"{handle}@example.com",
+                    status=UserStatus.ACTIVE,
+                )
+            )
+            await hub.upsert_record(Membership(user=handle, workspace="default", role=Role.MEMBER))
+            issued = await AccessTokens(hub).issue(handle, "e2e", scopes=("read", "write", "admin"))
+            tokens[handle] = issued.token
+        async with UDLService(
+            settings, registry=registry, workspace="default", hub_db=hub
+        ) as service:
+            records = AppRecords(service.db)
+            await records.save(Project(name="udl", title="udl"))
+            await records.save(
+                HumanAction(project="udl", key="A-1", title="Alice's", assignee="user:alice")
+            )
+            await records.save(
+                HumanAction(project="udl", key="A-2", title="Bob's", assignee="user:bob")
+            )
+            agents = AgentRecords(records)
+            await agents.save_agent(
+                Agent(name="alice-agent", title="Alice's agent", runner="scripted", owner="alice")
+            )
+            await agents.save_agent(
+                Agent(name="bob-agent", title="Bob's agent", runner="scripted", owner="bob")
+            )
+    return tokens
+
+
+@pytest.fixture
+def hub_served(tmp_path: Path) -> Iterator[tuple[Served, dict[str, str]]]:
+    """A real hub server with two people, each with their own agent and personal token."""
+    port = free_port()
+    config = tmp_path / "config.toml"
+    config.write_text(
+        CONFIG.format(root=tmp_path, plugins=PLUGINS, port=port, key=API_KEY)
+        + HUB_CONFIG.format(root=tmp_path, port=port)
+    )
+    served = Served(root=tmp_path, config=config, url=f"http://127.0.0.1:{port}")
+    served.cli("hub", "init")
+    tokens = asyncio.run(_seed_two_people(served))
+    served.start()
+    yield served, tokens
+    served.stop()
+
+
 PLAN: Final[str] = """\
 # A plan
 
@@ -279,7 +352,13 @@ def a_repo(tmp_path: Path) -> tuple[Path, Path]:
     return checkout, bare
 
 
-def the_setup(served: Served, checkout: Path, plan: Path, github_url: str) -> None:
+def the_setup(
+    served: Served,
+    checkout: Path,
+    plan: Path,
+    github_url: str,
+    gate: list[str] | None = None,
+) -> None:
     """What a person does once, before any work: the account, the project, its repo, the agent,
     the plan, and the task on the agent's queue."""
     served.cli(
@@ -320,7 +399,7 @@ def the_setup(served: Served, checkout: Path, plan: Path, github_url: str) -> No
         "--checkouts",
         json.dumps({"local": str(checkout)}),
         "--gate",
-        json.dumps(["make", "check"]),
+        json.dumps(gate or ["make", "check"]),
     )
     served.cli(
         "orch",
@@ -632,3 +711,75 @@ def test_the_whole_run(served: Served, github: tuple[FakeGitHub, str], tmp_path:
     assert "Merged lately: 1.1" in done["Ready to merge"]
     assert "https://github.com/yelrom0/udl/pull/1" not in done["Ready to merge"]
     assert str(question["key"]) not in done["Questions"]
+
+
+def _gate_jobs(served: Served) -> list[dict[str, object]]:
+    listed = _dict(served.json("orch", "gates", "list", "--project", "udl", "--json"))
+    return [_dict(one) for one in _list(listed["items"]) if _is_dict(one)]
+
+
+def test_a_push_answers_at_once_and_gates_show_gives_result_and_pull(
+    served: Served, github: tuple[FakeGitHub, str], tmp_path: Path
+) -> None:
+    """63.1's done-when, through a real `udl serve`: `orch_push` answers before the slow gate
+    ends, and `udl orch gates show` gives the passed result and the pull."""
+    _fake, github_url = github
+    checkout, origin = a_repo(tmp_path)
+    script = tmp_path / "slow-gate.sh"
+    script.write_text("sleep 8\n")
+    plan = tmp_path / "plan.md"
+    plan.write_text(PLAN)
+    the_setup(served, checkout, plan, github_url, gate=["sh", str(script)])
+    served.script(
+        [
+            a_turn(
+                {"shell": ["sh", "-c", "echo 'the right thing' > README.md"]},
+                {"shell": ["git", "add", "-A"]},
+                {"shell": ["git", "commit", "-m", "feat: the thing"]},
+                {"mcp": {"tool": "orch_push", "arguments": {"key": "1.1", "title": "It"}}},
+                when="Your task is 1.1",
+            )
+        ]
+    )
+    served.start()
+    first = served.wait_for("a queued gate job", lambda: _gate_jobs(served))
+    job_id = str(first[0]["id"])
+    assert first[0]["state"] in ("waiting", "running")
+
+    def _passed() -> dict[str, object] | None:
+        for one in _gate_jobs(served):
+            if str(one["id"]) == job_id and one["state"] == "passed":
+                return one
+        return None
+
+    served.wait_for("the gate to pass", _passed)
+    shown = _dict(served.json("orch", "gates", "show", job_id, "--json"))
+    assert shown["state"] == "passed"
+    assert shown["pull"] == "https://github.com/yelrom0/udl/pull/1"
+    assert _the_head(served, origin, "1.1")
+
+
+def test_two_people_on_a_hub_each_see_only_their_own_inbox(
+    hub_served: tuple[Served, dict[str, str]],
+) -> None:
+    """28.6's last condition: two people on a hub, each with their own agent, and each inbox
+    holds only their own person's things, through a real `udl serve`."""
+    served, tokens = hub_served
+    for handle, mine, theirs in (("alice", "A-1", "A-2"), ("bob", "A-2", "A-1")):
+        headers = {"Authorization": f"Bearer {tokens[handle]}"}
+        answer = httpx.post(
+            f"{served.url}/plugins/orch/inbox",
+            json={"who": "me"},
+            headers=headers,
+            timeout=30,
+        )
+        assert answer.status_code == 200, answer.text
+        actions = [one["key"] for one in answer.json()["actions"]]
+        assert actions == [mine], (handle, actions)
+        assert theirs not in actions
+        listed = httpx.post(
+            f"{served.url}/plugins/orch/list_agents", json={}, headers=headers, timeout=30
+        )
+        assert listed.status_code == 200, listed.text
+        owners = {one["agent"]["name"]: one["agent"].get("owner") for one in listed.json()["items"]}
+        assert owners == {"alice-agent": "alice", "bob-agent": "bob"}

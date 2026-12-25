@@ -95,6 +95,14 @@ export interface GeneratedPlugin {
 	readonly event_types: readonly string[];
 	/** What its UI plugin's guidance names that it has not (24.7): said, never fatal. */
 	readonly problems?: readonly string[];
+	/** The permission area whose rule lets a person see this page (`null`: everybody may open
+	 * it; absent: the plugin's own name). */
+	readonly area?: string | null;
+	/** Whether a person needs the area's `<area>.read` permission (the default) or its
+	 * `<area>.admin` permission to see this page. */
+	readonly needs?: "read" | "admin";
+	/** Where its drawer entry sits: the main menu (the default) or the Settings list (45.7). */
+	readonly section?: "main" | "settings";
 }
 
 /** Everything the page generates from: udl's own operations, then each plugin's. */
@@ -169,7 +177,10 @@ function isPlugin(value: unknown): value is GeneratedPlugin {
 		(value.settings === null || isForm(value.settings)) &&
 		(value.accounts === null || isAccounts(value.accounts)) &&
 		isStringArray(value.event_types) &&
-		(value.problems === undefined || isStringArray(value.problems))
+		(value.problems === undefined || isStringArray(value.problems)) &&
+		(value.area === undefined || value.area === null || typeof value.area === "string") &&
+		(value.needs === undefined || value.needs === "read" || value.needs === "admin") &&
+		(value.section === undefined || value.section === "main" || value.section === "settings")
 	);
 }
 

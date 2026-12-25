@@ -1,93 +1,26 @@
-import { createHmac } from "node:crypto";
 import { type APIRequestContext, expect, type Page, type Playwright, test } from "@playwright/test";
-import { API_KEY, SIGNED_OUT } from "./helpers";
+import {
+	API_KEY,
+	acceptPasswordInvite,
+	addVirtualAuthenticator,
+	hub,
+	makeInvite,
+	SIGNED_OUT,
+	section,
+	seedProject,
+	signOut,
+	totp,
+	unconfirmSessions,
+	unique,
+} from "./helpers";
 
 /**
  * 32.4's people pages, on a real hub: a second `udl serve --hub` that the Playwright config
- * starts beside the main harness, with invitations made in its own records through the
- * control API. The tests run in both themes (the light and dark projects).
+ * starts beside the main harness, with invitations made through the hub's own operation.
+ * The tests run in both themes (the light and dark projects).
  */
 
 test.use({ storageState: SIGNED_OUT });
-
-function hub(): { url: string; controls: string } {
-	const port = process.env.UDL_E2E_HUB_PORT;
-	const controls = process.env.UDL_E2E_HUB_CONTROLS;
-	if (port === undefined || controls === undefined) {
-		throw new Error("the harness did not say where the hub is");
-	}
-	return { url: `http://localhost:${port}`, controls: `http://127.0.0.1:${controls}` };
-}
-
-function unique(prefix: string): string {
-	return `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1_000_000).toString(36)}`;
-}
-
-async function makeInvite(email: string): Promise<string> {
-	const { controls } = hub();
-	const answer = await fetch(`${controls}/invite`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ email, workspace: "default", role: "member" }),
-	});
-	const text = await answer.text();
-	expect(answer.status, text).toBe(200);
-	const made = JSON.parse(text) as { token: string };
-	return made.token;
-}
-
-function base32(secret: string): Buffer {
-	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-	let bits = 0;
-	let value = 0;
-	const bytes: number[] = [];
-	for (const character of secret.toUpperCase().replace(/=+$/, "")) {
-		const index = alphabet.indexOf(character);
-		if (index < 0) {
-			throw new Error("the secret is not base32");
-		}
-		value = (value << 5) | index;
-		bits += 5;
-		if (bits >= 8) {
-			bytes.push((value >>> (bits - 8)) & 0xff);
-			bits -= 8;
-		}
-	}
-	return Buffer.from(bytes);
-}
-
-function totp(secret: string, at = Date.now()): string {
-	const counter = Buffer.alloc(8);
-	counter.writeBigUInt64BE(BigInt(Math.floor(at / 1000 / 30)));
-	const digest = createHmac("sha1", base32(secret)).update(counter).digest();
-	const offset = (digest[digest.length - 1] ?? 0) & 0x0f;
-	const value =
-		(((digest[offset] ?? 0) & 0x7f) << 24) |
-		((digest[offset + 1] ?? 0) << 16) |
-		((digest[offset + 2] ?? 0) << 8) |
-		(digest[offset + 3] ?? 0);
-	return String(value % 1_000_000).padStart(6, "0");
-}
-
-async function addVirtualAuthenticator(page: Page, transport = "internal"): Promise<void> {
-	const cdp = await page.context().newCDPSession(page);
-	await cdp.send("WebAuthn.enable");
-	await cdp.send("WebAuthn.addVirtualAuthenticator", {
-		options: {
-			protocol: "ctap2",
-			transport,
-			hasResidentKey: true,
-			hasUserVerification: true,
-			isUserVerified: true,
-			automaticPresenceSimulation: true,
-		},
-	});
-}
-
-async function signOut(page: Page): Promise<void> {
-	await page.getByRole("button", { name: "Sign out" }).click();
-	await expect(page.getByLabel("Handle or email")).toBeVisible();
-}
 
 async function readRecoveryCodes(page: Page): Promise<string[]> {
 	const list = page.getByRole("list", { name: "Recovery codes" });
@@ -100,41 +33,26 @@ async function readRecoveryCodes(page: Page): Promise<string[]> {
 	return codes;
 }
 
-async function acceptPasswordInvite(
-	page: Page,
-	handle: string,
-	password: string,
-	name: string,
-): Promise<string[]> {
-	const { url } = hub();
-	const token = await makeInvite(`${handle}@example.com`);
-	await page.goto(`${url}/ui/invite#${token}`);
-	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
-	await page.getByLabel("Handle").fill(handle);
-	await page.getByLabel("Name").fill(name);
-	await page.getByRole("button", { name: "Use a password and authenticator app" }).click();
-	await expect(page.getByRole("img", { name: /QR code for/ })).toBeVisible();
-	const secret = ((await page.locator("code").first().textContent()) ?? "").trim();
-	expect(secret).not.toBe("");
-	await page.getByLabel("Password").fill(password);
-	await page.getByLabel("Code from your authenticator app").fill(totp(secret));
-	await page.getByRole("button", { name: "Create account" }).click();
-	await expect(page.getByRole("heading", { name: "You're in" })).toBeVisible();
-	const codes = await readRecoveryCodes(page);
-	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
-	return codes;
-}
-
-function section(page: Page, title: string) {
-	return page.locator("section").filter({ has: page.getByRole("heading", { name: title }) });
-}
-
 function dayAfter(days: number): string {
 	const date = new Date();
 	date.setDate(date.getDate() + days);
 	return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
 		date.getDate(),
 	).padStart(2, "0")}`;
+}
+
+/** Go to Account as a person does: the main menu's Settings, then Account in Settings' list. */
+async function openAccountThroughSettings(page: Page): Promise<void> {
+	await page.getByRole("link", { name: "Settings", exact: true }).click();
+	const details = page.locator("details");
+	if (await details.isVisible()) {
+		await details.locator("summary").click();
+	}
+	await page
+		.getByRole("navigation", { name: "Settings" })
+		.getByRole("link", { name: "Account", exact: true })
+		.click();
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 }
 
 async function signInThroughApi(
@@ -160,7 +78,7 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	const handle = unique("bob");
 	const email = `${handle}@example.com`;
 	const password = "correct horse battery";
-	const token = await makeInvite(email);
+	const { token } = await makeInvite(email);
 
 	await page.goto(`${url}/ui/invite#${token}`);
 	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
@@ -185,12 +103,13 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	await page.getByLabel("Password").fill(password);
 	await page.getByLabel("Code or recovery code").fill(codes[0] ?? "");
 	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+	await page.goto(`${url}/ui/account`);
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 
 	const secondFactor = page
 		.locator("section")
 		.filter({ has: page.getByRole("heading", { name: "Second factor" }) });
-	await secondFactor.getByLabel("Current code").fill(codes[1] ?? "");
 	await secondFactor.getByRole("button", { name: "Replace second factor" }).click();
 	await expect(secondFactor.getByLabel("Code from the new authenticator app")).toBeVisible();
 	const newSecret = ((await secondFactor.locator("code").first().textContent()) ?? "").trim();
@@ -209,6 +128,8 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	await page.getByLabel("Password").fill(password);
 	await page.getByLabel("Code or recovery code").fill(newCodes[0] ?? "");
 	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+	await page.goto(`${url}/ui/account`);
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 
 	const second = await playwright.request.newContext({
@@ -238,10 +159,67 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	}
 });
 
+test("an admin gives a person a new way in from the Members page and the link replaces their old sign-in", async ({
+	page,
+}) => {
+	const { url } = hub();
+	const target = unique("henry");
+	const oldPassword = "correct horse battery";
+	const oldCodes = await acceptPasswordInvite(page, target, oldPassword, { name: "Henry" });
+	await signOut(page);
+
+	const admin = unique("ivy");
+	await acceptPasswordInvite(page, admin, "admin correct horse battery", {
+		name: "Ivy",
+		role: "admin",
+		hubAdmin: true,
+	});
+	await page.getByRole("link", { name: "Members", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
+	const resetCard = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "Give a person a new way in" }),
+	});
+	await resetCard.getByLabel("User").fill(target);
+	await resetCard.getByRole("button", { name: "Run" }).click();
+	await expect(resetCard).toContainText("/ui/reset#");
+	const link =
+		(await resetCard.locator("dd").filter({ hasText: "/ui/reset#" }).textContent()) ?? "";
+	const token = link.trim().split("#")[1] ?? "";
+	expect(token.length).toBeGreaterThan(10);
+
+	await signOut(page);
+	await page.goto(`${url}/ui/reset#${token}`);
+	await expect(page.getByRole("heading", { name: "Reset your sign-in" })).toBeVisible();
+	await expect(page).not.toHaveURL(/#/);
+	await page.getByRole("button", { name: "Use a password and authenticator app" }).click();
+	await expect(page.getByRole("img", { name: /QR code for/ })).toBeVisible();
+	const secret = ((await page.locator("code").first().textContent()) ?? "").trim();
+	expect(secret).not.toBe("");
+	const newPassword = "a new correct horse battery";
+	await page.getByLabel("Password").fill(newPassword);
+	await page.getByLabel("Code from your authenticator app").fill(totp(secret));
+	await page.getByRole("button", { name: "Set a new password" }).click();
+	await expect(page.getByRole("heading", { name: "You're in" })).toBeVisible();
+	const codes = await readRecoveryCodes(page);
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+	await expect(page.getByText(`@${target}`)).toBeVisible();
+
+	await signOut(page);
+	await page.getByLabel("Handle or email").fill(target);
+	await page.getByLabel("Password").fill(oldPassword);
+	await page.getByLabel("Code or recovery code").fill(oldCodes[0] ?? "");
+	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await expect(page.getByRole("alert")).toBeVisible();
+	await page.getByLabel("Password").fill(newPassword);
+	await page.getByLabel("Code or recovery code").fill(codes[0] ?? "");
+	await page.getByRole("button", { name: "Sign in", exact: true }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+});
+
 test("the people pages fit a phone and work from the keyboard", async ({ page }) => {
 	const { url } = hub();
 	const handle = unique("dana");
-	const token = await makeInvite(`${handle}@example.com`);
+	const { token } = await makeInvite(`${handle}@example.com`);
 	await page.setViewportSize({ width: 360, height: 800 });
 	await page.goto(`${url}/ui/invite#${token}`);
 	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
@@ -280,7 +258,7 @@ test("accepts a passkey invitation with a virtual authenticator and signs in wit
 	const { url } = hub();
 	const handle = unique("carol");
 	const email = `${handle}@example.com`;
-	const token = await makeInvite(email);
+	const { token } = await makeInvite(email);
 
 	await page.goto(`${url}/ui/invite#${token}`);
 	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
@@ -294,7 +272,7 @@ test("accepts a passkey invitation with a virtual authenticator and signs in wit
 	await signOut(page);
 	await page.getByLabel("Handle or email").fill(handle);
 	await page.getByRole("button", { name: "Use a passkey" }).click();
-	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 });
 
 test("a passkey account protects its only way in, adds another passkey and removes one after asking", async ({
@@ -302,7 +280,7 @@ test("a passkey account protects its only way in, adds another passkey and remov
 }) => {
 	const { url } = hub();
 	const handle = unique("frank");
-	const token = await makeInvite(`${handle}@example.com`);
+	const { token } = await makeInvite(`${handle}@example.com`);
 
 	await page.goto(`${url}/ui/invite#${token}`);
 	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
@@ -315,23 +293,71 @@ test("a passkey account protects its only way in, adds another passkey and remov
 	const passkeys = section(page, "Passkeys");
 	await expect(passkeys.getByText(/only way in/)).toBeVisible();
 	await expect(passkeys.getByText(/Add another passkey first/)).toBeVisible();
-	await expect(passkeys.getByRole("button", { name: "Remove passkey" })).toBeDisabled();
+	await expect(passkeys.getByRole("button", { name: /^Remove passkey / })).toBeDisabled();
 	await expect(section(page, "Password").getByText("This account has no password.")).toBeVisible();
 	await expect(section(page, "Second factor")).toHaveCount(0);
+
+	await passkeys.getByRole("button", { name: "Rename Passkey" }).click();
+	await passkeys.getByLabel("New name for Passkey").fill("1Password");
+	await passkeys.getByLabel("New name for Passkey").press("Enter");
+	await expect(page.getByText("Passkey renamed.")).toBeVisible();
+	await expect(passkeys.getByText("1Password")).toBeVisible();
+	await page.reload();
+	await expect(section(page, "Passkeys").getByText("1Password")).toBeVisible();
 
 	await addVirtualAuthenticator(page, "usb"); // (another device: this one's passkey is excluded)
 	await passkeys.getByLabel("Passkey name").fill("Phone");
 	await passkeys.getByRole("button", { name: "Add a passkey" }).click();
 	await expect(page.getByText("Passkey added.")).toBeVisible();
-	await expect(passkeys.getByRole("button", { name: "Remove passkey" })).toHaveCount(2);
-	await expect(passkeys.getByRole("button", { name: "Remove passkey" }).first()).toBeEnabled();
+	await expect(passkeys.getByRole("button", { name: /^Remove passkey / })).toHaveCount(2);
+	await expect(passkeys.getByRole("button", { name: "Remove passkey Phone" })).toBeEnabled();
 
-	await passkeys.getByRole("button", { name: "Remove passkey" }).first().click();
+	await passkeys.getByRole("button", { name: "Remove passkey Phone" }).click();
 	const dialog = page.getByRole("dialog");
 	await expect(dialog).toContainText("Remove the passkey");
 	await dialog.getByRole("button", { name: "Remove passkey" }).click();
 	await expect(page.getByText("Passkey removed.")).toBeVisible();
-	await expect(passkeys.getByRole("button", { name: "Remove passkey" })).toHaveCount(1);
+	await expect(passkeys.getByRole("button", { name: /^Remove passkey / })).toHaveCount(1);
+});
+
+test("removing the passkey this browser signed in with signs out and the other passkey signs in", async ({
+	page,
+}) => {
+	const { url } = hub();
+	const handle = unique("henry");
+	const { token } = await makeInvite(`${handle}@example.com`);
+
+	await page.goto(`${url}/ui/invite#${token}`);
+	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
+	await addVirtualAuthenticator(page);
+	await page.getByLabel("Handle").fill(handle);
+	await page.getByLabel("Name").fill("Henry");
+	await page.getByRole("button", { name: "Use a passkey (recommended)" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+
+	const passkeys = section(page, "Passkeys");
+	await addVirtualAuthenticator(page, "usb");
+	await passkeys.getByLabel("Passkey name").fill("Phone");
+	await passkeys.getByRole("button", { name: "Add a passkey" }).click();
+	await expect(page.getByText("Passkey added.")).toBeVisible();
+	await expect(passkeys.getByRole("button", { name: "Remove passkey" })).toHaveCount(2);
+
+	await passkeys
+		.locator("li")
+		.filter({ hasNotText: "Phone" })
+		.getByRole("button", { name: "Remove passkey" })
+		.click();
+	const removeDialog = page.getByRole("dialog");
+	await expect(removeDialog).toContainText("signs you out of this browser");
+	await removeDialog.getByRole("button", { name: "Remove passkey" }).click();
+	await expect(page.getByText("Sign in to this hub.")).toBeVisible();
+	await expect(
+		page.getByText("You removed the passkey you were signed in with. Sign in another way."),
+	).toBeVisible();
+
+	await page.getByLabel("Handle or email").fill(handle);
+	await page.getByRole("button", { name: "Use a passkey" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 });
 
 test("changes the password, ends other sessions, and ends all others after asking", async ({
@@ -342,7 +368,7 @@ test("changes the password, ends other sessions, and ends all others after askin
 	const handle = unique("grace");
 	const password = "correct horse battery";
 	const newPassword = "a new correct horse battery";
-	const codes = await acceptPasswordInvite(page, handle, password, "Grace");
+	const codes = await acceptPasswordInvite(page, handle, password, { name: "Grace" });
 	await expect(
 		page.getByText("Changing your password signs out your other sessions."),
 	).toBeVisible();
@@ -358,7 +384,6 @@ test("changes the password, ends other sessions, and ends all others after askin
 		await expect(sessions.locator("li")).toHaveCount(2);
 
 		const passwordCard = section(page, "Password");
-		await passwordCard.getByLabel("Current password").fill(password);
 		await passwordCard.getByLabel("New password").fill(newPassword);
 		await passwordCard.getByRole("button", { name: "Change password" }).click();
 		await expect(page.getByText("Password changed. 1 other session ended.")).toBeVisible();
@@ -387,9 +412,36 @@ test("changes the password, ends other sessions, and ends all others after askin
 	}
 });
 
+test("asks to confirm it's you before changing the password, wrong then right", async ({
+	page,
+}, testInfo) => {
+	const handle = unique("iris");
+	const password = "correct horse battery";
+	const newPassword = "another correct horse battery";
+	const codes = await acceptPasswordInvite(page, handle, password, { name: "Iris" });
+	await unconfirmSessions();
+
+	const passwordCard = section(page, "Password");
+	await passwordCard.getByLabel("New password").fill(newPassword);
+	await passwordCard.getByRole("button", { name: "Change password" }).click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toContainText("Confirm it's you");
+	await dialog.getByLabel("Password").fill("not the password");
+	await dialog.getByLabel("Second-factor code").fill(codes[0] ?? "");
+	await dialog.getByRole("button", { name: "Confirm" }).click();
+	await expect(dialog.getByRole("alert")).toContainText("is not right");
+	await page.screenshot({ path: testInfo.outputPath("confirm-wrong-password.png") });
+
+	await dialog.getByLabel("Password").fill(password);
+	await dialog.getByLabel("Second-factor code").fill(codes[0] ?? "");
+	await dialog.getByRole("button", { name: "Confirm" }).click();
+	await expect(page.getByText("Password changed.")).toBeVisible();
+	await page.screenshot({ path: testInfo.outputPath("password-changed.png") });
+});
+
 test("makes a personal token, shows it once, and revokes it after asking", async ({ page }) => {
 	const handle = unique("heidi");
-	await acceptPasswordInvite(page, handle, "correct horse battery", "Heidi");
+	await acceptPasswordInvite(page, handle, "correct horse battery", { name: "Heidi" });
 	const tokens = section(page, "Personal tokens");
 	await expect(tokens.getByText("No personal tokens yet.")).toBeVisible();
 
@@ -418,19 +470,183 @@ test("makes a personal token, shows it once, and revokes it after asking", async
 	await expect(tokens.getByText("No personal tokens yet.")).toBeVisible();
 });
 
-test("a plain person sees only Account in the nav and other pages say so", async ({ page }) => {
+test("an admin invites a person and makes a token from the hub's generated pages, each secret shown once", async ({
+	page,
+}) => {
+	const handle = unique("ada");
+	await acceptPasswordInvite(page, handle, "correct horse battery", { name: "Ada", role: "admin" });
+	for (const name of ["Members", "Invitations", "Tokens", "Account"]) {
+		await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
+	}
+	await expect(page.getByRole("link", { name: "Hub", exact: true })).toHaveCount(0);
+
+	await page.getByRole("link", { name: "Invitations", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Invitations", level: 2 })).toBeVisible();
+	const inviteCard = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "Invite somebody" }),
+	});
+	const invitee = `${unique("new")}@example.com`;
+	await inviteCard.getByLabel("Workspace").selectOption("default");
+	await inviteCard.getByLabel("Email address").fill(invitee);
+	await inviteCard.getByLabel("Role").selectOption("member");
+	await inviteCard.getByRole("button", { name: "Run" }).click();
+	await expect(inviteCard).toContainText("/ui/invite#");
+	const inviteText = (await inviteCard.textContent()) ?? "";
+	const inviteSecret = inviteText.split("/ui/invite#")[1]?.split('"')[0] ?? "";
+	expect(inviteSecret.length).toBeGreaterThan(10);
+
+	const inviteList = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List a workspace's invitations" }),
+	});
+	await inviteList.getByLabel("Workspace").selectOption("default");
+	await inviteList.getByRole("button", { name: "Run" }).click();
+	await expect(inviteList.getByText(invitee)).toBeVisible();
+	await page.reload();
+	await expect(page.getByText(inviteSecret)).toHaveCount(0);
+	const inviteListAgain = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List a workspace's invitations" }),
+	});
+	await inviteListAgain.getByLabel("Workspace").selectOption("default");
+	await inviteListAgain.getByRole("button", { name: "Run" }).click();
+	await expect(inviteListAgain).toContainText(invitee);
+
+	await page.getByRole("link", { name: "Tokens", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Tokens", level: 2 })).toBeVisible();
+	const tokenCard = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "Create a personal token" }),
+	});
+	await tokenCard.getByLabel("Name").fill("e2e-laptop");
+	await tokenCard.getByLabel("read", { exact: true }).check();
+	await tokenCard.getByRole("button", { name: "Run" }).click();
+	await expect(tokenCard).toContainText("udl_pat_");
+	const tokenText = (await tokenCard.textContent()) ?? "";
+	const tokenSecret = /udl_pat_[A-Za-z0-9_-]+/.exec(tokenText)?.[0] ?? "";
+	expect(tokenSecret.length).toBeGreaterThan(10);
+	const tokenList = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List personal tokens" }),
+	});
+	await tokenList.getByRole("button", { name: "Refresh" }).click();
+	await expect(tokenList.getByText("e2e-laptop")).toBeVisible();
+	await page.reload();
+	await expect(page.getByText(tokenSecret)).toHaveCount(0);
+	await expect(
+		page.locator("article").filter({
+			has: page.getByRole("heading", { name: "List personal tokens" }),
+		}),
+	).toContainText("e2e-laptop");
+	expect(page.url()).not.toContain(tokenSecret);
+	expect(page.url()).not.toContain(inviteSecret);
+});
+
+test("a member opens Members and sees their workspace's people without a refusal", async ({
+	page,
+}) => {
+	// The members table shows 25 a page, sorted by handle; this handle sorts first.
+	const handle = unique("aamiles");
+	await acceptPasswordInvite(page, handle, "correct horse battery", { name: "Miles" });
+	await page.getByRole("link", { name: "Members", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
+	await expect(page.getByText("Your role doesn't include this page.")).toHaveCount(0);
+	const list = page.locator("article").filter({
+		has: page.getByRole("heading", { name: "List a workspace's users" }),
+	});
+	await expect(list.getByText(handle, { exact: true })).toBeVisible();
+	await expect(list.getByLabel("Workspace")).toHaveValue("default");
+	await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("a member sees Downloads and the other udl pages, and the plugin pages", async ({ page }) => {
 	const { url } = hub();
-	const handle = unique("judy");
-	await acceptPasswordInvite(page, handle, "correct horse battery", "Judy");
-	await expect(page.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+	const handle = unique("mira");
+	await acceptPasswordInvite(page, handle, "correct horse battery", { name: "Mira" });
+	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
 	await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
+	await openAccountThroughSettings(page);
 
 	await page.goto(`${url}/ui/downloads`);
+	await expect(page.getByRole("heading", { level: 1, name: "Downloads" })).toBeVisible();
+	await page.goto(`${url}/ui/events`);
+	await expect(page.getByRole("heading", { level: 1, name: "Events" })).toBeVisible();
+	await page.goto(`${url}/ui/p/orch/agents`);
 	await expect(
-		page.getByRole("heading", { name: "This page isn't available for your account yet." }),
+		page.locator(".udl-plugin-slot").getByRole("heading", { name: "Agents" }),
 	).toBeVisible();
-	await expect(page.getByRole("link", { name: "Go to your account" })).toBeVisible();
+
+	// (A phone's width: the page fits, and the drawer still lists their pages.)
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.goto(`${url}/ui/downloads`);
+	await expect(page.getByRole("heading", { level: 1, name: "Downloads" })).toBeVisible();
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+		true,
+	);
+	await page.getByRole("button", { name: "Menu" }).click();
+	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
+	await openAccountThroughSettings(page);
+});
+
+test("a guest on one project sees that project's board and none of another", async ({ page }) => {
+	const { url } = hub();
+	const handle = unique("gina");
+	await seedProject(page, url, "default", "alpha", "a1", "Alpha screens", "Alpha work", handle);
+	await seedProject(page, url, "default", "beta", "b1", "Beta screens", "Beta work");
+	await acceptPasswordInvite(page, handle, "correct horse battery", {
+		name: "Gina",
+		role: "guest",
+	});
+
+	await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
+	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await page.getByRole("link", { name: "Settings", exact: true }).click();
+	const guestSettings = page.getByRole("navigation", { name: "Settings" });
+	await expect(guestSettings.getByRole("link")).toHaveText(["Account", "Tokens"]);
+	await expect(guestSettings.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+	await guestSettings.getByRole("link", { name: "Account", exact: true }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+
+	await page.goto(`${url}/ui/p/orch/board?project=alpha`);
+	await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
+	await expect(page.getByText("Alpha work")).toBeVisible();
+	await expect(page.getByText("Beta work")).toHaveCount(0);
+
+	await page.goto(`${url}/ui/p/orch/board?project=beta`);
+	await expect(page.getByText(/needs the orch\.read permission/)).toBeVisible();
+	await expect(page.getByText("Beta work")).toHaveCount(0);
+
+	await page.goto(`${url}/ui/downloads`);
+	await expect(page.getByText("Your role doesn't include this page.")).toBeVisible();
+	await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
+
+	// (A phone's width: the board fits, and only their project's page is in the drawer.)
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.goto(`${url}/ui/p/orch/board?project=alpha`);
+	await expect(page.getByText("Alpha work")).toBeVisible();
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+		true,
+	);
+	await page.getByRole("button", { name: "Menu" }).click();
+	const drawer = page.locator(".drawer-side");
+	await expect(drawer.getByRole("link", { name: "Board", exact: true })).toBeVisible();
+	await expect(drawer.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
+	await expect(drawer.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
+	await drawer.getByRole("link", { name: "Settings", exact: true }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+	const phoneDetails = page.locator("details");
+	await expect(phoneDetails).toBeVisible();
+	await phoneDetails.locator("summary").click();
+	const phoneSettings = page.getByRole("navigation", { name: "Settings" });
+	await expect(phoneSettings.getByRole("link")).toHaveText(["Account", "Tokens"]);
+	await expect(phoneSettings.getByRole("link", { name: "Account", exact: true })).toBeVisible();
+	await phoneSettings.getByRole("link", { name: "Account", exact: true }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 });
 
 test("an invalid invitation shows the server's words and no form", async ({ page }) => {
@@ -464,7 +680,7 @@ test("the login and account pages fit a phone", async ({ page }) => {
 		page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 	expect(await fits()).toBe(true);
 	const handle = unique("ivan");
-	await acceptPasswordInvite(page, handle, "correct horse battery", "Ivan");
+	await acceptPasswordInvite(page, handle, "correct horse battery", { name: "Ivan" });
 	expect(await fits()).toBe(true);
 	await expect(section(page, "Personal tokens")).toBeVisible();
 });

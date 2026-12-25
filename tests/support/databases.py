@@ -9,13 +9,14 @@ when there is none to use)
 """
 
 # System Imports
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 # Package Imports
 import pytest
 
 # Local Imports
 from udl.config import DBConnectionConfig
+from udl.db.records import Record
 from udl.plugins.databases.base import DatabasePlugin
 from udl.plugins.databases.memory import MemoryDatabase
 from udl.plugins.databases.mongodb import MongoDBPlugin
@@ -30,6 +31,9 @@ CONNECTIONS: dict[str, Callable[[pytest.FixtureRequest], str]] = {
     "postgres": lambda request: request.getfixturevalue("postgres_url"),
     "mongodb": lambda request: request.getfixturevalue("mongodb_url"),
 }
+
+type OlderRecordHook = Callable[[type[Record], Record, Sequence[str]], Awaitable[None]]
+"""Stores a record as an older udl did, without the named indexed fields."""
 
 PLUGINS: dict[str, type[DatabasePlugin]] = {
     "memory": MemoryDatabase,
@@ -50,3 +54,21 @@ def connection_for(
     return DBConnectionConfig(
         name=name, plugin=plugin, url=CONNECTIONS[plugin](request), primary=primary
     )
+
+
+class BatchRecordingSQLite(SQLitePlugin):
+    """SQLite that keeps every batch written through `upsert_records`, and can fail one."""
+
+    def __init__(self, connection: DBConnectionConfig) -> None:
+        super().__init__(connection)
+        self.batches: list[list[Record]] = []
+        self.batch_error: Callable[[list[Record]], Exception | None] | None = None
+
+    async def upsert_records[R: Record](self, records: Sequence[R]) -> list[R]:
+        batch: list[Record] = list(records)
+        self.batches.append(batch)
+        if self.batch_error is not None:
+            error = self.batch_error(batch)
+            if error is not None:
+                raise error
+        return await super().upsert_records(records)

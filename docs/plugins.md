@@ -326,7 +326,8 @@ Only failures that are the strategy's fault (`UnsupportedURL`, `ExtractionFailed
   can read. Write them to a file in a `tempfile.TemporaryDirectory()`.
 
 The built-in downloaders are the fuller examples: `http.py` (three backends), `scraper.py` and
-`browser.py` (handoffs), `ytdlp.py` and `gallerydl.py` (blocking libraries in worker threads).
+`browser.py` (handoffs), `ytdlp.py` and `gallerydl.py` (blocking libraries in worker processes of
+their own, with a memory limit and a chosen environment).
 
 ## Database plugins
 

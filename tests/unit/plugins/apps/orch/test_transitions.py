@@ -30,6 +30,7 @@ from udl.plugins.apps.orch.models import (
     Role,
 )
 from udl.plugins.apps.orch.records import Task as TaskRecord
+from udl.plugins.apps.orch.records import move_note
 from udl.plugins.apps.orch.transitions import TRANSITIONS, allowed, move, roles
 
 # ---------------------------------------------------------------------------------------------
@@ -148,13 +149,13 @@ def test_a_human_is_a_caller_in_its_own_right() -> None:
 
 
 def test_an_agent_may_not_claim_to_be_a_person_by_its_name() -> None:
-    # (A person is a person by its kind: an agent called `human:claude` is held to the agents'
+    # (A person is a person by its kind: an agent called `user:claude` is held to the agents'
     # rules, so it can neither move another agent's task nor mark one done.)
-    spoof = Principal(kind="agent", name="human:claude", role="ready")
+    spoof = Principal(kind="agent", name="user:claude", role="ready")
     with pytest.raises(NotAllowed, match=r"not yours"):
         move(task_in("in_progress", assignee="ernie-c"), READY, by=spoof)
     with pytest.raises(NotAllowed, match=r"reviewer or a human"):
-        move(task_in(MERGED), DONE, by=Principal(kind="agent", name="human:claude", role="review"))
+        move(task_in(MERGED), DONE, by=Principal(kind="agent", name="user:claude", role="review"))
 
 
 def test_udl_itself_moves_a_task_that_is_not_its_own() -> None:
@@ -239,7 +240,7 @@ def test_a_moved_task_says_who_took_it() -> None:
 
     moved = move(task, "moved", by=who("human"))
 
-    assert (moved.state, moved.assignee, moved.updated_by) == ("moved", None, "human:claude")
+    assert (moved.state, moved.assignee, moved.updated_by) == ("moved", None, "user:claude")
 
 
 def test_moving_a_task_to_its_own_state_is_refused() -> None:
@@ -272,6 +273,15 @@ def test_a_task_may_not_be_in_a_state_there_is_not() -> None:
         move(task_in(OPEN), "wip", by=who("human"))
 
 
+def test_a_move_records_the_caller_s_name_as_it_is_given() -> None:
+    """(udl's own names are already right: nothing rewrites them on the way in.)"""
+    by = Principal(kind="human", name="human:alice")
+    moved = move(task_in(OPEN), "queued", by=by)
+
+    assert moved.updated_by == "human:alice"
+    assert move_note(task_in(OPEN), moved, by=by).text == "open → queued, by human:alice."
+
+
 # ---------------------------------------------------------------------------------------------
 # The helpers a test uses
 # ---------------------------------------------------------------------------------------------
@@ -283,7 +293,7 @@ def who(role: str, *, name: str = "claude") -> Principal:
     The reviewer is the agent called `reviewer`, so a role's own name is who does it."""
     doing: Role | None = role if role in ROLE else None
     if role == "human":
-        return Principal(kind="human", name=f"human:{name}")
+        return Principal(kind="human", name=f"user:{name}")
     if name != "claude":
         return Principal(kind="agent", name=name, role=doing)
     return Principal(kind="agent", name="reviewer" if role == "review" else role, role=doing)

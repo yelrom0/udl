@@ -18,16 +18,29 @@ import {
 	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ConfirmHost } from "../components/ConfirmHost";
 import { HeaderPoint } from "../components/HeaderPoint";
+import { Icon } from "../components/Icon";
+import { Menu } from "../components/Menu";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
+import { SettingsNav } from "../components/SettingsNav";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
+import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load";
+import { WIDE_QUERY } from "../layout";
 import { startLive } from "../live/connection";
-import { ACCOUNT_PAGE } from "../people/nav";
-import { usePeople } from "../people/store";
+import {
+	ACCOUNT_PAGE,
+	isSettingsPath,
+	mayReadArea,
+	pageRule,
+	settingsPages,
+	visiblePages,
+} from "../people/nav";
+import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
 import { useLive } from "../stores/live";
-import { useNav } from "../stores/plugins";
+import { useNav, usePlugins } from "../stores/plugins";
+import { preferences, usePreferences } from "../stores/preferences";
 import { check, session, signOut, useSession } from "../stores/session";
 import { applyTheme, useTheme } from "../stores/theme";
 
@@ -37,18 +50,74 @@ export const Route = createRootRoute({
 		const known = session.getState().state;
 		const state = known === "unknown" ? await check() : known;
 		if (state === "signed-in") {
-			await usePeople.getState().identify();
+			await Promise.all([usePeople.getState().identify(), preferences.getState().load()]);
+			if (needsGeneratedRetry()) {
+				await loadGeneratedAfterSignIn();
+			}
 		} else {
 			usePeople.getState().resetViewer();
+			preferences.getState().clear();
 			await usePeople.getState().loadMethods();
 		}
 		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
-		if (state === "signed-out" && path !== "/login" && path !== "/pair" && path !== "/invite") {
+		const hash = window.location.hash.replace(/^#/, "");
+		if ((path === "/authorize" || path === "/device") && hash !== "") {
+			window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+			if (path === "/authorize") {
+				try {
+					rememberAuthorizeRequest(decodeURIComponent(hash));
+				} catch {
+					forgetAuthorizeRequest();
+				}
+			}
+		}
+		if (
+			state === "signed-out" &&
+			path !== "/login" &&
+			path !== "/pair" &&
+			path !== "/invite" &&
+			path !== "/reset"
+		) {
+			if (path === "/authorize" || path === "/device") {
+				const next = `/ui${location.pathname}${location.searchStr}`;
+				throw redirect({ to: "/login", search: { next } });
+			}
 			throw redirect({ to: "/login" });
 		}
 	},
 	component: Layout,
 });
+
+function ThemeAndSignOut({ onSignOut }: { readonly onSignOut: () => void }) {
+	return (
+		<>
+			<ThemeSwitcher />
+			<button
+				type="button"
+				className="btn btn-ghost btn-sm btn-square"
+				aria-label="Sign out"
+				title="Sign out"
+				onClick={onSignOut}
+			>
+				<Icon name="log-out" className="size-4" />
+			</button>
+		</>
+	);
+}
+
+function useWide(): boolean {
+	const [wide, setWide] = useState(() => window.matchMedia(WIDE_QUERY).matches);
+	useEffect(() => {
+		const media = window.matchMedia(WIDE_QUERY);
+		const update = () => setWide(media.matches);
+		update();
+		media.addEventListener("change", update);
+		return () => {
+			media.removeEventListener("change", update);
+		};
+	}, []);
+	return wide;
+}
 
 function Layout() {
 	const navigate = useNavigate();
@@ -59,34 +128,71 @@ function Layout() {
 	const viewer = usePeople((people) => people.viewer);
 	const identifyError = usePeople((people) => people.identifyError);
 	const hubAdmin = usePeople((people) => people.hubAdmin);
+	const reads = usePeople((people) => people.reads);
+	const manages = usePeople((people) => people.manages);
+	const preferenceError = usePreferences((state) => state.error);
+	const manifests = usePlugins();
+	const wide = useWide();
 	const nav = useRef<HTMLInputElement>(null);
 	const at = useLocation({ select: (location) => location.pathname });
 	const path = at.replace(/^\/ui(?=\/)/, "") || "/";
 	// (The shell's own pages and each plugin's: one list, from 18.9's registry.)
 	const pages = useNav();
-	// (32.4: a plain person's nav is their own account until the rest is opened to them.)
+	// (32.7: a person sees the pages whose area they have a read permission for; the owner's
+	// key and a hub admin see all of them.)
 	const isPerson = viewer === "person";
-	const restricted = isPerson && !hubAdmin;
-	const shownPages = isPerson ? (restricted ? [ACCOUNT_PAGE] : [...pages, ACCOUNT_PAGE]) : pages;
+	const rule = pageRule(path, pages, manifests);
+	const mayRead = mayReadArea(rule.area, reads, hubAdmin, isPerson, rule.needs, manages);
+	const shownPages = visiblePages(pages, reads, hubAdmin, isPerson, manages);
+	const settings = settingsPages(shownPages);
+	const onSettings = isSettingsPath(path, [...pages, ACCOUNT_PAGE]);
+	const canReadEvents = mayReadArea("events", reads, hubAdmin, isPerson);
+	const signOutNow = () => {
+		void signOut().then(() => navigate({ to: "/login" }));
+	};
 
 	useEffect(() => {
 		applyTheme(theme);
 	}, [theme]);
 
 	useEffect(() => {
-		if (state === "signed-out" && path !== "/pair" && path !== "/login" && path !== "/invite") {
+		if (
+			state === "signed-out" &&
+			path !== "/pair" &&
+			path !== "/login" &&
+			path !== "/invite" &&
+			path !== "/reset"
+		) {
+			if (path === "/authorize" || path === "/device") {
+				const next = `${window.location.pathname}${window.location.search}`;
+				void navigate({ to: "/login", search: { next } });
+				return;
+			}
 			void navigate({ to: "/login" });
 		}
 	}, [state, path, navigate]);
 
-	// (Live data only while the page may read it: udl's streams are the API's, behind the session.)
+	// (Live data only while the page may read it: udl's streams are the API's, behind the session.
+	// Without events.read the stream is not opened at all, and lists are loaded again when the
+	// page comes back into view.)
 	useEffect(() => {
-		if (state !== "signed-in" || viewer === "unknown" || restricted) {
+		if (state !== "signed-in" || viewer === "unknown") {
 			return;
+		}
+		if (!canReadEvents) {
+			const refresh = () => {
+				if (document.visibilityState === "visible") {
+					void router.invalidate();
+				}
+			};
+			document.addEventListener("visibilitychange", refresh);
+			return () => {
+				document.removeEventListener("visibilitychange", refresh);
+			};
 		}
 		const live = startLive({ reload: () => void router.invalidate() });
 		return live.stop;
-	}, [state, viewer, restricted, router]);
+	}, [state, viewer, canReadEvents, router]);
 
 	// (The login page, or the page udl said to show before signing in: `beforeLoad` asked.)
 	if (state !== "signed-in") {
@@ -127,17 +233,28 @@ function Layout() {
 		return <Outlet />;
 	}
 
+	// (OAuth's consent and device pages are standalone like the login page: any person may allow
+	// a program, not only a hub admin.)
+	if (path === "/authorize" || path === "/device") {
+		return <Outlet />;
+	}
+
 	return (
-		<div className="drawer lg:drawer-open">
-			<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
-			<div className="drawer-content flex min-h-screen flex-col">
-				<header className="navbar bg-base-200">
+		<div className="flex min-h-dvh flex-col">
+			<a
+				href="#main"
+				className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:btn focus:btn-sm"
+			>
+				Skip to the page
+			</a>
+			<header className="udl-header navbar sticky top-0 z-40 flex-nowrap items-center gap-0 bg-base-200 p-0">
+				<div className="flex h-full flex-none items-center lg:w-56">
 					<div className="flex-none lg:hidden">
 						{/* (daisyUI's drawer is a checkbox; the button is what a keyboard and a screen
 						    reader can use.) */}
 						<button
 							type="button"
-							className="btn btn-square btn-ghost"
+							className="btn btn-square btn-ghost h-full rounded-none px-2"
 							aria-label="Menu"
 							onClick={() => {
 								if (nav.current !== null) {
@@ -148,88 +265,78 @@ function Layout() {
 							☰
 						</button>
 					</div>
-					<div className="flex-1">
-						<Link to="/" className="btn btn-ghost text-xl">
-							udl
-						</Link>
-					</div>
-					<div className="flex-none gap-2">
-						<span
-							className={`badge ${connection === "live" ? "badge-success" : "badge-ghost"}`}
-							title="Live data"
-						>
-							{connection}
-						</span>
-						<ThemeSwitcher />
-						{restricted ? null : (
-							<>
-								<HeaderPoint />
-								<PanelButtons />
-							</>
-						)}
-						<button
-							type="button"
-							className="btn btn-sm"
-							onClick={() => {
-								void signOut().then(() => navigate({ to: "/login" }));
-							}}
-						>
-							Sign out
-						</button>
-					</div>
-				</header>
-				<div className="flex min-h-0 flex-1">
-					<main className="min-w-0 flex-1 p-4 lg:p-8">
-						{restricted && path !== "/account" && path !== "/invite" ? (
-							<div className="card max-w-2xl border border-base-300 bg-base-100" role="alert">
-								<div className="card-body gap-3">
-									<h1 className="card-title text-xl">
-										This page isn't available for your account yet.
-									</h1>
-									<p>
-										You can manage your own account while the rest of this udl is prepared for you.
-									</p>
-									<div className="card-actions justify-end">
-										<Link to="/account" className="btn btn-primary">
-											Go to your account
-										</Link>
-									</div>
-								</div>
-							</div>
-						) : (
-							<Outlet />
-						)}
-					</main>
-					<PanelHost />
+					<Link to="/" className="btn btn-ghost px-2 text-xl">
+						udl
+					</Link>
 				</div>
-				<ConfirmHost />
-			</div>
-			<div className="drawer-side z-10">
-				<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
-				<ul className="menu min-h-full w-56 bg-base-200 p-2">
-					{shownPages.map((page) => (
-						<li key={`${page.plugin.name}:${page.to}`}>
-							<Link
-								to={page.to}
-								activeProps={{ className: "menu-active" }}
-								onClick={() => {
-									// (On a phone the nav covers the page: choosing a page closes it.)
-									if (nav.current !== null) {
-										nav.current.checked = false;
-									}
-								}}
+				<div className="flex h-full min-w-0 flex-1 items-center justify-end gap-1 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
+					<span
+						data-testid="live-dot"
+						className="inline-flex items-center gap-1"
+						title={connection}
+					>
+						<span
+							className={`inline-block size-2 rounded-full ${connection === "live" ? "bg-success" : "bg-base-content/30"}`}
+							aria-hidden="true"
+						/>
+						<span className={connection === "live" ? "sr-only" : undefined}>{connection}</span>
+					</span>
+					<HeaderPoint />
+					<PanelButtons />
+					{wide ? <ThemeAndSignOut onSignOut={signOutNow} /> : null}
+				</div>
+			</header>
+			<div className="drawer min-h-0 flex-1 lg:drawer-open">
+				<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
+				<div className="drawer-side z-10">
+					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
+					<Menu
+						pages={shownPages}
+						path={path}
+						settingsActive={onSettings}
+						onNavigate={() => {
+							// (On a phone the nav covers the page: choosing a page closes it.)
+							if (nav.current !== null) {
+								nav.current.checked = false;
+							}
+						}}
+						footer={
+							wide ? undefined : (
+								<div className="flex items-center justify-between gap-2 border-t border-base-300 p-2">
+									<ThemeAndSignOut onSignOut={signOutNow} />
+								</div>
+							)
+						}
+					/>
+				</div>
+				<div className="drawer-content flex min-h-0 flex-col">
+					{preferenceError === null ? null : (
+						<div role="alert" className="alert alert-error m-2">
+							<span>{preferenceError}</span>
+							<button
+								type="button"
+								className="btn btn-sm btn-ghost"
+								onClick={() => preferences.getState().clearError()}
 							>
-								{page.title}
-								{page.count !== undefined && page.count > 0 && (
-									<span className="badge badge-sm" data-testid="nav-count">
-										{page.count}
-										<span className="sr-only"> waiting</span>
-									</span>
+								Dismiss
+							</button>
+						</div>
+					)}
+					<div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+						{onSettings && settings.length > 0 && <SettingsNav pages={shownPages} />}
+						<div className="flex min-h-0 flex-1">
+							<main id="main" tabIndex={-1} className="min-w-0 flex-1 p-4 lg:p-8">
+								{mayRead ? (
+									<Outlet />
+								) : (
+									<p className="my-6">Your role doesn't include this page.</p>
 								)}
-							</Link>
-						</li>
-					))}
-				</ul>
+							</main>
+							<PanelHost />
+						</div>
+					</div>
+					<ConfirmHost />
+				</div>
 			</div>
 		</div>
 	);

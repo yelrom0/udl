@@ -111,6 +111,15 @@ def config_lines(
                 lines.append(_REDACTED_COMMENT)
             lines.append(f"workspace_db = {_toml(workspace_db)}")
             continue
+        if name == "oauth":
+            oauth = hub.oauth
+            if oauth == _field_default(name):
+                continue
+            lines.append("")
+            lines.append("[hub.oauth]")
+            lines.append(f"enabled = {_toml_value(oauth.enabled)}")
+            lines.append(f"registration = {_toml_value(oauth.registration.value)}")
+            continue
         if name == "auth":
             auth = hub.auth
             if auth == _field_default(name):
@@ -118,6 +127,7 @@ def config_lines(
             lines.append("")
             lines.append("[hub.auth]")
             lines.append(f"max_failures = {auth.max_failures}")
+            lines.append(f"max_address_failures = {auth.max_address_failures}")
             lines.append(f"lockout = {_toml(format_duration(auth.lockout))}")
             continue
         if value == _field_default(name):

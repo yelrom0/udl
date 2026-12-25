@@ -20,7 +20,7 @@ import importlib.metadata
 import inspect
 import types
 import typing
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Any, Final, Union
 from uuid import UUID
@@ -55,6 +55,7 @@ from udl.core.service import UDLService
 from udl.db.models import JsonObject
 from udl.errors import DoesNotExist, NotAllowed, UDLError
 from udl.hub.operations import HubOperations
+from udl.interfaces.remote import RemoteHubOperations, RemoteService
 from udl.people.principals import current_principal
 from udl.plugins.apps.orch.chat import PermissionAnswer
 
@@ -102,20 +103,22 @@ open; `get_account` then shows the account connected.
 # The tools' own defaults, where an agent should not get the operation's.
 _DEFAULTS: Final[dict[str, dict[str, object]]] = {"download": {"timeout": DEFAULT_WAIT}}
 
-type ServiceProvider = Callable[[], UDLService | Awaitable[UDLService]]
+type ServiceLike = UDLService | RemoteService
+type HubService = HubOperations | RemoteHubOperations
+type ServiceProvider = Callable[[], ServiceLike | Awaitable[ServiceLike]]
 """What gives the tool its service: a started service, or an awaitable of one (on a hub)."""
 
 
-async def _resolved(service: ServiceProvider) -> UDLService:
+async def _resolved(service: ServiceProvider) -> ServiceLike:
     found = service()
-    if isinstance(found, UDLService):
+    if isinstance(found, (UDLService, RemoteService)):
         return found
     return await found
 
 
 def _request_workspace(ctx: Context) -> str | None:
-    """The workspace this MCP message asks for, from its own request's path: `/w/<name>/mcp`
-    names one, `/mcp` is the default workspace, and a transport with no request leaves whatever
+    """The workspace this MCP message asks for: what the request's own authentication decided
+    (`KeyRequired` puts it in `scope["state"]`). A transport with no request leaves whatever
     the caller of the server set."""
     try:
         request = ctx.request_context.request
@@ -123,15 +126,20 @@ def _request_workspace(ctx: Context) -> str | None:
         return None
     if not isinstance(request, Request):
         return None
-    from udl.interfaces.security import workspace_in_path
-
-    return workspace_in_path(request.url.path)
+    state: dict[str, object] | None = request.scope.get("state")
+    chosen = state.get("workspace") if state is not None else None
+    if isinstance(chosen, str) and chosen:
+        return chosen
+    raise NotAllowed(
+        "This MCP request has no workspace chosen",
+        hint="Send it through a workspace's MCP endpoint, signed in for that workspace.",
+    )
 
 
 def create_server(
     service: ServiceProvider,
     operations: OperationRegistry | None = None,
-    hub_operations: Callable[[], HubOperations | None] | None = None,
+    hub_operations: Callable[[], HubService | None] | None = None,
     *,
     auth_service: ServiceProvider | None = None,
 ) -> MCPServer:
@@ -149,7 +157,8 @@ def create_server(
     core = list(operations if operations is not None else OperationRegistry.core())
     hub = list(hub_operation_table().values()) if hub_operations is not None else []
     for op in [*core, *hub]:
-        if not op.hints.mcp:
+        # (browser_only alone hides an operation from MCP, as it is done only in a browser.)
+        if not op.hints.mcp or op.hints.browser_only:
             continue  # (a merge, a power command: the person's own, never a tool)
         if op.name == "download" and op.namespace is None:
             tool = _tool(op, DownloadRequest, _download, service)
@@ -220,7 +229,7 @@ def _annotations(op: Operation) -> ToolAnnotations:
     )
 
 
-async def _as_caller(ctx: Context, service: UDLService) -> None:
+async def _as_caller(ctx: Context, service: ServiceLike) -> None:
     """Bind who the message's own request is — its session, token or API key — so a call is
     never made as whoever opened the session it belongs to.
 
@@ -228,6 +237,8 @@ async def _as_caller(ctx: Context, service: UDLService) -> None:
     another credential; the caller is therefore read from each message's own request, not from
     the session's. A transport that names no request (stdio, a test's in-process server) leaves
     whatever the caller of the server already set."""
+    if not isinstance(service, UDLService):
+        return
     try:
         raw = ctx.request_context.request
     except ValueError:  # (no request: a stdio server, where the caller is the one who started it)
@@ -276,10 +287,10 @@ def _as_prompt_answer(op: Operation, answer: BaseModel) -> BaseModel | str:
     return answer.as_text()
 
 
-def _tool[Q: BaseModel](
+def _tool(
     op: Operation,
-    request: type[Q],
-    run: Callable[[UDLService, Q, Context], Awaitable[BaseModel]],
+    request: type[BaseModel],
+    run: Callable[[ServiceLike, Mapping[str, Any], Context], Awaitable[BaseModel]],
     service: ServiceProvider,
     *,
     workspace_service: bool = True,
@@ -290,16 +301,18 @@ def _tool[Q: BaseModel](
 
     async def tool(ctx: Context, **arguments: Any) -> BaseModel | str:
         called = current_caller.set(Caller.MCP)
-        workspace = _request_workspace(ctx)
-        chosen = current_workspace.set(workspace) if workspace is not None else None
         principal_before = current_principal.get()
+        chosen = None
         try:
+            workspace = _request_workspace(ctx)
+            if workspace is not None:
+                chosen = current_workspace.set(workspace)
             found = await _resolved(service if workspace_service else (auth_service or service))
             await _as_caller(ctx, found)
             who = current_principal.get()
             if who is not None:
                 refuse_scopes(who, op.name, op.hints)
-            answer = await run(found, request.model_validate(arguments), ctx)
+            answer = await run(found, arguments, ctx)
             return _as_prompt_answer(op, answer)
         except UDLError as e:
             raise ToolError(_described(e)) from e
@@ -376,17 +389,24 @@ def _described(error: UDLError) -> str:
     return f"{described}\n{error.hint}" if error.hint else described
 
 
-async def _call(op: Operation, service: UDLService, request: BaseModel, ctx: Context) -> BaseModel:
-    return await op.method(service, request)
+async def _call(
+    op: Operation,
+    service: ServiceLike,
+    arguments: Mapping[str, Any],
+    ctx: Context,
+) -> BaseModel:
+    del ctx
+    return await service.call(op.name, arguments)
 
 
 async def _call_hub(
     op: Operation,
-    provider: Callable[[], HubOperations | None] | None,
-    service: UDLService,
-    request: BaseModel,
+    provider: Callable[[], HubService | None] | None,
+    service: ServiceLike,
+    arguments: Mapping[str, Any],
     ctx: Context,
 ) -> BaseModel:
+    del service, ctx
     from udl.errors import ConfigError
 
     found = provider() if provider is not None else None
@@ -395,11 +415,13 @@ async def _call_hub(
             "This udl isn't a hub",
             hint="Add [hub] enabled = true and its database to the config to use workspaces.",
         )
-    return await found.call(op.name, request)
+    return await found.call(op.name, op.request.model_validate(arguments))
 
 
-async def _download(service: UDLService, request: DownloadRequest, ctx: Context) -> BaseModel:
-    return await service.download(request, on_event=_Progress(ctx, len(request.urls)))
+async def _download(service: ServiceLike, arguments: Mapping[str, Any], ctx: Context) -> BaseModel:
+    request = DownloadRequest.model_validate(arguments)
+    progress = _Progress(ctx, len(request.urls))
+    return await service.call("download", request, on_event=progress)
 
 
 class _Progress:

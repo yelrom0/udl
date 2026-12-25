@@ -24,6 +24,7 @@ from uuid import UUID, uuid4
 
 # Package Imports
 import pytest
+from pydantic import ValidationError
 
 # Local Imports
 from support.clock import FakeClock
@@ -264,6 +265,34 @@ async def test_an_agent_is_set_and_then_edited(service: UDLService) -> None:
 async def test_a_new_agent_needs_a_title_and_a_runner(service: UDLService) -> None:
     with pytest.raises(NotAllowed, match="needs a title and a runner"):
         await service.call("orch_set_agent", {"name": "boss"})
+
+
+async def test_a_stored_agent_with_a_persons_name_is_still_listed(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    await AgentRecords(records).save_agent(
+        Agent(name="human:legacy", title="legacy", runner="fake")
+    )
+
+    listed = await service.call("orch_list_agents", {})
+
+    assert isinstance(listed, Agents)
+    assert "human:legacy" in [one.agent.name for one in listed.items]
+
+    with pytest.raises(ValidationError, match="names starting with"):
+        await service.call("orch_set_agent", {"name": "user:new", "title": "New", "runner": "fake"})
+
+
+async def test_an_invalid_owner_is_refused_on_a_standalone_instance(service: UDLService) -> None:
+    await service.call("orch_set_agent", {"name": "boss", "title": "Boss", "runner": "fake"})
+
+    with pytest.raises(ValidationError, match="String should match pattern"):
+        await service.call("orch_set_agent", {"name": "boss", "owner": "bad name!"})
+
+    found = await AgentRecords(AppRecords(service.db)).agent("boss")
+    assert found is not None
+    assert found.owner is None
 
 
 async def test_an_agent_that_is_not_one_is_not_found(service: UDLService) -> None:

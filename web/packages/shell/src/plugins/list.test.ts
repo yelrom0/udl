@@ -5,7 +5,7 @@
 
 import { expect, it, vi } from "vitest";
 import { plugins } from "../stores/plugins";
-import { loadPlugins } from "./list";
+import { forgetPluginsList, loadPlugins, loadPluginsOnce } from "./list";
 
 const GMAIL = {
 	name: "gmail",
@@ -90,4 +90,16 @@ it("says which plugin in the answer is not one", async () => {
 
 	expect(plugins.getState().manifests).toEqual([]);
 	expect(plugins.getState().problems[0]?.error).toContain("not a plugin list");
+});
+
+it("shares one request between callers that await the list", async () => {
+	forgetPluginsList();
+	const fetch = answering({ plugins: [], problems: [] });
+	vi.stubGlobal("fetch", fetch);
+
+	await Promise.all([loadPluginsOnce(), loadPluginsOnce()]);
+
+	expect(fetch).toHaveBeenCalledTimes(1);
+	forgetPluginsList();
+	vi.unstubAllGlobals();
 });

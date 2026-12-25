@@ -13,7 +13,6 @@ a public URL with no api_key.
 # System Imports
 import asyncio
 import os
-import socket
 import subprocess
 import sys
 import textwrap
@@ -35,6 +34,7 @@ from support.api import BASE_URL
 from support.engine import registry
 from support.granian import FakeGranian
 from support.interfaces import Harness
+from support.ports import free_port
 from udl.config import APISettings, Settings, normalise_public_url
 from udl.errors import ConfigError, NotAllowed
 from udl.hub.config import HubSettings
@@ -739,16 +739,10 @@ async def test_forwarded_headers_without_a_client_are_left_alone() -> None:
     assert "client" not in seen
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 def test_real_granian_does_not_believe_forwarded_headers_without_trusted_proxies(
     tmp_path: Path,
 ) -> None:
-    port = _free_port()
+    port = free_port()
     script = tmp_path / "granian_probe.py"
     script.write_text(
         textwrap.dedent(

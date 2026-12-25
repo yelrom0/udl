@@ -1,7 +1,7 @@
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetPeopleForTests } from "./people/store";
+import { resetPeopleForTests, usePeople } from "./people/store";
 import { onNavigate, routerNavigation } from "./plugins/navigation";
 import { OWN_NAV, registerGenerated, registerPlugins, shellRegistry } from "./plugins/shell";
 import { BASE } from "./router";
@@ -11,7 +11,12 @@ import { clear, pushEvent, setRun } from "./stores/live";
 import { DEFAULT_WIDTH, panels } from "./stores/panels";
 import { plugins, setNavCount, setPlugins, type UIPluginInfo } from "./stores/plugins";
 import { session } from "./stores/session";
-import { QuietEventSource, startFakingMatchMedia, stopFakingMatchMedia } from "./test-setup";
+import {
+	QuietEventSource,
+	startFakingMatchMedia,
+	stopFakingMatchMedia,
+	viewportIsWide,
+} from "./test-setup";
 
 /** An answer as `fetch` gives one: a status and a JSON body. */
 function answer(status: number, body: unknown): Response {
@@ -39,7 +44,7 @@ function udl({ signedIn = true }: { signedIn?: boolean } = {}): void {
 			}
 			const path = pathOf(input);
 			if (path === "/auth/methods") {
-				return Promise.resolve(answer(200, { people: false }));
+				return Promise.resolve(answer(200, { people: false, oauth: false }));
 			}
 			if (!signedIn) {
 				return Promise.resolve(
@@ -131,6 +136,15 @@ afterEach(() => {
 	delete document.documentElement.dataset.theme;
 });
 
+/** The Settings list a page shows (one of the two layouts is visible at a time; jsdom keeps both). */
+function settingsNav(): HTMLElement {
+	const [nav] = screen.getAllByRole("navigation", { name: "Settings" });
+	if (nav === undefined) {
+		throw new Error("no Settings navigation");
+	}
+	return nav;
+}
+
 describe("the shell", () => {
 	it("reaches every page of the nav", async () => {
 		udl();
@@ -149,11 +163,128 @@ describe("the shell", () => {
 		draw("/ui/downloads");
 
 		await screen.findByRole("heading", { name: "Downloads" });
-		for (const item of OWN_NAV) {
+		for (const item of OWN_NAV.filter((entry) => entry.section !== "settings")) {
 			expect(screen.getAllByRole("link", { name: item.title }).length).toBeGreaterThan(0);
 		}
-		expect(screen.getByRole("combobox", { name: "Theme" })).toBeTruthy();
-		expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+		expect(screen.getAllByRole("link", { name: "Settings" }).length).toBeGreaterThan(0);
+		for (const title of ["Accounts", "Plugins", "Databases"]) {
+			expect(screen.queryByRole("link", { name: title })).toBeNull();
+		}
+		expect(screen.getAllByRole("combobox", { name: "Theme" })).toHaveLength(1);
+		const theme = screen.getByRole("combobox", { name: "Theme" });
+		expect(theme.getAttribute("title")).toBe("Theme");
+		expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(1);
+		const signOutButton = screen.getByRole("button", { name: "Sign out" });
+		expect(signOutButton.getAttribute("title")).toBe("Sign out");
+	});
+
+	it("puts theme and Sign out at the menu's foot on a narrow page, and in the header on a wide one, each once (45.10)", async () => {
+		viewportIsWide(false);
+		udl();
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+		const header = document.querySelector<HTMLElement>("header.udl-header");
+		const side = document.querySelector<HTMLElement>(".drawer-side");
+		expect(header).not.toBeNull();
+		expect(side).not.toBeNull();
+		if (header === null || side === null) {
+			return;
+		}
+		expect(within(header).queryByRole("combobox", { name: "Theme" })).toBeNull();
+		expect(within(header).queryByRole("button", { name: "Sign out" })).toBeNull();
+		expect(within(side).getByRole("combobox", { name: "Theme" })).toBeTruthy();
+		expect(within(side).getByRole("button", { name: "Sign out" })).toBeTruthy();
+		expect(screen.getAllByRole("combobox", { name: "Theme" })).toHaveLength(1);
+		expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(1);
+
+		act(() => {
+			viewportIsWide(true);
+		});
+
+		expect(within(header).getByRole("combobox", { name: "Theme" })).toBeTruthy();
+		expect(within(header).getByRole("button", { name: "Sign out" })).toBeTruthy();
+		expect(within(side).queryByRole("combobox", { name: "Theme" })).toBeNull();
+		expect(within(side).queryByRole("button", { name: "Sign out" })).toBeNull();
+		expect(screen.getAllByRole("combobox", { name: "Theme" })).toHaveLength(1);
+		expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(1);
+	});
+
+	it("puts settings pages under Settings, with one Settings entry in the main menu (45.7)", async () => {
+		udl();
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+
+		fireEvent.click(screen.getAllByRole("link", { name: "Settings" })[0] as HTMLElement);
+
+		// (The key's first settings page is Accounts: it has no Account page.)
+		await screen.findByRole("heading", { level: 1, name: "Accounts" });
+		expect(screen.queryByRole("link", { name: "Dashboard" })).not.toBeNull();
+		const settings = settingsNav();
+		const links = within(settings)
+			.getAllByRole("link")
+			.map((link) => link.textContent);
+		expect(links).toEqual(["Accounts", "Plugins", "Databases", "General"]);
+		expect(
+			within(settings)
+				.getAllByRole("heading", { level: 2 })
+				.map((heading) => heading.textContent),
+		).toEqual(["Connections", "udl"]);
+		expect(within(settings).getByRole("link", { name: "Accounts" }).className).toContain(
+			"menu-active",
+		);
+
+		// (Each page in the list is reachable, and the Settings entry stays active.)
+		const pages = [
+			{ link: "Plugins", heading: "Plugins" },
+			{ link: "Databases", heading: "Databases" },
+			{ link: "General", heading: "Settings" },
+		];
+		for (const page of pages) {
+			fireEvent.click(within(settings).getByRole("link", { name: page.link }));
+			await screen.findByRole("heading", { level: 1, name: page.heading });
+			expect(
+				within(settingsNav()).getByRole("link", {
+					name: page.link,
+				}).className,
+			).toContain("menu-active");
+			expect(screen.getAllByRole("link", { name: "Settings" })[0]?.className).toContain(
+				"menu-active",
+			);
+		}
+	});
+
+	it("draws an old settings address inside Settings (45.7)", async () => {
+		udl();
+		draw("/ui/plugins");
+
+		await screen.findByRole("heading", { level: 1, name: "Plugins" });
+		const settings = settingsNav();
+		expect(within(settings).getByRole("link", { name: "Plugins" }).className).toContain(
+			"menu-active",
+		);
+	});
+
+	it("sends a guest's Settings entry to their Account page (45.7)", async () => {
+		udl();
+		usePeople.setState({
+			available: true,
+			viewer: "person",
+			reads: [],
+			manages: [],
+			hubAdmin: false,
+		});
+		draw("/ui/downloads");
+
+		expect(screen.queryByRole("link", { name: "Dashboard" })).toBeNull();
+		const settingsLink = await screen.findByRole("link", { name: "Settings" });
+		fireEvent.click(settingsLink);
+		await screen.findByRole("heading", { level: 1, name: "Account" });
+		const settings = settingsNav();
+		expect(
+			within(settings)
+				.getAllByRole("link")
+				.map((link) => link.textContent),
+		).toEqual(["Account"]);
 	});
 
 	it("draws a live count on a nav entry (29.7's follow-up)", async () => {
@@ -182,6 +313,43 @@ describe("the shell", () => {
 		expect(screen.queryByTestId("nav-count")).toBeNull();
 	});
 
+	it("goes back and shows an alert when hiding a menu entry cannot be saved (45.8)", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+				if (input === "/session") {
+					return Promise.resolve(new Response(null, { status: 204 }));
+				}
+				const path = pathOf(input);
+				if (path === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
+				}
+				if (path === "/session/preferences") {
+					return Promise.resolve(answer(200, {}));
+				}
+				if (path.startsWith("/session/preferences/") && init?.method === "PUT") {
+					return Promise.resolve(answer(500, { message: "Preferences are away" }));
+				}
+				return Promise.resolve(answer(200, path === "/downloads" ? { downloads: [] } : EMPTY));
+			}),
+		);
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit menu" }));
+		fireEvent.click(screen.getByRole("button", { name: "Chains in the menu" }));
+		expect(
+			screen.getByRole("button", { name: "Chains in the menu" }).getAttribute("aria-pressed"),
+		).toBe("false");
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain("Preferences are away");
+		await waitFor(() =>
+			expect(
+				screen.getByRole("button", { name: "Chains in the menu" }).getAttribute("aria-pressed"),
+			).toBe("true"),
+		);
+	});
+
 	it("goes to the login page when udl asks for its key", async () => {
 		udl({ signedIn: false });
 		draw("/ui/downloads");
@@ -207,7 +375,7 @@ describe("the shell", () => {
 					return Promise.resolve(new Response(null, { status: 204 }));
 				}
 				if (pathOf(input) === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				if (!paired) {
 					return Promise.resolve(
@@ -229,6 +397,39 @@ describe("the shell", () => {
 		expect(window.location.hash).toBe("");
 	});
 
+	it("pairs this browser and lands on the chosen start page", async () => {
+		window.history.replaceState({}, "", "/ui/pair#code-start");
+		let paired = false;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL) => {
+				if (input === "/session") {
+					paired = true;
+					return Promise.resolve(new Response(null, { status: 204 }));
+				}
+				const path = pathOf(input);
+				if (path === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
+				}
+				if (path === "/session/preferences") {
+					return Promise.resolve(answer(200, { start_page: { to: "/downloads" } }));
+				}
+				if (!paired) {
+					return Promise.resolve(
+						answer(401, { code: "unauthorized", message: "This udl server needs its API key" }),
+					);
+				}
+				return Promise.resolve(answer(200, path === "/downloads" ? { downloads: [] } : EMPTY));
+			}),
+		);
+		draw("/ui/pair");
+
+		await waitFor(() => {
+			expect(session.getState().state).toBe("signed-in");
+		});
+		expect(await screen.findByRole("heading", { level: 1, name: "Downloads" })).toBeTruthy();
+	});
+
 	it("says a pairing code was spent, expired or unknown", async () => {
 		window.history.replaceState({}, "", "/ui/pair#spent");
 		vi.stubGlobal(
@@ -243,7 +444,7 @@ describe("the shell", () => {
 					);
 				}
 				if (pathOf(input) === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 			}),
@@ -263,7 +464,7 @@ describe("the shell", () => {
 				return Promise.resolve(new Response(null, { status: 204 }));
 			}
 			if (pathOf(input) === "/auth/methods") {
-				return Promise.resolve(answer(200, { people: false }));
+				return Promise.resolve(answer(200, { people: false, oauth: false }));
 			}
 			return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 		});
@@ -289,6 +490,37 @@ describe("the shell", () => {
 		await waitFor(() => {
 			expect(session.getState().state).toBe("signed-in");
 		});
+	});
+
+	it("signs in with the key and lands on the chosen start page", async () => {
+		let signedIn = false;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL) => {
+				if (input === "/session") {
+					signedIn = true;
+					return Promise.resolve(new Response(null, { status: 204 }));
+				}
+				const path = pathOf(input);
+				if (path === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
+				}
+				if (path === "/session/preferences") {
+					return Promise.resolve(answer(200, { start_page: { to: "/downloads" } }));
+				}
+				if (path === "/sites" && !signedIn) {
+					return Promise.resolve(answer(401, { message: "Sign in required" }));
+				}
+				return Promise.resolve(answer(200, path === "/downloads" ? { downloads: [] } : EMPTY));
+			}),
+		);
+		draw("/ui/login");
+		fireEvent.click(await screen.findByRole("button", { name: "Use the API key instead" }));
+		const key = await screen.findByLabelText("API key");
+		fireEvent.change(key, { target: { value: "s3cret" } });
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		expect(await screen.findByRole("heading", { level: 1, name: "Downloads" })).toBeTruthy();
 	});
 
 	it("goes to the login page when the session is lost mid-visit", async () => {
@@ -396,7 +628,7 @@ describe("the shell", () => {
 			vi.fn((input: RequestInfo | URL) => {
 				const path = pathOf(input);
 				if (path === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				if (path === "/downloads") {
 					return Promise.resolve(
@@ -429,7 +661,7 @@ describe("the shell", () => {
 			vi.fn((input: RequestInfo | URL) => {
 				const path = pathOf(input);
 				if (path === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				if (path === "/sites") {
 					return Promise.resolve(answer(500, { code: "udl_error", message: "udl is unwell" }));
@@ -634,7 +866,10 @@ describe("the shell", () => {
 		udl();
 		draw("/ui/downloads");
 
-		expect(await screen.findByText("connecting")).toBeTruthy();
+		const word = await screen.findByText("connecting");
+		expect(word.className).not.toContain("sr-only");
+		const dot = document.querySelector('[data-testid="live-dot"]');
+		expect(dot?.getAttribute("title")).toBe("connecting");
 	});
 
 	it("says live once udl's stream is open", async () => {
@@ -649,7 +884,10 @@ describe("the shell", () => {
 		udl();
 		draw("/ui/downloads");
 
-		expect(await screen.findByText("live")).toBeTruthy();
+		const word = await screen.findByText("live");
+		expect(word.className).toContain("sr-only");
+		const dot = document.querySelector('[data-testid="live-dot"]');
+		expect(dot?.getAttribute("title")).toBe("live");
 	});
 
 	it("says what udl said about a key it refused", async () => {
@@ -662,7 +900,7 @@ describe("the shell", () => {
 					);
 				}
 				if (pathOf(input) === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 			}),
@@ -686,7 +924,7 @@ describe("the shell", () => {
 					return Promise.reject(new TypeError("the network is down"));
 				}
 				if (pathOf(input) === "/auth/methods") {
-					return Promise.resolve(answer(200, { people: false }));
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
 				}
 				return Promise.resolve(answer(401, { code: "unauthorized", message: "no" }));
 			}),

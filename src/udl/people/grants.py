@@ -15,13 +15,14 @@ from typing import Final
 
 # Local Imports
 from udl.core.contracts import PermissionService
+from udl.core.operations import OperationRegistry
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
-from udl.people.permissions import BUILT_IN_ROLES
+from udl.people.permissions import AREAS, area_of, workspace_statements
 from udl.people.policy import EVERY, WORKSPACE, Statement, evaluate
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import Membership, Role
+from udl.people.records import Membership
 from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
 
@@ -30,7 +31,9 @@ __all__ = [
     "LOCAL_RUN_MESSAGE",
     "allowed_anywhere",
     "local_run_refusal",
+    "manageable_areas",
     "needs_permission_check",
+    "readable_areas",
     "require_local_run",
     "require_permission",
     "require_permission_anywhere",
@@ -98,9 +101,7 @@ async def statements_for(
     if not found:
         return ()
     membership = found[0]
-    if membership.role is Role.OWNER:
-        return (_workspace_everything(),)
-    statements: list[Statement] = list(BUILT_IN_ROLES.get(membership.role.value, ()))
+    statements: list[Statement] = list(workspace_statements(membership.role.value))
     if registry is not None:
         records = AppRecords(db)
         for info, cls in registry.entries():
@@ -147,6 +148,36 @@ def local_run_refusal(statements: Sequence[Statement] | None) -> NotAllowed | No
     if statements is None or evaluate(statements, "local.run", WORKSPACE).allowed:
         return None
     return NotAllowed(LOCAL_RUN_MESSAGE, hint=LOCAL_RUN_HINT)
+
+
+def _areas_allowed(
+    statements: Sequence[Statement], registry: OperationRegistry, action: str
+) -> list[str]:
+    """The catalogue's areas whose `<area>.<action>` permission `statements` allow on the
+    workspace (or the hub, for the hub's own area), sorted."""
+    areas = set(AREAS)
+    areas.update(area_of(op) for op in registry)
+    return sorted(
+        area
+        for area in areas
+        if (
+            evaluate(statements, f"{area}.{action}", _HUB).allowed
+            if area == _HUB
+            else allowed_anywhere(statements, f"{area}.{action}")
+        )
+    )
+
+
+def readable_areas(statements: Sequence[Statement], registry: OperationRegistry) -> list[str]:
+    """The catalogue's areas whose `<area>.read` permission `statements` allow on the
+    workspace, sorted: what the shell shows a person in its navigation."""
+    return _areas_allowed(statements, registry, "read")
+
+
+def manageable_areas(statements: Sequence[Statement], registry: OperationRegistry) -> list[str]:
+    """The catalogue's areas whose `<area>.admin` permission `statements` allow on the
+    workspace (or the hub, for the hub's own area), sorted: the pages a person administers."""
+    return _areas_allowed(statements, registry, "admin")
 
 
 async def require_local_run(service: PermissionService) -> None:

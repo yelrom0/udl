@@ -211,7 +211,7 @@ async def test_the_inbox_is_of_one_project(service: UDLService) -> None:
 
 
 async def test_the_request_names_a_project_only(service: UDLService) -> None:
-    assert list(InboxRequest.model_fields) == ["project"]
+    assert list(InboxRequest.model_fields) == ["project", "who"]
     found = await service.call("orch_inbox", InboxRequest())
 
     assert isinstance(found, Inbox)

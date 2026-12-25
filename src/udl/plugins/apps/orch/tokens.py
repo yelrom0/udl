@@ -30,10 +30,13 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 # Local Imports
 from udl.clock import Clock, SystemClock
 from udl.db.records import Name
-from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError
-from udl.interfaces.security import AGENT_PREFIX
+from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError, Unauthorized
+from udl.interfaces.security import AGENT_PREFIX, credentialless_is_owner
+from udl.people.access_changes import notify_access_changed
 from udl.people.principals import OWNER, Principal, PrincipalKind
+from udl.people.records import UserStatus
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import name_rewrite, names
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.chat import chat_secret_ref
 from udl.plugins.apps.orch.managers import switched_on
@@ -91,7 +94,14 @@ _IMPLEMENTER: Final = frozenset(
         "orch_list_questions",
         "orch_get_question",
         "orch_push",
+        "orch_run_checks",
+        "orch_run_test",
         "orch_pr_status",
+        "orch_gates",
+        "orch_get_gate",
+        "orch_stop_gate",
+        "orch_list_tests",
+        "orch_stop_test",
         "orch_ready",
         # (A merge is a person's, or — where the project's `merge` is `agent` — the task's own
         # assignee's: the operation refuses anyone else (28.3).)
@@ -264,6 +274,48 @@ class OrchTokens:
             self._idle = timedelta(hours=hours)
         return self._idle
 
+    async def _person(self, handle: str, *, subject: str) -> Principal:
+        """The person `handle`, as a principal for this workspace, read now (32.8): the server's
+        owner for `owner`, otherwise the hub user, active and a member of this workspace (or a
+        hub admin). Raises Unauthorized with the reason when they are gone, disabled or no
+        longer a member."""
+        if handle == "owner":
+            return OWNER
+        service = self._service
+        hub = service.hub_db if service is not None else None
+        if hub is None:
+            return OWNER
+        workspace = service.workspace if service is not None else None
+        user, role = await name_rewrite.member_of(hub, workspace or "default", handle)
+        if user is None:
+            raise Unauthorized(
+                f"{subject} {handle!r} is no longer on this hub",
+                hint="Have a hub admin set the agent's owner to an active member.",
+            )
+        if user.status is not UserStatus.ACTIVE:
+            reason = (
+                "is disabled"
+                if user.status is UserStatus.DISABLED
+                else (f"is not active ({user.status})")
+            )
+            raise Unauthorized(
+                f"{subject} {handle!r} {reason}",
+                hint="Have a hub admin activate the account, or set the agent's owner.",
+            )
+        if not name_rewrite.may_act(user, role):
+            raise Unauthorized(
+                f"{subject} {handle!r} is not a member of workspace {workspace or 'default'!r}",
+                hint="Have a workspace admin invite them, or set the agent's owner.",
+            )
+        return Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            hub_admin=user.hub_admin,
+            role=role,
+            workspace=workspace,
+        )
+
     async def principal_for(self, token: str, *, touch: bool = True) -> Principal | None:
         """Who the token belongs to, or None when no token has that hash (it was rotated, or udl
         never issued it). Using one notes when it was last used (unless `touch` is False).
@@ -279,6 +331,7 @@ class OrchTokens:
             chat = await self._chat_records.by_id(kept.chat)
             if chat is None:
                 await self._records.delete(ChatToken, kept.id)  # (the chat went: so does it)
+                notify_access_changed(credential=str(kept.id))
                 return None
             idle = await self._chat_idle()
             if self._clock.now() - chat.updated_at > idle:
@@ -297,28 +350,41 @@ class OrchTokens:
                     )
                 )
                 await self._records.delete(ChatToken, kept.id)
+                notify_access_changed(credential=str(kept.id))
                 if self._service is not None:
                     with contextlib.suppress(UDLError, PluginError):
                         await self._service.secrets.delete(chat_secret_ref(chat.id))
                 log.info("ended the chat %s: untouched since %s", chat.id, chat.updated_at)
                 return None
             log.info("a call with the chat %s's token, for %s", chat.id, chat.owner)
+            handle = names.handle(chat.owner)
+            hub = self._service.hub_db if self._service is not None else None
+            if hub is not None and (handle is None or chat.owner != names.make(handle)):
+                raise Unauthorized(
+                    f"the person of chat {chat.id} ({chat.owner!r}) cannot be read",
+                    hint="Sign in again and start a new chat.",
+                )
+            if handle is None:
+                handle = "owner"
+            person = await self._person(handle, subject=f"the person of chat {chat.id}")
             return Principal(
                 kind=PrincipalKind.CHAT,
                 name=kept.owner,
                 chat=kept.chat,
+                on_behalf_of=person,
                 credential=str(kept.id),
             )
         agent = await self._agents.agent(found.agent)
         if agent is None:
             return None  # (the agent is gone: its token goes with it)
+        person = await self._person(agent.owner or "owner", subject=f"the owner of {agent.name!r}")
         if touch:
             await self._tokens.touch(found)
         return Principal(
             kind=PrincipalKind.AGENT,
             name=agent.name,
             role=str(agent.role),
-            on_behalf_of=OWNER,
+            on_behalf_of=person,
             credential=str(found.id),
         )
 
@@ -337,11 +403,11 @@ async def issue_token(service: UDLService, agent: str) -> str:
     """Issue a new token for the agent called `agent`, rotating the one it had: the token is
     kept in udl's secret store, and given out here, once.
 
-    Raises DoesNotExist for an agent that is not there, and NotAllowed when the server has no
+    Raises DoesNotExist for an agent that is not there, and NotAllowed on a standalone udl with no
     `api.api_key`: a token only means something on a server that needs a key, since without one
     every request is the owner's — an agent could drop its token and be the owner, with every
     operation and no limit."""
-    if service.settings.api.api_key is None:
+    if credentialless_is_owner(service.settings):
         raise NotAllowed(
             f"This udl has no api.api_key, so a {AGENT_PREFIX}… token would limit nothing",
             hint="Set api.api_key in the server's config (and give it to the agents' clients): "

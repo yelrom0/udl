@@ -28,16 +28,22 @@ from udl.automations.events import EventType
 __all__ = [
     "ACTION_NEEDED",
     "AGENT_IDLE",
+    "GATE_ENDED",
+    "GATE_STARTED",
     "HOST_HEALTHY",
     "HOST_UNHEALTHY",
+    "MODEL_SWITCHED",
     "QUESTION_ANSWERED",
     "QUESTION_ASKED",
     "TASK_BLOCKED",
     "TASK_CHANGED",
     "ActionNeeded",
     "AgentIdle",
+    "GateEnded",
+    "GateStarted",
     "HostHealthy",
     "HostUnhealthy",
+    "ModelSwitched",
     "QuestionAnswered",
     "QuestionAsked",
     "TaskBlocked",
@@ -92,7 +98,7 @@ class TaskChanged(_Model):
     to: str
     """The state it is in now."""
     by: str = "udl"
-    """Who moved it: an agent's name, `human:<name>`, or `udl`."""
+    """Who moved it: an agent's name, `user:<handle>`, or `udl`."""
 
 
 class TaskBlocked(_Model):
@@ -118,7 +124,7 @@ class QuestionAsked(_Model):
     blocking: bool = False
     """Whether the task waits for the answer."""
     asked_by: str = ""
-    """Who asked it: an agent's name, or `human:<name>`."""
+    """Who asked it: an agent's name, or `user:<handle>`."""
     to: str = "humans"
     """Who it is asked of: an agent's name (its manager), or `humans`."""
 
@@ -133,7 +139,7 @@ class QuestionAnswered(_Model):
     task: str = ""
     """The task it was asked in, when it was asked in one."""
     by: str = ""
-    """Who answered it: an agent's name, or `human:<name>`."""
+    """Who answered it: an agent's name, or `user:<handle>`."""
     answer: str = ""
     """What the answer says."""
 
@@ -150,7 +156,7 @@ class ActionNeeded(_Model):
     when: str = "now"
     """When it is due: `now`, `after` a task, or `later`."""
     assignee: str = ""
-    """The person it is for (`human:<name>`), when it is for one."""
+    """The person it is for (`user:<handle>`), when it is for one."""
 
 
 class AgentIdle(_Model):
@@ -163,6 +169,23 @@ class AgentIdle(_Model):
     """A project it works (its own, or the first of every one it may work)."""
 
 
+class ModelSwitched(_Model):
+    """An agent moved to another model because the one it was on was out of quota or gone (44.1)."""
+
+    agent: str
+    """The agent."""
+    task: str = ""
+    """The task it was on, when it was on one."""
+    from_: str = Field(alias="from")
+    """The model it was on."""
+    to: str
+    """The model it moved to."""
+    why: str = ""
+    """What the harness said was wrong."""
+    until: str | None = None
+    """When the old model may be used again, when known."""
+
+
 class AgentChanged(_Model):
     """An agent was made, edited, paused, resumed or deleted (29.6): what a tree draws, and what a
     page shows of it, is read again."""
@@ -172,6 +195,86 @@ class AgentChanged(_Model):
     project: str = ""
     """A project it works, when the change named one."""
 
+
+class GateStarted(_Model):
+    """A gate job started running (63.1)."""
+
+    project: str
+    """The project the task is in."""
+    task: str
+    """The task whose gate it is."""
+    agent: str
+    """The agent whose push or check it is."""
+    host: str
+    """The host whose lane runs it."""
+    job: str
+    """The gate job's id."""
+    check: str
+    """The gate, or the name of a check."""
+    state: str = "running"
+    """The state it is in now."""
+    seconds: float = 0.0
+    """How long it has run so far."""
+
+
+class GateEnded(_Model):
+    """A gate job ended (63.1): passed, failed, stopped or void."""
+
+    project: str
+    """The project the task is in."""
+    task: str
+    """The task whose gate it is."""
+    agent: str
+    """The agent whose push or check it is."""
+    host: str
+    """The host whose lane runs it."""
+    job: str
+    """The gate job's id."""
+    check: str
+    """The gate, or the name of a check."""
+    state: str
+    """How it ended."""
+    seconds: float = 0.0
+    """How long it ran."""
+
+
+GATE_STARTED: Final = EventType(
+    name="orch.gate.started",
+    data=GateStarted,
+    summary="A gate job started running",
+    example=GateStarted(
+        project="udl",
+        task="63.1",
+        agent="deepseek-a",
+        host="local",
+        job="0a1b2c3d-0000-0000-0000-000000000000",
+        check="gate",
+        state="running",
+        seconds=0.0,
+    ),
+    subject=lambda event: f"Gate job {event.job} started for {event.task}",
+    source="orch",
+)
+"""What orch publishes when a gate job starts running (63.1)."""
+
+GATE_ENDED: Final = EventType(
+    name="orch.gate.ended",
+    data=GateEnded,
+    summary="A gate job ended",
+    example=GateEnded(
+        project="udl",
+        task="63.1",
+        agent="deepseek-a",
+        host="local",
+        job="0a1b2c3d-0000-0000-0000-000000000000",
+        check="gate",
+        state="passed",
+        seconds=12.5,
+    ),
+    subject=lambda event: f"Gate job {event.job} ended: {event.state}",
+    source="orch",
+)
+"""What orch publishes when a gate job ends (63.1)."""
 
 TASK_CHANGED: Final = EventType(
     name="orch.task.changed",
@@ -220,7 +323,7 @@ QUESTION_ANSWERED: Final = EventType(
     data=QuestionAnswered,
     summary="A question was answered",
     example=QuestionAnswered(
-        project="udl", question="Q-1", task="28.5", by="human:claude", answer="The first one."
+        project="udl", question="Q-1", task="28.5", by="user:claude", answer="The first one."
     ),
     subject=lambda event: f"Question {event.question} answered by {event.by}",
     source="orch",
@@ -232,7 +335,7 @@ ACTION_NEEDED: Final = EventType(
     data=ActionNeeded,
     summary="Something only a person can do is needed",
     example=ActionNeeded(
-        project="udl", action="A-1", task="28.5", when="now", assignee="human:claude"
+        project="udl", action="A-1", task="28.5", when="now", assignee="user:claude"
     ),
     subject=lambda event: f"Action {event.action} is {event.when}: {event.assignee or 'anyone'}",
     source="orch",
@@ -258,6 +361,22 @@ AGENT_CHANGED: Final = EventType(
     source="orch",
 )
 """What orch publishes when an agent itself changes (29.6): the tree and its page read again."""
+
+MODEL_SWITCHED: Final = EventType(
+    name="orch.agent.model_switched",
+    data=ModelSwitched,
+    summary="An agent moved to another model",
+    example=ModelSwitched(
+        agent="deepseek-b",
+        task="44.1",
+        **{"from": "openrouter/a/free", "to": "openrouter/b/free"},
+        why="out of quota",
+        until="2026-12-23T13:00:00+00:00",
+    ),
+    subject=lambda event: f"{event.agent} switched from {event.from_} to {event.to}",
+    source="orch",
+)
+"""What orch publishes when an agent's model is out and it moves to the next (44.1)."""
 HOST_UNHEALTHY: Final = EventType(
     name="orch.host.unhealthy",
     data=HostUnhealthy,

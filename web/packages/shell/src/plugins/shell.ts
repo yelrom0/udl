@@ -3,8 +3,10 @@
  * startup) and each UI plugin udl lists (from its manifest, before any bundle is imported).
  */
 
+import { react } from "@udl/ui-sdk/react";
 import { generatedNav } from "../generated/nav";
 import type { GeneratedUI } from "../generated/spec";
+import { SignInLocksView } from "../people/SignInLocks";
 import { plugins, type UIPluginInfo } from "../stores/plugins";
 import { OWN_NAV, UDL } from "./own";
 import { type Point, Registry } from "./registry";
@@ -30,6 +32,7 @@ export function registerPlugin(info: UIPluginInfo): void {
 			title: item.title,
 			to: `/p/${info.name}/${item.route}`,
 			route: item.route,
+			area: info.plugin ?? null,
 			...(item.icon === null || item.icon === undefined ? {} : { icon: item.icon }),
 		});
 	}
@@ -150,6 +153,20 @@ export function registerOwn(registry: Registry): void {
 		return;
 	}
 	for (const item of OWN_NAV) {
-		registry.nav.push({ plugin: UDL, title: item.title, to: item.to });
+		registry.nav.push({
+			plugin: UDL,
+			title: item.title,
+			to: item.to,
+			area: item.area,
+			...(item.section === undefined ? {} : { section: item.section }),
+		});
+	}
+	if (registry.point("operationViews").at("list_sign_in_locks").length === 0) {
+		registry.point("operationViews").add("list_sign_in_locks", {
+			plugin: UDL,
+			key: "list_sign_in_locks",
+			entry: "list_sign_in_locks",
+			mount: react(SignInLocksView),
+		});
 	}
 }

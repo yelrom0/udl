@@ -11,6 +11,8 @@
 
 import type { PanelProps } from "@udl/ui-sdk";
 import { type CSSProperties, useEffect, useRef } from "react";
+import { mayReadPlugin } from "../people/nav";
+import { usePeople } from "../people/store";
 import type { Importer } from "../plugins/load";
 import { matchesShortcut, panelUrl, panelWindowName, shortcutOf } from "../plugins/panels";
 import type { Contribution, Registry } from "../plugins/registry";
@@ -57,35 +59,40 @@ export function PanelButtons({
 	readonly registry?: Registry;
 }): React.ReactElement {
 	// (The plugins' manifests, so a button appears once udl's list has been read.)
-	usePlugins();
+	const manifests = usePlugins();
+	const viewer = usePeople((people) => people.viewer);
+	const hubAdmin = usePeople((people) => people.hubAdmin);
+	const reads = usePeople((people) => people.reads);
+	const isPerson = viewer === "person";
 	const open = usePanels();
 	return (
 		<>
-			{panelsOf(registry).map((panel) => {
-				const title = panel.title ?? panel.key;
-				const shortcut = shortcutOf(panel.shortcut);
-				const isOpen = open.includes(panel.key);
-				return (
-					<button
-						key={panel.key}
-						type="button"
-						className={`btn btn-sm ${isOpen ? "btn-primary" : "btn-ghost"}`}
-						aria-pressed={isOpen}
-						aria-label={title}
-						title={shortcut === null ? title : `${title} (${panel.shortcut ?? ""})`}
-						onClick={() => {
-							if (isOpen) {
-								closePanel(panel.key);
-								return;
-							}
-							openPanel(panel.key);
-						}}
-					>
-						<Icon name={panel.icon} className="size-4" />
-						{title}
-					</button>
-				);
-			})}
+			{panelsOf(registry)
+				.filter((panel) => mayReadPlugin(panel.plugin.name, manifests, reads, hubAdmin, isPerson))
+				.map((panel) => {
+					const title = panel.title ?? panel.key;
+					const shortcut = shortcutOf(panel.shortcut);
+					const isOpen = open.includes(panel.key);
+					return (
+						<button
+							key={panel.key}
+							type="button"
+							className={`btn btn-sm btn-square ${isOpen ? "btn-primary" : "btn-ghost"}`}
+							aria-pressed={isOpen}
+							aria-label={title}
+							title={shortcut === null ? title : `${title} (${panel.shortcut ?? ""})`}
+							onClick={() => {
+								if (isOpen) {
+									closePanel(panel.key);
+									return;
+								}
+								openPanel(panel.key);
+							}}
+						>
+							<Icon name={panel.icon} className="size-4" />
+						</button>
+					);
+				})}
 		</>
 	);
 }
@@ -108,7 +115,11 @@ export function PanelHost({
 	readonly importer?: Importer;
 }): React.ReactElement | null {
 	// (A plugin registered after the first draw brings its panel's button with it.)
-	usePlugins();
+	const manifests = usePlugins();
+	const viewer = usePeople((people) => people.viewer);
+	const hubAdmin = usePeople((people) => people.hubAdmin);
+	const reads = usePeople((people) => people.reads);
+	const isPerson = viewer === "person";
 	const open = usePanels();
 	const width = usePanelWidth();
 	const drag = useRef<Drag | null>(null);
@@ -140,6 +151,9 @@ export function PanelHost({
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent): void => {
 			for (const panel of panelsOf(registry)) {
+				if (!mayReadPlugin(panel.plugin.name, manifests, reads, hubAdmin, isPerson)) {
+					continue;
+				}
 				const shortcut = shortcutOf(panel.shortcut);
 				if (shortcut === null || !matchesShortcut(event, shortcut)) {
 					continue;
@@ -158,7 +172,7 @@ export function PanelHost({
 		};
 		document.addEventListener("keydown", onKey);
 		return () => document.removeEventListener("keydown", onKey);
-	}, [registry, open]);
+	}, [registry, open, manifests, reads, hubAdmin, isPerson]);
 
 	if (open.length === 0) {
 		return null;
@@ -174,8 +188,11 @@ export function PanelHost({
 		<>
 			{open.map((key) => {
 				const panel = panelsOf(registry).find((one) => one.key === key);
-				if (panel === undefined) {
-					// (Its plugin is not in the page any more: there is nothing to draw.)
+				if (
+					panel === undefined ||
+					!mayReadPlugin(panel.plugin.name, manifests, reads, hubAdmin, isPerson)
+				) {
+					// (Its plugin is not in the page any more, or this person may not read it.)
 					return null;
 				}
 				return (
@@ -186,7 +203,7 @@ export function PanelHost({
 						className={[
 							"flex flex-col bg-base-200 shadow-2xl",
 							// (A phone's: the window, all of it.)
-							"fixed inset-y-0 right-0 z-30 w-full",
+							"fixed inset-y-0 right-0 z-50 w-full",
 							// (A desktop's: 400 px over the page, and docked beside it when wide.)
 							"sm:w-[var(--panel-width)] sm:border-l sm:border-base-300",
 							"min-[1600px]:static min-[1600px]:z-auto min-[1600px]:shadow-none",

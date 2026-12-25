@@ -457,7 +457,7 @@ async def test_the_chat_s_token_does_the_person_s_work_and_not_more(service: UDL
     who = await authenticate(service.settings, given, tokens=orch_tokens(service))
     assert who.kind is PrincipalKind.CHAT
     assert who.chat == mine.id
-    assert who.name == "human:owner"
+    assert who.name == "user:owner"
 
     saved: Token[Principal | None] = current_principal.set(who)
     try:
@@ -520,7 +520,7 @@ async def test_nobody_answering_in_time_is_a_denial(service: UDLService) -> None
         clock=clock,
         permission_minutes=10,
     )
-    chat = await records.save(Chat(owner="human:owner", runner="fake"))
+    chat = await records.save(Chat(owner="user:owner", runner="fake"))
 
     asking = asyncio.create_task(
         chats.ask(chat, AskPermissionRequest(tool_name="Bash", input={"command": "ls"}))

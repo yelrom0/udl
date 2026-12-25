@@ -44,23 +44,39 @@ from udl.config import Settings, normalise_public_url
 from udl.core.operations import Caller
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import DoesNotExist, NotAllowed, RateLimited, Unauthorized
+from udl.errors import (
+    ConfirmationRequired,
+    DoesNotExist,
+    NotAllowed,
+    RateLimited,
+    Unauthorized,
+)
 from udl.interfaces.security import (
     API_KEY_HEADER,
     AgentTokens,
+    credentialless_is_owner,
     header_value,
     is_token_credential,
     refuse_token_headers,
 )
 from udl.interfaces.security import authenticate as authenticate_request
 from udl.interfaces.web.records import WebPairing, WebSession
+from udl.people.access_changes import notify_access_changed
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import TOKEN_PREFIX, Membership, User, UserStatus
-from udl.people.sessions import PERSON_SESSION_IDLE, PersonSessions
+from udl.people.records import (
+    OAUTH_ACCESS_PREFIX,
+    TOKEN_PREFIX,
+    Membership,
+    PersonSession,
+    User,
+    UserStatus,
+)
+from udl.people.sessions import PERSON_SESSION_IDLE, PersonSessions, is_confirmed
 from udl.people.tokens import AccessTokens
 
 # The cookie the browser keeps, and the header a script must add to a write that uses it.
 SESSION_COOKIE: Final = "udl_session"
+SESSION_COOKIE_HTTPS: Final = "__Host-udl_session"
 CSRF_HEADER: Final = "X-UDL-CSRF"
 CSRF_VALUE: Final = "1"
 
@@ -235,6 +251,7 @@ class SessionStore:
         record = await self._find_session(token)
         if record is not None:
             await self.db.delete_record(WebSession, record.id)
+            notify_access_changed(credential=str(record.id))
 
     async def live(self) -> int:
         """How many sessions have not expired (the expired ones are dropped first)."""
@@ -252,7 +269,10 @@ class SessionStore:
 
     async def forget(self, record_id: UUID) -> bool:
         """End the session with this id at once; False when there was none."""
-        return await self.db.delete_record(WebSession, record_id)
+        removed = await self.db.delete_record(WebSession, record_id)
+        if removed:
+            notify_access_changed(credential=str(record_id))
+        return removed
 
     async def _sweep_sessions(self) -> None:
         now = self._now()
@@ -414,12 +434,18 @@ def pairing_links(settings: Settings, code: str) -> list[str]:
     return [f"{base}/ui/pair#{code}" for base in _web_bases(settings)]
 
 
+def session_cookie_name(settings: Settings) -> str:
+    """The session cookie's name: `__Host-` over HTTPS so a neighbouring subdomain cannot set
+    it, and `udl_session` on plain HTTP localhost."""
+    return SESSION_COOKIE_HTTPS if is_https(settings) else SESSION_COOKIE
+
+
 def set_session_cookie(
     answer: Response, token: str, settings: Settings, store: SessionStore
 ) -> None:
     """Give `answer` a session cookie for `token` (a sign-in by the key, a pairing or a passkey)."""
     answer.set_cookie(
-        SESSION_COOKIE,
+        session_cookie_name(settings),
         token,
         max_age=int(store.ttl.total_seconds()),
         httponly=True,
@@ -432,7 +458,7 @@ def set_session_cookie(
 def set_person_session_cookie(answer: Response, token: str, settings: Settings) -> None:
     """Give `answer` the cookie of a signed-in person's session (12 hours)."""
     answer.set_cookie(
-        SESSION_COOKIE,
+        session_cookie_name(settings),
         token,
         max_age=int(PERSON_SESSION_IDLE.total_seconds()),
         httponly=True,
@@ -440,6 +466,53 @@ def set_person_session_cookie(answer: Response, token: str, settings: Settings) 
         secure=is_https(settings),
         path="/",
     )
+
+
+def clear_session_cookie(answer: Response, settings: Settings) -> None:
+    """Tell the browser to drop its session cookie (the same name and `secure` as it was set)."""
+    answer.delete_cookie(
+        session_cookie_name(settings),
+        path="/",
+        httponly=True,
+        samesite="strict",
+        secure=is_https(settings),
+    )
+
+
+async def require_confirmed(
+    settings: Settings, request: Request, *, allow_key: bool = False
+) -> tuple[User | None, PersonSession | None]:
+    """The signed-in person and session after a recent confirmation; an API key has neither."""
+    principal = await authenticate(settings, request, tokens=tokens_for_request(request))
+    if principal.is_agent or principal.is_chat:
+        raise NotAllowed(
+            "Only a signed-in person may make this change",
+            hint="Sign in with a hub account.",
+        )
+    if not principal.is_user or principal.user_id is None:
+        if allow_key and principal.kind is PrincipalKind.OWNER:
+            return None, None
+        raise Unauthorized(
+            "Sign in with a hub account",
+            hint="Use the hub's sign-in page, or send the API key as the owner.",
+        )
+    services = request.app.state.workspace_services
+    if services is None:
+        raise NotAllowed("This hub has no people accounts")
+    user = await services.hub.get_record(User, principal.user_id)
+    session = getattr(request.state, "person_session", None)
+    if user is None or user.status is not UserStatus.ACTIVE or session is None:
+        raise Unauthorized(
+            "This account's session is no longer valid",
+            hint="Sign in again.",
+        )
+    clock: Clock = request.app.state.service.clock
+    if not is_confirmed(session, clock.now()):
+        raise ConfirmationRequired(
+            "Confirm it's you before changing how you sign in",
+            hint="Confirm with your password or a passkey.",
+        )
+    return user, session
 
 
 def renew_session_cookie(request: Request, answer: Response, settings: Settings) -> None:
@@ -504,13 +577,14 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
     async def sign_out(request: Request) -> Response:
         refuse_token_headers(request.headers)
         check_write_origin(settings, request.method, request.headers)
-        token = request.cookies.get(SESSION_COOKIE)
+        name = session_cookie_name(settings)
+        token = request.cookies.get(name)
         await store.sign_out(token)
         person_store: PersonSessions | None = getattr(request.app.state, "person_sessions", None)
         if person_store is not None:
             await person_store.sign_out(token)
         answer = Response(status_code=204)
-        answer.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+        clear_session_cookie(answer, settings)
         return answer
 
     for route in (
@@ -518,6 +592,10 @@ def add_session_routes(app: FastAPI, settings: Settings) -> None:
         Route("/session", sign_out, methods=["DELETE"]),
     ):
         app.router.routes.insert(0, route)
+    # (The web UI's own preferences: the same cookie, the same checks for writes.)
+    from udl.interfaces.web.preferences import add_preference_routes
+
+    add_preference_routes(app, settings)
 
 
 def _is_stream(request: Request) -> bool:
@@ -635,6 +713,15 @@ async def authenticate(
     header_token = key_header if key_header is not None else bearer
     if (
         header_token is not None
+        and header_token.startswith(OAUTH_ACCESS_PREFIX)
+        and not _is_mcp_path(request)
+    ):
+        raise NotAllowed(
+            "An OAuth access token works only at its MCP address",
+            hint="Use the MCP address the token was issued for, or call the API another way.",
+        )
+    if (
+        header_token is not None
         and is_token_credential(header_token)
         and not _token_route_allowed(request)
     ):
@@ -702,7 +789,7 @@ async def caller_known(
     token that resolves, or a cookie of a live session (the server's or a person's). It changes
     nothing: no session is slid, no token use is noted and current_principal is left alone. A
     udl without a key and hub knows everybody."""
-    if settings.api.api_key is None and not settings.hub.enabled:
+    if credentialless_is_owner(settings):
         return True
     people_auth = _people_auth(request, people)
     workspace = current_workspace_name()
@@ -776,7 +863,7 @@ async def _cookie_principal(
     via: Caller,
     note: bool = True,
 ) -> Principal | None:
-    token = request.cookies.get(SESSION_COOKIE)
+    token = request.cookies.get(session_cookie_name(settings))
     if not token:
         return None
     if people is not None:
@@ -833,12 +920,21 @@ async def _cookie_principal(
     )
 
 
+def _is_mcp_path(request: Request) -> bool:
+    path = (getattr(getattr(request, "url", None), "path", "") or "").rstrip("/")
+    return path == "/mcp" or (path.startswith("/w/") and path.endswith("/mcp"))
+
+
 def _token_route_allowed(request: Request) -> bool:
-    """Whether the matched route is an operation, its stream or MCP: the only things a token
-    calls. (No route context is a direct Python call; nothing is refused there.)"""
+    """Whether the matched route may be called with one of udl's tokens: only operations, their
+    streams and MCP. Every plain route refuses tokens unless it declares `allows_tokens`, and a
+    matched endpoint nobody declared is refused too; a direct Python call (neither a route nor a
+    matched endpoint in the scope) is not refused."""
     route = request.scope.get("route")
     if route is None:
-        return True
+        # (Starlette's own routes set `endpoint` and no `route`; a direct Python call sets
+        # neither. A matched endpoint nobody declared for tokens is refused.)
+        return request.scope.get("endpoint") is None
     if isinstance(getattr(route, "operation_id", None), str):
         return True
     return bool(getattr(route, "allows_tokens", False))
@@ -856,8 +952,21 @@ async def _header_principal(
     hub: bool,
     note: bool = True,
 ) -> Principal:
+    if token.startswith(OAUTH_ACCESS_PREFIX):
+        oauth = getattr(request.app.state, "oauth_server", None)
+        if oauth is None:
+            raise Unauthorized(
+                "This udl has no OAuth authorization server",
+                hint="Use the API key, or run a hub with a public URL.",
+            )
+        canonical, _ = oauth.resource_for_path(request.url.path)
+        if canonical is None:
+            raise Unauthorized("This is not a hub MCP address")
+        header = header_value(request.headers, "X-UDL-Workspace") or None
+        found = await oauth.access_principal(token, resource=canonical, workspace_header=header)
+        return found.model_copy(update={"via": via})
     if token.startswith(TOKEN_PREFIX):
-        if not hub and settings.api.api_key is None:
+        if credentialless_is_owner(settings):
             return Principal(kind=PrincipalKind.OWNER, name="owner", via=via, workspace=None)
         if people is None:
             raise Unauthorized(
@@ -885,11 +994,6 @@ async def _header_principal(
             Membership,
             RecordQuery(where={"user": user.handle, "workspace": workspace}, limit=1),
         )
-        if not memberships and not user.hub_admin:
-            raise NotAllowed(
-                f"{user.handle} is not a member of workspace {workspace!r}",
-                hint="Ask a workspace admin for an invitation.",
-            )
         role = str(memberships[0].role) if memberships else None
         return Principal(
             kind=PrincipalKind.USER,
@@ -898,6 +1002,7 @@ async def _header_principal(
             hub_admin=user.hub_admin,
             role=role,
             scopes=frozenset(found.scopes),
+            workspaces=(frozenset(found.workspaces) if found.workspaces is not None else None),
             workspace=workspace if hub else None,
             via=via,
             credential=found.prefix,

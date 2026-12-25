@@ -5,12 +5,25 @@
  * person is.
  */
 
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import type { HeaderProps, Mount, PluginIdentity } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { usePeople } from "../people/store";
 import { type Contribution, Registry } from "../plugins/registry";
+import { plugins, setPlugins, type UIPluginInfo } from "../stores/plugins";
 import { startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import { HeaderPoint } from "./HeaderPoint";
+
+const ORCH_INFO: UIPluginInfo = {
+	name: "orch",
+	version: "0.1.0",
+	base_url: "/ui/plugins/orch/",
+	entry_url: "/ui/plugins/orch/index.js",
+	styles: [],
+	isolation: "none",
+	contributes: {},
+	plugin: "orch",
+};
 
 const ORCH: PluginIdentity = { name: "orch", version: "0.1.0", baseUrl: "/ui/plugins/orch/" };
 const HELP: PluginIdentity = { name: "help", version: "1.0.0", baseUrl: "/ui/plugins/help/" };
@@ -46,6 +59,8 @@ function registryWith(entries: readonly [string, PluginIdentity][]): Registry {
 beforeEach(() => {
 	startFakingMatchMedia();
 	localStorage.clear();
+	usePeople.setState({ viewer: "unknown", hubAdmin: false, reads: [] });
+	plugins.setState({ manifests: [], problems: [], errors: [], loaded: false });
 });
 
 afterEach(() => {
@@ -81,5 +96,64 @@ describe("the header point", () => {
 
 		const drawn = screen.getAllByRole("button").map((one) => one.textContent);
 		expect(drawn).toEqual(["orch/bell", "help/bell"]);
+	});
+
+	it("draws a contribution only when the person may read its plugin's area", async () => {
+		setPlugins([ORCH_INFO], []);
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [] });
+		const registry = registryWith([["orch/bell", ORCH]]);
+
+		render(<HeaderPoint registry={registry} />);
+		expect(screen.queryByRole("button", { name: "orch/bell" })).toBeNull();
+
+		act(() => {
+			usePeople.setState({ reads: ["orch"] });
+		});
+		await screen.findByRole("button", { name: "orch/bell" });
+	});
+
+	it("shows the count of unseen changes by others until they are seen", async () => {
+		const calls: string[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				calls.push(String(input));
+				return new Response(JSON.stringify({ notices: [], unseen: 2 }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}),
+		);
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 0 });
+
+		render(<HeaderPoint registry={new Registry()} />);
+
+		const link = await screen.findByRole("link", { name: /Changes/ });
+		expect(link.getAttribute("href")).toBe("/ui/account");
+		expect(link.getAttribute("aria-label")).toBe("Changes, 2 unseen");
+		expect(link.getAttribute("title")).toBe("Changes, 2 unseen");
+		expect(link.textContent).toContain("2 unseen");
+		expect(link.querySelector(".badge")?.textContent).toBe("2");
+		expect(calls).toContain("/hub/notices");
+		act(() => {
+			usePeople.setState({ unseenNotices: 0 });
+		});
+		expect(screen.queryByRole("link", { name: /Changes/ })).toBeNull();
+	});
+
+	it("draws it for a hub admin, and for a UI-only plugin without a read area", async () => {
+		setPlugins([{ ...ORCH_INFO, name: "templar", plugin: null }], []);
+		usePeople.setState({ viewer: "person", hubAdmin: true, reads: [] });
+		const adminRegistry = registryWith([["orch/bell", ORCH]]);
+
+		render(<HeaderPoint registry={adminRegistry} />);
+		await screen.findByRole("button", { name: "orch/bell" });
+
+		act(() => {
+			usePeople.setState({ hubAdmin: false, reads: [] });
+		});
+		const uiOnly = registryWith([["templar/note", { ...ORCH, name: "templar" }]]);
+		render(<HeaderPoint registry={uiOnly} />);
+		await screen.findByRole("button", { name: "templar/note" });
 	});
 });

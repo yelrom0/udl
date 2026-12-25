@@ -8,6 +8,7 @@ workspace `b`, over every database plugin and every operation the service offers
 """
 
 # System Imports
+import inspect
 import re
 import uuid
 from collections.abc import Iterator
@@ -41,7 +42,7 @@ from udl.db.models import (
     Strategy,
     StrategySource,
 )
-from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
+from udl.db.records import RECORD_KINDS, Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import UDLError
 from udl.hosts.shell import Host
 from udl.hub.config import HubSettings
@@ -116,6 +117,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
     "orch_get_feature": (
         {"DoesNotExist"},
         "names one feature; workspace b has its own project but no features",
+    ),
+    "orch_get_gate": (
+        {"DoesNotExist"},
+        "names one gate job; other records' requests name none",
     ),
     "orch_get_question": (
         {"DoesNotExist"},
@@ -198,6 +203,8 @@ UNPROVEN: dict[str, str] = {
     "orch_agent_token": "tokens are stored hashed and never listed or returned",
     "orch_chat_token": "tokens are stored hashed and never listed or returned",
     "orch_counter": "internal key counters; no operation returns them",
+    "orch_name_rewrite": "the names rewrite's mark; internal to the rewrite, never returned",
+    "orch_model_outage": "model outage records; internal to fallback, never listed by an operation",
     "orch_project_member": (
         "project membership records; read by grants, no read-only operation lists them"
     ),
@@ -207,6 +214,8 @@ UNPROVEN: dict[str, str] = {
     "orch_wait": "the dispatcher's internal wait records; no read-only operation lists them",
     "plugin_settings": "only read for a registered plugin with settings; gmail is not here",
     "plugin_state": "an integration watcher's state; no read-only operation returns it",
+    "remote_hub": "the node's logged-in hubs; local to the node, never a workspace record",
+    "ui_preference": "the owner's own menu; read by /session/preferences, not by an operation",
     "web_pairing": "one-time pairing codes are never listed; only their hashes are kept",
 }
 
@@ -320,6 +329,24 @@ class IsolationHub:
         return services
 
 
+ROOT = Path(__file__).resolve().parents[2]
+UDL_KIND_ROOTS = (ROOT / "src" / "udl", ROOT / "tests" / "support")
+
+
+def _udl_record_kinds() -> list[type[Record]]:
+    """The record kinds of udl, its plugins and tests/support, never one another test made."""
+    found: list[type[Record]] = []
+    for kind in record_kinds():
+        module = inspect.getmodule(kind)
+        source = getattr(module, "__file__", None) if module is not None else None
+        if source is None:
+            continue
+        path = Path(source).resolve()
+        if any(path.is_relative_to(root) for root in UDL_KIND_ROOTS):
+            found.append(kind)
+    return found
+
+
 def _mark(record: Record) -> Record:
     """`record` with unique text in every field a response could show, so it cannot match by
     coincidence. Fields that name the record to other records (keys, project names) stay."""
@@ -344,7 +371,7 @@ def _mark(record: Record) -> Record:
 def _record_examples() -> list[Record]:
     """Every non-hub record example, marked and linked so read-only operations can find it."""
     records: dict[str, Record] = {}
-    for kind in record_kinds():
+    for kind in _udl_record_kinds():
         if kind.scope is RecordScope.HUB:
             continue
         if hasattr(kind, "example"):
@@ -492,6 +519,8 @@ def _identifiers(record: Record | Site | Strategy | DownloadRecord) -> dict[str,
         found["name"] = data["plugin"]
     if kind == "AgentSession":
         found["session"] = data["id"]
+    if kind == "GateJob":
+        found["job"] = data["id"]
     if kind == "Chat":
         found["chat"] = data["id"]
     if kind == "ChatPermission":
@@ -532,7 +561,7 @@ async def _snapshot(
 ) -> dict[str, str]:
     """Every record `a` holds, as JSON, so a write in `b` that touched `a` shows."""
     found: dict[str, str] = {}
-    for kind in record_kinds():
+    for kind in _udl_record_kinds():
         if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
             continue
         rows = await a.db.list_records(kind, RecordQuery())
@@ -567,7 +596,7 @@ async def _prove(
     # 1. At the database: none of `a`'s records is in `b` (by id), and neither are its sites,
     # strategies or downloads. (b has a project of its own with the same name, hence ids.)
     if check_database:
-        for kind in record_kinds():
+        for kind in _udl_record_kinds():
             if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
                 continue
             a_ids = {row.id for row in await a.db.list_records(kind, RecordQuery())}
@@ -802,6 +831,43 @@ async def test_the_operation_check_notices_a_leaked_orchestrator_kind(
     finally:
         await services.close_all()
         await services.hub.close()
+
+
+def test_a_record_class_made_in_another_test_changes_nothing() -> None:
+    """(63.9: a record kind another test made, still referenced, is not udl's own and must not
+    enter the isolation proof.)"""
+
+    class TestMadeElsewhere(Record):
+        kind = "test_made_elsewhere_iso"
+
+        @classmethod
+        def example(cls) -> TestMadeElsewhere:
+            return cls()
+
+    try:
+        assert TestMadeElsewhere in record_kinds()
+        assert TestMadeElsewhere not in _udl_record_kinds()
+        assert all(type(one) is not TestMadeElsewhere for one in _record_examples())
+    finally:
+        RECORD_KINDS.pop("test_made_elsewhere_iso", None)
+
+
+def test_a_new_kind_of_udls_own_without_a_proof_is_still_found() -> None:
+    """(A new record kind in udl's own code, with no proof, is still part of the isolation
+    proof's kinds.)"""
+
+    class TestNewKind(Record):
+        kind = "test_new_udl_kind_iso"
+
+        @classmethod
+        def example(cls) -> TestNewKind:
+            return cls()
+
+    try:
+        TestNewKind.__module__ = "udl.plugins.apps.orch.records"
+        assert TestNewKind in _udl_record_kinds()
+    finally:
+        RECORD_KINDS.pop("test_new_udl_kind_iso", None)
 
 
 async def test_postgres_connections_with_a_failed_first_transaction_keep_workspaces_apart(

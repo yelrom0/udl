@@ -340,6 +340,67 @@ async def test_a_manager_cannot_assign_to_another_managers_report(service: UDLSe
         current_principal.reset(token)
 
 
+async def test_a_manager_cannot_assign_a_task_to_a_person(service: UDLService) -> None:
+    """(A person's queue is not a manager's subtree: it cannot put a task on it.)"""
+    records = AppRecords(service.db)
+    await TaskRecords(records).save_task(
+        Task(project="udl", feature="F-1", key="F-1.5", title="Dana's", task_kind="human")
+    )
+    token = as_boss()
+    try:
+        with pytest.raises(NotAllowed, match="not in ernie-c's subtree"):
+            await service.call(
+                "orch_assign", {"project": "udl", "key": "F-1.5", "agent": "user:dana"}
+            )
+    finally:
+        current_principal.reset(token)
+
+
+async def test_a_manager_cannot_take_a_task_from_a_person(service: UDLService) -> None:
+    """(A task a person holds is not a manager's to move either.)"""
+    records = AppRecords(service.db)
+    await TaskRecords(records).save_task(
+        Task(
+            project="udl",
+            feature="F-1",
+            key="F-1.5",
+            title="Dana's",
+            task_kind="human",
+            assignee="user:dana",
+        )
+    )
+    token = as_boss()
+    try:
+        with pytest.raises(NotAllowed, match="not in ernie-c's subtree"):
+            await service.call("orch_assign", {"project": "udl", "key": "F-1.5", "agent": ONE})
+    finally:
+        current_principal.reset(token)
+    assert (await task_of(service, "F-1.5")).assignee == "user:dana"
+
+
+async def test_a_manager_cannot_reorder_a_persons_queue(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    await TaskRecords(records).save_task(
+        Task(
+            project="udl",
+            feature="F-1",
+            key="F-1.5",
+            title="Dana's",
+            task_kind="human",
+            assignee="user:dana",
+        )
+    )
+    token = as_boss()
+    try:
+        with pytest.raises(NotAllowed, match="not in ernie-c's subtree"):
+            await service.call(
+                "orch_reorder_queue",
+                {"project": "udl", "agent": "user:dana", "keys": ["F-1.5"]},
+            )
+    finally:
+        current_principal.reset(token)
+
+
 async def test_a_manager_without_the_answer_power_may_not_answer(service: UDLService) -> None:
     """(`answer` off: it may not decide its reports' questions — they go up, to the humans.)"""
     await changed(service, BOSS, manages=ManagerPowers(assign=True, review=True, plan=True))
@@ -803,7 +864,7 @@ async def test_a_persons_task_is_not_an_agents_to_plan(service: UDLService) -> N
     person's, whichever feature it is in.)"""
     tasks = TaskRecords(AppRecords(service.db))
     await tasks.save_task(
-        Task(project="udl", feature="F-1", key="F-1.5", title="Dana's", assignee="human:dana")
+        Task(project="udl", feature="F-1", key="F-1.5", title="Dana's", assignee="user:dana")
     )
 
     token = as_boss()
@@ -835,7 +896,7 @@ async def test_a_feature_whose_only_work_is_a_persons_is_not_a_managers_to_plan_
     records = AppRecords(service.db)
     await FeatureRecords(records).save_feature(Feature(project="udl", key="F-2", title="Dana's"))
     await TaskRecords(records).save_task(
-        Task(project="udl", feature="F-2", key="F-2.1", title="Dana's", assignee="human:dana")
+        Task(project="udl", feature="F-2", key="F-2.1", title="Dana's", assignee="user:dana")
     )
 
     token = as_boss()

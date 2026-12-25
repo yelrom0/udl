@@ -95,7 +95,7 @@ describe("a question's thread (29.7)", () => {
 					options: [],
 					blocking: false,
 					answer: "The first one",
-					answered_by: "human:claude",
+					answered_by: "user:claude",
 					outcome: null,
 					escalated: false,
 				},
@@ -103,7 +103,7 @@ describe("a question's thread (29.7)", () => {
 		);
 
 		const answer = screen.getByRole("region", { name: "Answer" });
-		expect(within(answer).getByText("Answered by human:claude")).toBeTruthy();
+		expect(within(answer).getByText("Answered by user:claude")).toBeTruthy();
 		expect(within(answer).getByText("The first one")).toBeTruthy();
 		// (Answered: it offers no buttons.)
 		expect(screen.queryByRole("button", { name: "Keep it" })).toBeNull();
@@ -114,9 +114,9 @@ describe("a question's thread (29.7)", () => {
 		const fake = await draw((name) => {
 			if (name === "orch_reply") {
 				said = true;
-				return message("A worktree is cheap.", "human:claude");
+				return message("A worktree is cheap.", "user:claude");
 			}
-			return found(said ? { thread: [message("A worktree is cheap.", "human:claude")] } : {});
+			return found(said ? { thread: [message("A worktree is cheap.", "user:claude")] } : {});
 		});
 
 		const box = screen.getByLabelText("Follow up");
@@ -243,7 +243,7 @@ describe("a question's thread (29.7)", () => {
 			if (name === "orch_reply") {
 				return gate.then(() => ({
 					text: "A worktree is cheap.",
-					author: "human:claude",
+					author: "user:claude",
 					at: "2026-11-21T10:00:00Z",
 				}));
 			}

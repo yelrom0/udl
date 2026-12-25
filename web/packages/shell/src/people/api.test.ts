@@ -69,6 +69,8 @@ const account = {
 			last_used_at: null,
 		},
 	],
+	reads: ["downloads", "events"],
+	manages: [],
 };
 
 describe("people API answers", () => {
@@ -101,7 +103,8 @@ describe("people API answers", () => {
 	it("carries the server's message, hint and retry time", async () => {
 		serve(403, { detail: "No entry", hint: "Ask an admin", retry_after: 1.2 });
 		await expect(api.getAccount()).rejects.toMatchObject({
-			message: "No entry (Ask an admin) Try again in 2 seconds.",
+			message: "No entry",
+			hint: "Ask an admin",
 			status: 403,
 			retryAfter: 1.2,
 		});
@@ -109,11 +112,12 @@ describe("people API answers", () => {
 		serve(401, { message: "Just no", hint: "", retry_after: 0 });
 		await expect(api.getAccount()).rejects.toMatchObject({
 			message: "Just no",
+			hint: "",
 			retryAfter: 0,
 		});
 
 		serve(400, { detail: "Bad thing", hint: 42 });
-		await expect(api.getAccount()).rejects.toMatchObject({ message: "Bad thing" });
+		await expect(api.getAccount()).rejects.toMatchObject({ message: "Bad thing", hint: null });
 
 		serve(400, { detail: 42 });
 		await expect(api.getAccount()).rejects.toThrow("udl answered 400 without a message.");
@@ -124,7 +128,17 @@ describe("people API answers", () => {
 
 	it("describes errors as the server said them", () => {
 		expect(api.said(new PeopleError("Nope"))).toBe("Nope");
+		expect(api.said(new PeopleError("No entry", 403, 1.2, "does_not_exist", "Ask an admin"))).toBe(
+			"No entry (Ask an admin) Try again in 2 seconds.",
+		);
 		expect(api.said("just text")).toBe("just text");
+	});
+
+	it("reads methods strictly and requires oauth", async () => {
+		serve(200, { people: true, oauth: false });
+		await expect(api.getMethods()).resolves.toEqual({ people: true, oauth: false });
+		serve(200, { people: true });
+		await expect(api.getMethods()).rejects.toThrow("udl gave an unexpected answer (oauth)");
 	});
 
 	it("sends GET without a body and POST with JSON and the CSRF header", async () => {
@@ -286,12 +300,10 @@ describe("reading what udl answers", () => {
 		expect(await api.registerPasskeyOptions("alice")).toEqual({ challenge: "x" });
 
 		serve(200, { ended_sessions: "1" });
-		await expect(api.changePassword("a", "b")).rejects.toThrow(
-			"unexpected answer (ended_sessions)",
-		);
+		await expect(api.changePassword("b")).rejects.toThrow("unexpected answer (ended_sessions)");
 
 		serve(200, { secret: "s", recovery_codes: [1] });
-		await expect(api.startTotpSetup(null)).rejects.toThrow("unexpected answer (recovery codes)");
+		await expect(api.startTotpSetup()).rejects.toThrow("unexpected answer (recovery codes)");
 
 		serve(200, { ended_sessions: 2 });
 		expect(await api.endOtherSessions()).toBe(2);
@@ -300,5 +312,78 @@ describe("reading what udl answers", () => {
 		await expect(
 			api.createToken({ name: "n", scopes: ["read"], workspaces: null, expires_at: null }),
 		).rejects.toThrow("unexpected answer (token id)");
+
+		serve(200, {});
+		await expect(api.getOAuthGrants()).rejects.toThrow("unexpected answer (grants)");
+	});
+});
+
+describe("sign-in reset answers", () => {
+	it("sends each reset call and reads its answer", async () => {
+		const calls: Array<{ path: string; body: string | undefined }> = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (path: string, init?: RequestInit) => {
+				calls.push({
+					path,
+					body: typeof init?.body === "string" ? init.body : undefined,
+				});
+				if (path === "/auth/reset/lookup") {
+					return answer(200, {
+						user: "alice",
+						display_name: "Alice",
+						expires_at: "2026-12-25T00:00:00Z",
+					});
+				}
+				if (path === "/auth/reset/password/options") {
+					return answer(200, { secret: "S", expires_at: "2026-12-24T00:10:00Z" });
+				}
+				if (path === "/auth/reset/password/accept") {
+					return answer(200, { user: "alice", recovery_codes: ["a", "b"] });
+				}
+				if (path === "/auth/reset/passkey/options") {
+					return answer(200, { user: "alice", options: { challenge: "c" } });
+				}
+				return answer(200, { user: "alice" });
+			}),
+		);
+		await expect(api.lookupReset("t")).resolves.toEqual({
+			user: "alice",
+			display_name: "Alice",
+			expires_at: "2026-12-25T00:00:00Z",
+		});
+		await expect(api.startPasswordReset("t")).resolves.toEqual({
+			secret: "S",
+			expires_at: "2026-12-24T00:10:00Z",
+		});
+		await expect(
+			api.acceptPasswordReset({ token: "t", password: "longenough", code: "123456" }),
+		).resolves.toEqual({ user: "alice", recovery_codes: ["a", "b"] });
+		await expect(api.startPasskeyReset("t")).resolves.toEqual({
+			user: "alice",
+			options: { challenge: "c" },
+		});
+		await expect(api.finishPasskeyReset("t", { id: "c" })).resolves.toBeUndefined();
+		expect(calls.map((call) => call.path)).toEqual([
+			"/auth/reset/lookup",
+			"/auth/reset/password/options",
+			"/auth/reset/password/accept",
+			"/auth/reset/passkey/options",
+			"/auth/reset/passkey/verify",
+		]);
+		expect(calls[2]?.body).toBe('{"token":"t","password":"longenough","code":"123456"}');
+	});
+
+	it("refuses malformed reset answers", async () => {
+		serve(200, { user: 1 });
+		await expect(api.lookupReset("t")).rejects.toThrow("unexpected answer (user)");
+		serve(200, { secret: 1 });
+		await expect(api.startPasswordReset("t")).rejects.toThrow("unexpected answer (secret)");
+		serve(200, { user: "alice", recovery_codes: [1] });
+		await expect(
+			api.acceptPasswordReset({ token: "t", password: "longenough", code: "123456" }),
+		).rejects.toThrow("unexpected answer (recovery codes)");
+		serve(200, { user: 1 });
+		await expect(api.startPasskeyReset("t")).rejects.toThrow("unexpected answer (user)");
 	});
 });

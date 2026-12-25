@@ -7,19 +7,41 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
+import { landing } from "../people/landing";
 import { usePeople } from "../people/store";
 import { getPasskey, passkeysSupported } from "../people/webauthn";
+import { navigate as goTo } from "../plugins/navigation";
 import { SignInError, session, signIn } from "../stores/session";
 
+/** A `next` path the login page may return to: only inside `/ui/` on this same origin. */
+export function safeNext(next: string | undefined): string | null {
+	if (next === undefined || next === "") {
+		return null;
+	}
+	try {
+		const base = window.location.origin;
+		const url = new URL(next, base);
+		if (url.origin !== base) {
+			return null;
+		}
+		if (url.pathname !== "/ui" && !url.pathname.startsWith("/ui/")) {
+			return null;
+		}
+		return `${url.pathname}${url.search}`;
+	} catch {
+		return null;
+	}
+}
+
 export const Route = createFileRoute("/login")({
-	beforeLoad: () => {
-		// (A page already signed in has nothing to do here: the dashboard is where it goes.)
+	validateSearch: (search: Record<string, unknown>): { next?: string; notice?: string } => ({
+		...(typeof search.next === "string" ? { next: search.next } : {}),
+		...(search.notice === "passkey-removed" ? { notice: "passkey-removed" } : {}),
+	}),
+	beforeLoad: async () => {
+		// (A page already signed in has nothing to do here: it goes on to where it may read.)
 		if (session.getState().state === "signed-in") {
-			const people = usePeople.getState();
-			if (people.viewer === "person" && !people.hubAdmin) {
-				throw redirect({ to: "/account" });
-			}
-			throw redirect({ to: "/" });
+			throw redirect({ to: await landing() });
 		}
 	},
 	component: LoginPage,
@@ -39,7 +61,7 @@ function PairingHelp() {
 	);
 }
 
-function ApiKeyForm({ onDone }: { onDone: () => void }) {
+function ApiKeyForm({ onDone }: { onDone: () => void | Promise<void> }) {
 	const [key, setKey] = useState("");
 	const [refused, setRefused] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -54,7 +76,7 @@ function ApiKeyForm({ onDone }: { onDone: () => void }) {
 				void signIn(key)
 					.then(async () => {
 						await usePeople.getState().identify();
-						onDone();
+						await onDone();
 					})
 					.catch((error: unknown) => {
 						setRefused(error instanceof SignInError ? error.message : String(error));
@@ -86,7 +108,30 @@ function ApiKeyForm({ onDone }: { onDone: () => void }) {
 	);
 }
 
-function StandaloneLogin() {
+function nextPath(next: string | undefined): string | null {
+	const target = safeNext(next);
+	if (target === null) {
+		return null;
+	}
+	const path = target === "/ui" ? "/" : target.slice("/ui".length);
+	return path.startsWith("/") ? path : `/${path}`;
+}
+
+async function goOnAfter(
+	navigate: ReturnType<typeof useNavigate>,
+	next: string | undefined,
+): Promise<void> {
+	const target = nextPath(next);
+	await usePeople.getState().identify();
+	const destination = await landing(target);
+	if (target !== null) {
+		goTo(destination);
+		return;
+	}
+	void navigate({ to: destination });
+}
+
+function StandaloneLogin({ next }: { next: string | undefined }) {
 	const navigate = useNavigate();
 	const [showKey, setShowKey] = useState(false);
 
@@ -97,7 +142,7 @@ function StandaloneLogin() {
 				<p className="opacity-70">This browser isn't paired with udl yet.</p>
 				<PairingHelp />
 				{showKey ? (
-					<ApiKeyForm onDone={() => void navigate({ to: "/" })} />
+					<ApiKeyForm onDone={() => goOnAfter(navigate, next)} />
 				) : (
 					<button
 						type="button"
@@ -112,7 +157,7 @@ function StandaloneLogin() {
 	);
 }
 
-function HubLogin() {
+function HubLogin({ next, notice }: { next: string | undefined; notice: string | undefined }) {
 	const navigate = useNavigate();
 	const [ownerMode, setOwnerMode] = useState(false);
 	const [handle, setHandle] = useState("");
@@ -122,11 +167,14 @@ function HubLogin() {
 	const [busy, setBusy] = useState(false);
 
 	const goOn = async () => {
-		const viewer = await usePeople.getState().identify();
-		const people = usePeople.getState();
-		void navigate({
-			to: viewer === "person" && !people.hubAdmin ? "/account" : "/",
-		});
+		const target = nextPath(next);
+		await usePeople.getState().identify();
+		const destination = await landing(target);
+		if (target !== null) {
+			goTo(destination);
+			return;
+		}
+		void navigate({ to: destination });
 	};
 
 	const signInWithPassword = () => {
@@ -184,7 +232,7 @@ function HubLogin() {
 					<h1 className="card-title text-2xl">udl</h1>
 					<p className="opacity-70">Sign in as the hub's owner.</p>
 					<PairingHelp />
-					<ApiKeyForm onDone={() => void navigate({ to: "/" })} />
+					<ApiKeyForm onDone={() => goOnAfter(navigate, next)} />
 					<button
 						type="button"
 						className="btn btn-sm btn-ghost mt-2"
@@ -202,6 +250,11 @@ function HubLogin() {
 			<div className="card w-full max-w-sm bg-base-200 p-6 shadow">
 				<h1 className="card-title text-2xl">udl</h1>
 				<p className="opacity-70">Sign in to this hub.</p>
+				{notice === "passkey-removed" ? (
+					<output className="mt-2 block text-sm">
+						You removed the passkey you were signed in with. Sign in another way.
+					</output>
+				) : null}
 				<form
 					className="mt-4 space-y-3"
 					onSubmit={(event) => {
@@ -288,11 +341,12 @@ function HubLogin() {
 function LoginPage() {
 	const available = usePeople((people) => people.available);
 	const methodsError = usePeople((people) => people.methodsError);
+	const { next, notice } = Route.useSearch();
 	if (available === true) {
-		return <HubLogin />;
+		return <HubLogin next={next} notice={notice} />;
 	}
 	if (available === false) {
-		return <StandaloneLogin />;
+		return <StandaloneLogin next={next} />;
 	}
 	return (
 		<div className="flex min-h-screen items-center justify-center p-4">

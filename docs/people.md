@@ -1,0 +1,193 @@
+# People, roles and signing in
+
+This guide takes a hub from its first hub admin to a team that can sign in, use workspaces and
+agents, and lose access again when they should. It assumes a hub set up as
+[docs/hub.md](hub.md) describes, with `[hub] public_url` set.
+
+## The first hub admin
+
+On the hub's machine, invite yourself as a hub admin:
+
+```sh
+udl users invite you@example.com --hub-admin
+```
+
+The command prints a one-use link, `https://hub.example.com/ui/invite#…`, that lasts seven days.
+Open it in a browser. It asks for a handle (the name people see, such as `alice`), your name, and
+how you want to sign in: a passkey, or a password with an authenticator app. A passkey is the
+recommended way. With a password and authenticator app, udl shows a QR code to scan, then shows
+your recovery codes once; save them somewhere safe and tick that you have.
+
+When you accept, you are signed in and you are a hub admin: you may invite and manage people,
+create workspaces, and see every workspace. Hub admin is separate from a workspace role.
+
+## Inviting people and roles
+
+Invite somebody to a workspace from the web UI (**Members**) or from the hub's machine:
+
+```sh
+udl users invite bob@example.com --workspace default --role member
+```
+
+They get their own one-use link, like yours; opening it asks them for a handle and a way to sign
+in, then puts them in the workspace. You can list and revoke invitations with `udl users invites`
+and `udl users revoke-invite`.
+
+A workspace role says what somebody may do in that workspace:
+
+| Role | May do |
+|---|---|
+| `owner` | `*` — everything in the workspace, including deleting it and changing its owners |
+| `admin` | `*.read`, `*.write`, `*.admin`, `decide.*`, `audit.read`, `analytics.read`, `pages.publish`, `sessions.read`, `local.run`, `mcp.connect` — everything except deleting the workspace, changing its owners, or the hub itself |
+| `member` | `*.read`, `*.write`, `mcp.connect` — read and write in the workspace, and connect MCP clients |
+| `guest` | Nothing from the workspace role; only what a project role gives |
+
+Project roles add access inside one project: `maintainer`, `contributor` or `viewer`. A
+workspace `guest` has only what those give, so without a project role a guest can see almost
+nothing. A hub admin has everything everywhere, without being a member of each workspace.
+
+## Signing in
+
+People sign in at `https://hub.example.com/ui/` with a passkey, or with their handle, password and
+the six-digit code from their authenticator app. A recovery code works in place of the app's code,
+once each.
+
+On the **Account** page a person can:
+
+- add another passkey, and rename or remove one; a passkey is named so more than one can live on
+  the same account;
+- change their password or replace the authenticator app, seeing new recovery codes once;
+- see and end their browser sessions and their personal tokens;
+- see and disconnect connected programs.
+
+Changing a password, adding or removing a passkey, or replacing the second factor asks **Confirm
+it's you** first, with a passkey or a password and code; a sign-in from the last ten minutes
+already counts. Removing the last way in is refused, so nobody locks themselves out. Removing the
+passkey this browser signed in with signs that browser out; removing another passkey leaves you
+signed in. If you were signed out by removing that passkey, the sign-in page says so and asks you
+to sign in another way.
+
+`udl login https://hub.example.com` signs a client in through the browser; `udl --hub <name> me`
+shows who you are on this hub.
+
+## When somebody cannot get in
+
+By default, too many wrong tries lock an account for fifteen minutes (ten failures) or a client
+address for fifteen minutes (100 failures); a restart clears the counts. A hub admin can see the locks and
+clear one on the **Hub** page, or from a logged-in hub (`udl --hub <name> users locks`,
+`udl --hub <name> users unlock --user bob`, `udl --hub <name> users unlock --address 192.0.2.10`).
+
+If somebody has forgotten their password, lost their authenticator app and has no recovery code,
+send them a new sign-in link:
+
+```sh
+udl users reset-sign-in bob
+```
+
+The link, `https://hub.example.com/ui/reset#…`, lasts 24 hours and replaces any earlier reset link
+for that person. Opening it ends all their sessions, makes their old passkeys, password,
+authenticator app and recovery codes stop working, and lets them choose a new way in and get new
+recovery codes. A disabled account cannot be reset until it is enabled.
+
+## Taking access away
+
+Change a role, remove somebody from a workspace, or disable the whole account:
+
+```sh
+udl users set-role bob admin --workspace default
+udl users rm bob --workspace default
+udl users disable bob
+udl users enable bob
+```
+
+Changing a role or removing somebody from a workspace takes effect on their next call. Disabling
+an account signs them out everywhere, revokes their personal tokens, and ends their connected
+programs. Open browser views and MCP connections are told at once and close, rather than waiting
+for their next check. You cannot disable your own account; ask another hub admin.
+
+A hub admin can also give or take hub admin rights:
+
+```sh
+udl users hub-admin bob --hub-admin
+udl users hub-admin bob --no-hub-admin
+```
+
+You cannot change your own hub admin rights either.
+
+Changes you make yourself leave no notice; what somebody else changes about your access does.
+The next time you open udl, the **Account** page (or the notice badge) shows what changed, in
+which workspace, by whom and when: a membership added or removed, a role changed, hub admin given
+or taken, a sign-in reset, or a passkey added or removed. If the change was made by an agent, a
+device or the server's key rather than a person, the notice says which kind it was.
+`udl --hub <name> notices` lists them and `udl --hub <name> notices seen` marks them seen.
+
+## Personal tokens and connected programs
+
+A personal access token lets a script or a program act as the person who made it. Make one on the
+**Account** page, choosing what it may do and which workspaces it may use; the token is shown once.
+List and revoke them from the page, or from the hub's machine:
+
+```sh
+udl tokens create "laptop" --scope read --workspaces default --user bob
+udl tokens rm <token-id>
+```
+
+A connected program (an MCP client or another OAuth application) is listed under **Account →
+Connected programs** with what it may do and where. Disconnect one there.
+
+### Connecting a program on another computer
+
+A program that listens only on this computer (an MCP client such as Claude Code) signs in with a
+loopback callback address. If you started the program on another computer — for example Claude
+Code running on a server you reached over SSH — the browser on your own computer cannot load that
+`localhost` address. After **Allow**, the consent page therefore stays on udl and asks **Where is
+the program running?**, with two equal ways to finish the sign-in:
+
+- **On another computer, for example over SSH:** copy the address the page shows and paste it into
+  the terminal where you started the program. With Claude Code:
+
+  ```sh
+  claude mcp login --no-browser <name>
+  ```
+
+  Open the address it prints on your own computer, allow it, then copy the address from the page
+  and paste it back into the terminal. The address holds a sign-in code: whoever has it can
+  connect as you, so paste it only into a terminal where you started this sign-in yourself, and
+  never send it to anyone. It works for 10 minutes (60 seconds for a program at a web address).
+
+- **Forward the callback port over SSH** so your browser can reach the program's port, and nothing
+  has to be copied. On your own computer, open the tunnel:
+
+  ```sh
+  ssh -L 54109:localhost:54109 you@server.example
+  ```
+
+  Then, in the SSH session on the server, add the program and sign it in:
+
+  ```sh
+  claude mcp add --transport http --callback-port 54109 <name> https://udl.example.com/w/default/mcp
+  claude mcp login --no-browser <name>
+  ```
+
+  Open the address Claude Code prints in the browser on your computer, allow it, and choose
+  **On this computer → Continue to <name>**, which opens the program's address in a new tab.
+
+The same two ways are shown after **Don't allow** ("Not allowed: the program gets no access"), so
+the refusal reaches the program on the other computer too. The address is kept only in the page's
+memory: never in udl's address bar, its history, a log or the browser's storage, and it is
+forgotten when the page is left or the time is over.
+
+People make and revoke their tokens and disconnect programs on the **Account** page. On the hub's
+own machine, the CLI can make and revoke a person's tokens for them; no token, program or agent
+can manage tokens or disconnect programs. Accounts and credentials — password, second factor,
+recovery codes and passkeys — are managed only in the browser, never through the CLI or MCP. A
+hub admin can reset somebody's sign-in, but cannot set their password or add a passkey for them.
+
+## Agents
+
+Every agent has an owner: the person whose rights it acts with. An agent can never do more than
+its owner can do, and it never gets hub rights; it is also held to its own role's permissions.
+Only a hub admin or the server's owner may give an agent to somebody else, and only the server's
+owner may give an agent to the server's owner. Changing an agent's owner deletes its tokens, since
+it then acts with the new owner's rights. See [docs/orchestrator.md](orchestrator.md) for agents,
+managers and their work.

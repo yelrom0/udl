@@ -879,6 +879,282 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a workspace's invitations
+         * @description The invitations made for a workspace, newest first (never their secrets).
+         */
+        get: operations["list_invites"];
+        put?: never;
+        /**
+         * Invite somebody
+         * @description Invite an email address to a workspace; answers with the link to send.
+         */
+        post: operations["invite_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/invites/{invite_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke an invitation
+         * @description Revoke an invitation so its link stops working.
+         */
+        delete: operations["revoke_invite"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show who you are
+         * @description Who the caller is: the server's owner, or a person with their workspace, role and scopes.
+         */
+        get: operations["get_me"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/members/{user}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Give a user a role
+         * @description Give a user a role in a workspace, creating or changing their membership.
+         */
+        put: operations["set_membership"];
+        post?: never;
+        /**
+         * Remove a workspace member
+         * @description Remove a user from a workspace and forget their project roles there.
+         */
+        delete: operations["remove_member"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List changes to your access
+         * @description Changes somebody else made to the caller's access: memberships, roles, hub admin rights, sign-in resets and passkeys, newest first.
+         */
+        get: operations["list_access_notices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/notices/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark changes to your access as seen
+         * @description Mark every unseen notice on the caller's own account as seen.
+         */
+        post: operations["mark_access_notices_seen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/oauth/clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the hub's OAuth clients
+         * @description Every OAuth client on the hub, by id (hub.admin only).
+         */
+        get: operations["list_oauth_clients"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete an OAuth client
+         * @description Delete an OAuth client and every grant it has (hub.admin only).
+         */
+        delete: operations["delete_oauth_client"];
+        options?: never;
+        head?: never;
+        /**
+         * Approve or refuse an OAuth client
+         * @description Allow an OAuth program that waits for an admin, or take that back and delete its grants (hub.admin only).
+         */
+        patch: operations["set_oauth_client"];
+        trace?: never;
+    };
+    "/hub/oauth/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List your OAuth grants
+         * @description The OAuth programs you have allowed, newest first.
+         */
+        get: operations["list_oauth_grants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/oauth/grants/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke an OAuth grant
+         * @description Revoke one of your OAuth grants so its tokens stop working.
+         */
+        delete: operations["revoke_oauth_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List your sessions
+         * @description The caller's own browser sessions, newest first.
+         */
+        get: operations["list_my_sessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * End one of your sessions
+         * @description End one of the caller's own browser sessions.
+         */
+        delete: operations["revoke_session"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/sign-in-locks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show locked sign-ins
+         * @description The accounts and client addresses whose sign-in is locked now.
+         */
+        get: operations["list_sign_in_locks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/sign-in-locks/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset a sign-in lock
+         * @description Clear one account's or one client address's sign-in failures and lock.
+         */
+        post: operations["reset_sign_in_lock"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/status": {
         parameters: {
             query?: never;
@@ -893,6 +1169,170 @@ export interface paths {
         get: operations["get_hub_status"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List personal tokens
+         * @description A person's personal access tokens: the caller's own, or another user's for a hub admin.
+         */
+        get: operations["list_tokens"];
+        put?: never;
+        /**
+         * Create a personal token
+         * @description Issue a personal access token, shown once. Only a browser session or the server's owner may create one.
+         */
+        post: operations["create_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a personal token
+         * @description Revoke a personal access token so it stops working at once.
+         */
+        delete: operations["revoke_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the hub's users, or a workspace's members
+         * @description The users who are members of a workspace, with their roles; without a workspace, every user on the hub (hub.admin only).
+         */
+        get: operations["list_users"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/users/{user}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show a user
+         * @description One user on the hub (hub.admin only).
+         */
+        get: operations["get_user"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/users/{user}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable a user
+         * @description Disable a user's account on the hub.
+         */
+        post: operations["disable_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/users/{user}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable a user
+         * @description Enable a user's account on the hub.
+         */
+        post: operations["enable_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/users/{user}/hub-admin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set whether a user is a hub admin
+         * @description Make a user a hub admin, or take that away.
+         */
+        put: operations["set_hub_admin"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/users/{user}/reset-sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give a person a new way in
+         * @description Make a one-use link that lets a person replace their sign-in methods and sign in again.
+         */
+        post: operations["reset_sign_in"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1319,7 +1759,7 @@ export interface paths {
          * @description Assign a task to an agent: it joins that agent's queue (at its end, or at a position).
          *
          *     A task another agent holds leaves that agent's queue, and a system note says who must
-         *     stop. A person's task is assigned to `human:<name>` (28.2's To action), never to an
+         *     stop. A person's task is assigned to `user:<handle>` (28.2's To action), never to an
          *     agent. The answer is the agent's queue, in the order it will work it.
          */
         post: operations["orch_assign"];
@@ -1517,6 +1957,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/clear_outage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try a model again after an outage (44.2): clear its outage, so the next turn or tick
+         * @description Try a model again after an outage (44.2): clear its outage, so the next turn or tick
+         *     chooses it as usual. A session already working on a fallback stays on it until its task
+         *     ends (44.1's rule); clearing the outage only lets the next choice pick the model again.
+         *     A person's action only (an agent's or chat's token is refused).
+         */
+        post: operations["orch_clear_outage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/close_question": {
         parameters: {
             query?: never;
@@ -1705,6 +2168,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/gates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The gate jobs of a project, newest first, with their state and result (63.1).
+         * @description The gate jobs of a project, newest first, with their state and result (63.1).
+         */
+        post: operations["orch_gates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/get_agent": {
         parameters: {
             query?: never;
@@ -1742,6 +2225,26 @@ export interface paths {
          * @description A feature, with its tasks, its links and its notes.
          */
         post: operations["orch_get_feature"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/get_gate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * One gate job, with the end of what it printed (63.1).
+         * @description One gate job, with the end of what it printed (63.1).
+         */
+        post: operations["orch_get_gate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1802,7 +2305,7 @@ export interface paths {
          * What an agent's queue is: its tasks, in the order it will work them.
          * @description What an agent's queue is: its tasks, in the order it will work them.
          *
-         *     A person's own list is asked for the same way, by `human:<name>`.
+         *     A person's own list is asked for the same way, by `user:<handle>`.
          */
         post: operations["orch_get_queue"];
         delete?: never;
@@ -1942,7 +2445,7 @@ export interface paths {
          *     working at once). The token is given here, once, and kept in udl's secret store, so the
          *     dispatcher can hand it to the agent's runner.
          *
-         *     Raises NotAllowed while the server has no `api.api_key`: without one every request is
+         *     Raises NotAllowed on a standalone udl with no `api.api_key`: without one every request is
          *     the owner's, so a token would limit nothing.
          */
         post: operations["orch_issue_token"];
@@ -2089,6 +2592,26 @@ export interface paths {
          * @description A project's tasks, by key, narrowed by feature, state, assignee and text.
          */
         post: operations["orch_list_tasks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/list_tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests an agent of udl started in its own terminal that udl found (63.8).
+         * @description Tests an agent of udl started in its own terminal that udl found (63.8).
+         */
+        post: operations["orch_list_tests"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2482,6 +3005,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/run_checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a repo check (63.2): the gate, or a named check, in the task's worktree.
+         * @description Run a repo check (63.2): the gate, or a named check, in the task's worktree.
+         *
+         *     Only the task's own agent (or someone with `orch.write`) may; the check is a GateJob of
+         *     purpose `checks` on the agent's host, with the same caps and lane as a push's gate.
+         */
+        post: operations["orch_run_checks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/run_test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.
+         * @description Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.
+         *
+         *     Only the task's own agent (or someone with `orch.write`) may; the test is a GateJob of
+         *     purpose `test`, does not take a gate lane slot, and an agent has at most
+         *     `tests_per_agent` at once.
+         */
+        post: operations["orch_run_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/runner_install": {
         parameters: {
             query?: never;
@@ -2688,6 +3258,10 @@ export interface paths {
          * @description Create or edit an agent, by its name: what is not given is kept, a new one needs a
          *     title and a runner, and `manager: ""` makes it report to the humans (admin).
          *
+         *     A new agent belongs to whoever makes it (the person behind an agent or a chat caller).
+         *     Only a hub admin or the server's owner may give an agent to somebody else; only the
+         *     server's owner may give it to the server's owner (`owner: ""` is None). When the owner
+         *     changes, the agent's tokens are deleted, since it then acts with the new owner's rights.
          *     A manager must be another agent whose role is manager, and no chain of managers may
          *     reach itself (what storing one checks).
          */
@@ -2833,6 +3407,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/stop_gate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a waiting or running gate job (63.1).
+         * @description Stop a waiting or running gate job (63.1).
+         */
+        post: operations["orch_stop_gate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/stop_session": {
         parameters: {
             query?: never;
@@ -2848,6 +3442,26 @@ export interface paths {
          *     dispatched to it and its agent's next turn starts a new one.
          */
         post: operations["orch_stop_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/stop_test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End a found test, through its pidfds, after checking it is still the same run.
+         * @description End a found test, through its pidfds, after checking it is still the same run.
+         */
+        post: operations["orch_stop_test"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3604,6 +4218,81 @@ export interface components {
             thread?: components["schemas"]["Message"][];
         };
         /**
+         * AccessNoticeKind
+         * @description What kind of change to a person's access a notice is about.
+         * @enum {string}
+         */
+        AccessNoticeKind: "passkey_added" | "passkey_removed" | "sign_in_reset" | "member_added" | "role_changed" | "member_removed" | "hub_admin_given" | "hub_admin_taken";
+        /**
+         * AccessNoticeList
+         * @description The caller's access notices and how many are unseen.
+         */
+        AccessNoticeList: {
+            /**
+             * Notices
+             * @description The notices, newest first.
+             */
+            notices: components["schemas"]["AccessNoticeSummary"][];
+            /**
+             * Unseen
+             * @description How many notices have not been seen yet.
+             */
+            unseen: number;
+        };
+        /**
+         * AccessNoticeSummary
+         * @description One change somebody else made to the caller's access.
+         */
+        AccessNoticeSummary: {
+            /**
+             * At
+             * Format: date-time
+             * @description When the change was made.
+             */
+            at: string;
+            /**
+             * By
+             * @description Who made the change.
+             */
+            by: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The notice's id.
+             */
+            id: string;
+            /**
+             * Seen
+             * @description Whether the caller has seen it.
+             * @default false
+             */
+            seen: boolean;
+            /** @description What changed. */
+            what: components["schemas"]["AccessNoticeKind"];
+            /**
+             * Workspace
+             * @description The workspace, when it was one.
+             */
+            workspace?: string | null;
+        };
+        /**
+         * AccessNoticesSeen
+         * @description How many access notices were marked seen.
+         */
+        AccessNoticesSeen: {
+            /**
+             * Marked
+             * @description How many notices were marked seen.
+             */
+            marked: number;
+            /**
+             * Unseen
+             * @description How many are still unseen.
+             * @default 0
+             */
+            unseen: number;
+        };
+        /**
          * AccountFailure
          * @description An account an operation failed in.
          */
@@ -3759,9 +4448,11 @@ export interface components {
              * @description The task it waits for, while `when` is `after` (it becomes `now` when that one merges).
              */
             after?: string | null;
+            /** @description The agent it is about, when it is about one (44.2's model ask). */
+            agent?: components["schemas"]["Name"] | null;
             /**
              * Assignee
-             * @description The person it is for (`human:<name>`), or None for whoever picks it up.
+             * @description The person it is for (`user:<handle>`), or None for whoever picks it up.
              */
             assignee?: string | null;
             /**
@@ -3994,6 +4685,21 @@ export interface components {
              */
             enabled: boolean;
             /**
+             * @description How long a limit may be before another model is tried (44.1): a shorter one waits.
+             * @default PT10M
+             */
+            fallback_after: components["schemas"]["Duration-Output"];
+            /**
+             * @description How long an outage lasts when the harness gave no time (44.1).
+             * @default PT1H
+             */
+            fallback_retry: components["schemas"]["Duration-Output"];
+            /**
+             * Fallbacks
+             * @description Other models to try, in order, when this one is out of quota or gone (44.1).
+             */
+            fallbacks?: string[];
+            /**
              * Host
              * @description The host it runs on (udl.hosts; local is where udl runs).
              * @default local
@@ -4010,6 +4716,12 @@ export interface components {
              */
             max_nudges: number;
             /**
+             * Max Open Tasks
+             * @description How many tasks it may have in progress at once (63.3): more wait on its queue.
+             * @default 3
+             */
+            max_open_tasks: number;
+            /**
              * Model
              * @description The model it runs (empty: its runner's default).
              * @default
@@ -4017,6 +4729,8 @@ export interface components {
             model: string;
             /** @description What it is called (unique; e.g. deepseek-b). */
             name: components["schemas"]["Name"];
+            /** @description The handle of the user who owns it (None: the server's owner). */
+            owner?: components["schemas"]["Name"] | null;
             /**
              * Paused
              * @description Whether a person paused it: nothing is dispatched to it until it is resumed.
@@ -4052,6 +4766,17 @@ export interface components {
             /** @description The agent. */
             agent: components["schemas"]["Agent"];
             /**
+             * Current Model
+             * @description The model it is on now: its session's, or its first choice when it has none (44.2).
+             * @default
+             */
+            current_model: string;
+            /**
+             * Outages
+             * @description The models that are out for it now, earliest back first (44.2).
+             */
+            outages?: components["schemas"]["ModelOutageShape"][];
+            /**
              * Queue
              * @description Its tasks, in the order it will work them.
              */
@@ -4069,6 +4794,12 @@ export interface components {
             /** @description What it is doing now (derived: never stored). */
             status: components["schemas"]["AgentStatus"];
             /**
+             * Switched From
+             * @description The model it switched from, when its session is on another model (44.2).
+             * @default
+             */
+            switched_from: string;
+            /**
              * Usage
              * @description What it has left, in one line (27.14: `$3.36 of $8 left`, or `412 of 1,000 requests
              *     left, resets 11:00`); empty for an agent with nothing to measure.
@@ -4083,14 +4814,31 @@ export interface components {
          */
         AgentLine: {
             /**
+             * Current Model
+             * @description The model it is on now: its session's, or its first choice when it has none (44.2).
+             * @default
+             */
+            current_model: string;
+            /**
              * Line
              * @description It, in a line: `deepseek-a — implementing 27.10`, or `claude — idle` (what the inbox
              *     strip shows; the app writes it, so the API and MCP answer it too).
              * @default
              */
             line: string;
+            /**
+             * Models Out Until
+             * @description When every model it may use is out, the earliest time one is back (44.2); None when at
+             *     least one is usable.
+             */
+            models_out_until?: string | null;
             /** @description Its name. */
             name: components["schemas"]["Name"];
+            /**
+             * Outages
+             * @description The models that are out for it now, earliest back first (44.2).
+             */
+            outages?: components["schemas"]["ModelOutageShape"][];
             /** @description What it does: implements, manages, or reviews. */
             role: components["schemas"]["AgentRole"];
             /**
@@ -4100,6 +4848,12 @@ export interface components {
             since?: string | null;
             /** @description What it is doing now, from its session. */
             state: components["schemas"]["AgentStatus"];
+            /**
+             * Switched From
+             * @description The model it switched from, when its session is on another model (44.2).
+             * @default
+             */
+            switched_from: string;
             /**
              * Task
              * @description The task it is on, when it is on one (None: it has none, or its manager has no task).
@@ -4155,6 +4909,12 @@ export interface components {
              */
             limited_until?: string | null;
             /**
+             * Model
+             * @description What model this session was started with (44.1).
+             * @default
+             */
+            model: string;
+            /**
              * Nudges
              * @description How many times it has been nudged towards finishing.
              * @default 0
@@ -4167,6 +4927,17 @@ export interface components {
              * @default starting
              */
             state: components["schemas"]["SessionState"];
+            /**
+             * Switched At
+             * @description When it switched (the clock's time, 44.1).
+             */
+            switched_at?: string | null;
+            /**
+             * Switched From
+             * @description The model this session took over from, when it switched (44.1).
+             * @default
+             */
+            switched_from: string;
             /**
              * Task
              * @description The task it works (a task's key; empty: its manager's standing session).
@@ -4474,7 +5245,7 @@ export interface components {
         AssignTaskRequest: {
             /**
              * Agent
-             * @description Who takes it: an agent's name, or `human:<name>` for a person's task.
+             * @description Who takes it: an agent's name, or `user:<handle>` for a person's task.
              */
             agent: string;
             /**
@@ -4522,11 +5293,16 @@ export interface components {
         AttrName: string;
         /**
          * AuthSettings
-         * @description The [hub.auth] table: failed sign-in lockout (32.2).
+         * @description The [hub.auth] table: failed sign-in lockout (32.2, 32.25).
          */
         AuthSettings: {
             /** @default 15m */
             lockout: components["schemas"]["Duration-Output"];
+            /**
+             * Max Address Failures
+             * @default 100
+             */
+            max_address_failures: number;
             /**
              * Max Failures
              * @default 10
@@ -4646,6 +5422,14 @@ export interface components {
             profile_dir?: components["schemas"]["ExpandedPath"];
         };
         ByteSize: number | string;
+        /**
+         * CLISettings
+         * @description The [cli] table: what the command line does by default.
+         */
+        CLISettings: {
+            /** Hub */
+            hub?: string | null;
+        };
         /**
          * CandidateSource
          * @description Why a downloader was tried on a URL.
@@ -4879,7 +5663,7 @@ export interface components {
             model: string;
             /**
              * Owner
-             * @description Whose it is (`human:<name>`).
+             * @description Whose it is (`user:<handle>`).
              */
             owner: string;
             /**
@@ -5022,6 +5806,20 @@ export interface components {
              * @description Where it is: queued, in_progress or completed.
              */
             status: string;
+        };
+        /**
+         * ClearOutageRequest
+         * @description Trying a model again after an outage (44.2): the first choice unless `model` names one.
+         */
+        ClearOutageRequest: {
+            /**
+             * Model
+             * @description The model to try again (empty: its first choice).
+             * @default
+             */
+            model: string;
+            /** @description The agent whose outage is cleared. */
+            name: components["schemas"]["Name"];
         };
         /**
          * ClickStep
@@ -5262,6 +6060,34 @@ export interface components {
              * @description Each site's cookies in udl's browser profile, by site (never their values).
              */
             sites: components["schemas"]["SiteCookies"][];
+        };
+        /**
+         * CreateTokenRequest
+         * @description Issue a new personal access token.
+         */
+        CreateTokenRequest: {
+            /**
+             * Expires At
+             * @description When it stops working (default: 90 days).
+             */
+            expires_at?: string | null;
+            /**
+             * Name
+             * @description A name for the token.
+             */
+            name: string;
+            /**
+             * Scopes
+             * @description What it may do.
+             */
+            scopes?: components["schemas"]["TokenScope"][];
+            /** @description Another user (a hub admin only; default: yourself). */
+            user?: components["schemas"]["UserHandle"] | null;
+            /**
+             * Workspaces
+             * @description The workspaces it may be used in (None: all of its user's).
+             */
+            workspaces?: components["schemas"]["WorkspaceName"][] | null;
         };
         /**
          * CreateWorkspaceRequest
@@ -5610,7 +6436,7 @@ export interface components {
          * @description A stable, machine-readable code for each error type.
          * @enum {string}
          */
-        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "duplicate_key" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy";
+        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "duplicate_key" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy" | "confirmation_required";
         /**
          * ErrorInfo
          * @description A UDLError as data, for API / MCP responses and --json output.
@@ -6633,6 +7459,84 @@ export interface components {
             tasks?: components["schemas"]["Found"][];
         };
         /**
+         * FoundTestSummary
+         * @description A test an agent of udl started that udl found (63.8).
+         */
+        FoundTestSummary: {
+            /** @description The agent whose session started it. */
+            agent: components["schemas"]["Name"];
+            /**
+             * Command
+             * @description The command it runs.
+             */
+            command: string;
+            /**
+             * Ended
+             * @description Whether stopping it ended the run (False: it was already gone).
+             * @default false
+             */
+            ended: boolean;
+            /**
+             * First Seen
+             * Format: date-time
+             * @description When udl first saw it.
+             */
+            first_seen: string;
+            /**
+             * Host
+             * @description The host it runs on.
+             */
+            host: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description udl's own id for it.
+             */
+            id: string;
+            /**
+             * Name
+             * @description The repo test's name.
+             */
+            name: string;
+            /** @description The project the task is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Task
+             * @description The task whose worktree it runs in.
+             */
+            task: string;
+        };
+        /**
+         * FoundTests
+         * @description Found tests, newest first (63.8).
+         */
+        FoundTests: {
+            /**
+             * Items
+             * @description The found tests.
+             */
+            items?: components["schemas"]["FoundTestSummary"][];
+        };
+        /**
+         * FoundTestsRequest
+         * @description The found tests to list (63.8).
+         */
+        FoundTestsRequest: {
+            /**
+             * Limit
+             * @description How many to list at most.
+             * @default 50
+             */
+            limit: number;
+            /** @description The project whose found tests are listed. */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Task
+             * @description Only this task's found tests.
+             */
+            task?: string | null;
+        };
+        /**
          * FreeUsage
          * @description A free model's allowance: what the account has, what this agent has sent, and when the
          *     allowance resets.
@@ -6664,10 +7568,111 @@ export interface components {
             resets_at: string;
         };
         /**
+         * GateInfo
+         * @description One gate job, with the end of what it printed.
+         */
+        GateInfo: {
+            /** @description The agent whose push or check it is. */
+            agent: components["schemas"]["Name"];
+            /**
+             * Attempts
+             * @description How many times it has started.
+             * @default 0
+             */
+            attempts: number;
+            /**
+             * Check
+             * @description The gate, or the name of a check.
+             */
+            check: string;
+            /**
+             * Ended At
+             * @description When it ended.
+             */
+            ended_at?: string | null;
+            /**
+             * Exit Code
+             * @description The gate's exit code, when it ran to one.
+             */
+            exit_code?: number | null;
+            /**
+             * Host
+             * @description The host whose lane runs it.
+             */
+            host: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The job's id.
+             */
+            id: string;
+            /**
+             * Origin Sha
+             * @description Origin's tip of the branch when we looked.
+             */
+            origin_sha: string;
+            /**
+             * Output
+             * @description The end of what it printed, through the service's secret masker.
+             * @default
+             */
+            output: string;
+            /** @description The project the task is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Pull
+             * @description The pull request's URL, when the push opened or updated one.
+             * @default
+             */
+            pull: string;
+            /** @description Whether it is a push's gate or a named check. */
+            purpose: components["schemas"]["GatePurpose"];
+            /**
+             * Queued At
+             * Format: date-time
+             * @description When it was queued.
+             */
+            queued_at: string;
+            /**
+             * Sha
+             * @description The commit the job runs on.
+             */
+            sha: string;
+            /**
+             * Started At
+             * @description When it began running.
+             */
+            started_at?: string | null;
+            /** @description Where it is. */
+            state: components["schemas"]["GateState"];
+            /**
+             * Task
+             * @description The task whose gate this is.
+             */
+            task: string;
+            /**
+             * Why
+             * @description Why it ended as it did.
+             * @default
+             */
+            why: string;
+        };
+        /**
+         * GatePurpose
+         * @description What a gate job is for (63.1): a push's gate, a named check, or a test (63.7).
+         * @enum {string}
+         */
+        GatePurpose: "push" | "checks" | "test";
+        /**
          * GateRun
          * @description The gate a push ran: how it ended, and the end of what it printed.
          */
         GateRun: {
+            /**
+             * Ended At
+             * @description When it ended (None: not recorded); a push reusing a passed gate says from when.
+             */
+            ended_at?: string | null;
             /**
              * Exit Code
              * @description Its exit code (0: it passed, which is the only way a push goes on).
@@ -6683,6 +7688,131 @@ export interface components {
              * @description How long it took, in seconds.
              */
             seconds: number;
+        };
+        /**
+         * GateState
+         * @description Where a gate job is (63.1): waiting for a slot, running, or ended one of these ways.
+         * @enum {string}
+         */
+        GateState: "waiting" | "running" | "passed" | "failed" | "stopped" | "void";
+        /**
+         * GateSummary
+         * @description One gate job in a list (63.1): what it is for and where it is.
+         */
+        GateSummary: {
+            /** @description The agent whose push or check it is. */
+            agent: components["schemas"]["Name"];
+            /**
+             * Attempts
+             * @description How many times it has started.
+             * @default 0
+             */
+            attempts: number;
+            /**
+             * Check
+             * @description The gate, or the name of a check.
+             */
+            check: string;
+            /**
+             * Ended At
+             * @description When it ended.
+             */
+            ended_at?: string | null;
+            /**
+             * Exit Code
+             * @description The gate's exit code, when it ran to one.
+             */
+            exit_code?: number | null;
+            /**
+             * Host
+             * @description The host whose lane runs it.
+             */
+            host: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The job's id.
+             */
+            id: string;
+            /**
+             * Origin Sha
+             * @description Origin's tip of the branch when we looked.
+             */
+            origin_sha: string;
+            /** @description The project the task is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Pull
+             * @description The pull request's URL, when the push opened or updated one.
+             * @default
+             */
+            pull: string;
+            /** @description Whether it is a push's gate or a named check. */
+            purpose: components["schemas"]["GatePurpose"];
+            /**
+             * Queued At
+             * Format: date-time
+             * @description When it was queued.
+             */
+            queued_at: string;
+            /**
+             * Sha
+             * @description The commit the job runs on.
+             */
+            sha: string;
+            /**
+             * Started At
+             * @description When it began running.
+             */
+            started_at?: string | null;
+            /** @description Where it is. */
+            state: components["schemas"]["GateState"];
+            /**
+             * Task
+             * @description The task whose gate this is.
+             */
+            task: string;
+            /**
+             * Why
+             * @description Why it ended as it did.
+             * @default
+             */
+            why: string;
+        };
+        /**
+         * Gates
+         * @description Gate jobs, newest first (63.1).
+         */
+        Gates: {
+            /**
+             * Items
+             * @description The jobs, newest first.
+             */
+            items?: components["schemas"]["GateSummary"][];
+        };
+        /**
+         * GatesRequest
+         * @description The gate jobs to list (63.1), newest first.
+         */
+        GatesRequest: {
+            /**
+             * Host
+             * @description Only this host's jobs.
+             */
+            host?: string | null;
+            /**
+             * Limit
+             * @description How many to list at most.
+             * @default 50
+             */
+            limit: number;
+            /** @description The project whose jobs are listed; name one when the caller may read several. */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Task
+             * @description Only this task's jobs.
+             */
+            task?: string | null;
         };
         /**
          * GetAgentRequest
@@ -6722,6 +7852,18 @@ export interface components {
             key: string;
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+        };
+        /**
+         * GetGateRequest
+         * @description One gate job, with its output (63.1).
+         */
+        GetGateRequest: {
+            /**
+             * Job
+             * Format: uuid
+             * @description The job's id.
+             */
+            job: string;
         };
         /**
          * GetProjectRequest
@@ -7286,6 +8428,8 @@ export interface components {
              * @default 50
              */
             max_active_runtimes: number;
+            /** @description OAuth client registration settings. */
+            oauth?: components["schemas"]["OAuthSettings"];
             /**
              * Public Url
              * @description The URL other machines reach this hub at (devices, OAuth and passkeys).
@@ -7509,6 +8653,12 @@ export interface components {
              * @description When this was read (the dispatcher and the watcher's events change it, 28.5).
              */
             updated_at: string;
+            /**
+             * Who
+             * @description Whose inbox this is: `me` or `all` (the default the server used).
+             * @enum {string}
+             */
+            who: "me" | "all";
         };
         /**
          * InboxRequest
@@ -7517,6 +8667,12 @@ export interface components {
         InboxRequest: {
             /** @description The project it is of (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+            /**
+             * Who
+             * @description Whose inbox: `me` for the current person's own, `all` for everything. None is `me` for
+             *     a person and `all` for the server's owner and agents.
+             */
+            who?: ("me" | "all") | null;
         };
         /**
          * InstallRunnerRequest
@@ -7541,6 +8697,132 @@ export interface components {
         };
         "Interval-Input": components["schemas"]["Duration-Input"];
         "Interval-Output": components["schemas"]["Duration-Output"];
+        /**
+         * InviteLink
+         * @description An invitation, and the link that accepts it.
+         */
+        InviteLink: {
+            /**
+             * Email
+             * @description The email address invited.
+             */
+            email: string;
+            /**
+             * Expires At
+             * Format: date-time
+             * @description When the invitation stops working.
+             */
+            expires_at: string;
+            /**
+             * Hub Admin
+             * @description Whether they become a hub admin.
+             * @default false
+             */
+            hub_admin: boolean;
+            /**
+             * Id
+             * Format: uuid
+             * @description The invitation's id.
+             */
+            id: string;
+            /**
+             * Link
+             * @description The link to send them: its secret is in the fragment.
+             */
+            link: string;
+            /** @description Their role in the workspace. */
+            role: components["schemas"]["Role"];
+            /** @description The workspace it invites to. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
+         * InviteList
+         * @description A workspace's invitations.
+         */
+        InviteList: {
+            /**
+             * Invites
+             * @description The invitations, newest first.
+             */
+            invites: components["schemas"]["InviteSummary"][];
+        };
+        /**
+         * InviteRevoked
+         * @description Whether an invitation was revoked.
+         */
+        InviteRevoked: {
+            /**
+             * Revoked
+             * @description True when the invitation existed and was revoked.
+             */
+            revoked: boolean;
+        };
+        /**
+         * InviteSummary
+         * @description One invitation to a workspace (never its secret).
+         */
+        InviteSummary: {
+            /** @description Who made the invitation. */
+            created_by: components["schemas"]["UserHandle"];
+            /**
+             * Email
+             * @description The email address invited.
+             */
+            email: string;
+            /**
+             * Expires At
+             * Format: date-time
+             * @description When the invitation stops working.
+             */
+            expires_at: string;
+            /**
+             * Hub Admin
+             * @description Whether they become a hub admin.
+             * @default false
+             */
+            hub_admin: boolean;
+            /**
+             * Id
+             * Format: uuid
+             * @description The invitation's id.
+             */
+            id: string;
+            /** @description Their role in the workspace. */
+            role: components["schemas"]["Role"];
+            /**
+             * Stands
+             * @description Whether the link still works: not used, not expired, and its sender may still make it.
+             */
+            stands: boolean;
+            /** @description Who accepted it, if used. */
+            used_by?: components["schemas"]["UserHandle"] | null;
+            /** @description The workspace it invites to. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
+         * InviteUserRequest
+         * @description Invite somebody to a workspace.
+         */
+        InviteUserRequest: {
+            /**
+             * Email
+             * @description Their email address.
+             */
+            email: string;
+            /**
+             * Hub Admin
+             * @description Whether they become a hub admin.
+             * @default false
+             */
+            hub_admin: boolean;
+            /**
+             * @description Their role in the workspace.
+             * @default member
+             */
+            role: components["schemas"]["Role"];
+            /** @description The workspace to invite them to. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
         /**
          * IssueTokenRequest
          * @description Ask for an agent's token (a new one: the old one stops working at once).
@@ -7754,7 +9036,7 @@ export interface components {
         Link: {
             /**
              * Added By
-             * @description Who added it (an agent, `human:<name>`, or `scan`).
+             * @description Who added it (an agent, `user:<handle>`, or `scan`).
              * @default
              */
             added_by: string;
@@ -7806,7 +9088,7 @@ export interface components {
         ListActionsRequest: {
             /**
              * Assignee
-             * @description Only the actions of this person (`human:<name>`).
+             * @description Only the actions of this person (`user:<handle>`).
              */
             assignee?: string | null;
             /** @description The project they are of (None: the only one, while udl has one). */
@@ -7885,7 +9167,7 @@ export interface components {
         ListTasksRequest: {
             /**
              * Assignee
-             * @description Only the tasks of this agent (or `human:<name>`).
+             * @description Only the tasks of this agent (or `user:<handle>`).
              */
             assignee?: string | null;
             /**
@@ -7907,6 +9189,37 @@ export interface components {
              * @description Only the tasks whose title or spec holds this text.
              */
             text?: string | null;
+        };
+        /**
+         * LockedAccount
+         * @description An account whose sign-in is locked now.
+         */
+        LockedAccount: {
+            /**
+             * Until
+             * Format: date-time
+             * @description When its lock ends.
+             */
+            until: string;
+            /** @description The account's handle. */
+            user: components["schemas"]["UserHandle"];
+        };
+        /**
+         * LockedAddress
+         * @description A client address whose sign-in is locked now.
+         */
+        LockedAddress: {
+            /**
+             * Address
+             * @description The address, as the lockout counts it.
+             */
+            address: string;
+            /**
+             * Until
+             * Format: date-time
+             * @description When its lock ends.
+             */
+            until: string;
         };
         /**
          * LoginAttempt
@@ -8044,6 +9357,40 @@ export interface components {
         /** @enum {string} */
         ManagerVerdict: "approve" | "changes";
         /**
+         * Me
+         * @description The caller: the server's owner, or a person with their workspace, role and scopes.
+         */
+        Me: {
+            /**
+             * Hub Admin
+             * @description Whether the caller is a hub admin.
+             * @default false
+             */
+            hub_admin: boolean;
+            /** @description What kind of caller: owner or user. */
+            kind: components["schemas"]["PrincipalKind"];
+            /**
+             * Name
+             * @description The caller's handle, or owner.
+             */
+            name: string;
+            /**
+             * Role
+             * @description The caller's role in the workspace.
+             */
+            role?: string | null;
+            /**
+             * Scopes
+             * @description A personal token's scopes (None: a session or the owner).
+             */
+            scopes?: string[] | null;
+            /**
+             * Workspace
+             * @description The workspace, on a hub.
+             */
+            workspace?: string | null;
+        };
+        /**
          * MediaCandidate
          * @description A piece of media a probe found.
          */
@@ -8065,6 +9412,41 @@ export interface components {
          * @enum {string}
          */
         MediaKind: "file" | "hls" | "dash";
+        /**
+         * MemberRemoved
+         * @description Whether a member was removed.
+         */
+        MemberRemoved: {
+            /**
+             * Removed
+             * @description True when they were a member and were removed.
+             */
+            removed: boolean;
+        };
+        /**
+         * Membership
+         * @description A user's role in a workspace. A workspace always keeps at least one owner.
+         */
+        Membership: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at?: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id?: string;
+            role: components["schemas"]["Role"];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at?: string;
+            user: components["schemas"]["UserHandle"];
+            workspace: components["schemas"]["WorkspaceName"];
+        };
         /**
          * MergeList
          * @description What there is to merge (28.3), as a person reads it: the ready ones in merge order (grouped
@@ -8303,7 +9685,7 @@ export interface components {
             at: string;
             /**
              * Author
-             * @description Who said it: an agent's name, `human:<name>`, or `udl`.
+             * @description Who said it: an agent's name, `user:<handle>`, or `udl`.
              * @default
              */
             author: string;
@@ -8319,6 +9701,35 @@ export interface components {
          * @enum {string}
          */
         Misfire: "skip" | "once";
+        /**
+         * ModelOutageShape
+         * @description One model an agent cannot use now (44.1): what is out, and when it may be back.
+         */
+        ModelOutageShape: {
+            /**
+             * Model
+             * @description The model that is out.
+             */
+            model: string;
+            /**
+             * Since
+             * Format: date-time
+             * @description When the outage began.
+             */
+            since: string;
+            /**
+             * Until
+             * Format: date-time
+             * @description When it may be used again.
+             */
+            until: string;
+            /**
+             * Why
+             * @description What the harness said was wrong.
+             * @default
+             */
+            why: string;
+        };
         /**
          * ModelRow
          * @description One model's work, as the progress page shows it.
@@ -8383,7 +9794,7 @@ export interface components {
             at: string;
             /**
              * Author
-             * @description Who wrote it: an agent's name, `human:<name>`, or `udl`.
+             * @description Who wrote it: an agent's name, `user:<handle>`, or `udl`.
              */
             author: string;
             /** @description What kind of note it is; `system` is what udl itself writes. */
@@ -8401,7 +9812,7 @@ export interface components {
         MyTaskRequest: {
             /**
              * Agent
-             * @description Whose queue it is: an agent's name, or `human:<name>`.
+             * @description Whose queue it is: an agent's name, or `user:<handle>`.
              */
             agent: string;
             /** @description The project it is in (None: the only one, while udl has one). */
@@ -8483,7 +9894,7 @@ export interface components {
             at: string;
             /**
              * Author
-             * @description Who wrote it: an agent, `human:<name>`, or `udl`.
+             * @description Who wrote it: an agent, `user:<handle>`, or `udl`.
              * @default udl
              */
             author: string;
@@ -8502,6 +9913,178 @@ export interface components {
          * @enum {string}
          */
         NoteKind: "progress" | "decision" | "finding" | "review" | "system";
+        /**
+         * OAuthClientDeleted
+         * @description Whether an OAuth client was deleted.
+         */
+        OAuthClientDeleted: {
+            /**
+             * Deleted
+             * @description True when the client existed and was deleted.
+             */
+            deleted: boolean;
+        };
+        /**
+         * OAuthClientList
+         * @description Every OAuth client on the hub.
+         */
+        OAuthClientList: {
+            /**
+             * Clients
+             * @description The clients, by id.
+             */
+            clients: components["schemas"]["OAuthClientSummary"][];
+        };
+        /**
+         * OAuthClientSource
+         * @description Where an OAuth client's metadata came from.
+         * @enum {string}
+         */
+        OAuthClientSource: "document" | "registered";
+        /**
+         * OAuthClientSummary
+         * @description One OAuth client on the hub.
+         */
+        OAuthClientSummary: {
+            /**
+             * Approved
+             * @description Whether an admin has allowed it.
+             */
+            approved: boolean;
+            /**
+             * Client Id
+             * @description The client's id.
+             */
+            client_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             * @description When udl first saw it.
+             */
+            created_at: string;
+            /**
+             * Last Used At
+             * @description When it was last used.
+             */
+            last_used_at?: string | null;
+            /**
+             * Name
+             * @description The client's name.
+             * @default
+             */
+            name: string;
+            /**
+             * Redirect Uris
+             * @description Its redirect addresses.
+             */
+            redirect_uris: string[];
+            /** @description Where its metadata came from. */
+            source: components["schemas"]["OAuthClientSource"];
+        };
+        /**
+         * OAuthGrantList
+         * @description The caller's OAuth grants.
+         */
+        OAuthGrantList: {
+            /**
+             * Grants
+             * @description The grants, newest first.
+             */
+            grants: components["schemas"]["OAuthGrantSummary"][];
+        };
+        /**
+         * OAuthGrantRevoked
+         * @description Whether an OAuth grant was revoked.
+         */
+        OAuthGrantRevoked: {
+            /**
+             * Revoked
+             * @description True when the grant existed and was revoked.
+             */
+            revoked: boolean;
+        };
+        /**
+         * OAuthGrantSummary
+         * @description One OAuth grant (never its token hashes).
+         */
+        OAuthGrantSummary: {
+            /**
+             * Access Expires At
+             * Format: date-time
+             * @description When the access token expires.
+             */
+            access_expires_at: string;
+            /**
+             * Client Id
+             * @description The OAuth client's id.
+             */
+            client_id: string;
+            /**
+             * Client Name
+             * @description The client's name.
+             * @default
+             */
+            client_name: string;
+            /**
+             * Created At
+             * Format: date-time
+             * @description When it was granted.
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The grant's id.
+             */
+            id: string;
+            /**
+             * Last Used At
+             * @description When it was last used.
+             */
+            last_used_at?: string | null;
+            /**
+             * Refresh Expires At
+             * Format: date-time
+             * @description When the refresh token expires.
+             */
+            refresh_expires_at: string;
+            /**
+             * Resource
+             * @description The MCP address the grant is for.
+             */
+            resource: string;
+            /**
+             * Scopes
+             * @description What the program may do.
+             */
+            scopes: components["schemas"]["TokenScope"][];
+            /** @description The workspace the grant is for. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
+         * OAuthRegistration
+         * @description How a stranger may register an OAuth client on this hub.
+         * @enum {string}
+         */
+        OAuthRegistration: "open" | "admin_approval" | "closed";
+        /**
+         * OAuthSettings
+         * @description The `[hub.oauth]` table: whether remote MCP authorization is on, and how clients may
+         *     register.
+         */
+        OAuthSettings: {
+            /**
+             * Enabled
+             * @description Whether the hub's remote MCP OAuth authorization server is on (on by default).
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * @description Whether registration is open, needs an admin's approval, or is closed.
+             * @default open
+             */
+            registration: components["schemas"]["OAuthRegistration"];
+        };
         /**
          * OnePasswordSettings
          * @description The [secrets.onepassword] table: whether udl reads secrets from 1Password, which vaults it
@@ -8822,6 +10405,12 @@ export interface components {
              */
             timezone?: components["schemas"]["ZoneName"];
         };
+        /**
+         * PrincipalKind
+         * @description What kind of caller udl is answering.
+         * @enum {string}
+         */
+        PrincipalKind: "owner" | "user" | "agent" | "chat" | "device" | "public" | "system";
         /** ProbeReport */
         ProbeReport: {
             /**
@@ -9348,20 +10937,37 @@ export interface components {
              * @description The pull's title (None: the task's own).
              */
             title?: string | null;
+            /**
+             * Wait
+             * @description Hold until the gate job has ended (63.1: without it, the call answers at once with the
+             *     queued job; a udl that does not serve runs the job itself).
+             * @default false
+             */
+            wait: boolean;
         };
         /**
          * PushResult
          * @description What a push did: the branch it pushed, the gate it passed, and the pull it opened (or
-         *     updated).
+         *     updated). Without waiting (63.1), the gate and pull may still be in the queued job.
          */
         PushResult: {
+            /**
+             * Ahead
+             * @description How many gate jobs are before it on its host (63.1).
+             */
+            ahead?: number | null;
             /**
              * Branch
              * @description The branch it pushed.
              */
             branch: string;
-            /** @description The gate it passed first. */
-            gate: components["schemas"]["GateRun"];
+            /** @description The gate it passed first (None: a job is still queued or running). */
+            gate?: components["schemas"]["GateRun"] | null;
+            /**
+             * Job
+             * @description The gate job's id (63.1).
+             */
+            job?: string | null;
             /**
              * Key
              * @description The task whose work it is.
@@ -9371,9 +10977,11 @@ export interface components {
             project: components["schemas"]["Name"];
             /**
              * Pull
-             * @description The pull request's URL.
+             * @description The pull request's URL (None: not opened yet).
              */
-            pull: string;
+            pull?: string | null;
+            /** @description The job's state when the call answered. */
+            state?: components["schemas"]["GateState"] | null;
         };
         /**
          * Question
@@ -9391,12 +10999,12 @@ export interface components {
             answer?: string | null;
             /**
              * Answered By
-             * @description Who answered it: an agent's name, or `human:<name>`.
+             * @description Who answered it: an agent's name, or `user:<handle>`.
              */
             answered_by?: string | null;
             /**
              * Asked By
-             * @description Who asked it: an agent's name, or `human:<name>`.
+             * @description Who asked it: an agent's name, or `user:<handle>`.
              * @default
              */
             asked_by: string;
@@ -9484,7 +11092,7 @@ export interface components {
         QueueEntry: {
             /**
              * Assignee
-             * @description An agent's name, or `human:<name>`; None while it is nobody's.
+             * @description An agent's name, or `user:<handle>`; None while it is nobody's.
              */
             assignee?: string | null;
             /**
@@ -9529,7 +11137,7 @@ export interface components {
         QueueRequest: {
             /**
              * Agent
-             * @description Whose queue it is: an agent's name, or `human:<name>`.
+             * @description Whose queue it is: an agent's name, or `user:<handle>`.
              */
             agent: string;
             /** @description The project it is in (None: the only one, while udl has one). */
@@ -9711,7 +11319,7 @@ export interface components {
         ReorderQueueRequest: {
             /**
              * Agent
-             * @description Whose queue it is: an agent's name, or `human:<name>`.
+             * @description Whose queue it is: an agent's name, or `user:<handle>`.
              */
             agent: string;
             /**
@@ -9776,6 +11384,14 @@ export interface components {
                 [key: string]: string;
             };
             /**
+             * Checks
+             * @description Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
+             *     `gate` is refused: it is the repo's own gate.
+             */
+            checks?: {
+                [key: string]: string[];
+            };
+            /**
              * Gate
              * @description The argv that is its gate (e.g. ["make", "check"]), run before a push.
              */
@@ -9795,6 +11411,13 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
+            /**
+             * Tests
+             * @description Named test commands an agent may run (63.7): name → command.
+             */
+            tests?: {
+                [key: string]: components["schemas"]["TestCommand"];
+            };
         };
         RequestURL: string;
         /**
@@ -9828,6 +11451,19 @@ export interface components {
              * @description The Actions runs asked for again.
              */
             runs: number[];
+        };
+        /**
+         * ResetSignInLockRequest
+         * @description Clear one account's or one address's sign-in failures and lock.
+         */
+        ResetSignInLockRequest: {
+            /**
+             * Address
+             * @description The client address to clear.
+             */
+            address?: string | null;
+            /** @description The account to clear. */
+            user?: components["schemas"]["UserHandle"] | null;
         };
         /**
          * ResolverStatus
@@ -10020,6 +11656,12 @@ export interface components {
             /** @description What the manager says. */
             verdict: components["schemas"]["ManagerVerdict"];
         };
+        /**
+         * Role
+         * @description What a member of a workspace may do there.
+         * @enum {string}
+         */
+        Role: "owner" | "admin" | "member" | "guest";
         /** RunActionRequestBody */
         RunActionRequestBody: {
             /**
@@ -10040,6 +11682,30 @@ export interface components {
             options: components["schemas"]["JsonObject"] | null;
             /** @description The run, as it ended (none for a dry run). */
             run: components["schemas"]["RunDetail"] | null;
+        };
+        /**
+         * RunChecksRequest
+         * @description Run a repo check (63.2): the repo's gate, or a named check, in the task's worktree.
+         */
+        RunChecksRequest: {
+            /**
+             * @description The check to run: `gate` (the repo's gate), or a name from the repo's `checks`.
+             * @default gate
+             */
+            check: components["schemas"]["Name"];
+            /**
+             * Key
+             * @description The task whose worktree it runs in.
+             */
+            key: string;
+            /** @description The project it is in (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Wait
+             * @description Hold until the check's gate job has ended (else answer at once with the queued job).
+             * @default false
+             */
+            wait: boolean;
         };
         /**
          * RunDetail
@@ -10227,6 +11893,32 @@ export interface components {
          */
         RunStatus: "queued" | "running" | "awaiting_approval" | "succeeded" | "failed" | "cancelled" | "skipped";
         /**
+         * RunTestRequest
+         * @description Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.
+         */
+        RunTestRequest: {
+            /**
+             * Args
+             * @description Arguments appended to the test's argv, each a plain argument.
+             */
+            args?: string[];
+            /**
+             * Key
+             * @description The task whose worktree it runs in.
+             */
+            key: string;
+            /** @description The project it is in (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The test name from the repo's `tests`. */
+            test: components["schemas"]["Name"];
+            /**
+             * Wait
+             * @description Hold until the test job has ended (else answer at once with the queued job).
+             * @default true
+             */
+            wait: boolean;
+        };
+        /**
          * RunnerFailed
          * @description The harness failed: its message is what it said (or what udl could see), never a secret.
          *     The turn's TurnEnded(reason=ERROR) follows it, last.
@@ -10242,6 +11934,13 @@ export interface components {
              * @description What went wrong.
              */
             message: string;
+            /**
+             * Model Gone
+             * @description Whether the model can't be used with this account: it doesn't exist, isn't available any
+             *     more, or the account behind it is out of credit (402) (44.1).
+             * @default false
+             */
+            model_gone: boolean;
         };
         /**
          * RunnerHealth
@@ -10975,6 +12674,12 @@ export interface components {
              */
             limited_until?: string | null;
             /**
+             * Model
+             * @description What model this session was started with (44.1).
+             * @default
+             */
+            model: string;
+            /**
              * Nudges
              * @description How many times it has been nudged.
              * @default 0
@@ -10990,6 +12695,17 @@ export interface components {
             ref: components["schemas"]["SessionRef"];
             /** @description Where it is. */
             state: components["schemas"]["SessionState"];
+            /**
+             * Switched At
+             * @description When it switched (the clock's time, 44.1).
+             */
+            switched_at?: string | null;
+            /**
+             * Switched From
+             * @description The model this session took over from, when it switched (44.1).
+             * @default
+             */
+            switched_from: string;
             /**
              * Task
              * @description The task it works (empty: its manager's standing session).
@@ -11022,6 +12738,17 @@ export interface components {
             turns: number;
         };
         /**
+         * SessionList
+         * @description The caller's browser sessions.
+         */
+        SessionList: {
+            /**
+             * Sessions
+             * @description The sessions, newest first.
+             */
+            sessions: components["schemas"]["SessionSummary"][];
+        };
+        /**
          * SessionRef
          * @description A session that is running: the harness's own name for it, and where it runs.
          */
@@ -11048,11 +12775,70 @@ export interface components {
             runner: string;
         };
         /**
+         * SessionRevoked
+         * @description Whether a session was ended.
+         */
+        SessionRevoked: {
+            /**
+             * Revoked
+             * @description True when the session existed and was ended.
+             */
+            revoked: boolean;
+        };
+        /**
          * SessionState
          * @description Where a session is: what its dispatcher last saw of it.
          * @enum {string}
          */
-        SessionState: "starting" | "running" | "idle" | "limited" | "failed" | "ended";
+        SessionState: "starting" | "running" | "idle" | "waiting" | "limited" | "failed" | "ended";
+        /**
+         * SessionSummary
+         * @description One of a person's browser sessions (never its token).
+         */
+        SessionSummary: {
+            /**
+             * Created At
+             * Format: date-time
+             * @description When it was created.
+             */
+            created_at: string;
+            /**
+             * Current
+             * @description Whether this is the session asking.
+             * @default false
+             */
+            current: boolean;
+            /**
+             * Expires At
+             * Format: date-time
+             * @description When it expires.
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The session's id.
+             */
+            id: string;
+            /**
+             * Ip
+             * @description The address it signed in from.
+             * @default
+             */
+            ip: string;
+            /**
+             * Last Seen At
+             * Format: date-time
+             * @description When it was last used.
+             */
+            last_seen_at: string;
+            /**
+             * User Agent
+             * @description The browser it signed in from.
+             * @default
+             */
+            user_agent: string;
+        };
         /**
          * SetAIProviderRequest
          * @description Add an AI provider, or change the one there with the same name.
@@ -11119,7 +12905,7 @@ export interface components {
             after?: string | null;
             /**
              * Assignee
-             * @description The person it is for (`human:<name>`).
+             * @description The person it is for (`user:<handle>`).
              */
             assignee?: string | null;
             /** @description The project it is in (None: the only one, while udl has one). */
@@ -11211,6 +12997,16 @@ export interface components {
              * @description Whether udl starts sessions for it at all.
              */
             enabled?: boolean | null;
+            /** @description How long a limit may be before another model is tried (44.1). */
+            fallback_after?: components["schemas"]["Duration-Input"] | null;
+            /** @description How long an outage lasts when the harness gave no time (44.1). */
+            fallback_retry?: components["schemas"]["Duration-Input"] | null;
+            /**
+             * Fallbacks
+             * @description Other models to try, in order, when its own is out of quota or gone (44.1). To clear the
+             *     list from the CLI, pass an empty list with `--input '{"fallbacks": []}'`.
+             */
+            fallbacks?: string[] | null;
             /**
              * Host
              * @description The host it runs on.
@@ -11229,12 +13025,24 @@ export interface components {
              */
             max_nudges?: number | null;
             /**
+             * Max Open Tasks
+             * @description How many tasks it may have in progress at once (63.3), 1 to 10.
+             */
+            max_open_tasks?: number | null;
+            /**
              * Model
              * @description The model it runs (empty: its runner's default).
              */
             model?: string | null;
             /** @description The agent's name (unique). */
             name: components["schemas"]["Name"];
+            /**
+             * Owner
+             * @description The handle of the user who owns it. Left out: kept, or for a new agent whoever makes it;
+             *     `""`: the server's owner (on a hub with an active admin, orch gives such an agent to the
+             *     first admin at its next start).
+             */
+            owner?: components["schemas"]["Name"] | "" | null;
             /**
              * Paused
              * @description Whether a person paused it.
@@ -11321,6 +13129,37 @@ export interface components {
             /** @description What to change on the host that is there: work_dir, env, ssh or enabled. */
             update?: components["schemas"]["JsonObject"];
         };
+        /** SetHubAdminRequestBody */
+        SetHubAdminRequestBody: {
+            /**
+             * Hub Admin
+             * @description Whether they are a hub admin.
+             */
+            hub_admin: boolean;
+        };
+        /** SetMembershipRequestBody */
+        SetMembershipRequestBody: {
+            /** @description The role to give them. */
+            role: components["schemas"]["Role"];
+            /** @description The workspace. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
+         * SetOAuthClientRequest
+         * @description Approve or refuse an OAuth client.
+         */
+        SetOAuthClientRequest: {
+            /**
+             * Approved
+             * @description True to allow the program; False refuses it and deletes its grants.
+             */
+            approved: boolean;
+            /**
+             * Client Id
+             * @description The client's id.
+             */
+            client_id: string;
+        };
         /**
          * SetProjectRequest
          * @description Creating or editing a project, by its name: what is not given is kept.
@@ -11399,6 +13238,13 @@ export interface components {
                 [key: string]: string;
             } | null;
             /**
+             * Checks
+             * @description Named checks beside the gate (63.2): name → argv; `gate` is refused.
+             */
+            checks?: {
+                [key: string]: string[];
+            } | null;
+            /**
              * Gate
              * @description The argv that is its gate (e.g. ["make", "check"]), run before a push.
              */
@@ -11412,6 +13258,13 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description Its project's name (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+            /**
+             * Tests
+             * @description Named test commands an agent may run (63.7): name → command.
+             */
+            tests?: {
+                [key: string]: components["schemas"]["TestCommand"];
+            } | null;
         };
         /** SetScheduleRequestBody */
         SetScheduleRequestBody: {
@@ -11609,6 +13462,7 @@ export interface components {
             };
             automations?: components["schemas"]["AutomationsSettings"];
             browser?: components["schemas"]["BrowserSettings"];
+            cli?: components["schemas"]["CLISettings"];
             /** Cookies From Browser */
             cookies_from_browser?: string | null;
             db?: components["schemas"]["DBSettings"];
@@ -11667,6 +13521,60 @@ export interface components {
              * @description The runner's name.
              */
             runner: string;
+        };
+        /**
+         * SignInLockCleared
+         * @description Which account or address was cleared.
+         */
+        SignInLockCleared: {
+            /**
+             * Address
+             * @description The address cleared, if one was.
+             */
+            address?: string | null;
+            /** @description The account cleared, if one was. */
+            user?: components["schemas"]["UserHandle"] | null;
+        };
+        /**
+         * SignInLocks
+         * @description The accounts and addresses whose sign-in is locked now.
+         */
+        SignInLocks: {
+            /**
+             * Accounts
+             * @description Locked accounts, by handle.
+             */
+            accounts: components["schemas"]["LockedAccount"][];
+            /**
+             * Addresses
+             * @description Locked client addresses.
+             */
+            addresses: components["schemas"]["LockedAddress"][];
+        };
+        /**
+         * SignInResetLink
+         * @description A new way in, and the link that opens it.
+         */
+        SignInResetLink: {
+            /**
+             * Expires At
+             * Format: date-time
+             * @description When the link stops working.
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The reset's id.
+             */
+            id: string;
+            /**
+             * Link
+             * @description The link to send them: its secret is in the fragment.
+             */
+            link: string;
+            /** @description The user whose sign-in will be reset. */
+            user: components["schemas"]["UserHandle"];
         };
         /**
          * Site
@@ -11949,6 +13857,24 @@ export interface components {
             chat: string;
         };
         /**
+         * StopGateRequest
+         * @description Stop a waiting or running gate job (63.1).
+         */
+        StopGateRequest: {
+            /**
+             * Job
+             * Format: uuid
+             * @description The job's id.
+             */
+            job: string;
+            /**
+             * Reason
+             * @description Why it was stopped (kept in the job's `why`).
+             * @default
+             */
+            reason: string;
+        };
+        /**
          * StopSessionRequest
          * @description Stopping a session: it ends, and nothing it was doing goes on.
          */
@@ -11959,6 +13885,24 @@ export interface components {
              * @description The session's id.
              */
             session: string;
+        };
+        /**
+         * StopTestRequest
+         * @description Stop a found test (63.8).
+         */
+        StopTestRequest: {
+            /**
+             * Reason
+             * @description Why it was stopped.
+             * @default
+             */
+            reason: string;
+            /**
+             * Test
+             * Format: uuid
+             * @description udl's id for it.
+             */
+            test: string;
         };
         /**
          * Strategy
@@ -12396,7 +14340,7 @@ export interface components {
         Task: {
             /**
              * Assignee
-             * @description An agent's name, or `human:<name>`; None while it is nobody's.
+             * @description An agent's name, or `user:<handle>`; None while it is nobody's.
              */
             assignee?: string | null;
             /**
@@ -12526,7 +14470,7 @@ export interface components {
         TaskQueue: {
             /**
              * Agent
-             * @description Whose queue it is: an agent's name, or `human:<name>`.
+             * @description Whose queue it is: an agent's name, or `user:<handle>`.
              */
             agent: string;
             /** @description The project the tasks are of. */
@@ -12552,6 +14496,23 @@ export interface components {
              * @description The tasks themselves.
              */
             tasks?: components["schemas"]["Task"][];
+        };
+        /**
+         * TestCommand
+         * @description A test command a person set on a repo (63.7): an argv, and how long it may run.
+         */
+        TestCommand: {
+            /**
+             * Argv
+             * @description The command, as an argv (never a shell line).
+             */
+            argv?: string[];
+            /**
+             * Minutes
+             * @description How long it may run before the reaper ends it.
+             * @default 10
+             */
+            minutes: number;
         };
         /**
          * TextDelta
@@ -12594,6 +14555,94 @@ export interface components {
             max_runs: number;
             /** @description In how long, e.g. 1h. */
             per: components["schemas"]["Duration-Output"];
+        };
+        /**
+         * TokenIssued
+         * @description A newly issued personal token: `token` is shown once and never stored.
+         */
+        TokenIssued: {
+            /** @description The stored token's details. */
+            access_token: components["schemas"]["TokenSummary"];
+            /**
+             * Token
+             * @description The token: copy it now, it is never shown again.
+             */
+            token: string;
+        };
+        /**
+         * TokenList
+         * @description A person's personal access tokens.
+         */
+        TokenList: {
+            /**
+             * Tokens
+             * @description The tokens, oldest first.
+             */
+            tokens: components["schemas"]["TokenSummary"][];
+        };
+        /**
+         * TokenRevoked
+         * @description Whether a token was revoked.
+         */
+        TokenRevoked: {
+            /**
+             * Revoked
+             * @description True when the token existed and was revoked.
+             */
+            revoked: boolean;
+        };
+        /** @enum {string} */
+        TokenScope: "read" | "write" | "admin";
+        /**
+         * TokenSummary
+         * @description A personal access token (never its secret or hash).
+         */
+        TokenSummary: {
+            /**
+             * Created At
+             * Format: date-time
+             * @description When it was issued.
+             */
+            created_at: string;
+            /**
+             * Expires At
+             * Format: date-time
+             * @description When it stops working.
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The token's id.
+             */
+            id: string;
+            /**
+             * Last Used At
+             * @description When it was last used.
+             */
+            last_used_at?: string | null;
+            /**
+             * Name
+             * @description Its name.
+             */
+            name: string;
+            /**
+             * Prefix
+             * @description The first characters shown when it was issued.
+             */
+            prefix: string;
+            /**
+             * Scopes
+             * @description What it may do.
+             */
+            scopes: components["schemas"]["TokenScope"][];
+            /** @description Who it belongs to. */
+            user: components["schemas"]["UserHandle"];
+            /**
+             * Workspaces
+             * @description The workspaces it may be used in (None: all of its user's).
+             */
+            workspaces?: components["schemas"]["WorkspaceName"][] | null;
         };
         /**
          * ToolFinished
@@ -12824,6 +14873,58 @@ export interface components {
         UsageRequest: {
             /** @description Only this agent (None: every agent udl has). */
             agent?: components["schemas"]["Name"] | null;
+        };
+        UserHandle: string;
+        /**
+         * UserList
+         * @description A workspace's members.
+         */
+        UserList: {
+            /**
+             * Users
+             * @description The users, by handle.
+             */
+            users: components["schemas"]["UserSummary"][];
+        };
+        /**
+         * UserStatus
+         * @description Where a user's account is: invited, serving, locked by failed sign-ins, or disabled.
+         * @enum {string}
+         */
+        UserStatus: "invited" | "active" | "locked" | "disabled";
+        /**
+         * UserSummary
+         * @description A person on the hub, and their role in the workspace asked about.
+         */
+        UserSummary: {
+            /**
+             * Display Name
+             * @description The user's display name.
+             * @default
+             */
+            display_name: string;
+            /**
+             * Email
+             * @description The user's email address (only to people.admin).
+             */
+            email?: string | null;
+            /** @description The user's handle. */
+            handle: components["schemas"]["UserHandle"];
+            /**
+             * Hub Admin
+             * @description Whether the user is a hub admin (only to people.admin).
+             */
+            hub_admin?: boolean | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description The user's id.
+             */
+            id: string;
+            /** @description Their role in the workspace, if a member. */
+            role?: components["schemas"]["Role"] | null;
+            /** @description Where the account is (only to people.admin). */
+            status?: components["schemas"]["UserStatus"] | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -16420,6 +18521,1244 @@ export interface operations {
             };
         };
     };
+    list_invites: {
+        parameters: {
+            query: {
+                /** @description The workspace to list invitations of. */
+                workspace: components["schemas"]["WorkspaceName"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    invite_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteUserRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteLink"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    revoke_invite: {
+        parameters: {
+            query: {
+                /** @description The workspace the invitation is for. */
+                workspace: components["schemas"]["WorkspaceName"];
+            };
+            header?: never;
+            path: {
+                /** @description The invitation's id. */
+                invite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteRevoked"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    get_me: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_membership: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user's handle. */
+                user: components["schemas"]["UserHandle"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetMembershipRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Membership"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    remove_member: {
+        parameters: {
+            query: {
+                /** @description The workspace. */
+                workspace: components["schemas"]["WorkspaceName"];
+            };
+            header?: never;
+            path: {
+                /** @description The user's handle. */
+                user: components["schemas"]["UserHandle"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemberRemoved"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_access_notices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessNoticeList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    mark_access_notices_seen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessNoticesSeen"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_oauth_clients: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    delete_oauth_client: {
+        parameters: {
+            query: {
+                /** @description The client's id. */
+                client_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientDeleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_oauth_client: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetOAuthClientRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_oauth_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthGrantList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    revoke_oauth_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The grant's id. */
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthGrantRevoked"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_my_sessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    revoke_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The session's id. */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionRevoked"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_sign_in_locks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInLocks"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    reset_sign_in_lock: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetSignInLockRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInLockCleared"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     get_hub_status: {
         parameters: {
             query?: never;
@@ -16472,6 +19811,707 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_tokens: {
+        parameters: {
+            query?: {
+                /** @description Another user (a hub admin only; default: yourself). */
+                user?: components["schemas"]["UserHandle"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    create_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenIssued"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    revoke_token: {
+        parameters: {
+            query?: {
+                /** @description The user it belongs to (a hub admin only). */
+                user?: components["schemas"]["UserHandle"] | null;
+            };
+            header?: never;
+            path: {
+                /** @description The token's id. */
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenRevoked"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_users: {
+        parameters: {
+            query?: {
+                /** @description The workspace to list members of (None: every hub user). */
+                workspace?: components["schemas"]["WorkspaceName"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    get_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user's handle. */
+                user: components["schemas"]["UserHandle"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    disable_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user's handle. */
+                user: components["schemas"]["UserHandle"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    enable_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user's handle. */
+                user: components["schemas"]["UserHandle"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_hub_admin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user's handle. */
+                user: components["schemas"]["UserHandle"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetHubAdminRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    reset_sign_in: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The user's handle. */
+                user: components["schemas"]["UserHandle"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInResetLink"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
             /** @description Service Unavailable */
@@ -18740,6 +22780,84 @@ export interface operations {
             };
         };
     };
+    orch_clear_outage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClearOutageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_close_question: {
         parameters: {
             query?: never;
@@ -19442,6 +23560,84 @@ export interface operations {
             };
         };
     };
+    orch_gates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Gates"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_get_agent: {
         parameters: {
             query?: never;
@@ -19540,6 +23736,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FeatureInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_get_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GetGateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateInfo"];
                 };
             };
             /** @description Bad Request */
@@ -20775,6 +25049,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Tasks"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_list_tests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FoundTestsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FoundTests"];
                 };
             };
             /** @description Bad Request */
@@ -22159,6 +26511,162 @@ export interface operations {
             };
         };
     };
+    orch_run_checks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunChecksRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_run_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunTestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_runner_install: {
         parameters: {
             query?: never;
@@ -23407,6 +27915,84 @@ export interface operations {
             };
         };
     };
+    orch_stop_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopGateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_stop_session: {
         parameters: {
             query?: never;
@@ -23427,6 +28013,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_stop_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopTestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FoundTestSummary"];
                 };
             };
             /** @description Bad Request */

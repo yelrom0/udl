@@ -142,6 +142,10 @@ export type Title3 = string;
  */
 export type Icon2 = string | null;
 /**
+ * Where the page sits: the main menu (the default) or the Settings list (45.7).
+ */
+export type Section = ("main" | "settings") | null;
+/**
  * Which tabs stay, in this order (all of them, as udl lists them, when this is empty).
  */
 export type Tabs = ("operations" | "settings" | "accounts" | "events")[];
@@ -244,6 +248,7 @@ export interface Generated {
 export interface GeneratedNav {
   title: Title3;
   icon?: Icon2;
+  section?: Section;
 }
 /**
  * The operations to move under a group of this name (the group's own order is the dict's).

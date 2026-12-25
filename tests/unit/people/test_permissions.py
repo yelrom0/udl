@@ -21,10 +21,13 @@ from udl.errors import PluginError
 from udl.hub.operations import hub_operations
 from udl.people.permissions import (
     BUILT_IN_ROLES,
+    MCP_CONNECT,
     NAMED_PERMISSIONS,
     PermissionInfo,
     area_of,
     catalogue,
+    connect_refusal_message,
+    may_connect,
     project_statements,
     required_permission,
     role_table_lines,
@@ -99,6 +102,7 @@ def test_the_catalogue_has_the_named_and_area_permissions(registry: OperationReg
         "workspace.owners",
         "hub.admin",
         "local.run",
+        "mcp.connect",
     ):
         assert name in found, name
         assert found[name].title
@@ -209,6 +213,7 @@ def test_owner_may_do_everything_in_the_workspace_but_is_not_hub_admin() -> None
     assert evaluate(owner, "workspace.owners", "workspace").allowed
     assert evaluate(owner, "orch.write", "project:alpha").allowed
     assert evaluate(owner, "local.run", "workspace").allowed
+    assert evaluate(owner, "mcp.connect", "workspace").allowed
     assert not evaluate(owner, "hub.admin", "workspace").allowed
 
 
@@ -220,6 +225,7 @@ def test_admin_has_admin_but_not_workspace_deletion_owners_or_hub_admin() -> Non
     assert evaluate(admin, "sessions.read", "workspace").allowed
     assert evaluate(admin, "pages.publish", "workspace").allowed
     assert evaluate(admin, "local.run", "workspace").allowed
+    assert evaluate(admin, "mcp.connect", "workspace").allowed
     assert not evaluate(admin, "workspace.delete", "workspace").allowed
     assert not evaluate(admin, "workspace.owners", "workspace").allowed
     assert not evaluate(admin, "hub.admin", "workspace").allowed
@@ -230,6 +236,7 @@ def test_member_has_read_write_and_only_what_projects_give() -> None:
 
     assert evaluate(member, "downloads.read", "workspace").allowed
     assert evaluate(member, "downloads.write", "workspace").allowed
+    assert evaluate(member, "mcp.connect", "workspace").allowed
     assert not evaluate(member, "local.run", "workspace").allowed
     assert not evaluate(member, "downloads.admin", "workspace").allowed
     assert not evaluate(member, "orch.admin", "workspace").allowed
@@ -246,6 +253,29 @@ def test_guest_alone_gets_nothing() -> None:
     assert not evaluate(guest, "orch.read", "workspace").allowed
     assert not evaluate(guest, "downloads.read", "workspace").allowed
     assert not evaluate(guest, "local.run", "workspace").allowed
+    assert not evaluate(guest, MCP_CONNECT, "workspace").allowed
+
+
+@pytest.mark.parametrize("role", ["owner", "admin", "member"])
+def test_a_role_that_may_connect_does(role: str) -> None:
+    assert may_connect(role)
+
+
+def test_a_guest_or_no_role_may_not_connect() -> None:
+    assert not may_connect("guest")
+    assert not may_connect(None)
+    assert not may_connect("not-a-role")
+
+
+def test_a_hub_admin_may_connect_even_as_a_guest() -> None:
+    assert may_connect("guest", hub_admin=True)
+
+
+def test_connect_refusal_message_names_the_workspace_or_all_workspaces() -> None:
+    assert "workspace 'acme'" in connect_refusal_message("acme")
+    assert "any workspace" in connect_refusal_message()
+    assert MCP_CONNECT in connect_refusal_message("acme")
+    assert MCP_CONNECT in connect_refusal_message()
 
 
 def test_project_statements_are_bound_to_one_project() -> None:
@@ -290,16 +320,60 @@ def test_project_statements_need_a_project_role() -> None:
         project_statements("owner", "alpha")
 
 
+def test_the_table_includes_mcp_connect_for_each_role(registry: OperationRegistry) -> None:
+    lines = role_table_lines(registry)
+    by_role = {
+        parts[0]: parts[2:5] for line in lines if (parts := line.split("\t"))[1] == "mcp.connect"
+    }
+
+    assert by_role["owner"] == ["mcp.connect", "workspace", "True"]
+    assert by_role["admin"] == ["mcp.connect", "workspace", "True"]
+    assert by_role["member"] == ["mcp.connect", "workspace", "True"]
+    assert by_role["guest"] == ["mcp.connect", "workspace", "False"]
+    assert by_role["guest (project demo)"] == ["mcp.connect", "workspace", "False"]
+
+
 def test_the_table_includes_the_hub_operations_on_the_hub_resource(
     registry: OperationRegistry,
 ) -> None:
-    hub_names = set(hub_operations())
+    hub_names = {name for name, op in hub_operations().items() if op.hub_rule == "hub"}
     lines = role_table_lines(registry)
     hub_lines = [line for line in lines if line.split("\t")[1] in hub_names]
 
     assert hub_lines
     assert all(line.split("\t")[3] == "hub" for line in hub_lines)
     assert all(line.split("\t")[4] == "False" for line in hub_lines)
+
+
+def test_own_operations_are_allowed_for_every_role_in_the_table(
+    registry: OperationRegistry,
+) -> None:
+    own_names = {name for name, op in hub_operations().items() if op.hub_rule == "own"}
+    lines = role_table_lines(registry)
+    roles = {line.split("\t")[0] for line in lines}
+    own_lines = [line.split("\t") for line in lines if line.split("\t")[1] in own_names]
+
+    assert own_names
+    assert {(parts[0], parts[1]) for parts in own_lines} == {
+        (role, name) for role in roles for name in own_names
+    }
+    assert all(parts[3] == "own" for parts in own_lines)
+    assert all(parts[4] == "True" for parts in own_lines)
+
+
+def test_the_table_puts_workspace_people_operations_on_the_workspace(
+    registry: OperationRegistry,
+) -> None:
+    names = {"list_users", "invite_user", "set_membership", "remove_member"}
+    lines = [
+        line.split("\t") for line in role_table_lines(registry) if line.split("\t")[1] in names
+    ]
+    by_role = {(parts[0], parts[1]): parts for parts in lines}
+
+    assert by_role[("owner", "list_users")][2:5] == ["people.read", "workspace", "True"]
+    assert by_role[("admin", "invite_user")][2:5] == ["people.admin", "workspace", "True"]
+    assert by_role[("member", "invite_user")][2:5] == ["people.admin", "workspace", "False"]
+    assert by_role[("guest", "list_users")][2:5] == ["people.read", "workspace", "False"]
 
 
 def test_browser_pairing_operations_are_hub_admins_only(

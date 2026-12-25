@@ -102,6 +102,7 @@ describe("the drawer's generated entries", () => {
 				plugin: { name: "gmail", version: "", baseUrl: "/ui/" },
 				title: "Gmail",
 				to: "/p/gmail/",
+				area: "gmail",
 			},
 		]);
 	});
@@ -127,6 +128,7 @@ describe("the drawer's generated entries", () => {
 				plugin: { name: "feed", version: "", baseUrl: "/ui/" },
 				title: "Feed",
 				to: "/p/feed/",
+				area: "feed",
 			},
 		]);
 	});
@@ -144,6 +146,7 @@ describe("the entry a UI plugin asks for (24.7)", () => {
 				title: "Mail",
 				icon: "mail",
 				to: "/p/gmail/",
+				area: "gmail",
 			},
 		]);
 	});
@@ -168,5 +171,67 @@ describe("the entry a UI plugin asks for (24.7)", () => {
 		const entries = generatedNav(ui(gmail, fake), [guiding("gmail", { hide: ["list_*"] })]);
 
 		expect(entries.map((entry) => entry.plugin.name)).toEqual(["fake"]);
+	});
+});
+
+describe("a generated page's area and needs (32.10)", () => {
+	it("takes the plugin's own area when none is given", () => {
+		const [entry] = generatedNav(ui(plugin({ operations: [operation()] })), []);
+		expect(entry?.area).toBe("gmail");
+		expect(entry?.needs).toBeUndefined();
+	});
+
+	it("marks a plugin whose page is only settings as a settings entry", () => {
+		const entries = generatedNav(
+			ui(
+				plugin({
+					name: "hub-tokens",
+					title: "Tokens",
+					operations: [operation()],
+					area: null,
+					section: "settings",
+				}),
+				plugin({ name: "gmail", title: "Gmail", operations: [operation()] }),
+			),
+			[],
+		);
+		expect(entries[0]).toMatchObject({ to: "/p/hub-tokens/", section: "settings" });
+		expect(entries[1]?.section).toBeUndefined();
+	});
+
+	it("lets a plugin's guidance say its page is a settings page", () => {
+		const gmail = plugin({ operations: [operation()], section: "settings" });
+		expect(
+			generatedNav(ui(gmail), [guiding("gmail", { nav: { title: "Mail", section: "main" } })])[0]
+				?.section,
+		).toBeUndefined();
+		expect(
+			generatedNav(ui(plugin({ operations: [operation()] })), [
+				guiding("gmail", { nav: { title: "Mail", section: "settings" } }),
+			])[0]?.section,
+		).toBe("settings");
+	});
+
+	it("keeps a null area open to everybody, and marks an admin page", () => {
+		const entries = generatedNav(
+			ui(
+				plugin({ name: "hub-tokens", title: "Tokens", operations: [operation()], area: null }),
+				plugin({
+					name: "hub-invitations",
+					title: "Invitations",
+					operations: [operation()],
+					area: "people",
+					needs: "admin",
+				}),
+			),
+			[],
+		);
+		expect(entries[0]).toMatchObject({ to: "/p/hub-tokens/", area: null });
+		expect(entries[0]?.needs).toBeUndefined();
+		expect(entries[1]).toMatchObject({
+			to: "/p/hub-invitations/",
+			area: "people",
+			needs: "admin",
+		});
 	});
 });

@@ -30,18 +30,30 @@ sit over it, so nothing here knows about a database.
 import hashlib
 import logging
 from collections.abc import Collection, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Final, Literal, Self
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 # Package Imports
-from pydantic import AwareDatetime, Field, JsonValue, NonNegativeInt, PositiveInt, model_validator
+from pydantic import (
+    AwareDatetime,
+    Field,
+    JsonValue,
+    NonNegativeInt,
+    PositiveInt,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from udl.clock import Clock
+from udl.config import Duration
 
 # Local Imports
+from udl.db.manager import DBManager
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Name, Record, RecordQuery, RecordScope, SyncRule
 from udl.errors import (
@@ -52,13 +64,16 @@ from udl.errors import (
     InUse,
     NotAllowed,
 )
+from udl.people.access_changes import notify_access_changed
 from udl.people.records import ProjectRole, UserHandle
-from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.base import AppRecords, watch_records
+from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.agents import (
     AgentRole,
     AnAgentEvent,
     ManagerPowers,
     SessionState,
+    fallback_problem,
 )
 from udl.plugins.apps.orch.events import (
     TASK_BLOCKED,
@@ -80,6 +95,8 @@ from udl.plugins.apps.orch.models import (
     CheckedBranchPattern,
     FeatureStatus,
     Gate,
+    GatePurpose,
+    GateState,
     GitHubAccount,
     GitHubSlug,
     HostName,
@@ -99,6 +116,7 @@ from udl.plugins.apps.orch.models import (
     State,
     Tag,
     TaskKind,
+    TestCommand,
     Text,
     Title,
     URLText,
@@ -185,6 +203,14 @@ class ProjectMember(Record):
         return cls(project="udl", user="alice", role=ProjectRole.CONTRIBUTOR)
 
 
+def _project_member_changed(record: ProjectMember) -> None:
+    """Tell waiting streams when a project member's role changes or the member is removed."""
+    notify_access_changed(handle=record.user)
+
+
+watch_records(ProjectMember, _project_member_changed)
+
+
 class Repo(Record):
     """A repo of a project: its GitHub repository, its account, its base branch, its gate argv,
     its main checkout on each host, and how its task branches are named."""
@@ -203,6 +229,10 @@ class Repo(Record):
     """The branch PRs go into."""
     gate: Gate = Field(default_factory=lambda: ["make", "check"])
     """The argv that is its gate, run before a push (e.g. ["make", "check"])."""
+    checks: dict[Name, Gate] = Field(default_factory=dict)
+    """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
+    tests: dict[Name, TestCommand] = Field(default_factory=dict)
+    """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
     """An argv run in the worktree after a gate that was stopped (27.12)."""
     checkouts: dict[HostName, str] = Field(default_factory=dict)
@@ -219,6 +249,7 @@ class Repo(Record):
             account="github:yelrom0",
             base_branch="main",
             gate=["make", "check"],
+            checks={"unit": ["make", "test-unit"]},
             checkouts={"local": "~/Documents/code/udl"},
             branch_pattern="{type}/{key}-{slug}",
         )
@@ -286,7 +317,7 @@ class Task(Record):
     repo: str | None = None
     """The repo it is done in (a repo of its project), or None."""
     assignee: str | None = None
-    """An agent's name, or `human:<name>`; None while it is nobody's."""
+    """An agent's name, or `user:<handle>`; None while it is nobody's."""
     position: int | None = None
     """Its place in its assignee's queue."""
     hold: str | None = None
@@ -342,7 +373,7 @@ class Note(Record):
     text: str
     """What it says, as markdown."""
     author: str = "udl"
-    """Who wrote it: an agent's name, `human:<name>`, or `udl`."""
+    """Who wrote it: an agent's name, `user:<handle>`, or `udl`."""
     at: AwareDatetime = Field(default_factory=utcnow)
     """When it was written."""
 
@@ -378,7 +409,7 @@ class StateChange(Record):
     at: AwareDatetime
     """When it went there."""
     by: str
-    """Who moved it: an agent's name, `human:<name>`, or `udl`."""
+    """Who moved it: an agent's name, `user:<handle>`, or `udl`."""
 
     @classmethod
     def example(cls) -> Self:
@@ -450,7 +481,7 @@ class Link(Record):
     state: PullState = Field(default_factory=PullState)
     """What is known about it (for a pull: its state, head sha, checks and review)."""
     added_by: Text = ""
-    """Who added it (an agent, `human:<name>`, `scan`, or empty)."""
+    """Who added it (an agent, `user:<handle>`, `scan`, or empty)."""
 
     @classmethod
     def example(cls) -> Self:
@@ -492,7 +523,7 @@ class HumanAction(Record):
     task: Key | None = None
     """The task it is about, when it is about one."""
     assignee: str | None = None
-    """The person it is for (`human:<name>`), or None."""
+    """The person it is for (`user:<handle>`), or None."""
     state: ActionState = ActionState.OPEN
     """Where it is: open, done or dropped."""
     result: str | None = None
@@ -505,7 +536,7 @@ class HumanAction(Record):
             key="A-1",
             title="Send the OpenRouter key to Liively",
             text="The one from 1Password, for the AI providers.",
-            assignee="human:claude",
+            assignee="user:claude",
         )
 
 
@@ -563,7 +594,7 @@ class Question(Record):
     project: Name
     """The project it belongs to."""
     asked_by: str = ""
-    """Who asked it: an agent's name, or `human:<name>`."""
+    """Who asked it: an agent's name, or `user:<handle>`."""
     to: str = "humans"
     """Who it is asked of: an agent's name (its manager), or `humans`."""
     title: Title
@@ -581,7 +612,7 @@ class Question(Record):
     answer: str | None = None
     """The answer, once there is one."""
     answered_by: str | None = None
-    """Who answered it: an agent's name, or `human:<name>`."""
+    """Who answered it: an agent's name, or `user:<handle>`."""
     outcome: str | None = None
     """What was done about it, when it is closed without an answer."""
     escalated: bool = False
@@ -619,7 +650,7 @@ class Message(Record):
     text: str
     """What it says, as markdown."""
     author: str = ""
-    """Who said it: an agent's name, `human:<name>`, or `udl`."""
+    """Who said it: an agent's name, `user:<handle>`, or `udl`."""
     at: AwareDatetime = Field(default_factory=utcnow)
     """When it was said."""
 
@@ -656,6 +687,52 @@ class Counter(Record):
         return cls(project="udl", prefix="F-", last=26)
 
 
+class NameRewrite(Record):
+    """The mark that orch has rewritten stored person names to `user:<handle>` (32.8).
+
+    One record of this kind in a database means the rewrite ran through, so later starts read
+    nothing. It is a kind of its own, not a counter of a project: deleting a project called
+    `udl` must not take it away."""
+
+    kind = "orch_name_rewrite"
+    indexed = ("mark",)
+    unique = (("mark",),)
+
+    mark: str = "names"
+    """What was rewritten (there is one mark, `names`)."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls()
+
+
+_rewritten: WeakKeyDictionary[DBManager, bool] = WeakKeyDictionary()
+"""Databases whose `NameRewrite` mark has been seen (only a True is cached; a database's entry
+goes when it does)."""
+
+
+async def is_rewritten(records: AppRecords) -> bool:
+    """Whether the rewrite has run through in `records`' database."""
+    if _rewritten.get(records.db) is True:
+        return True
+    found = await records.list(NameRewrite, RecordQuery(limit=1))
+    if found:
+        _rewritten[records.db] = True
+        return True
+    return False
+
+
+async def matching_values(records: AppRecords, wanted: str) -> list[str]:
+    """The stored spellings that match input `wanted`: the new spelling, and the old one while
+    the rewrite has not run through."""
+    normalized = names.normalize(wanted)
+    if not names.is_person(normalized) or await is_rewritten(records):
+        return [normalized]
+    handle = names.handle(normalized) or ""
+    legacy = f"{names.LEGACY_PREFIX}{handle}"
+    return [normalized, legacy] if legacy != normalized else [normalized]
+
+
 class Agent(Record):
     """An agent, as it is stored: what orch.agents.Agent is (one shape, one place for its rules).
 
@@ -664,14 +741,28 @@ class Agent(Record):
     others)."""
 
     kind = "orch_agent"
-    indexed = ("name", "role", "manager")
+    indexed = ("name", "role", "manager", "owner")
     unique = (("name",),)
 
     name: Name
+    owner: Name | None = None
+    """The handle of the user who owns it (None: the server's owner)."""
     title: Title
     runner: Name
+
+    @field_validator("owner", mode="before")
+    @classmethod
+    def _owner_or_none(cls, value: object) -> object:
+        return None if value == "" else value
+
     runner_options: JsonObject = Field(default_factory=dict)
     model: str = ""
+    fallbacks: list[str] = Field(default_factory=list[str])
+    """Other models to try, in order, when this one is out of quota or gone (44.1)."""
+    fallback_after: Duration = timedelta(minutes=10)
+    """How long a limit may be before another model is tried (44.1): a shorter one waits."""
+    fallback_retry: Duration = timedelta(hours=1)
+    """How long an outage lasts when the harness gave no time (44.1)."""
     host: HostName = "local"
     role: AgentRole = AgentRole.IMPLEMENTER
     manager: Name | None = None
@@ -679,6 +770,8 @@ class Agent(Record):
     projects: list[Name] = Field(default_factory=list)
     brief: str = ""
     max_nudges: PositiveInt = 3
+    max_open_tasks: int = Field(default=3, ge=1, le=10)
+    """How many tasks it may have in progress at once (63.3): more wait on its queue."""
     enabled: bool = True
     paused: bool = False
     offline: bool = False
@@ -690,10 +783,25 @@ class Agent(Record):
     """What a merger was last told about its ready pulls (28.7): the same list again is no turn
     (kept apart from `last_news`, so a manager's quiet tick does not wipe it)."""
 
+    @model_validator(mode="after")
+    def _fallbacks_are_models(self) -> Agent:
+        problem = fallback_problem(self.model, self.fallbacks)
+        if problem is not None:
+            raise ValueError(problem)
+        return self
+
+    @field_validator("fallback_after", "fallback_retry")
+    @classmethod
+    def _positive_fallback_duration(cls, value: timedelta, info: ValidationInfo) -> timedelta:
+        if value <= timedelta(0):
+            raise ValueError(f"{info.field_name} must be greater than zero")
+        return value
+
     @classmethod
     def example(cls) -> Self:
         return cls(
             name="deepseek-b",
+            owner="alice",
             title="deepseek-b",
             runner="opencode",
             runner_options={"args": ["--model", "deepseek-v4"]},
@@ -705,6 +813,7 @@ class Agent(Record):
             projects=["udl"],
             brief="Build the task on your queue, test-first.",
             max_nudges=3,
+            max_open_tasks=3,
             enabled=True,
             paused=False,
         )
@@ -733,6 +842,12 @@ class AgentSession(Record):
     limits: NonNegativeInt = 0
     """How many times its runner limited it (a limited turn is not a turn, so this is what tells
     one limit from the next, 27.7)."""
+    model: str = ""
+    """What model this session was started with (44.1)."""
+    switched_from: str = ""
+    """The model this session took over from, when it switched (44.1)."""
+    switched_at: AwareDatetime | None = None
+    """When it switched (the clock's time, 44.1)."""
     tokens_in: NonNegativeInt = 0
     tokens_out: NonNegativeInt = 0
     cost: Decimal | None = None
@@ -755,6 +870,128 @@ class AgentSession(Record):
             tokens_out=340,
             cost=Decimal("0.03"),
             last_text="Tests first: the record contract covers the three kinds.",
+        )
+
+
+class GateJob(Record):
+    """A gate job (63.1): one run of a repo's gate for a task's push or check, kept by the
+    runtime that runs it (a job belongs to one udl, on its host), so it is not synced. One job
+    of a task that has not ended at a time."""
+
+    kind = "orch_gate_job"
+    indexed = ("project", "task", "host", "state", "purpose")
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+
+    project: Name
+    """The project the task is in."""
+    task: Key
+    """The task whose gate this is."""
+    agent: Name
+    """The agent whose push or check it is."""
+    host: HostName
+    """The host whose lane runs it."""
+    purpose: GatePurpose = GatePurpose.PUSH
+    """Whether it is a push's gate or a named check (63.2)."""
+    check: str = "gate"
+    """The gate, or the name of a check from 63.2."""
+    sha: str = ""
+    """The commit the job runs on."""
+    origin_sha: str = ""
+    """Origin's tip of the branch when we looked ("" when it is not there yet)."""
+    base: str = ""
+    """The commit the branch was built on when the job was queued (63.2)."""
+    state: GateState = GateState.WAITING
+    """Where it is."""
+    title: str = ""
+    """The pull's title (empty for a check)."""
+    body: str = ""
+    """The pull's body (empty for a check)."""
+    queued_at: AwareDatetime
+    """When it was queued."""
+    started_at: AwareDatetime | None = None
+    """When it began running (None: still waiting)."""
+    ended_at: AwareDatetime | None = None
+    """When it ended (None: still waiting or running)."""
+    exit_code: int | None = None
+    """The gate's exit code, when it ran to one."""
+    output: str = ""
+    """The end of what it printed, through the service's secret masker."""
+    why: str = ""
+    """Why it ended as it did (a failure's words, a stop's reason, why it is void)."""
+    pull: str = ""
+    """The pull request's URL, when the push opened or updated one."""
+    attempts: NonNegativeInt = 0
+    """How many times it has started (a restart while running gives it back once)."""
+    told: bool = False
+    """Whether its result has been told to the agent's session."""
+    unit: str = ""
+    """The unit udl made for it (empty: made from the record)."""
+    invocation: str = ""
+    """The unit's InvocationID when it started (another or none means the run is over)."""
+    args: list[str] = Field(default_factory=list[str])
+    """The arguments of a test run (63.7)."""
+    minutes: int = 10
+    """How long it may run before the reaper ends it (63.7)."""
+    waited: bool = True
+    """Whether the call that waited for it is still there (63.7)."""
+    waited_at: AwareDatetime | None = None
+    """When its waiter last said it was still waiting (63.7)."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            project="udl",
+            task="27.1",
+            agent="deepseek-b",
+            host="local",
+            purpose=GatePurpose.PUSH,
+            check="gate",
+            sha="0123456789abcdef0123456789abcdef01234567",
+            origin_sha="fedcba9876543210fedcba9876543210fedcba98",
+            base="1111111111111111111111111111111111111111",
+            state=GateState.PASSED,
+            title="It",
+            body="What it says.",
+            queued_at=datetime(2026, 11, 22, 10, 0, tzinfo=UTC),
+            started_at=datetime(2026, 11, 22, 10, 0, 1, tzinfo=UTC),
+            ended_at=datetime(2026, 11, 22, 10, 2, tzinfo=UTC),
+            exit_code=0,
+            output="ok",
+            why="",
+            pull="https://github.com/yelrom0/udl/pull/7",
+            attempts=1,
+            told=False,
+        )
+
+
+class ModelOutage(Record):
+    """A model this agent cannot use for now (44.1): a live outage keeps it out of `choose`,
+    and an expired one is ignored. Unique on the agent and model, so a new outage replaces it."""
+
+    kind = "orch_model_outage"
+    indexed = ("agent", "model")
+    unique = (("agent", "model"),)
+
+    agent: Name
+    """The agent it is of."""
+    model: str
+    """The model that is out."""
+    until: AwareDatetime
+    """When it may be used again."""
+    why: str = ""
+    """What the harness said was wrong."""
+    since: AwareDatetime
+    """When the outage began."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            agent="deepseek-b",
+            model="openrouter/deepseek/deepseek-v4.1-flash:free",
+            until=utcnow() + timedelta(hours=1),
+            why="model not found",
+            since=utcnow(),
         )
 
 
@@ -837,7 +1074,7 @@ class Chat(Record):
     sync = SyncRule.NEVER
 
     owner: str
-    """Who it is: `human:<name>` (a person, as questions and actions name them)."""
+    """Who it is: `user:<handle>` (a person, as questions and actions name them)."""
     runner: Name
     """The harness it is in (`claude-code`)."""
     model: str = ""
@@ -870,7 +1107,7 @@ class Chat(Record):
     @classmethod
     def example(cls) -> Self:
         return cls(
-            owner="human:claude",
+            owner="user:claude",
             runner="claude-code",
             model="opus",
             permission_mode="manual",
@@ -942,7 +1179,7 @@ class ChatToken(Record):
     chat: UUID
     """The chat it is for."""
     owner: str
-    """Who the chat is (`human:<name>`), so a chat's token says whose it is."""
+    """Who the chat is (`user:<handle>`), so a chat's token says whose it is."""
     hash: str
     """The SHA-256 of the token (hex)."""
 
@@ -950,7 +1187,7 @@ class ChatToken(Record):
     def example(cls) -> Self:
         return cls(
             chat=UUID("0b9a1f8e-6a5f-4d1f-9a52-2d0e7f1a3c48"),
-            owner="human:claude",
+            owner="user:claude",
             hash=hashlib.sha256(b"udl_chat_example").hexdigest(),
         )
 
@@ -1556,9 +1793,15 @@ class TaskRecords:
         where: dict[str, JsonValue] = {"project": project}
         if feature is not None:
             where["feature"] = feature
-        if assignee is not None:
-            where["assignee"] = assignee
-        found = await self._records.list(Task, RecordQuery(where=where))
+        if assignee is None:
+            found = await self._records.list(Task, RecordQuery(where=where))
+        else:
+            found: list[Task] = []
+            values: list[str] = await matching_values(self._records, assignee)
+            for value in values:
+                found.extend(
+                    await self._records.list(Task, RecordQuery(where={**where, "assignee": value}))
+                )
         if state is not None:
             found = [task for task in found if task.state == state]
         return sorted(found, key=lambda task: task.key)
@@ -1760,6 +2003,8 @@ class AgentRecords:
         await self.tokens.delete_for(name)
         for alert in await self._records.list(UsageAlert, RecordQuery(where={"agent": name})):
             await self._records.delete(UsageAlert, alert.id)
+        for outage in await self._records.list(ModelOutage, RecordQuery(where={"agent": name})):
+            await self._records.delete(ModelOutage, outage.id)
         return await self._records.delete(Agent, agent.id)
 
     async def _check_hierarchy(self, agent: Agent) -> None:
@@ -1896,11 +2141,18 @@ class WaitRecords:
 
     async def opening(self, task: UUID, kind: WaitKind, *, at: datetime) -> Wait:
         """The wait of `kind` `task` is in, opened at `at` when it has none: what the dispatcher
-        calls each tick while the agent holds no turn."""
-        for wait in await self.open_for(task):
+        calls each tick while the agent holds no turn.
+
+        Only one wait is open at a time: opening a different kind closes the old one in the same
+        write, so the hours a task took are never counted twice (27.10, 63.3)."""
+        open_ones = await self.open_for(task)
+        for wait in open_ones:
             if wait.wait_kind == kind:
                 return wait
-        return await self._records.save(Wait(task=task, wait_kind=kind, start=at))
+        closed = [one.model_copy(update={"end": at}) for one in open_ones]
+        opened = Wait(task=task, wait_kind=kind, start=at)
+        saved = await self._records.save_all([*closed, opened])
+        return saved[-1]
 
     async def closing(self, task: UUID, *, at: datetime) -> list[Wait]:
         """Every wait of `task` that is still open, closed at `at`: what the dispatcher calls
@@ -1909,6 +2161,164 @@ class WaitRecords:
         return list(
             await self._records.save_all([one.model_copy(update={"end": at}) for one in open_ones])
         )
+
+
+class FoundTest(Record):
+    """A test an agent of udl started in its own terminal and that udl found (63.8)."""
+
+    kind = "orch_found_test"
+    indexed = ("host", "agent", "project", "task")
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+
+    host: HostName
+    """The host it runs on."""
+    agent: Name
+    """The agent whose session started it."""
+    project: Name
+    """The project the task is in."""
+    task: Key
+    """The task whose worktree it runs in."""
+    name: str
+    """The name of the repo test it runs."""
+    command: str
+    """The command, as an argv joined for showing."""
+    argv: list[str] = Field(default_factory=list[str])
+    """The repo test's argv."""
+    first_seen: AwareDatetime
+    """When udl first saw it."""
+    pids: list[int] = Field(default_factory=list[int])
+    """The processes of the run (the topmost and its descendants)."""
+    starts: list[int] = Field(default_factory=list[int])
+    """The start ticks of those processes, to refuse a reused pid."""
+    worktree: str = ""
+    """The worktree it runs in."""
+    unit: str = ""
+    """The unit whose cgroup holds it."""
+    uid: int = 0
+    """The user it runs as."""
+    minutes: int = 10
+    """The test's time limit, in minutes."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            host="local",
+            agent="deepseek-b",
+            project="udl",
+            task="63.8",
+            name="unit",
+            command="pytest -q",
+            argv=["pytest", "-q"],
+            first_seen=datetime.now(UTC),
+            pids=[1234],
+            starts=[100],
+            worktree="/work/tree",
+            unit="udl-session-deepseek-b-1",
+            uid=1000,
+        )
+
+
+class FoundTestRecords:
+    """Where found tests are kept (runtime only)."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def save(self, found: FoundTest) -> FoundTest:
+        return await self._records.save(found)
+
+    async def all(self) -> list[FoundTest]:
+        return await self._records.list(FoundTest)
+
+    async def by_id(self, found_id: UUID) -> FoundTest | None:
+        return await self._records.get(FoundTest, found_id)
+
+    async def delete(self, found_id: UUID) -> bool:
+        return await self._records.delete(FoundTest, found_id)
+
+
+class GateJobRecords:
+    """Where orch keeps its gate jobs (63.1): one job of a task that has not ended at a time,
+    waiting jobs per host oldest first, and the history newest first."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def save(self, job: GateJob) -> GateJob:
+        """Store `job` (by its id, so storing one again replaces it)."""
+        return await self._records.save(job)
+
+    async def job(self, job_id: UUID) -> GateJob | None:
+        """The job with that id, or None when there is none."""
+        return await self._records.get(GateJob, job_id)
+
+    async def jobs(
+        self,
+        *,
+        project: str | None = None,
+        task: str | None = None,
+        host: str | None = None,
+        state: GateState | None = None,
+        limit: int | None = None,
+    ) -> list[GateJob]:
+        """The jobs matching the given fields, newest first by when they were queued."""
+        where: dict[str, object] = {}
+        if project is not None:
+            where["project"] = project
+        if task is not None:
+            where["task"] = task
+        if host is not None:
+            where["host"] = host
+        if state is not None:
+            where["state"] = state
+        found = await self._records.list(GateJob, RecordQuery(where=where, limit=limit))
+        return sorted(found, key=lambda one: (one.queued_at, one.created_at), reverse=True)
+
+    async def unfinished(self) -> list[GateJob]:
+        """Every waiting or running job, oldest first."""
+        waiting = await self.jobs(state=GateState.WAITING)
+        running = await self.jobs(state=GateState.RUNNING)
+        return sorted(waiting + running, key=lambda one: (one.queued_at, one.created_at))
+
+    async def active_jobs(self, *, project: str, task: str) -> list[GateJob]:
+        """The task's waiting or running jobs, oldest first."""
+        waiting = await self.jobs(project=project, task=task, state=GateState.WAITING)
+        running = await self.jobs(project=project, task=task, state=GateState.RUNNING)
+        return sorted(waiting + running, key=lambda one: (one.queued_at, one.created_at))
+
+    async def active(self, project: str, task: str) -> GateJob | None:
+        """The task's job that has not ended, if it has one."""
+        waiting = await self.jobs(project=project, task=task, state=GateState.WAITING, limit=1)
+        running = await self.jobs(project=project, task=task, state=GateState.RUNNING, limit=1)
+        found = sorted(waiting + running, key=lambda one: (one.queued_at, one.created_at))
+        return found[0] if found else None
+
+    async def latest(self, project: str, task: str) -> GateJob | None:
+        """The task's newest job, whether or not it has ended."""
+        found = await self.jobs(project=project, task=task, limit=1)
+        return found[0] if found else None
+
+    async def waiting(self, host: str) -> list[GateJob]:
+        """`host`'s waiting jobs, oldest first."""
+        found = await self.jobs(host=host, state=GateState.WAITING)
+        return sorted(found, key=lambda one: (one.queued_at, one.created_at))
+
+    async def running(self, host: str | None = None) -> list[GateJob]:
+        """The running jobs (of `host`, or of every host), oldest first."""
+        found = await self.jobs(host=host, state=GateState.RUNNING)
+        return sorted(found, key=lambda one: (one.queued_at, one.created_at))
+
+    async def prune(self, before: datetime) -> int:
+        """Delete the ended jobs queued before `before` (what `[apps.orch] session_days` keeps
+        is what the dispatcher passes here, 63.1). Returns how many."""
+        deleted = 0
+        for state in (GateState.PASSED, GateState.FAILED, GateState.STOPPED, GateState.VOID):
+            for one in await self.jobs(state=state):
+                if one.queued_at < before:
+                    await self._records.delete(GateJob, one.id)
+                    deleted += 1
+        return deleted
 
 
 class HostIssueRecords:
@@ -1953,7 +2363,7 @@ class NoteRecords:
 
     There is no update: a note is never replaced, and a correction is another note. A note's
     `owner` is the record it is about (a task's or a feature's id), so it is found by it
-    whatever that record's key becomes, and `author` is who wrote it — an agent, `human:<name>`,
+    whatever that record's key becomes, and `author` is who wrote it — an agent, `user:<handle>`,
     or `udl` for what udl itself says."""
 
     def __init__(self, records: AppRecords) -> None:
@@ -2064,6 +2474,7 @@ class AgentTokenRecords:
         digest = hash_token(token)
         for old in await self.for_agent(agent):
             await self._records.delete(AgentToken, old.id)
+            notify_access_changed(credential=str(old.id))
         return await self._records.save(AgentToken(agent=agent, hash=digest, created_at=utcnow()))
 
     async def for_agent(self, agent: str) -> list[AgentToken]:
@@ -2087,6 +2498,7 @@ class AgentTokenRecords:
         found = await self.for_agent(agent)
         for token in found:
             await self._records.delete(AgentToken, token.id)
+            notify_access_changed(credential=str(token.id))
         return bool(found)
 
 
@@ -2099,8 +2511,9 @@ class ChatRecords:
 
     async def of(self, owner: str) -> list[Chat]:
         """The chats of `owner`, the most recently spoken in first."""
+        found = await self._records.list(Chat, RecordQuery(where={"owner": owner}))
         return sorted(
-            await self._records.list(Chat, RecordQuery(where={"owner": owner})),
+            found,
             key=lambda chat: (chat.updated_at, str(chat.id)),
             reverse=True,
         )
@@ -2148,6 +2561,7 @@ class ChatTokenRecords:
         working at once)."""
         for old in await self.for_chat(chat.id):
             await self._records.delete(ChatToken, old.id)
+            notify_access_changed(credential=str(old.id))
         return await self._records.save(
             ChatToken(chat=chat.id, owner=chat.owner, hash=hash_token(token), created_at=utcnow())
         )
@@ -2166,6 +2580,7 @@ class ChatTokenRecords:
         found = await self.for_chat(chat)
         for token in found:
             await self._records.delete(ChatToken, token.id)
+            notify_access_changed(credential=str(token.id))
         return bool(found)
 
 
@@ -2190,11 +2605,35 @@ class SessionRecords:
         return sorted(found, key=lambda one: one.created_at, reverse=True)
 
     async def current(self, agent: str) -> AgentSession | None:
-        """The session `agent` is in: its newest one that has not ended, or None when it has
-        none (so it is idle)."""
+        """The session whose turn it is for `agent`: its newest one that is neither ended nor
+        set aside, or None when it has none."""
         for found in await self.sessions(agent):
-            if found.state is not SessionState.ENDED:
+            if found.state not in (SessionState.ENDED, SessionState.WAITING):
                 return found
+        return None
+
+    async def waiting(self, agent: str) -> list[AgentSession]:
+        """The sessions of `agent` that are set aside (`WAITING`), newest first (63.3)."""
+        return [one for one in await self.sessions(agent) if one.state is SessionState.WAITING]
+
+    async def current_or_waiting(self, agent: str) -> AgentSession | None:
+        """The session whose turn it is, or else the newest set-aside one (63.3)."""
+        current = await self.current(agent)
+        if current is not None:
+            return current
+        waiting = await self.waiting(agent)
+        return waiting[0] if waiting else None
+
+    async def of_task(self, agent: str, task: str, project: str) -> AgentSession | None:
+        """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3).
+        A session recorded before projects were kept (empty `project`) belongs to any."""
+        for one in await self.sessions(agent):
+            if (
+                one.task == task
+                and one.project in ("", project)
+                and one.state is not SessionState.ENDED
+            ):
+                return one
         return None
 
     async def save_event(self, event: SessionEvent) -> SessionEvent:
@@ -2216,6 +2655,50 @@ class SessionRecords:
         count cannot sum across databases without counting a mirrored record twice."""
         found = await self._records.list(SessionEvent, RecordQuery(where={"session": session}))
         return sorted(found, key=lambda one: (one.turn, one.created_at))
+
+
+class ModelOutageRecords:
+    """Where orch keeps the models each agent cannot use for now (44.1)."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    @property
+    def records(self) -> AppRecords:
+        """The records the outages are kept in."""
+        return self._records
+
+    async def outages(self, agent: str) -> list[ModelOutage]:
+        """Every outage stored for `agent` (expired ones too: the choice ignores them)."""
+        return await self._records.list(ModelOutage, RecordQuery(where={"agent": agent}))
+
+    async def outage(self, agent: str, model: str) -> ModelOutage | None:
+        """The outage of `agent` for `model`, if one is stored."""
+        found = await self._records.list(
+            ModelOutage, RecordQuery(where={"agent": agent, "model": model})
+        )
+        return found[0] if found else None
+
+    async def record(
+        self, agent: str, model: str, *, until: AwareDatetime, why: str, since: AwareDatetime
+    ) -> ModelOutage:
+        """Store or replace the outage of `agent` for `model` (unique on the two)."""
+        found = await self.outage(agent, model)
+        if found is not None:
+            return await self._records.save(
+                found.model_copy(update={"until": until, "why": why, "since": since})
+            )
+        return await self._records.save(
+            ModelOutage(agent=agent, model=model, until=until, why=why, since=since)
+        )
+
+    async def clear(self, agent: str, model: str) -> bool:
+        """Delete the outage of `agent` for `model`; whether there was one."""
+        found = await self.outage(agent, model)
+        if found is None:
+            return False
+        await self._records.delete(ModelOutage, found.id)
+        return True
 
 
 async def _delete_actions(records: AppRecords, project: str, key: str | None = None) -> None:

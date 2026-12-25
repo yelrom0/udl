@@ -337,7 +337,7 @@ async def test_a_plain_member_signs_in_with_a_passkey_but_is_closed_by_default(
 
     assert account.status_code == 200, account.text
     assert account.json()["user"]["handle"] == "bob"
-    assert sites.status_code == 403
+    assert sites.status_code == 404
 
 
 async def test_a_disabled_user_gets_no_session_from_a_passkey(tmp_path: Path) -> None:
@@ -411,7 +411,7 @@ async def test_a_too_long_credential_id_is_a_400(tmp_path: Path) -> None:
     assert answer.status_code == 400
 
 
-async def test_a_full_sign_in_challenge_pool_answers_429_and_recovers(
+async def test_a_full_sign_in_challenge_pool_lets_a_new_address_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("udl.auth.passkeys.MAX_CHALLENGES", 2)
@@ -421,10 +421,10 @@ async def test_a_full_sign_in_challenge_pool_answers_429_and_recovers(
         await register(client, authenticator())
         first = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
         second = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
-        refused = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
+        third = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
         await clock.advance(timedelta(minutes=5))
         recovered = await client.post("/auth/passkeys/sign-in/options", json={"user": "alice"})
 
     assert first.status_code == second.status_code == 200
-    assert refused.status_code == 429
+    assert third.status_code == 200
     assert recovered.status_code == 200

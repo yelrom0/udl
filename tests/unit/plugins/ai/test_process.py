@@ -14,7 +14,6 @@ real program: one that answers its health check, and one that never does.
 # System Imports
 import asyncio
 import os
-import socket
 import stat
 import textwrap
 from collections.abc import AsyncIterator
@@ -26,6 +25,7 @@ import pytest
 
 # Local Imports
 from support.clock import FakeClock
+from support.ports import free_port
 from udl.clock import Clock, SystemClock
 from udl.errors import ConfigError, NotAllowed, ProviderUnavailable
 from udl.plugins.ai.base import ChatRequest, ProviderHealth
@@ -112,14 +112,6 @@ PORT = 8765
 """The port the tiny server listens on (a test's own)."""
 URL = f"http://127.0.0.1:{PORT}/v1"
 """Where the tiny server answers."""
-
-
-def free_port() -> int:
-    """A port nothing is listening on (each test's own, so a test never meets another's)."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-    return port
 
 
 @pytest.fixture

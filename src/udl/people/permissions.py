@@ -17,19 +17,24 @@ from pydantic import BaseModel, ConfigDict
 
 # Local Imports
 from udl.core.operations import Operation, OperationRegistry
-from udl.errors import PluginError
+from udl.errors import NotAllowed, PluginError
 from udl.people.policy import EVERY, NAMED_AREAS, WORKSPACE, Statement, evaluate
 
 __all__ = [
     "AREAS",
     "BUILT_IN_ROLES",
+    "MCP_CONNECT",
     "NAMED_PERMISSIONS",
     "PermissionInfo",
     "area_of",
     "catalogue",
+    "connect_refusal_message",
+    "connect_refused",
+    "may_connect",
     "project_statements",
     "required_permission",
     "role_table_lines",
+    "workspace_statements",
 ]
 
 AREAS: Final[tuple[str, ...]] = (
@@ -57,6 +62,10 @@ class PermissionInfo(BaseModel):
     """A few words naming it."""
     summary: str
     """One plain sentence about what it allows."""
+
+
+MCP_CONNECT: Final = "mcp.connect"
+"""The permission that lets a person connect MCP clients to a workspace."""
 
 
 def _named(name: str, title: str, summary: str) -> PermissionInfo:
@@ -93,6 +102,11 @@ NAMED_PERMISSIONS: Final[tuple[PermissionInfo, ...]] = (
         "local.run",
         "Use this machine",
         "Run programs and write files on the hub's machine.",
+    ),
+    _named(
+        MCP_CONNECT,
+        "Connect MCP clients",
+        "Let a program such as Claude Code or claude.ai use a workspace as you.",
     ),
 )
 """The permissions named beside the areas' own."""
@@ -265,15 +279,47 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
                 "pages.publish",
                 "sessions.read",
                 "local.run",
+                MCP_CONNECT,
             )
         ),
     ),
-    "member": (_allow(("*.read", "*.write")),),
+    "member": (_allow(("*.read", "*.write", MCP_CONNECT)),),
     # A guest's access is what its project roles give it; the workspace role alone gives nothing.
     "guest": (),
 }
 """The built-in workspace roles' statements: only allows (a deny would hold for a stronger
 role too)."""
+
+_STANDALONE_PERMISSIONS: Final = (MCP_CONNECT,)
+"""Named permissions with no operation of their own, shown in the role table."""
+
+
+def workspace_statements(role: str) -> tuple[Statement, ...]:
+    """The statements a workspace role gives, or none for a role that is not built in."""
+    return BUILT_IN_ROLES.get(role, ())
+
+
+def may_connect(role: str | None, *, hub_admin: bool = False) -> bool:
+    """Whether a person with `role` in a workspace may connect MCP clients to it."""
+    if hub_admin:
+        return True
+    statements = workspace_statements(role or "")
+    return evaluate(statements, MCP_CONNECT, WORKSPACE).allowed
+
+
+def connect_refusal_message(workspace: str | None = None) -> str:
+    """The sentence shown when a person may not connect MCP clients to `workspace`, or to any
+    workspace when `workspace` is None."""
+    where = f"workspace {workspace!r}" if workspace is not None else "any workspace"
+    return (
+        f"You do not have the {MCP_CONNECT} permission in {where}. "
+        "Ask a workspace admin or owner to give it to you."
+    )
+
+
+def connect_refused(workspace: str) -> NotAllowed:
+    """The 403 raised at an MCP address when a person may not connect MCP clients there."""
+    return NotAllowed(connect_refusal_message(workspace))
 
 
 _PROJECT_ROLE_PERMISSIONS: Final[Mapping[str, tuple[str, ...]]] = {
@@ -327,13 +373,26 @@ def role_table_lines(registry: OperationRegistry) -> list[str]:
         for name in sorted(ops):
             op = ops[name]
             permission = required_permission(op)
-            if name in hub_ops or permission == "hub.admin":
+            if op.hub_rule == "hub" or permission == "hub.admin":
                 resources = ["hub"]
+            elif op.hub_rule == "workspace":
+                resources = ["workspace"]
+            elif op.hub_rule == "own":
+                resources = ["own"]
             elif op.hints.resource is not None:
                 resources = ["project:demo", "project:other"]
             else:
                 resources = ["workspace"]
             for resource in resources:
-                allowed = evaluate(statements, permission, resource).allowed
+                # (An `own` operation is allowed by the hub's `own` rule for every role: it is
+                # about the caller's own account, whatever the role's statements say.)
+                allowed = (
+                    True
+                    if op.hub_rule == "own"
+                    else evaluate(statements, permission, resource).allowed
+                )
                 lines.append(f"{role}\t{name}\t{permission}\t{resource}\t{allowed}")
+        for permission in _STANDALONE_PERMISSIONS:
+            allowed = evaluate(statements, permission, WORKSPACE).allowed
+            lines.append(f"{role}\t{permission}\t{permission}\t{WORKSPACE}\t{allowed}")
     return lines

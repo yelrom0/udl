@@ -26,7 +26,7 @@ from udl.clock import Clock
 from udl.db.manager import DBManager
 from udl.plugins.ai.base import KeyStatus, ProviderHealth
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import Agent
+from udl.plugins.apps.orch.agents import Agent, SessionState
 from udl.plugins.apps.orch.plugin import allowance_of, pick_connection
 from udl.plugins.apps.orch.records import AgentSession, SessionEvent, SessionRecords
 from udl.plugins.apps.orch.usage import (
@@ -35,6 +35,7 @@ from udl.plugins.apps.orch.usage import (
     AgentUsage,
     FreeUsage,
     KeyUsage,
+    free_allowances,
     next_reset,
     provider_of,
     usage_of,
@@ -44,6 +45,29 @@ from udl.plugins.runners.base import Usage
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
 """When the tests are at (a day with an hour left)."""
+
+
+class _ManySessions(SessionRecords):
+    """A `SessionRecords` whose agents have several sessions, each with its own model."""
+
+    def __init__(
+        self, records: AppRecords, entries: list[tuple[str, str, list[SessionEvent]]]
+    ) -> None:
+        super().__init__(records)
+        self._by: dict[str, list[AgentSession]] = {}
+        self._events: dict[object, list[SessionEvent]] = {}
+        for name, model, events in entries:
+            one = AgentSession.example().model_copy(
+                update={"id": uuid4(), "agent": name, "model": model}
+            )
+            self._by.setdefault(name, []).append(one)
+            self._events[one.id] = events
+
+    async def sessions(self, agent: str) -> list[AgentSession]:
+        return self._by.get(agent, [])
+
+    async def transcript(self, session: object) -> list[SessionEvent]:
+        return self._events[session]
 
 
 class _Sessions(SessionRecords):
@@ -698,3 +722,61 @@ def test_a_provider_with_no_key_says_nothing_of_it() -> None:
 
     assert found.paid is None
     assert found.state == "ok"
+
+
+def test_free_allowances_does_not_read_an_ended_session_from_before_today() -> None:
+    records = _records()
+    now = clock().now()
+    old = AgentSession.example().model_copy(
+        update={
+            "id": uuid4(),
+            "agent": "a",
+            "model": "openrouter/a/free",
+            "state": SessionState.ENDED,
+            "updated_at": now - timedelta(days=1),
+        }
+    )
+
+    class _EndedOld(SessionRecords):
+        async def sessions(self, agent: str) -> list[AgentSession]:
+            return [old] if agent == "a" else []
+
+        async def transcript(self, session: object) -> list[SessionEvent]:
+            raise AssertionError("should not read an ended session from before today")
+
+    found = asyncio.run(
+        free_allowances(
+            records,
+            [agent("a", model="openrouter/a/free")],
+            clock=clock(),
+            sessions=_EndedOld(records),
+            models=["openrouter/a/free"],
+        )
+    )
+
+    assert found["openrouter"].requests_today == 0
+
+
+def test_free_allowances_counts_by_session_model_and_since_the_last_reset() -> None:
+    records = _records()
+    old = usage_event(at=NOW - timedelta(hours=10))
+    sessions = _ManySessions(
+        records,
+        [
+            ("a", "openrouter/a/free", [usage_event(), usage_event(), old]),
+            ("a", "paid/model", [usage_event(), usage_event(), usage_event()]),
+            ("b", "openrouter/b/free", [usage_event()]),
+            ("c", "", [usage_event()]),
+        ],
+    )
+    agents = [
+        agent("a", model="openrouter/a/free"),
+        agent("b", model="openrouter/b/free"),
+        agent("c", model="openrouter/c/free"),
+    ]
+
+    found = asyncio.run(free_allowances(records, agents, clock=clock(), sessions=sessions))
+
+    assert found["openrouter"].requests_today == 4
+    assert found["openrouter"].left == ALLOWANCE_DEFAULT - 4
+    assert found["openrouter"].resets_at == next_reset(clock())

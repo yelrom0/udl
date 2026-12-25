@@ -9,13 +9,17 @@ fixture site
 """
 
 # System Imports
+import asyncio
 import os
 import signal
-import socket
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Iterator
+import uuid
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,28 +29,35 @@ import pytest
 from mcp import Client, StdioServerParameters
 
 # Local Imports
+from support.e2e import wait_until
 from support.fixture_site import FixtureSite, Page
+from support.ports import free_port
 from udl.config import Settings
-from udl.core.models import ConfigInfo, DownloadBatch, ProbeReport
+from udl.core.models import ConfigInfo, DownloadBatch, DownloadList, ProbeReport
 from udl.core.operations import Operation
 from udl.db.models import JobStatus
 from udl.interfaces.api.app import create_app
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.records import AgentSession, Chat, SessionRecords
+from udl.plugins.runners.base import SessionRef
 
 
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-        return port
-
-
-def write_config(tmp_path: Path, port: int) -> Path:
+def write_config(
+    tmp_path: Path, port: int, *, sqlite: Path | None = None, automations: bool = True
+) -> Path:
     config = tmp_path / "config.toml"
+    db = (
+        '[[db.connections]]\nname = "local"\nplugin = "memory"\nurl = "memory://"\n'
+        if sqlite is None
+        else '[[db.connections]]\nname = "local"\nplugin = "sqlite"\n'
+        f'url = "sqlite+aiosqlite:///{sqlite}"\n'
+    )
     config.write_text(
         f'download_dir = "{tmp_path / "downloads"}"\n'
         'probe_order = ["http", "yt-dlp", "gallery-dl", "scraper"]\n'
         f'[api]\nport = {port}\nallowed_output_roots = ["{tmp_path}"]\n'
-        '[[db.connections]]\nname = "local"\nplugin = "memory"\nurl = "memory://"\n'
+        f"{db}"
+        f"{'' if automations else '[automations]\nenabled = false\n'}"
     )
     return config
 
@@ -58,35 +69,43 @@ class Served:
     log: Path
 
 
-@pytest.fixture
-def served(tmp_path: Path) -> Iterator[Served]:
-    """`udl serve` on a free port, until the test ends (then stopped with Ctrl-C)."""
-    port = free_port()
+@contextmanager
+def _serve(config: Path, tmp_path: Path) -> Generator[Served]:
+    """`udl serve` on the config's port, until the context ends (then stopped with Ctrl-C)."""
+    settings = Settings.load(config)
+    port = settings.api.port
     log = tmp_path / "serve.log"
     with log.open("wb") as output:
         process = subprocess.Popen(  # noqa: S603 - the interpreter running the tests
-            [sys.executable, "-m", "udl", "--config", str(write_config(tmp_path, port)), "serve"],
+            [sys.executable, "-m", "udl", "--config", str(config), "serve"],
             stdout=output,
             stderr=subprocess.STDOUT,
         )
     url = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 30
-    while True:
-        try:
-            httpx.get(f"{url}/openapi.json", timeout=1).raise_for_status()
-            break
-        except httpx.HTTPError:
-            if process.poll() is not None or time.monotonic() > deadline:
-                process.kill()
-                pytest.fail(f"udl serve did not start:\n{log.read_text()}")
-            time.sleep(0.1)
-    yield Served(url, process, log)
-    process.send_signal(signal.SIGINT)
     try:
-        process.wait(timeout=30)
-    except subprocess.TimeoutExpired:
+        wait_until(f"{url}/openapi.json", process)
+    except RuntimeError, TimeoutError:
         process.kill()
-        pytest.fail(f"udl serve did not stop on Ctrl-C:\n{log.read_text()}")
+        process.wait()
+        pytest.fail(f"udl serve did not start:\n{log.read_text()}")
+    try:
+        yield Served(url, process, log)
+    finally:
+        if process.poll() is None:
+            process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=20)
+                pytest.fail(f"udl serve did not stop on Ctrl-C:\n{log.read_text()}")
+
+
+@pytest.fixture
+def served(tmp_path: Path) -> Iterator[Served]:
+    """`udl serve` on a free port, until the test ends (then stopped with Ctrl-C)."""
+    with _serve(write_config(tmp_path, free_port()), tmp_path) as server:
+        yield server
 
 
 def test_udl_serve_serves_the_api(served: Served) -> None:
@@ -116,6 +135,259 @@ def test_udl_serve_stops_on_ctrl_c(served: Served) -> None:
     served.process.send_signal(signal.SIGINT)
 
     assert served.process.wait(timeout=30) == 0
+
+
+class _StreamClient:
+    """A client on a live stream, in its own thread, until the server ends it."""
+
+    def __init__(self, url: str, path: str, *, headers: dict[str, str] | None = None) -> None:
+        self.url = url
+        self.path = path
+        self.headers = headers or {}
+        self.ready = threading.Event()
+        self.ended = threading.Event()
+        self.lines: list[str] = []
+        self.status: int | None = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+        assert self.ready.wait(10), f"the stream {self.path} never answered"
+
+    def _run(self) -> None:
+        try:
+            with httpx.stream(
+                "GET", f"{self.url}{self.path}", headers=self.headers, timeout=60
+            ) as response:
+                self.status = response.status_code
+                self.ready.set()
+                for line in response.iter_lines():
+                    if line:
+                        self.lines.append(line)
+        finally:
+            self.ended.set()
+
+
+def _wait_heard(client: _StreamClient, what: str) -> None:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if any(what in line for line in client.lines):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"the stream never heard {what}: {client.lines!r}")
+
+
+def test_a_client_on_the_events_stream_does_not_hold_up_stopping(served: Served) -> None:
+    client = _StreamClient(served.url, "/events/stream")
+    client.start()
+    assert client.status == 200
+    httpx.post(
+        f"{served.url}/events",
+        json={"type": "custom.ping", "data": {}, "dedupe_key": "one"},
+        timeout=5,
+    ).raise_for_status()
+    _wait_heard(client, "custom.ping")
+
+    served.process.send_signal(signal.SIGTERM)
+    code = served.process.wait(timeout=20)
+
+    assert code == 0
+    assert client.ended.wait(2), "the live stream did not end"
+
+
+def _seed_stream_records(config: Path) -> tuple[uuid.UUID, uuid.UUID]:
+    """A session and a chat in the config's SQLite database, so both streams answer 200."""
+    settings = Settings.load(config)
+    app = create_app(settings)
+
+    async def seed() -> tuple[uuid.UUID, uuid.UUID]:
+        async with app.router.lifespan_context(app):
+            service = app.state.service
+            records = AppRecords(service.db)
+            session = await SessionRecords(records).save_session(
+                AgentSession(
+                    agent="boss",
+                    ref=SessionRef(runner="fake", id="one", cwd="/work/udl", host="local"),
+                )
+            )
+            chat = await records.save(Chat(owner="human:owner", runner="fake"))
+            return session.id, chat.id
+
+    return asyncio.run(seed())
+
+
+@pytest.fixture
+def served_with_streams(tmp_path: Path) -> Iterator[tuple[Served, uuid.UUID, uuid.UUID]]:
+    config = write_config(tmp_path, free_port(), sqlite=tmp_path / "udl.db", automations=False)
+    session, chat = _seed_stream_records(config)
+    with _serve(config, tmp_path) as server:
+        yield server, session, chat
+
+
+def test_every_live_stream_ends_before_shutdown(
+    served_with_streams: tuple[Served, uuid.UUID, uuid.UUID],
+) -> None:
+    served, session, chat = served_with_streams
+    clients = [
+        _StreamClient(served.url, "/events/stream"),
+        _StreamClient(served.url, "/events/stream"),
+        _StreamClient(served.url, f"/orch/sessions/{session}/stream"),
+        _StreamClient(served.url, f"/orch/chats/{chat}/stream"),
+    ]
+    for client in clients:
+        client.start()
+    httpx.post(
+        f"{served.url}/events",
+        json={"type": "custom.ping", "data": {}, "dedupe_key": "every-stream"},
+        timeout=5,
+    ).raise_for_status()
+    _wait_heard(clients[0], "custom.ping")
+    time.sleep(0.2)  # (the orch streams have taken their bus listeners)
+
+    served.process.send_signal(signal.SIGTERM)
+
+    assert served.process.wait(timeout=20) == 0
+    assert all(client.status == 200 for client in clients)
+    assert all(client.ended.wait(2) for client in clients)
+
+
+def test_a_download_events_stream_does_not_hold_up_stopping(
+    served: Served, fixture_site: FixtureSite, tmp_path: Path
+) -> None:
+    response = httpx.post(
+        f"{served.url}/downloads",
+        json={"urls": [fixture_site.url(Page.SLOW_FILE)], "output_dir": str(tmp_path / "out")},
+        timeout=5,
+    )
+    assert response.status_code == 202, response.text
+    job = DownloadBatch.model_validate(response.json()).jobs[0]
+    client = _StreamClient(served.url, f"/downloads/{job.id}/events")
+    client.start()
+    assert client.status == 200
+
+    served.process.send_signal(signal.SIGTERM)
+    code = served.process.wait(timeout=20)
+
+    assert code == 0
+    assert client.ended.wait(2), "the download stream did not end"
+
+
+def test_a_waiting_download_request_gets_a_503_when_stopping(
+    served: Served, fixture_site: FixtureSite, tmp_path: Path
+) -> None:
+    result: dict[str, object] = {}
+
+    def wait_for_download() -> None:
+        response = httpx.post(
+            f"{served.url}/downloads",
+            params={"wait": "true"},
+            json={"urls": [fixture_site.url(Page.SLOW_FILE)], "output_dir": str(tmp_path / "out")},
+            timeout=60,
+        )
+        result["status"] = response.status_code
+        result["body"] = response.json()
+
+    waiting = threading.Thread(target=wait_for_download, daemon=True)
+    waiting.start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        listed = httpx.get(f"{served.url}/downloads", timeout=5)
+        if listed.status_code == 200:
+            downloads = DownloadList.model_validate(listed.json()).downloads
+            if any(download.status is JobStatus.RUNNING for download in downloads):
+                break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the slow download never started")
+
+    served.process.send_signal(signal.SIGTERM)
+    code = served.process.wait(timeout=20)
+    waiting.join(timeout=2)
+
+    assert code == 0
+    assert result.get("status") == 503
+    assert "stopping" in str(result.get("body"))
+
+
+def test_the_lifespan_shutdown_runs_when_stopping_with_a_download_running(
+    tmp_path: Path, fixture_site: FixtureSite
+) -> None:
+    db_path = tmp_path / "udl.db"
+    config = write_config(tmp_path, free_port(), sqlite=db_path)
+    with _serve(config, tmp_path) as served:
+        response = httpx.post(
+            f"{served.url}/downloads",
+            json={"urls": [fixture_site.url(Page.SLOW_FILE)], "output_dir": str(tmp_path / "out")},
+            timeout=5,
+        )
+        assert response.status_code == 202, response.text
+        job = DownloadBatch.model_validate(response.json()).jobs[0]
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            listed = httpx.get(f"{served.url}/downloads", timeout=5)
+            if listed.status_code == 200:
+                downloads = DownloadList.model_validate(listed.json()).downloads
+                if any(
+                    download.id == job.id and download.status is JobStatus.RUNNING
+                    for download in downloads
+                ):
+                    break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the slow download never started")
+        served.process.send_signal(signal.SIGTERM)
+        assert served.process.wait(timeout=20) == 0
+
+    connection = sqlite3.connect(db_path)
+    try:
+        rows = connection.execute(
+            "select status from download_record where id = ?", (job.id.hex,)
+        ).fetchall()
+    finally:
+        connection.close()
+    assert rows, "the download record was not saved"
+    assert rows[0][0] == JobStatus.CANCELLED
+
+
+def test_with_nobody_listening_stopping_stays_fast_and_a_second_sigterm_changes_nothing(
+    served: Served,
+) -> None:
+    served.process.send_signal(signal.SIGTERM)
+    served.process.send_signal(signal.SIGTERM)
+
+    assert served.process.wait(timeout=20) == 0
+
+
+def test_an_open_mcp_stream_does_not_hold_up_stopping(served: Served) -> None:
+    initialized = httpx.post(
+        f"{served.url}/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        },
+        headers={"Accept": "application/json, text/event-stream"},
+        timeout=5,
+    )
+    initialized.raise_for_status()
+    session = initialized.headers["mcp-session-id"]
+    stream = _StreamClient(
+        served.url,
+        "/mcp",
+        headers={"Accept": "text/event-stream", "Mcp-Session-Id": session},
+    )
+    stream.start()
+    assert stream.status == 200
+
+    served.process.send_signal(signal.SIGTERM)
+
+    assert served.process.wait(timeout=20) == 0
+    assert stream.ended.wait(2), "the MCP stream did not end"
 
 
 def served_operations() -> list[Operation]:
