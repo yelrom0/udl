@@ -5370,6 +5370,7 @@
           "unauthorized",
           "secret_store_error",
           "template_failed",
+          "gate_capped",
           "reauth_required",
           "invalid_filter",
           "already_exists",

@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 # Package Imports
 from udl.clock import Clock
 from udl.core.service import UDLService
-from udl.errors import NotAllowed, PluginFailed, ToolUnavailable, UDLError
+from udl.errors import GateCapped, NotAllowed, PluginFailed, ToolUnavailable, UDLError
 from udl.hosts import Host
 from udl.hosts.shell import HostShell, LocalShell, ResourceLimits, enforces, unit_name
 from udl.plugins.apps.base import AppEvents, AppRecords
@@ -1113,7 +1113,7 @@ class GateJobs:
                     env=guard.env,
                 )
             except NotAllowed as failed:
-                if isinstance(failed, workspace.GateCapped):
+                if isinstance(failed, GateCapped):
                     stopped_names.add(chosen.name)
                 return answer(
                     GuardState.FAILED,
