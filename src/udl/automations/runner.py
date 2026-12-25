@@ -375,7 +375,7 @@ class ActionRunner:
             subscription=run.subscription,
             depth=run.depth,
         )
-        who = await self._principal_for(await self._saved_by_for(run, action), action.access)
+        who = await self.principal_for(await self._saved_by_for(run, action), action.access)
         running = current_run.set(
             CurrentRun(
                 id=run.id, depth=run.depth, action=action.name, subscription=run.subscription
@@ -417,7 +417,7 @@ class ActionRunner:
             )
         return subscription.saved_by
 
-    async def _principal_for(self, saved_by: UUID | None, access: list[str]) -> Principal:
+    async def principal_for(self, saved_by: UUID | None, access: list[str]) -> Principal:
         """The principal an automation runs as: the owner for one saved by the server's key (or
         before there were people); otherwise a system caller acting for the person who last
         saved it, whose account must still be active and in this workspace. Either way its

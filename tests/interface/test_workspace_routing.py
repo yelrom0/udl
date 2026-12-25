@@ -38,11 +38,12 @@ from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.interfaces.cli.app import app as cli_app
 from udl.interfaces.cli.commands import browser
+from udl.people.permissions import BUILT_IN_ROLES
+from udl.people.policy import Statement
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.records import Agent as AgentRecord
 from udl.plugins.apps.orch.records import AgentRecords
-from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
+from udl.plugins.apps.orch.tokens import issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
 
@@ -404,7 +405,11 @@ async def test_a_standalone_udl_refuses_another_workspace_on_mcp(tmp_path: Path)
 async def test_an_agent_token_reaches_only_its_own_workspace_over_the_api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(ROLE_OPERATIONS, AgentRole.IMPLEMENTER, frozenset({"list_schedules"}))
+    monkeypatch.setitem(
+        BUILT_IN_ROLES,
+        "agent-worker",
+        (Statement(effect="allow", permissions=("automations.read",)),),
+    )
     hub = Hub(tmp_path, api_key="s3cret")
     await hub.seed()
     async with hub.client() as client:
@@ -459,7 +464,11 @@ async def test_an_agent_token_reaches_only_its_own_workspace_over_the_api(
 async def test_an_agent_token_reaches_only_its_own_workspace_over_mcp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(ROLE_OPERATIONS, AgentRole.IMPLEMENTER, frozenset({"list_schedules"}))
+    monkeypatch.setitem(
+        BUILT_IN_ROLES,
+        "agent-worker",
+        (Statement(effect="allow", permissions=("automations.read",)),),
+    )
     hub = Hub(tmp_path, api_key="s3cret")
     await hub.seed()
     async with hub.client() as client:

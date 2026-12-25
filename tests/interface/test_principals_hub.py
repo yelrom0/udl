@@ -54,13 +54,13 @@ from udl.interfaces.web.sessions import (
     _is_mcp_path,  # pyright: ignore[reportPrivateUsage]
     _token_route_allowed,  # pyright: ignore[reportPrivateUsage]
 )
-from udl.people.permissions import AREAS
+from udl.people.permissions import AREAS, BUILT_IN_ROLES
+from udl.people.policy import Statement
 from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 from udl.people.records import AccessToken, Membership, ProjectRole, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import Agent as AgentRecord
 from udl.plugins.apps.orch.records import (
@@ -76,7 +76,7 @@ from udl.plugins.apps.orch.records import (
     SessionRecords,
     Task,
 )
-from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, issue_token
+from udl.plugins.apps.orch.tokens import issue_token
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.downloaders.ytdlp import YtDlpDownloader
 from udl.plugins.registry import APPS, DATABASES, DOWNLOADERS
@@ -562,7 +562,11 @@ async def test_a_long_jump_with_the_hubs_services_running_is_quick(tmp_path: Pat
 async def test_an_agent_token_is_its_own_caller(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(ROLE_OPERATIONS, AgentRole.IMPLEMENTER, frozenset({"get_status"}))
+    monkeypatch.setitem(
+        BUILT_IN_ROLES,
+        "agent-worker",
+        (Statement(effect="allow", permissions=("automations.read",)),),
+    )
     async with hub_client(tmp_path) as (client, hub, harness, _clock, app):
         await add_user(hub, "alice", hub_admin=True, role=Role.OWNER)
         services = app.state.workspace_services
@@ -594,7 +598,11 @@ async def test_an_agent_token_is_its_own_caller(
 async def test_a_hub_without_an_api_key_accepts_an_agent_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(ROLE_OPERATIONS, AgentRole.IMPLEMENTER, frozenset({"get_status"}))
+    monkeypatch.setitem(
+        BUILT_IN_ROLES,
+        "agent-worker",
+        (Statement(effect="allow", permissions=("automations.read",)),),
+    )
     async with hub_client(tmp_path, api_key=None, orch=True) as (
         client,
         hub,

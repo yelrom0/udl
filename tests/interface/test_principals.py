@@ -29,12 +29,13 @@ from support.tasks import held
 from udl.config import APISettings
 from udl.core.models import DownloadRequest
 from udl.errors import ErrorCode, ErrorInfo, NotAllowed
+from udl.people.permissions import BUILT_IN_ROLES
+from udl.people.policy import Statement
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.records import Agent as AgentRecord
 from udl.plugins.apps.orch.records import AgentRecords
-from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, OrchTokens, issue_token
+from udl.plugins.apps.orch.tokens import OrchTokens, issue_token
 
 API_KEY: Final = "s3cret"
 TOKEN: Final = "udl_agent_abcdefghijklmnop"  # noqa: S105 - (a fake's own)
@@ -69,7 +70,11 @@ def keyed(tmp_path: Path) -> Harness:
 def may_call_get_status(monkeypatch: pytest.MonkeyPatch) -> None:
     """A role table that lets an agent call `get_status` (one of udl's own: the gate is the
     subject, not the table)."""
-    monkeypatch.setitem(ROLE_OPERATIONS, AgentRole.IMPLEMENTER, frozenset({STATUS}))
+    monkeypatch.setitem(
+        BUILT_IN_ROLES,
+        "agent-worker",
+        (Statement(effect="allow", permissions=("automations.read",)),),
+    )
 
 
 @pytest.fixture

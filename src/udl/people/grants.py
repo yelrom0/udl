@@ -45,6 +45,8 @@ from udl.people.records import (
     Membership,
     Role,
     RoleBinding,
+    User,
+    UserStatus,
 )
 from udl.people.resources import HUB, covers, intersect
 from udl.plugins.apps.base import AppPlugin, AppRecords
@@ -431,6 +433,12 @@ async def ceiling_for(
         return None
     if principal.on_behalf_of is None:
         return None
+    owner = principal.on_behalf_of
+    if owner.kind is PrincipalKind.USER and hub is not None:
+        # (32.8: an owner who is disabled or gone is refused, also mid-task.)
+        found = await hub.list_records(User, RecordQuery(where={"handle": owner.name}, limit=1))
+        if not found or found[0].status is not UserStatus.ACTIVE:
+            return ()
     return await statements_for(
         principal.on_behalf_of,
         workspace,
