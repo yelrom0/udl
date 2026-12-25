@@ -52,6 +52,19 @@ People sign in at `https://hub.example.com/ui/` with a passkey, or with their ha
 the six-digit code from their authenticator app. A recovery code works in place of the app's code,
 once each.
 
+On a hub, the workspace's name beside the **udl** logo opens a menu of the workspaces you may
+open. Choosing one takes you to the same page in that workspace when the new workspace has it
+(a page of one task, question or agent, a panel, or a plugin the workspace does not have opens
+the start page), at `/ui/w/<workspace>/…`; a copied address opens the same page in the same
+workspace. Plain `/ui/…` opens the workspace you chose last (kept with your account), else `default`,
+else the first you are a member of; only the menu remembers that choice, not a link somebody
+sends you.
+On a phone the menu is at the top of the navigation drawer. Somebody who may open only one
+workspace, and a udl without a hub, see no menu. The workspaces the menu lists are the ones the
+server says you may open: your memberships, and for a hub admin every workspace. A workspace
+that is suspended, gone or not yours says so in one sentence and leaves the menu open to choose
+another.
+
 On the **Account** page a person can:
 
 - add another passkey, and rename or remove one; a passkey is named so more than one can live on
@@ -68,7 +81,10 @@ signed in. If you were signed out by removing that passkey, the sign-in page say
 to sign in another way.
 
 `udl login https://hub.example.com` signs a client in through the browser; `udl --hub <name> me`
-shows who you are on this hub.
+shows who you are on this hub. The login keeps the workspace chosen in the browser (or
+`--workspace <name>` / `$UDL_WORKSPACE`); `udl login --token` keeps `default` unless
+`--workspace` is given. Later `udl --hub <name>` commands use that workspace, and `-W <name>`
+overrides it for one command.
 
 ## When somebody cannot get in
 
@@ -134,6 +150,48 @@ udl tokens rm <token-id>
 
 A connected program (an MCP client or another OAuth application) is listed under **Account →
 Connected programs** with what it may do and where. Disconnect one there.
+
+### Connecting a program on another computer
+
+A program that listens only on this computer (an MCP client such as Claude Code) signs in with a
+loopback callback address. If you started the program on another computer — for example Claude
+Code running on a server you reached over SSH — the browser on your own computer cannot load that
+`localhost` address. After **Allow**, the consent page therefore stays on udl and asks **Where is
+the program running?**, with two equal ways to finish the sign-in:
+
+- **On another computer, for example over SSH:** copy the address the page shows and paste it into
+  the terminal where you started the program. With Claude Code:
+
+  ```sh
+  claude mcp login --no-browser <name>
+  ```
+
+  Open the address it prints on your own computer, allow it, then copy the address from the page
+  and paste it back into the terminal. The address holds a sign-in code: whoever has it can
+  connect as you, so paste it only into a terminal where you started this sign-in yourself, and
+  never send it to anyone. It works for 10 minutes (60 seconds for a program at a web address).
+
+- **Forward the callback port over SSH** so your browser can reach the program's port, and nothing
+  has to be copied. On your own computer, open the tunnel:
+
+  ```sh
+  ssh -L 54109:localhost:54109 you@server.example
+  ```
+
+  Then, in the SSH session on the server, add the program and sign it in:
+
+  ```sh
+  claude mcp add --transport http --callback-port 54109 <name> https://udl.example.com/w/default/mcp
+  claude mcp login --no-browser <name>
+  ```
+
+  Open the address Claude Code prints in the browser on your computer, allow it, and choose
+  **On this computer → Continue to <name>**, which opens the program's address in a new tab.
+
+The same two ways are shown after **Don't allow** ("Not allowed: the program gets no access"), so
+the refusal reaches the program on the other computer too. The address is kept only in the page's
+memory: never in udl's address bar, its history, a log or the browser's storage, and it is
+forgotten when the page is left or the time is over.
 
 People make and revoke their tokens and disconnect programs on the **Account** page. On the hub's
 own machine, the CLI can make and revoke a person's tokens for them; no token, program or agent

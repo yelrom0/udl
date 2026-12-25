@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 /**
  * 24.6's generated page, in a real browser: the e2e config loads `tests/support/e2e_plugins/fake.py`,
@@ -13,14 +14,14 @@ import { expect, test } from "@playwright/test";
 test("a plugin with no UI plugin gets a page that does something", async ({ page }, info) => {
 	// (The two projects share one server and its database: each connects an account of its own.)
 	const name = `work-${info.project.name}`;
-	await page.goto("/ui/plugins");
+	await gotoWorkspace(page, "/ui/plugins");
 
 	// (The Plugins page links every plugin to its generated page.)
 	// (The drawer has the plugin's page too: the list's own link is the one to click.)
 	const link = page.getByRole("main").getByRole("link", { name: "Fake" });
 	await expect(link).toBeVisible();
 	await link.click();
-	await expect(page).toHaveURL(/\/ui\/p\/fake\/?$/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/fake\/?$/);
 	await expect(page.getByRole("heading", { level: 2, name: "Fake" })).toBeVisible();
 
 	// (Its tabs are the ones it has something for.)
@@ -104,7 +105,7 @@ test("another plugin's manifest guides the page (24.7)", async ({ page }, info) 
 	// (`web/packages/template`'s manifest hides the fake's `ping` and draws its `count_things`
 	// itself: guidance names operations, and the page it guides is udl's.)
 	const name = `work-${info.project.name}`;
-	await page.goto("/ui/p/fake/");
+	await gotoWorkspace(page, "/ui/p/fake/");
 	await page.getByRole("tab", { name: "operations" }).click();
 
 	// -- the operation its guidance hides is not drawn ---------------------------------------

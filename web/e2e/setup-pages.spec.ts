@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 /**
  * 29.9's setup pages, in a real browser: the pages udl generates for its own plugins read as the
@@ -13,11 +14,11 @@ import { expect, test } from "@playwright/test";
 test("a plugin's setup operations read in groups, with fields that say what goes in them", async ({
 	page,
 }) => {
-	await page.goto("/ui/plugins");
+	await gotoWorkspace(page, "/ui/plugins");
 
 	// -- udl's own page: the hosts, then the secrets --------------------------------------
 	await page.getByRole("main").getByRole("link", { name: "udl", exact: true }).click();
-	await expect(page).toHaveURL(/\/ui\/p\/udl\/?$/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/udl\/?$/);
 	await page.getByRole("tab", { name: "operations" }).click();
 
 	// (A group is the page's own heading: what a person does first, first.)
@@ -39,7 +40,7 @@ test("a plugin's setup operations read in groups, with fields that say what goes
 	await expect(token).toHaveAttribute("placeholder", "ops_…");
 
 	// -- the orchestrator's page: its setup operations, and only those ---------------------
-	await page.goto("/ui/p/orch/");
+	await gotoWorkspace(page, "/ui/p/orch/");
 	await page.getByRole("tab", { name: "operations" }).click();
 
 	for (const group of ["Machines", "Projects", "Repos", "Import"]) {

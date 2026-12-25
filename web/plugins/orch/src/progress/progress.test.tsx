@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { RouteProps } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Forecast, SeriesPoint } from "../model";
+import { chooseProject, setProjectCount } from "../stores/project";
 import { fakeCtx, settle } from "../testing/fake";
 import { plot } from "./burnUp";
 import { ProgressPage } from "./progress";
@@ -14,6 +15,9 @@ const NOW = new Date("2026-11-27T12:00:00Z");
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	vi.setSystemTime(NOW);
+	localStorage.clear();
+	chooseProject("udl");
+	setProjectCount(0);
 });
 
 afterEach(() => {
@@ -133,10 +137,11 @@ function drawn(search: Record<string, string> = {}) {
 	return fake;
 }
 
-/** The page, read once. */
+/** The page, read once (the project first, then its progress). */
 async function read(): Promise<void> {
-	await settle();
-	await settle();
+	for (let turn = 0; turn < 4; turn += 1) {
+		await settle();
+	}
 }
 
 describe("the progress page (29.11)", () => {
@@ -287,16 +292,7 @@ describe("the progress page (29.11)", () => {
 		);
 		// (The shell navigates by drawing the page again with the new URL, which is what the
 		// second change is made from.)
-		const { rerender } = render(view({}));
-		await read();
-
-		fireEvent.change(screen.getByLabelText("Project"), { target: { value: "other" } });
-		await read();
-		expect(fake.navigations.at(-1)).toBe(
-			"/p/orch/progress?project=other&range=6w&series=merged,scope,forecast",
-		);
-
-		rerender(view({ project: "other" }));
+		const { rerender } = render(view({ project: "other" }));
 		await read();
 		fireEvent.change(screen.getByLabelText("Range"), { target: { value: "2w" } });
 		await read();
@@ -329,12 +325,12 @@ describe("the progress page (29.11)", () => {
 		expect(fake.calls.at(-1)?.request).toEqual({ project: "other", all: true });
 	});
 
-	it("reads the project and range the URL names", async () => {
+	it("reads the project and range the URL names, with no project menu of its own", async () => {
 		const fake = drawn({ project: "other", range: "all" });
 		await read();
 
 		expect(fake.calls.at(-1)?.request).toEqual({ project: "other", all: true });
-		expect((screen.getByLabelText("Project") as HTMLSelectElement).value).toBe("other");
+		expect(screen.queryByLabelText("Project")).toBeNull();
 		expect((screen.getByLabelText("Range") as HTMLSelectElement).value).toBe("all");
 	});
 
@@ -443,7 +439,7 @@ describe("the progress page (29.11)", () => {
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
 		await read();
 
-		expect(screen.getByText("No project yet, so there is nothing to measure.")).toBeTruthy();
+		expect(screen.getByText("There is no project to work in yet.")).toBeTruthy();
 	});
 
 	it("takes the last six weeks when the URL names a range it does not know", async () => {
@@ -610,7 +606,7 @@ describe("the progress page (29.11)", () => {
 		const view = (search: Record<string, string>) => (
 			<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={search} />
 		);
-		const { rerender } = render(view({}));
+		const { rerender } = render(view({ range: "2w" }));
 		await read();
 		const svg = screen.getByLabelText("The burn-up's lines");
 		vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
@@ -634,6 +630,7 @@ describe("the progress page (29.11)", () => {
 		await read();
 
 		expect(screen.queryByLabelText("Merged on 14 Nov")).toBeNull();
+		expect((screen.getByLabelText("Range") as HTMLSelectElement).value).toBe("6w");
 	});
 
 	it("keeps the last series ticked and disabled so the address never has none", async () => {

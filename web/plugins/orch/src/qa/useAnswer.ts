@@ -1,5 +1,5 @@
 import type { UIContext } from "@udl/ui-sdk";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { messageOf } from "../json";
 import type { Question } from "../model";
 
@@ -28,8 +28,16 @@ export function useAnswer(
 ): Answering {
 	const [answering, setAnswering] = useState<ReadonlySet<string>>(() => new Set());
 	const [refused, setRefused] = useState<string | null>(null);
+	const liveProject = useRef(project);
+	liveProject.current = project;
+	useEffect(() => {
+		void project;
+		setAnswering(new Set());
+		setRefused(null);
+	}, [project]);
 
 	const answer = (question: Question, choice: string): void => {
+		const asked = project;
 		setAnswering((was) => new Set(was).add(question.key));
 		setRefused(null);
 		void (async () => {
@@ -37,17 +45,21 @@ export function useAnswer(
 				await ctx.call("orch_answer", { project, key: question.key, answer: choice });
 			} catch (failure) {
 				// (A refusal is udl's, and it says why: the question stays, and the reason does too.)
-				setRefused(messageOf(failure));
+				if (liveProject.current === asked) {
+					setRefused(messageOf(failure));
+				}
 			}
 			// (The read comes before the button is taken back: a second click while it is out would
 			// answer a question that is already answered. `orch.question.answered` would read it
 			// too, but the button would wait for the event to arrive.)
 			await refresh();
-			setAnswering((was) => {
-				const left = new Set(was);
-				left.delete(question.key);
-				return left;
-			});
+			if (liveProject.current === asked) {
+				setAnswering((was) => {
+					const left = new Set(was);
+					left.delete(question.key);
+					return left;
+				});
+			}
 		})();
 	};
 

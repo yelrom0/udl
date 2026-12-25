@@ -1,0 +1,129 @@
+import { expect, type Page, test } from "@playwright/test";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
+
+/**
+ * 45.12's proof in a real browser: with two projects, the project menu in udl's header chooses
+ * one from any page; pages that need no project stay as they are, and the next page that needs
+ * one opens in the chosen project. The menu searches by name and title and works from the
+ * keyboard.
+ */
+
+test.use({ storageState: SIGNED_IN });
+
+const SECOND = "z-e2e-second";
+
+async function call(page: Page, name: string, body: unknown): Promise<unknown> {
+	const answer = await page.request.post(`/plugins/orch/${name}`, {
+		data: body,
+		headers: { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin },
+	});
+	expect(answer.ok(), `${name}: ${await answer.text()}`).toBe(true);
+	return answer.json();
+}
+
+/** Two projects, the second with a feature of its own so a board opened there is distinct. */
+async function seed(page: Page): Promise<void> {
+	await gotoWorkspace(page, "/ui/");
+	await call(page, "set_project", { name: "udl", title: "udl" });
+	await call(page, "set_project", { name: SECOND, title: "The Second Project" });
+	await call(page, "set_feature", {
+		project: SECOND,
+		key: "second-feature",
+		title: "Only in the second project",
+	});
+}
+
+test.afterEach(async ({ page }) => {
+	try {
+		await call(page, "delete_project", { name: SECOND });
+	} catch {
+		// (The page may already be gone when a test failed before seeding.)
+	}
+});
+
+test("the header fits with two projects and two workspaces at every width (45.12)", async ({
+	page,
+}) => {
+	await page.route("**/session/workspaces", (route) =>
+		route.fulfill({ json: { workspaces: ["default", "udl"] } }),
+	);
+	await seed(page);
+	for (const width of [320, 360, 390, 768, 1024, 1280, 1600]) {
+		await page.setViewportSize({ width, height: 844 });
+		await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
+		if (width < 1024) {
+			await page.locator("header.udl-header").getByRole("button", { name: "Menu" }).click();
+		}
+		await expect(page.getByRole("button", { name: "udl", exact: true })).toBeVisible();
+		const measured = await page.evaluate(() => {
+			const header = document.querySelector("header.udl-header");
+			if (header === null) {
+				return null;
+			}
+			const box = header.getBoundingClientRect();
+			const items = [...header.querySelectorAll("a, button, select")].filter((element) => {
+				const rect = element.getBoundingClientRect();
+				return rect.width > 0 && rect.height > 0;
+			});
+			return {
+				box: { x: box.x, width: box.width, height: box.height },
+				layoutWidth: header.parentElement?.clientWidth ?? document.documentElement.clientWidth,
+				outside: items.filter((element) => {
+					const rect = element.getBoundingClientRect();
+					return rect.x < box.x - 0.5 || rect.x + rect.width > box.x + box.width + 0.5;
+				}).length,
+				scroll: document.documentElement.scrollWidth <= window.innerWidth,
+			};
+		});
+		expect(measured).not.toBeNull();
+		if (measured === null) {
+			continue;
+		}
+		expect(measured.box.width).toBeCloseTo(measured.layoutWidth, 0);
+		expect(measured.box.x + measured.box.width).toBeLessThanOrEqual(width + 0.5);
+		expect(measured.box.height).toBeLessThanOrEqual(48.5);
+		expect(measured.outside, `outside at ${width}`).toBe(0);
+		expect(measured.scroll, `scroll at ${width}`).toBe(true);
+		if (width < 1024) {
+			await page.locator("header.udl-header").getByRole("button", { name: "Menu" }).click();
+		}
+	}
+});
+
+test("a project chosen on a page that needs none stays there, and the next board opens in it (45.12)", async ({
+	page,
+}) => {
+	await seed(page);
+	await gotoWorkspace(page, "/ui/settings");
+	await expect(page.getByRole("button", { name: "udl", exact: true })).toBeVisible();
+	const before = page.url();
+	await page.getByRole("button", { name: "udl", exact: true }).click();
+	await page.getByRole("combobox", { name: "Search projects" }).fill("Second");
+	await page.getByRole("option", { name: /The Second Project/ }).click();
+	await expect(page).toHaveURL(before);
+
+	await gotoWorkspace(page, "/ui/p/orch/board");
+	await expect(
+		page.locator(".udl-plugin-slot").getByText("Only in the second project"),
+	).toBeVisible();
+	await expect(page).toHaveURL(/project=z-e2e-second/);
+});
+
+test("the board follows the project chosen in the menu, with the search and the keyboard (45.12)", async ({
+	page,
+}) => {
+	await seed(page);
+	await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
+	const menu = page.getByRole("button", { name: "udl", exact: true });
+	await expect(menu).toBeVisible();
+	await menu.click();
+	const field = page.getByRole("combobox", { name: "Search projects" });
+	await expect(field).toBeFocused();
+	await field.fill("Second");
+	await expect(page.getByRole("option", { name: /The Second Project/ })).toBeVisible();
+	await field.press("Enter");
+	await expect(page).toHaveURL(/project=z-e2e-second/);
+	await expect(
+		page.locator(".udl-plugin-slot").getByText("Only in the second project"),
+	).toBeVisible();
+});

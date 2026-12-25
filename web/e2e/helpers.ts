@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { expect, type Page, type Playwright } from "@playwright/test";
+import { expect, type Page, type Playwright, type Response } from "@playwright/test";
 
 /** The API key `tests/support/e2e.py` gives the server (its `API_KEY`). */
 export const API_KEY = "e2e-key";
@@ -17,6 +17,40 @@ export async function signIn(page: Page): Promise<void> {
 	await page.getByLabel("API key").fill(API_KEY);
 	await page.getByRole("button", { name: "Sign in" }).click();
 	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+}
+
+/** The workspace-free addresses: sign-in, invitation, reset, pairing, authorize and device. */
+const WORKSPACE_FREE = ["/login", "/invite", "/reset", "/pair", "/authorize", "/device"];
+
+/** A page's address in `workspace`, so the shell does not have to redirect a plain `/ui/...`
+ * address first. Workspace-free paths and addresses already under `/ui/w/<name>/` are left as
+ * they are; an absolute URL keeps its origin. */
+export function workspaceUrl(path: string, workspace = "default"): string {
+	const absolute = /^https?:\/\//.test(path);
+	const parsed = absolute ? new URL(path) : null;
+	const pathname = parsed?.pathname ?? path;
+	const rest = pathname.startsWith("/ui") ? pathname.slice(3) || "/" : pathname;
+	const free = WORKSPACE_FREE.some((one) => rest === one || rest.startsWith(`${one}/`));
+	const next =
+		rest === "/ui" || !pathname.startsWith("/ui")
+			? pathname
+			: /^\/ui\/w\//.test(pathname) || free
+				? pathname
+				: `/ui/w/${encodeURIComponent(workspace)}${rest.startsWith("/") ? rest : `/${rest}`}`;
+	if (parsed !== null) {
+		parsed.pathname = next;
+		return parsed.href;
+	}
+	return `${next}${path.slice(pathname.length)}`;
+}
+
+/** Open a page directly in its workspace (the workspace is in the address, no redirect). */
+export async function gotoWorkspace(
+	page: Page,
+	path: string,
+	workspace = "default",
+): Promise<Response | null> {
+	return page.goto(workspaceUrl(path, workspace));
 }
 
 /** What the inbox answers that the nav's and the bell's tests count. */
@@ -225,7 +259,7 @@ export async function seedProject(
 		}),
 	});
 	expect(made.status, await made.text()).toBe(200);
-	const key = { "X-API-Key": API_KEY };
+	const key = { "X-API-Key": API_KEY, "X-UDL-Workspace": workspace };
 	const featureAnswer = await page.request.post(`${url}/plugins/orch/set_feature`, {
 		headers: key,
 		data: { project, key: feature, title: featureTitle },
@@ -268,14 +302,14 @@ export const INITIALIZE = {
 export async function registerClient(
 	playwright: Playwright,
 	url: string,
-	options: { endpoint?: string; name?: string } = {},
+	options: { endpoint?: string; name?: string; redirectUri?: string } = {},
 ): Promise<string> {
 	const context = await playwright.request.newContext({ baseURL: url, maxRedirects: 0 });
 	try {
 		const answer = await context.post(options.endpoint ?? "/oauth/register", {
 			data: {
 				client_name: options.name ?? "Test app",
-				redirect_uris: [`${url}/ui/account`],
+				redirect_uris: [options.redirectUri ?? `${url}/ui/account`],
 				token_endpoint_auth_method: "none",
 			},
 		});
@@ -293,7 +327,7 @@ export async function startAuthorization(
 	url: string,
 	clientId: string,
 	state: string,
-	options: { endpoint?: string } = {},
+	options: { endpoint?: string; redirectUri?: string } = {},
 ): Promise<{ requestId: string; verifier: string }> {
 	const context = await playwright.request.newContext({ baseURL: url, maxRedirects: 0 });
 	try {
@@ -303,7 +337,7 @@ export async function startAuthorization(
 			params: {
 				response_type: "code",
 				client_id: clientId,
-				redirect_uri: `${url}/ui/account`,
+				redirect_uri: options.redirectUri ?? `${url}/ui/account`,
 				state,
 				code_challenge: challenge,
 				code_challenge_method: "S256",

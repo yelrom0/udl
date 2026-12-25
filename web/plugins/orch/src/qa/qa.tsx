@@ -1,7 +1,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "../crumbs";
-import { useQuestions } from "../hooks";
+import { usePageProject, useQuestions } from "../hooks";
 import { Page, Said } from "../page";
 import { Answered, OpenQuestions } from "./questions";
 import { useAnswer } from "./useAnswer";
@@ -17,17 +17,24 @@ const WHAT = "What agents are asking, and what was decided: the blocking ones fi
  * `orch.question.asked` and `orch.question.answered`, so a question asked while the page is open
  * arrives without a reload. Answering is 29.3's handler, shared: `orch_answer`, then a read.
  */
-export const QaPage: Component<RouteProps> = ({ ctx }) => {
-	const { project, questions, error, refresh } = useQuestions(ctx);
+export const QaPage: Component<RouteProps> = ({ ctx, search }) => {
+	const page = usePageProject(ctx, "questions", search);
+	const ready = page.loaded && page.error === null;
+	const { project, questions, error, refresh } = useQuestions(ctx, page.project, ready);
 	// (29.3's handler, shared with the inbox: one place decides what answering does. The project
-	// is the store's own, from `orch_list_questions`' answer — never the first question's.)
-	const { answering, refused, answer } = useAnswer(ctx, project, refresh);
+	// is the page's, else the store's own, from `orch_list_questions`' answer.)
+	const { answering, refused, answer } = useAnswer(
+		ctx,
+		page.project !== "" ? page.project : project,
+		refresh,
+	);
+	const shownError = page.error ?? error;
 
-	if (error !== null) {
+	if (shownError !== null) {
 		return (
 			<Page ctx={ctx} crumbs={pageCrumbs("Q&A")} title="Q&A">
 				<p className="text-error" role="alert">
-					{error}
+					{shownError}
 				</p>
 			</Page>
 		);

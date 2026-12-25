@@ -1,9 +1,9 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Entry } from "../contents";
 import { trail } from "../crumbs";
-import { useInbox } from "../hooks";
+import { useInbox, usePageProject } from "../hooks";
 import { Page, Said } from "../page";
 import { useAnswer } from "../qa/useAnswer";
 import { Contents, entryOf, Section } from "../sections";
@@ -41,19 +41,31 @@ const WHAT = "What needs you: questions, PRs ready to merge, and things only a p
  * reads the inbox again, so the question leaves and its button comes back at once — without
  * waiting for `orch.question.answered` (28.5) to arrive.
  */
-export const InboxPage: Component<RouteProps> = ({ ctx }) => {
+export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 	const [who, setWho] = useState<"me" | "all" | undefined>(undefined);
-	const { inbox, error, refresh } = useInbox(ctx, who);
+	const page = usePageProject(ctx, "inbox", search);
+	const ready = page.loaded && page.error === null;
+	useEffect(() => {
+		void page.project;
+		setWho(undefined);
+	}, [page.project]);
+
+	const { inbox, error, refresh } = useInbox(ctx, who, page.project, ready);
 	const now = useNow();
 	// (29.3's handler, shared with 29.7's page: one place decides what answering does. It is
 	// called before the early returns below — a hook is called every draw or none.)
-	const { answering, refused, answer } = useAnswer(ctx, inbox?.project ?? "", refresh);
+	const { answering, refused, answer } = useAnswer(
+		ctx,
+		page.project !== "" ? page.project : (inbox?.project ?? ""),
+		refresh,
+	);
+	const shownError = page.error ?? error;
 
-	if (error !== null) {
+	if (shownError !== null) {
 		return (
 			<Page ctx={ctx} crumbs={trail()} title="Inbox">
 				<p className="text-error" role="alert">
-					{error}
+					{shownError}
 				</p>
 			</Page>
 		);

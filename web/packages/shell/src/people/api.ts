@@ -5,6 +5,7 @@
  */
 
 import { askConfirmation, ConfirmationCancelled } from "../stores/confirmation";
+import { workspaceFetch } from "../workspace";
 
 export class PeopleError extends Error {
 	readonly status: number;
@@ -237,7 +238,7 @@ async function request(
 	}
 	let answer: Response;
 	try {
-		answer = await fetch(path, {
+		answer = await workspaceFetch(path, {
 			method,
 			credentials: "same-origin",
 			headers,
@@ -696,10 +697,17 @@ export async function getOAuthRequest(id: string): Promise<OAuthRequestInfo> {
 	};
 }
 
+export interface OAuthAnswer {
+	/** Where the program waits: a loopback address for a program on this computer. */
+	readonly redirectTo: string;
+	/** How many seconds the code in that address works (0 when the request was refused). */
+	readonly expiresIn: number;
+}
+
 export async function answerOAuthRequest(
 	id: string,
 	input: { allow: boolean; workspace?: string; scopes?: readonly string[] },
-): Promise<string> {
+): Promise<OAuthAnswer> {
 	const body = object(
 		await request(`/auth/oauth/requests/${encodeURIComponent(id)}`, {
 			method: "POST",
@@ -707,7 +715,18 @@ export async function answerOAuthRequest(
 		}),
 		"authorization answer",
 	);
-	return text(body.redirect_to, "redirect address");
+	return {
+		redirectTo: text(body.redirect_to, "redirect address"),
+		expiresIn:
+			body.expires_in === undefined ? 0 : count(body.expires_in, "how long the address works"),
+	};
+}
+
+function count(value: unknown, what: string): number {
+	if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+		throw new PeopleError(`udl gave an unexpected answer (${what})`);
+	}
+	return value;
 }
 
 export async function getDevicePage(code: string): Promise<DevicePageInfo> {

@@ -13,6 +13,7 @@ export function ThemeSwitcher() {
 		<select
 			className="select select-sm w-24"
 			aria-label="Theme"
+			title="Theme"
 			value={current}
 			onChange={(event) => {
 				const chosen = event.target.value;

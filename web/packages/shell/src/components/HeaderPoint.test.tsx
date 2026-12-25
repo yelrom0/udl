@@ -41,14 +41,17 @@ function filling(key: string): { mount: Mount<HeaderProps> } {
 }
 
 /** A registry with the contributions a test names, in order. */
-function registryWith(entries: readonly [string, PluginIdentity][]): Registry {
+function registryWith(
+	entries: readonly ([string, PluginIdentity] | [string, PluginIdentity, "start" | "end"])[],
+): Registry {
 	const registry = new Registry();
-	for (const [key, plugin] of entries) {
+	for (const [key, plugin, place] of entries) {
 		const contribution: Contribution<HeaderProps> = {
 			plugin,
 			key,
 			id: key,
 			entry: key,
+			...(place === undefined ? {} : { place }),
 			mount: filling(key).mount,
 		};
 		registry.point("header").add(key, contribution);
@@ -130,6 +133,8 @@ describe("the header point", () => {
 
 		const link = await screen.findByRole("link", { name: /Changes/ });
 		expect(link.getAttribute("href")).toBe("/ui/account");
+		expect(link.getAttribute("aria-label")).toBe("Changes, 2 unseen");
+		expect(link.getAttribute("title")).toBe("Changes, 2 unseen");
 		expect(link.textContent).toContain("2 unseen");
 		expect(link.querySelector(".badge")?.textContent).toBe("2");
 		expect(calls).toContain("/hub/notices");
@@ -153,5 +158,62 @@ describe("the header point", () => {
 		const uiOnly = registryWith([["templar/note", { ...ORCH, name: "templar" }]]);
 		render(<HeaderPoint registry={uiOnly} />);
 		await screen.findByRole("button", { name: "templar/note" });
+	});
+
+	it("shows the unseen-changes badge only at the end, once, with both places drawn", async () => {
+		let loads = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				loads += 1;
+				return new Response(JSON.stringify({ notices: [], unseen: 2 }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}),
+		);
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 2 });
+		const registry = registryWith([
+			["orch/project", ORCH, "start"],
+			["orch/bell", ORCH],
+		]);
+
+		const { container } = render(
+			<>
+				<HeaderPoint place="start" registry={registry} />
+				<HeaderPoint place="end" registry={registry} />
+			</>,
+		);
+		await screen.findByRole("link", { name: /Changes/ });
+		expect(screen.getAllByRole("link", { name: /Changes/ })).toHaveLength(1);
+		expect(container.querySelectorAll(".badge")).toHaveLength(1);
+		expect(loads).toBe(1);
+	});
+
+	it("draws nothing at an empty start, not even a slot", () => {
+		usePeople.setState({ viewer: "person", hubAdmin: false, reads: [], unseenNotices: 2 });
+		const { container } = render(<HeaderPoint place="start" registry={registryWith([])} />);
+		expect(container.innerHTML).toBe("");
+	});
+
+	it("draws each contribution at its place: start beside the workspace, end (the default) beside the theme", async () => {
+		const registry = registryWith([
+			["orch/project", ORCH, "start"],
+			["orch/bell", ORCH],
+		]);
+
+		const start = render(<HeaderPoint place="start" registry={registry} />);
+		await screen.findByRole("button", { name: "orch/project" });
+		expect(screen.queryByRole("button", { name: "orch/bell" })).toBeNull();
+		start.unmount();
+
+		const end = render(<HeaderPoint registry={registry} />);
+		await screen.findByRole("button", { name: "orch/bell" });
+		expect(screen.queryByRole("button", { name: "orch/project" })).toBeNull();
+		end.unmount();
+
+		render(<HeaderPoint place="end" registry={registry} />);
+		await screen.findByRole("button", { name: "orch/bell" });
+		expect(screen.queryByRole("button", { name: "orch/project" })).toBeNull();
 	});
 });

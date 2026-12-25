@@ -3,6 +3,7 @@ import {
 	API_KEY,
 	acceptPasswordInvite,
 	addVirtualAuthenticator,
+	gotoWorkspace,
 	hub,
 	makeInvite,
 	SIGNED_OUT,
@@ -80,7 +81,7 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	const password = "correct horse battery";
 	const { token } = await makeInvite(email);
 
-	await page.goto(`${url}/ui/invite#${token}`);
+	await gotoWorkspace(page, `${url}/ui/invite#${token}`);
 	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
 	await expect(page).not.toHaveURL(/#/);
 	await page.getByLabel("Handle").fill(handle);
@@ -104,7 +105,7 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	await page.getByLabel("Code or recovery code").fill(codes[0] ?? "");
 	await page.getByRole("button", { name: "Sign in", exact: true }).click();
 	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
-	await page.goto(`${url}/ui/account`);
+	await gotoWorkspace(page, `${url}/ui/account`);
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 
 	const secondFactor = page
@@ -129,7 +130,7 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 	await page.getByLabel("Code or recovery code").fill(newCodes[0] ?? "");
 	await page.getByRole("button", { name: "Sign in", exact: true }).click();
 	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
-	await page.goto(`${url}/ui/account`);
+	await gotoWorkspace(page, `${url}/ui/account`);
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 
 	const second = await playwright.request.newContext({
@@ -188,7 +189,7 @@ test("an admin gives a person a new way in from the Members page and the link re
 	expect(token.length).toBeGreaterThan(10);
 
 	await signOut(page);
-	await page.goto(`${url}/ui/reset#${token}`);
+	await gotoWorkspace(page, `${url}/ui/reset#${token}`);
 	await expect(page.getByRole("heading", { name: "Reset your sign-in" })).toBeVisible();
 	await expect(page).not.toHaveURL(/#/);
 	await page.getByRole("button", { name: "Use a password and authenticator app" }).click();
@@ -221,7 +222,7 @@ test("the people pages fit a phone and work from the keyboard", async ({ page })
 	const handle = unique("dana");
 	const { token } = await makeInvite(`${handle}@example.com`);
 	await page.setViewportSize({ width: 360, height: 800 });
-	await page.goto(`${url}/ui/invite#${token}`);
+	await gotoWorkspace(page, `${url}/ui/invite#${token}`);
 	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
 	const fits = async () =>
 		page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
@@ -260,7 +261,7 @@ test("accepts a passkey invitation with a virtual authenticator and signs in wit
 	const email = `${handle}@example.com`;
 	const { token } = await makeInvite(email);
 
-	await page.goto(`${url}/ui/invite#${token}`);
+	await gotoWorkspace(page, `${url}/ui/invite#${token}`);
 	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
 	await addVirtualAuthenticator(page);
 	await page.getByLabel("Handle").fill(handle);
@@ -282,7 +283,7 @@ test("a passkey account protects its only way in, adds another passkey and remov
 	const handle = unique("frank");
 	const { token } = await makeInvite(`${handle}@example.com`);
 
-	await page.goto(`${url}/ui/invite#${token}`);
+	await gotoWorkspace(page, `${url}/ui/invite#${token}`);
 	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
 	await addVirtualAuthenticator(page);
 	await page.getByLabel("Handle").fill(handle);
@@ -327,7 +328,7 @@ test("removing the passkey this browser signed in with signs out and the other p
 	const handle = unique("henry");
 	const { token } = await makeInvite(`${handle}@example.com`);
 
-	await page.goto(`${url}/ui/invite#${token}`);
+	await gotoWorkspace(page, `${url}/ui/invite#${token}`);
 	await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
 	await addVirtualAuthenticator(page);
 	await page.getByLabel("Handle").fill(handle);
@@ -567,18 +568,18 @@ test("a member sees Downloads and the other udl pages, and the plugin pages", as
 	await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 	await openAccountThroughSettings(page);
 
-	await page.goto(`${url}/ui/downloads`);
+	await gotoWorkspace(page, `${url}/ui/downloads`);
 	await expect(page.getByRole("heading", { level: 1, name: "Downloads" })).toBeVisible();
-	await page.goto(`${url}/ui/events`);
+	await gotoWorkspace(page, `${url}/ui/events`);
 	await expect(page.getByRole("heading", { level: 1, name: "Events" })).toBeVisible();
-	await page.goto(`${url}/ui/p/orch/agents`);
+	await gotoWorkspace(page, `${url}/ui/p/orch/agents`);
 	await expect(
 		page.locator(".udl-plugin-slot").getByRole("heading", { name: "Agents" }),
 	).toBeVisible();
 
 	// (A phone's width: the page fits, and the drawer still lists their pages.)
 	await page.setViewportSize({ width: 360, height: 800 });
-	await page.goto(`${url}/ui/downloads`);
+	await gotoWorkspace(page, `${url}/ui/downloads`);
 	await expect(page.getByRole("heading", { level: 1, name: "Downloads" })).toBeVisible();
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
 		true,
@@ -612,22 +613,24 @@ test("a guest on one project sees that project's board and none of another", asy
 	await guestSettings.getByRole("link", { name: "Account", exact: true }).click();
 	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 
-	await page.goto(`${url}/ui/p/orch/board?project=alpha`);
+	await gotoWorkspace(page, `${url}/ui/p/orch/board?project=alpha`);
 	await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
 	await expect(page.getByText("Alpha work")).toBeVisible();
 	await expect(page.getByText("Beta work")).toHaveCount(0);
 
-	await page.goto(`${url}/ui/p/orch/board?project=beta`);
-	await expect(page.getByText(/needs the orch\.read permission/)).toBeVisible();
+	await gotoWorkspace(page, `${url}/ui/p/orch/board?project=beta`);
+	await expect(
+		page.getByText(/That project isn't available\. Choose another project\./),
+	).toBeVisible();
 	await expect(page.getByText("Beta work")).toHaveCount(0);
 
-	await page.goto(`${url}/ui/downloads`);
+	await gotoWorkspace(page, `${url}/ui/downloads`);
 	await expect(page.getByText("Your role doesn't include this page.")).toBeVisible();
 	await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
 
 	// (A phone's width: the board fits, and only their project's page is in the drawer.)
 	await page.setViewportSize({ width: 360, height: 800 });
-	await page.goto(`${url}/ui/p/orch/board?project=alpha`);
+	await gotoWorkspace(page, `${url}/ui/p/orch/board?project=alpha`);
 	await expect(page.getByText("Alpha work")).toBeVisible();
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
 		true,
@@ -651,7 +654,7 @@ test("a guest on one project sees that project's board and none of another", asy
 
 test("an invalid invitation shows the server's words and no form", async ({ page }) => {
 	const { url } = hub();
-	await page.goto(`${url}/ui/invite#not-a-real-invitation`);
+	await gotoWorkspace(page, `${url}/ui/invite#not-a-real-invitation`);
 	await expect(page).not.toHaveURL(/#/);
 	await expect(page.getByRole("alert")).toBeVisible();
 	await expect(page.getByRole("alert")).not.toHaveText("");
@@ -661,12 +664,12 @@ test("an invalid invitation shows the server's words and no form", async ({ page
 
 test("the hub's API key has no account page", async ({ page }) => {
 	const { url } = hub();
-	await page.goto(`${url}/ui/login`);
+	await gotoWorkspace(page, `${url}/ui/login`);
 	await page.getByRole("button", { name: "Sign in as the hub's owner" }).click();
 	await page.getByLabel("API key").fill(API_KEY);
 	await page.getByRole("button", { name: "Sign in", exact: true }).click();
 	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
-	await page.goto(`${url}/ui/account`);
+	await gotoWorkspace(page, `${url}/ui/account`);
 	await expect(page.getByText(/signed in with this hub's API key/)).toBeVisible();
 	await expect(page.getByRole("link", { name: "Account", exact: true })).toHaveCount(0);
 });
@@ -674,7 +677,7 @@ test("the hub's API key has no account page", async ({ page }) => {
 test("the login and account pages fit a phone", async ({ page }) => {
 	const { url } = hub();
 	await page.setViewportSize({ width: 360, height: 800 });
-	await page.goto(`${url}/ui/login`);
+	await gotoWorkspace(page, `${url}/ui/login`);
 	await expect(page.getByLabel("Handle or email")).toBeVisible();
 	const fits = async () =>
 		page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);

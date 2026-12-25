@@ -12,18 +12,28 @@ import type { Contribution, Registry } from "../plugins/registry";
 import { shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
 import { usePlugins } from "../stores/plugins";
+import { basePath } from "../workspace";
+import { Icon } from "./Icon";
 
-/** Every header contribution the page has, from the registry (the shell's own, or a test's). */
-function fillingsOf(registry: Registry): readonly Contribution<HeaderProps>[] {
-	return registry.point("header").every();
+/** Every header contribution at one place, from the registry (the shell's own, or a test's). */
+function fillingsOf(
+	registry: Registry,
+	place: "start" | "end",
+): readonly Contribution<HeaderProps>[] {
+	return registry
+		.point("header")
+		.every()
+		.filter((filling) => (filling.place ?? "end") === place);
 }
 
-/** What the navbar draws: one contribution per plugin that fills the point. */
+/** What the navbar draws at one place: one contribution per plugin that fills it. */
 export function HeaderPoint({
 	registry = shellRegistry,
+	place = "end",
 }: {
 	readonly registry?: Registry;
-}): React.ReactElement {
+	readonly place?: "start" | "end";
+}): React.ReactElement | null {
 	// (The plugins' manifests, so a contribution appears once udl's list has been read.)
 	const manifests = usePlugins();
 	const viewer = usePeople((people) => people.viewer);
@@ -33,18 +43,39 @@ export function HeaderPoint({
 	const unseenNotices = usePeople((people) => people.unseenNotices);
 	const loadNotices = usePeople((people) => people.loadNotices);
 	useEffect(() => {
-		if (isPerson) {
+		if (place === "end" && isPerson) {
 			void loadNotices();
 		}
-	}, [isPerson, loadNotices]);
-	const fillings = fillingsOf(registry).filter((filling) =>
+	}, [place, isPerson, loadNotices]);
+	const fillings = fillingsOf(registry, place).filter((filling) =>
 		mayReadPlugin(filling.plugin.name, manifests, reads, hubAdmin, isPerson),
 	);
+	if (place === "start") {
+		return (
+			<>
+				{fillings.map((filling) => (
+					<PluginSlot
+						key={filling.key}
+						point="header"
+						props={{}}
+						registry={registry}
+						lookup={filling.key}
+						replace
+					/>
+				))}
+			</>
+		);
+	}
 	return (
 		<div className="udl-header-slot">
-			{isPerson && unseenNotices > 0 ? (
-				<a href="/ui/account" className="btn btn-ghost btn-sm gap-1">
-					<span>Changes</span>
+			{place === "end" && isPerson && unseenNotices > 0 ? (
+				<a
+					href={`${basePath()}/account`}
+					className="btn btn-ghost btn-sm gap-1 px-2"
+					aria-label={`Changes, ${unseenNotices} unseen`}
+					title={`Changes, ${unseenNotices} unseen`}
+				>
+					<Icon name="activity" className="size-4" />
 					<span className="badge badge-warning badge-sm" aria-hidden="true">
 						{unseenNotices}
 					</span>

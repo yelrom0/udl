@@ -49,6 +49,9 @@ from udl.people.tokens import AccessTokens, hash_token
 ACCESS_LIFETIME: Final = timedelta(hours=1)
 REFRESH_LIFETIME: Final = timedelta(days=30)
 CODE_LIFETIME: Final = timedelta(seconds=60)
+LOOPBACK_CODE_LIFETIME: Final = timedelta(minutes=10)
+"""How long a code lives when its redirect address is on this computer (32.33): long enough
+to copy the address into a terminal on another computer over SSH (the most OAuth advises)."""
 REQUEST_LIFETIME: Final = timedelta(minutes=10)
 DEVICE_LIFETIME: Final = timedelta(minutes=10)
 DEVICE_INTERVAL: Final = 5.0
@@ -131,6 +134,15 @@ class AuthorizeStart:
     redirect_url: str
     request_id: UUID | None = None
     error: OAuthError | None = None
+
+
+@dataclass
+class AuthorizationAnswer:
+    """What answering an authorization request gives the page: where the program waits, and
+    how long its code works from now (0 when refused: there is no code)."""
+
+    redirect_to: str
+    expires_in: int = 0
 
 
 @dataclass
@@ -395,6 +407,13 @@ def is_loopback_host(host: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def code_lifetime(redirect_uri: str) -> timedelta:
+    """How long a code for a program at `redirect_uri` lives: ten minutes when the address is
+    on this computer (it may be copied into a terminal on another computer over SSH), and one
+    minute for every other program (32.33)."""
+    return LOOPBACK_CODE_LIFETIME if is_loopback_host(_host_of(redirect_uri)) else CODE_LIFETIME
 
 
 def redirect_uri_problem(value: object) -> str | None:
@@ -1061,7 +1080,7 @@ class OAuthServer:
         workspace: str | None = None,
         scopes: Sequence[str] | None = None,
         address: str = "",
-    ) -> str:
+    ) -> AuthorizationAnswer:
         request = self._request(request_id)
         request.user_id = user.id
         request.user_handle = str(user.handle)
@@ -1069,8 +1088,13 @@ class OAuthServer:
         if not allow:
             request.answered = True
             self._requests.pop(request.id, None)
-            return self._error_redirect(
-                request.redirect_uri, "access_denied", request.state, "The request was refused"
+            return AuthorizationAnswer(
+                self._error_redirect(
+                    request.redirect_uri,
+                    "access_denied",
+                    request.state,
+                    "The request was refused",
+                )
             )
         if not client.approved:
             raise NotAllowed(
@@ -1107,6 +1131,7 @@ class OAuthServer:
         if len(self._codes) >= 1024:
             oldest = min(self._codes.values(), key=lambda one: one.expires_at)
             del self._codes[oldest.code_hash]
+        lifetime = code_lifetime(request.redirect_uri)
         self._codes[hash_token(raw_code)] = AuthorizationCode(
             code_hash=hash_token(raw_code),
             client_id=request.client_id,
@@ -1117,9 +1142,12 @@ class OAuthServer:
             user_id=user.id,
             user_handle=str(user.handle),
             code_challenge=request.code_challenge,
-            expires_at=now + CODE_LIFETIME,
+            expires_at=now + lifetime,
         )
-        return self._success_redirect(request.redirect_uri, raw_code, request.state)
+        return AuthorizationAnswer(
+            self._success_redirect(request.redirect_uri, raw_code, request.state),
+            int(lifetime.total_seconds()),
+        )
 
     async def list_grants(self, user: User) -> list[dict[str, object]]:
         """The OAuth grants a person has made, newest first, with their client's name."""
@@ -1224,7 +1252,9 @@ class OAuthServer:
                 notify_access_changed(user_id=found.user_id, credential=found.client_id)
             raise OAuthError("invalid_grant", "This authorization code was already used")
         if found.expires_at <= self._now():
-            raise OAuthError("invalid_grant", "This authorization code has expired")
+            raise OAuthError(
+                "invalid_grant", "This sign-in took too long. Start it again in the program."
+            )
         if found.client_id != client_id:
             raise OAuthError("invalid_grant", "The authorization code belongs to another client")
         if found.redirect_uri != redirect_uri:
@@ -1668,6 +1698,7 @@ class OAuthServer:
             "access_token": issued.token,
             "token_type": "Bearer",
             "scope": " ".join(pending.granted_scopes),
+            "workspace": pending.workspace,
         }
 
 

@@ -555,6 +555,42 @@ async def test_remote_service_calls_operations_over_the_api(keyed: Harness) -> N
             assert "hub" in str(caught.value)
 
 
+async def test_remote_service_sends_the_hubs_stored_workspace() -> None:
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.headers.get("x-udl-workspace")))
+        if request.url.path == "/openapi.json":
+            return httpx.Response(
+                200, json={"paths": {"/status": {"get": {"operationId": "get_status"}}}}
+            )
+        return httpx.Response(200, json={"automations": "disabled"})
+
+    for workspace, expected in [(None, "b"), ("default", "default")]:
+        seen = []
+        hub = RemoteHub(name="prod", url="https://hub.example.com", workspace="b")
+        service = RemoteService(
+            hub,
+            "secret-token",
+            workspace=workspace,
+            transport=httpx.MockTransport(handler),
+        )
+        async with service:
+            await service.call("get_status", {})
+        assert seen, "no request was sent"
+        assert all(header == expected for _path, header in seen), seen
+
+    seen = []
+    service = RemoteService(
+        RemoteHub(name="old", url="https://hub.example.com"),
+        "secret-token",
+        transport=httpx.MockTransport(handler),
+    )
+    async with service:
+        await service.call("get_status", {})
+    assert all(header is None for _path, header in seen), seen
+
+
 def test_changing_a_hubs_address_drops_the_old_token_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

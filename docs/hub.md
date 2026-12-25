@@ -64,6 +64,10 @@ udl login https://hub.example.com
 udl asks the hub for a device code, prints the address (`/ui/device`) and the code, opens the
 browser, and waits until a person allows the program for a workspace. `udl login <url> --token`
 asks for a personal access token instead (hidden, or one line from stdin), for scripts.
+`udl login` keeps the workspace that was chosen in the browser (or `--workspace <name>` /
+`$UDL_WORKSPACE` when given); a personal token with `--token` keeps `default` unless
+`--workspace` is given. Later `udl --hub <name>` commands and `udl mcp --hub <name>` use that
+workspace, and `-W <name>` (or `--workspace <name>`) overrides it for one command.
 
 The hub's remote MCP authorization server is on by default (`[hub.oauth] enabled = true`) and
 needs `[hub] public_url`. A program asking to connect is sent to `/ui/authorize`, where a signed-in
@@ -79,6 +83,17 @@ People sign in to the hub's web UI with a passkey or a password and authenticato
 hub admin is invited on the hub's machine with `udl users invite you@example.com --hub-admin`.
 Inviting people, workspace roles, sign-in resets and lockouts, personal tokens and connected
 programs are in [docs/people.md](people.md).
+
+The web UI shows one workspace at a time. Its name beside the **udl** logo opens a menu of the
+workspaces the server says you may open; changing it loads the page in that workspace when the
+new workspace has it (a page of one task, question or agent, a panel, or a plugin the workspace
+does not have opens the start page) and puts the workspace in the address (`/ui/w/<workspace>/…`).
+Every request the page makes names the workspace in `X-UDL-Workspace`, and its live streams carry
+`?workspace=<workspace>`; no other route takes that query, and a header and a different
+`?workspace=` together are refused. A plain `/ui/…` address opens the workspace you chose last in
+this browser, else `default`, else the first you are a member of; only the menu remembers that
+choice, not a link somebody sends you. What the browser keeps per item (open chats, folded
+sections, panels) is kept per workspace, with what was there before counting as `default`'s.
 
 ## The image
 

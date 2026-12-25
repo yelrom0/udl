@@ -11,7 +11,12 @@ import { clear, pushEvent, setRun } from "./stores/live";
 import { DEFAULT_WIDTH, panels } from "./stores/panels";
 import { plugins, setNavCount, setPlugins, type UIPluginInfo } from "./stores/plugins";
 import { session } from "./stores/session";
-import { QuietEventSource, startFakingMatchMedia, stopFakingMatchMedia } from "./test-setup";
+import {
+	QuietEventSource,
+	startFakingMatchMedia,
+	stopFakingMatchMedia,
+	viewportIsWide,
+} from "./test-setup";
 
 /** An answer as `fetch` gives one: a status and a JSON body. */
 function answer(status: number, body: unknown): Response {
@@ -76,6 +81,16 @@ vi.mock("./plugins/load", () => ({
 		panels: {
 			chat: (target: HTMLElement) => {
 				target.innerHTML = "<p>The chat, drawn by its plugin</p>";
+				return { update: () => {}, unmount: () => {} };
+			},
+		},
+		header: {
+			project: (target: HTMLElement) => {
+				target.innerHTML = '<button type="button">Project menu</button>';
+				return { update: () => {}, unmount: () => {} };
+			},
+			bell: (target: HTMLElement) => {
+				target.innerHTML = '<button type="button">Bell</button>';
 				return { update: () => {}, unmount: () => {} };
 			},
 		},
@@ -165,8 +180,83 @@ describe("the shell", () => {
 		for (const title of ["Accounts", "Plugins", "Databases"]) {
 			expect(screen.queryByRole("link", { name: title })).toBeNull();
 		}
-		expect(screen.getByRole("combobox", { name: "Theme" })).toBeTruthy();
-		expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+		expect(screen.getAllByRole("combobox", { name: "Theme" })).toHaveLength(1);
+		const theme = screen.getByRole("combobox", { name: "Theme" });
+		expect(theme.getAttribute("title")).toBe("Theme");
+		expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(1);
+		const signOutButton = screen.getByRole("button", { name: "Sign out" });
+		expect(signOutButton.getAttribute("title")).toBe("Sign out");
+	});
+
+	it("puts theme and Sign out at the menu's foot on a narrow page, and in the header on a wide one, each once (45.10)", async () => {
+		viewportIsWide(false);
+		udl();
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+		const header = document.querySelector<HTMLElement>("header.udl-header");
+		const side = document.querySelector<HTMLElement>(".drawer-side");
+		expect(header).not.toBeNull();
+		expect(side).not.toBeNull();
+		if (header === null || side === null) {
+			return;
+		}
+		expect(within(header).queryByRole("combobox", { name: "Theme" })).toBeNull();
+		expect(within(header).queryByRole("button", { name: "Sign out" })).toBeNull();
+		expect(within(side).getByRole("combobox", { name: "Theme" })).toBeTruthy();
+		expect(within(side).getByRole("button", { name: "Sign out" })).toBeTruthy();
+		expect(screen.getAllByRole("combobox", { name: "Theme" })).toHaveLength(1);
+		expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(1);
+
+		act(() => {
+			viewportIsWide(true);
+		});
+
+		expect(within(header).getByRole("combobox", { name: "Theme" })).toBeTruthy();
+		expect(within(header).getByRole("button", { name: "Sign out" })).toBeTruthy();
+		expect(within(side).queryByRole("combobox", { name: "Theme" })).toBeNull();
+		expect(within(side).queryByRole("button", { name: "Sign out" })).toBeNull();
+		expect(screen.getAllByRole("combobox", { name: "Theme" })).toHaveLength(1);
+		expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(1);
+	});
+
+	it("draws a start header contribution after the workspace on a wide page and at the top of the menu on a narrow one (45.12)", async () => {
+		viewportIsWide(true);
+		udl();
+		const plugin: UIPluginInfo = {
+			...CHAT,
+			name: "proj",
+			plugin: null,
+			isolation: "none",
+			base_url: "/ui/plugins/proj/",
+			entry_url: "/ui/plugins/proj/index.js",
+			contributes: {
+				header: [
+					{ id: "project", title: "Project", place: "start" },
+					{ id: "bell", title: "Bell" },
+				],
+			},
+		};
+		setPlugins([plugin], []);
+		registerPlugins([plugin]);
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+		const header = document.querySelector<HTMLElement>("header.udl-header");
+		const side = document.querySelector<HTMLElement>(".drawer-side");
+		expect(header).not.toBeNull();
+		expect(side).not.toBeNull();
+		if (header === null || side === null) {
+			return;
+		}
+		expect(within(header).getByRole("button", { name: "Project menu" })).toBeTruthy();
+		expect(within(header).getByRole("button", { name: "Bell" })).toBeTruthy();
+		expect(within(side).queryByRole("button", { name: "Project menu" })).toBeNull();
+
+		act(() => {
+			viewportIsWide(false);
+		});
+		expect(within(header).queryByRole("button", { name: "Project menu" })).toBeNull();
+		expect(within(header).getByRole("button", { name: "Bell" })).toBeTruthy();
+		await within(side).findByRole("button", { name: "Project menu" });
 	});
 
 	it("puts settings pages under Settings, with one Settings entry in the main menu (45.7)", async () => {
@@ -826,7 +916,10 @@ describe("the shell", () => {
 		udl();
 		draw("/ui/downloads");
 
-		expect(await screen.findByText("connecting")).toBeTruthy();
+		const word = await screen.findByText("connecting");
+		expect(word.className).not.toContain("sr-only");
+		const dot = document.querySelector('[data-testid="live-dot"]');
+		expect(dot?.getAttribute("title")).toBe("connecting");
 	});
 
 	it("says live once udl's stream is open", async () => {
@@ -841,7 +934,10 @@ describe("the shell", () => {
 		udl();
 		draw("/ui/downloads");
 
-		expect(await screen.findByText("live")).toBeTruthy();
+		const word = await screen.findByText("live");
+		expect(word.className).toContain("sr-only");
+		const dot = document.querySelector('[data-testid="live-dot"]');
+		expect(dot?.getAttribute("title")).toBe("live");
 	});
 
 	it("says what udl said about a key it refused", async () => {

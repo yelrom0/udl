@@ -25,14 +25,17 @@ const WATCHED: readonly string[] = ["orch.question.asked", "orch.question.answer
  * Every question (29.7), read once when the store is made and again when one of the events above
  * arrives: one read at a time, so a burst is one read rather than one per event.
  */
-export function questionsStore(ctx: UIContext): Loaded<QuestionsState> {
+export function questionsStore(ctx: UIContext, project = ""): Loaded<QuestionsState> {
 	const store = createStore<QuestionsState>(() => ({ project: "", questions: null, error: null }));
 	let stopped = false;
 	const reads = coalesced(
 		async () => {
 			// (`state: null` — every state: the page shows the answered ones too, which is the
 			// point of it. The operation's default is the open ones alone.)
-			const value = await ctx.call("orch_list_questions", { state: null });
+			const value = await ctx.call("orch_list_questions", {
+				state: null,
+				...(project === "" ? {} : { project }),
+			});
 			if (!stopped) {
 				const body = asObject(value);
 				const questions = asArray(body.questions).map(questionOf);
