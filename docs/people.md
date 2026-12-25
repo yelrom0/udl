@@ -306,7 +306,17 @@ People make and revoke their tokens and disconnect programs on the **Account** p
 own machine, the CLI can make and revoke a person's tokens for them; no token, program or agent
 can manage tokens or disconnect programs. Accounts and credentials — password, second factor,
 recovery codes and passkeys — are managed only in the browser, never through the CLI or MCP. A
-hub admin can reset somebody's sign-in, but cannot set their password or add a passkey for them.
+hub admin can reset somebody's sign-in, and can set up a security key for them.
+
+## Setting up a security key for somebody
+
+A hub admin can hand somebody a security key (a YubiKey, for example) and set it up for their
+account. On **Members** (or the hub admin's list of users on the **Hub** page) choose **Set up a
+security key** beside the person. The page asks you to confirm it's you, then asks for the key's
+name ("Bob's YubiKey") and for the key to be held to the computer. Whoever holds the key and knows
+its PIN can sign in as that person, so hand over the PIN too; when they aren't in the same place,
+send a reset link instead (the page has a button for it). The person sees the new key on their
+**Account** page, gets a notice that you added it, and can remove it there.
 
 ## Agents
 

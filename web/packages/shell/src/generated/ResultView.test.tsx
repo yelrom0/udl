@@ -9,7 +9,9 @@
  */
 
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Registry } from "../plugins/registry";
+import { startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import { ResultView } from "./ResultView";
 
 const accountInfo = {
@@ -423,5 +425,84 @@ describe("a fan-out's answer", () => {
 
 		expect(screen.getByText("Nothing yet.")).toBeDefined();
 		expect(screen.getByText(/gmail:work: rate_limited: out of credit/)).toBeDefined();
+	});
+});
+
+describe("row actions (57.9)", () => {
+	beforeEach(startFakingMatchMedia);
+	afterEach(stopFakingMatchMedia);
+
+	const operation = {
+		name: "list_accounts",
+		title: "List accounts",
+		summary: "",
+		view: "list" as const,
+		hints: {},
+	};
+
+	function withActions(visible: (row: Readonly<Record<string, unknown>>) => boolean): Registry {
+		const registry = new Registry();
+		registry.point("rowActions").add("list_accounts", {
+			plugin: { name: "udl", version: "0.1.0", baseUrl: "" },
+			key: "list_accounts",
+			visible: (props) => visible(props.row),
+			mount: (target, props) => {
+				target.textContent = `Act ${String(props.row.account)}`;
+				return { update: () => {}, unmount: () => {} };
+			},
+		});
+		return registry;
+	}
+
+	it("hides the Actions column when no row draws an action", () => {
+		render(
+			<ResultView
+				schema={accountList}
+				value={{ accounts }}
+				operation={operation}
+				registry={withActions(() => false)}
+			/>,
+		);
+
+		const headers = within(table()).getAllByRole("columnheader");
+		expect(headers.map((header) => header.textContent)).toEqual([
+			"Account",
+			"Enabled",
+			"Homepage",
+			"Created At",
+		]);
+	});
+
+	it("shows an action only for the rows its contribution is for", async () => {
+		render(
+			<ResultView
+				schema={accountList}
+				value={{ accounts }}
+				operation={operation}
+				registry={withActions((row) => row.enabled === true)}
+			/>,
+		);
+
+		expect(within(table()).getByRole("columnheader", { name: "Actions" })).toBeDefined();
+		expect(await screen.findByText("Act gmail:work")).toBeDefined();
+		expect(screen.queryByText("Act gmail:home")).toBeNull();
+	});
+
+	it("draws a detail page's action only when it is visible for that object", async () => {
+		const registry = withActions((row) => row.enabled === true);
+		const first = accounts[0];
+		const second = accounts[1];
+		if (first === undefined || second === undefined) {
+			throw new Error("the fixture needs two accounts");
+		}
+		const { rerender } = render(
+			<ResultView schema={accountInfo} value={first} operation={operation} registry={registry} />,
+		);
+		expect(await screen.findByText("Act gmail:work")).toBeDefined();
+
+		rerender(
+			<ResultView schema={accountInfo} value={second} operation={operation} registry={registry} />,
+		);
+		expect(screen.queryByText(/^Act /)).toBeNull();
 	});
 });

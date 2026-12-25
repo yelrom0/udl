@@ -20,6 +20,7 @@ import type {
 	PluginIdentity,
 	ResultViewProps,
 	RouteProps,
+	RowActionsProps,
 	SettingsProps,
 	WidgetProps,
 } from "@udl/ui-sdk";
@@ -40,6 +41,8 @@ export interface Points {
 	/** 24.7: what replaces part of the page udl generates. */
 	operationViews: OperationViewProps;
 	resultViews: ResultViewProps;
+	/** 57.9: an extra action for each row of a result table (or one object's actions). */
+	rowActions: RowActionsProps;
 	fieldWidgets: FieldWidgetProps;
 }
 
@@ -59,6 +62,7 @@ export const POINTS: readonly Point[] = [
 	"header",
 	"operationViews",
 	"resultViews",
+	"rowActions",
 	"fieldWidgets",
 ];
 
@@ -79,6 +83,9 @@ export interface Contribution<P> {
 	readonly entry?: string;
 	/** What draws it, when the shell itself does (a plugin's comes from its bundle). */
 	readonly mount?: Mount<P>;
+	/** Whether it draws anything for these props; a point that draws one per row hides its
+	 * column when no row has one (57.9). */
+	readonly visible?: (props: P) => boolean;
 }
 
 /** A page in the shell's navigation: the shell's own, or one a plugin brings. */
@@ -125,6 +132,7 @@ const KEYS: { [Q in Point]: (props: Points[Q], lookup?: string) => { key: string
 		widgets: (props) => ({ key: props.slot }),
 		operationViews: (_props, lookup) => ({ key: lookup ?? "" }),
 		resultViews: (_props, lookup) => ({ key: lookup ?? "" }),
+		rowActions: (_props, lookup) => ({ key: lookup ?? "" }),
 		fieldWidgets: (props) => ({ key: props.field.asked ?? props.field.widget }),
 		panels: (_props, lookup) => ({ key: lookup ?? "" }),
 		header: (_props, lookup) => ({ key: lookup ?? "" }),
@@ -223,6 +231,7 @@ export class Registry {
 		header: new Contributions<HeaderProps>(),
 		operationViews: new Contributions<OperationViewProps>(),
 		resultViews: new Contributions<ResultViewProps>(),
+		rowActions: new Contributions<RowActionsProps>(),
 		fieldWidgets: new Contributions<FieldWidgetProps>(),
 	};
 

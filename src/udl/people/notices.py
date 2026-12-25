@@ -66,6 +66,8 @@ def make_access_notice(
     actor = actor_label(caller)
     if actor is None:
         return None
+    if what is AccessNoticeKind.PASSKEY_ADDED and caller.kind is PrincipalKind.OWNER:
+        actor = "the server's owner"
     return AccessNotice(
         user_id=user_id,
         what=what,

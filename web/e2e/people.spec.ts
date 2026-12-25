@@ -217,6 +217,101 @@ test("an admin gives a person a new way in from the Members page and the link re
 	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 });
 
+test("a hub admin sets up a security key for somebody else and the key signs them in", async ({
+	page,
+}) => {
+	const { url } = hub();
+	const target = unique("jane");
+	await acceptPasswordInvite(page, target, "correct horse battery", { name: "Jane" });
+	await signOut(page);
+
+	const admin = unique("kate");
+	await acceptPasswordInvite(page, admin, "admin correct horse battery", {
+		name: "Kate",
+		role: "admin",
+		hubAdmin: true,
+	});
+	await page.getByRole("link", { name: "Members", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
+	await page
+		.locator("tr")
+		.filter({ hasText: target })
+		.getByRole("link", { name: "Set up a security key" })
+		.click();
+	await expect(
+		page.getByRole("heading", { name: `Set up a security key for ${target}` }),
+	).toBeVisible();
+	await expect(page.getByText(/Whoever holds this key and knows its PIN/)).toBeVisible();
+
+	await addVirtualAuthenticator(page, "usb");
+	await page.getByLabel("What is this key called?").fill("Jane's YubiKey");
+	await page.getByRole("button", { name: "Set up a security key" }).click();
+	await expect(page.getByRole("status")).toContainText(`A security key is set up for ${target}.`);
+
+	await signOut(page);
+	await page.getByLabel("Handle or email").fill(target);
+	await page.getByRole("button", { name: "Use a passkey" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+
+	await page.goto(`${url}/ui/account`);
+	const passkeys = section(page, "Passkeys");
+	await expect(passkeys.getByText("Jane's YubiKey")).toBeVisible();
+	await passkeys.getByRole("button", { name: "Remove passkey Jane's YubiKey" }).click();
+	await page.getByRole("dialog").getByRole("button", { name: "Remove passkey" }).click();
+	await expect(page.getByText("You removed the passkey you were signed in with.")).toBeVisible();
+});
+
+test("an admin whose sign-in is old confirms it's them for a key and a reset link", async ({
+	page,
+}) => {
+	const target = unique("nora");
+	await acceptPasswordInvite(page, target, "correct horse battery", { name: "Nora" });
+	await signOut(page);
+	const admin = unique("olga");
+	const adminPassword = "admin correct horse battery";
+	const codes = await acceptPasswordInvite(page, admin, adminPassword, {
+		name: "Olga",
+		role: "admin",
+		hubAdmin: true,
+	});
+	await page.getByRole("link", { name: "Members", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
+	await unconfirmSessions();
+	await page
+		.locator("tr")
+		.filter({ hasText: target })
+		.getByRole("link", { name: "Set up a security key" })
+		.click();
+	await addVirtualAuthenticator(page, "usb");
+	await page.getByLabel("What is this key called?").fill("Nora's YubiKey");
+	await page.getByRole("button", { name: "Set up a security key" }).click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toContainText("Confirm it's you");
+	await dialog.getByLabel("Password").fill(adminPassword);
+	await dialog.getByLabel("Second-factor code").fill(codes[0] ?? "");
+	await dialog.getByRole("button", { name: "Confirm" }).click();
+	await expect(page.getByRole("status")).toContainText(`A security key is set up for ${target}.`);
+
+	await unconfirmSessions();
+	await page.getByRole("button", { name: "Make a reset link" }).click();
+	await expect(dialog).toContainText("Confirm it's you");
+	await dialog.getByLabel("Password").fill(adminPassword);
+	await dialog.getByLabel("Second-factor code").fill(codes[1] ?? "");
+	await dialog.getByRole("button", { name: "Confirm" }).click();
+	await expect(page.getByText(`Send this link to ${target}`)).toBeVisible();
+
+	await signOut(page);
+	await page.getByLabel("Handle or email").fill(target);
+	await page.getByRole("button", { name: "Use a passkey" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+	await page.goto(`${hub().url}/ui/account`);
+	const passkeys = section(page, "Passkeys");
+	await expect(passkeys.getByText("Nora's YubiKey")).toBeVisible();
+	await passkeys.getByRole("button", { name: "Remove passkey Nora's YubiKey" }).click();
+	await page.getByRole("dialog").getByRole("button", { name: "Remove passkey" }).click();
+	await expect(page.getByText("You removed the passkey you were signed in with.")).toBeVisible();
+});
+
 test("the people pages fit a phone and work from the keyboard", async ({ page }) => {
 	const { url } = hub();
 	const handle = unique("dana");
