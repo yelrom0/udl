@@ -11,6 +11,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
+from support.git_server import GitServer as _GitServer
+from support.git_server import make_git_server
+
 import pytest
 
 from udl.errors import NotAllowed
@@ -32,116 +35,6 @@ def _git(cwd: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
-class _GitServer:
-    """A real smart-HTTP git server in front of `git http-backend`, with Basic auth."""
-
-    def __init__(self, root: Path, token: str = TOKEN) -> None:
-        self.root = root
-        self.token = token
-        self.seen_auth: list[str] = []
-        self.hold_receive = False
-        self.discard_receive = False
-        self.holding = threading.Event()
-        self.proceed = threading.Event()
-        server = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args: object) -> None:
-                return
-
-            def _handle(self) -> None:
-                if (
-                    server.hold_receive
-                    and self.command == "POST"
-                    and self.path.endswith("git-receive-pack")
-                ):
-                    server.holding.set()
-                    server.proceed.wait(timeout=15)
-                    if server.discard_receive:
-                        self.send_response(500)
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                        return
-                auth = self.headers.get("Authorization", "")
-                server.seen_auth.append(auth)
-                expected = (
-                    "Basic " + base64.b64encode(f"x-access-token:{server.token}".encode()).decode()
-                )
-                if auth != expected:
-                    self.send_response(401)
-                    self.send_header("WWW-Authenticate", 'Basic realm="git"')
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
-                    parts: list[bytes] = []
-                    while True:
-                        line = self.rfile.readline().strip()
-                        if not line:
-                            break
-                        size = int(line.split(b";", 1)[0], 16)
-                        if size == 0:
-                            self.rfile.readline()
-                            break
-                        parts.append(self.rfile.read(size))
-                        self.rfile.read(2)
-                    body = b"".join(parts)
-                else:
-                    length = int(self.headers.get("Content-Length", "0") or 0)
-                    body = self.rfile.read(length) if length else b""
-                encoding = self.headers.get("Content-Encoding", "")
-                env = {
-                    **os.environ,
-                    "GIT_PROJECT_ROOT": str(server.root),
-                    "GIT_HTTP_EXPORT_ALL": "1",
-                    "PATH_INFO": self.path.split("?", 1)[0],
-                    "QUERY_STRING": self.path.split("?", 1)[1] if "?" in self.path else "",
-                    "REQUEST_METHOD": self.command,
-                    "CONTENT_TYPE": self.headers.get("Content-Type", ""),
-                    "CONTENT_LENGTH": str(len(body)),
-                    "REMOTE_USER": "x-access-token",
-                }
-                if encoding:
-                    env["HTTP_CONTENT_ENCODING"] = encoding
-                if self.headers.get("Git-Protocol"):
-                    env["GIT_PROTOCOL"] = self.headers["Git-Protocol"]
-                done = subprocess.run(
-                    ["git", "http-backend"], input=body, env=env, capture_output=True
-                )
-                head, _, payload = done.stdout.partition(b"\r\n\r\n")
-                if not payload and b"\n\n" in done.stdout:
-                    head, _, payload = done.stdout.partition(b"\n\n")
-                status = 200
-                headers: list[tuple[str, str]] = []
-                for line in head.decode("latin1").splitlines():
-                    if line.lower().startswith("status:"):
-                        status = int(line.split(":", 1)[1].strip().split()[0])
-                    elif ":" in line:
-                        key, value = line.split(":", 1)
-                        headers.append((key.strip(), value.strip()))
-                self.send_response(status)
-                for key, value in headers:
-                    self.send_header(key, value)
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
-            do_GET = _handle
-            do_POST = _handle
-
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
-        self.thread.start()
-
-    @property
-    def base(self) -> str:
-        return f"http://127.0.0.1:{self.httpd.server_address[1]}"
-
-    def close(self) -> None:
-        self.httpd.shutdown()
-        self.httpd.server_close()
-
-
 @pytest.fixture
 def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _GitServer:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
@@ -159,7 +52,7 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _GitServer:
     _git(seed, "add", "README.md")
     _git(seed, "commit", "-m", "first")
     _git(seed, "push", str(bare), "main")
-    found = _GitServer(root)
+    found = make_git_server(root)
     yield found
     found.close()
 
