@@ -91,17 +91,28 @@ def _call(ctx: typer.Context, name: str, fields: dict[str, object], as_json: boo
         response = await ops.call(name, request)
         show(response, as_json, render.model)
 
-    if name in ("get_audit_status", "set_audit_enabled", "get_audit_entry"):
+    if name in (
+        "get_audit_status",
+        "set_audit_enabled",
+        "set_audit_choices",
+        "get_audit_entry",
+    ):
         runtime = Runtime.of(ctx)
         if runtime.hub is None and not runtime.settings.hub.enabled:
             request = parse(hub_operations()[name].request, **fields)
 
             async def local(service: UDLService) -> None:
                 from udl.audit.models import GetAuditEntryRequest
-                from udl.people.operations import GetAuditStatusRequest, SetAuditEnabledRequest
+                from udl.people.operations import (
+                    GetAuditStatusRequest,
+                    SetAuditChoicesRequest,
+                    SetAuditEnabledRequest,
+                )
 
                 if isinstance(request, SetAuditEnabledRequest):
                     show(await service.set_audit_enabled(request), as_json, render.model)
+                elif isinstance(request, SetAuditChoicesRequest):
+                    show(await service.set_audit_choices(request), as_json, render.model)
                 elif isinstance(request, GetAuditEntryRequest):
                     view = await service.get_audit_entry(request)
                     show(view, as_json, render.model)
@@ -577,6 +588,49 @@ def audit_off(ctx: typer.Context, as_json: JsonOption = False) -> None:
 
 
 mark(audit_off, "set_audit_enabled")
+
+
+@audit.command("record")
+def audit_record(
+    ctx: typer.Context,
+    preset: Annotated[
+        str | None,
+        typer.Option("--set", help="Start from a set: least, standard or everything."),
+    ] = None,
+    on: Annotated[
+        list[str] | None,
+        typer.Option("--on", help="A choice to turn on (repeatable)."),
+    ] = None,
+    off: Annotated[
+        list[str] | None,
+        typer.Option("--off", help="A choice to turn off (repeatable)."),
+    ] = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Show or change what the audit log records."""
+    from udl.audit_choices import DETAILS, RECORD_KINDS
+
+    names = (*RECORD_KINDS, *DETAILS)
+    if preset is None and not on and not off:
+        _call(ctx, "get_audit_status", {}, as_json)
+        return
+    fields: dict[str, object] = {}
+    if preset is not None:
+        if preset not in ("least", "standard", "everything"):
+            usage_error("--set must be least, standard or everything")
+        fields["set"] = preset
+    for name in on or []:
+        if name not in names:
+            usage_error(f"Unknown choice {name!r}; choose from {', '.join(names)}")
+        fields[name] = True
+    for name in off or []:
+        if name not in names:
+            usage_error(f"Unknown choice {name!r}; choose from {', '.join(names)}")
+        fields[name] = False
+    _call(ctx, "set_audit_choices", fields, as_json)
+
+
+mark(audit_record, "set_audit_choices")
 
 
 @audit.command("show")

@@ -431,7 +431,10 @@ async def test_a_failed_entry_build_keeps_a_small_pending_entry_and_blocks_until
         assert isinstance(third, Workspace)
         entries = await AuditLog(services.hub, "hub").entries()
         assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
-        assert entries[0].request.get("left_out") == "the entry could not be built"
+        assert (
+            entries[0].request.get("left_out")
+            == "the entry could not be built; the request and the credential are not recorded"
+        )
         assert entries[0].outcome is AuditOutcome.OK
         assert entries[0].error is None
 
@@ -466,7 +469,10 @@ async def test_a_write_that_runs_out_of_time_keeps_a_small_pending_entry(
         entries = await AuditLog(services.hub, "hub").entries()
         assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
         assert entries[0].outcome is AuditOutcome.OK
-        assert entries[0].request.get("left_out") == "the entry could not be written in time"
+        assert (
+            entries[0].request.get("left_out") == "the entry could not be written in time; "
+            "the request and the credential are not recorded"
+        )
 
 
 async def test_a_cancelled_call_whose_write_runs_out_of_time_still_keeps_the_small_entry(
@@ -500,7 +506,10 @@ async def test_a_cancelled_call_whose_write_runs_out_of_time_still_keeps_the_sma
         await ops.call("create_workspace", CreateWorkspaceRequest(name="after"))
         entries = await AuditLog(services.hub, "hub").entries()
         assert [entry.action for entry in entries] == ["create_workspace", "create_workspace"]
-        assert entries[0].request.get("left_out") == "the entry could not be written in time"
+        assert (
+            entries[0].request.get("left_out") == "the entry could not be written in time; "
+            "the request and the credential are not recorded"
+        )
 
 
 @pytest.mark.parametrize("times", [1, 2])
@@ -2700,6 +2709,72 @@ async def test_an_import_before_the_first_checkpoint_keeps_both_keys(tmp_path: P
             await main_ops.import_workspace(ImportWorkspaceRequest(file=export, name="copy"))
             again = await main_services.hub.list_records(AuditAcceptedKey, RecordQuery())
             assert len(again) == len(accepted)
+
+
+async def test_an_import_and_its_accepted_key_are_recorded_even_with_every_kind_off(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.chain import verify_database
+    from udl.audit.keys import AuditAcceptedKey, ensure_keys
+    from udl.people.operations import SetAuditChoicesRequest, SetAuditEnabledRequest
+
+    other = Hub(tmp_path / "other")
+    await other.seed()
+    async with await other.services() as other_services:
+        other_ops = HubOperations(other_services)
+        await other_ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+        other_a = (
+            await other_services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "a"}, limit=1)
+            )
+        )[0]
+        await ensure_keys(other_services.hub, other_services.base_store(), other.clock)
+        other_service = await other_services.get("a")
+        await AuditLog(other_service.db, str(other_a.id)).append(
+            AuditEntry(
+                log=str(other_a.id),
+                actor="user:owner",
+                via=AuditVia.API,
+                action="set_config",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.RULE,
+            )
+        )
+        export = tmp_path / "other-a.db"
+        await other_ops.export_workspace(ExportWorkspaceRequest(name="a", file=export))
+
+        main = Hub(tmp_path / "main")
+        await main.seed()
+        async with await main.services() as main_services:
+            main_ops = HubOperations(main_services)
+            await main_ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+            await main_ops.call(
+                "set_audit_choices",
+                SetAuditChoicesRequest(
+                    changes=False,
+                    automations=False,
+                    ai_changes=False,
+                    ai_reads=False,
+                    reads=False,
+                    sensitive_reads=False,
+                    refused=False,
+                    streams=False,
+                    sign_ins=False,
+                ),
+            )
+            before = await AuditLog(main_services.hub, "hub").entries()
+            await main_ops.call(
+                "import_workspace", ImportWorkspaceRequest(file=export, name="copy")
+            )
+            entries = await AuditLog(main_services.hub, "hub").entries()
+            assert [entry.action for entry in entries[len(before) :]] == ["import_workspace"]
+            accepted = await main_services.hub.list_records(AuditAcceptedKey, RecordQuery())
+            assert accepted
+            count = len(entries)
+            await main_ops.call("create_workspace", CreateWorkspaceRequest(name="skipped"))
+            assert len(await AuditLog(main_services.hub, "hub").entries()) == count
+            report = await verify_database(main_services.hub, "hub", keys_db=main_services.hub)
+            assert report.ok is True
 
 
 async def test_export_and_import_verify_and_move_a_workspace_audit_log_on_postgres(

@@ -46,6 +46,7 @@ from pydantic_settings import (
 )
 
 # Local Imports
+from udl.audit_choices import AuditDetailSettings, AuditRecordSettings
 from udl.errors import ConfigError
 from udl.plugins.downloaders.base import FilenameTemplate
 
@@ -458,6 +459,10 @@ class AuditSettings(_Frozen):
     """Turn the audit log on (True) or off (False); when unset, the stored setting decides."""
     reads: Annotated[bool, FileOnly()] = False
     """Record reads as well as changes."""
+    record: Annotated[AuditRecordSettings, FileOnly()] = Field(default_factory=AuditRecordSettings)
+    """The kinds of calls recorded, set in [audit.record]."""
+    details: Annotated[AuditDetailSettings, FileOnly()] = Field(default_factory=AuditDetailSettings)
+    """What an entry holds, set in [audit.details]."""
     max_field: Annotated[PositiveInt, FileOnly()] = 4096
     """The longest value kept in an entry's fields."""
     retention: Annotated[Duration | None, FileOnly()] = timedelta(days=5 * 365)

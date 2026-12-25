@@ -173,7 +173,9 @@ async def entry_view(
     )
 
 
-_OWN_ACTIONS: Final = frozenset({"mcp.connected", "audit.turned_on", "audit.turned_off"})
+_OWN_ACTIONS: Final = frozenset(
+    {"mcp.connected", "audit.turned_on", "audit.turned_off", "audit.choices_changed"}
+)
 
 
 def _is_operations(value: object) -> TypeIs[dict[object, object]]:

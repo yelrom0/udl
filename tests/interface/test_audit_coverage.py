@@ -61,7 +61,9 @@ async def test_every_operation_that_changes_something_writes_one_audit_entry(
                 after = await _entries(service)
                 assert called, f"{op.name} did not reach its method"
                 assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
-                assert after[-1].action == op.name
+                assert after[-1].action == (
+                    "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+                )
                 assert after[-1].outcome is AuditOutcome.OK
                 object.__setattr__(op, "method", refuse)
                 before = len(after)
@@ -69,7 +71,9 @@ async def test_every_operation_that_changes_something_writes_one_audit_entry(
                     await service.call(op.name, op.request.model_construct())
                 after = await _entries(service)
                 assert len(after) == before + 1
-                assert after[-1].action == op.name
+                assert after[-1].action == (
+                    "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+                )
                 assert after[-1].outcome is AuditOutcome.REFUSED
             finally:
                 object.__setattr__(op, "method", original)
@@ -157,7 +161,9 @@ async def test_every_hub_operation_that_changes_something_writes_one_audit_entry
                 after = await AuditLog(services.hub, "hub").entries()
                 assert called, f"{op.name} did not reach its method"
                 assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
-                assert after[-1].action == op.name
+                assert after[-1].action == (
+                    "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+                )
                 assert after[-1].outcome is AuditOutcome.OK
                 object.__setattr__(op, "method", refuse)
                 before = len(after)
@@ -165,7 +171,9 @@ async def test_every_hub_operation_that_changes_something_writes_one_audit_entry
                     await ops.call(op.name, op.request.model_construct())
                 after = await AuditLog(services.hub, "hub").entries()
                 assert len(after) == before + 1
-                assert after[-1].action == op.name
+                assert after[-1].action == (
+                    "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+                )
                 assert after[-1].outcome is AuditOutcome.REFUSED
             finally:
                 object.__setattr__(op, "method", original)
@@ -604,6 +612,48 @@ async def test_a_stream_writes_one_entry_when_it_opens_and_one_when_it_closes(
         await service.close()
 
 
+async def test_a_real_stream_with_ai_contents_off_writes_no_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import AsyncGenerator
+    from types import SimpleNamespace
+    from typing import Any
+
+    from fastapi.sse import ServerSentEvent
+
+    from udl.interfaces import streams
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True, "details": {"ai_contents": False}})
+    service = harness.service()
+    await service.start()
+
+    async def authenticate(_request: object) -> None:
+        current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+
+    async def require(_service: object, _permission: str, _resource: str) -> None:
+        return None
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+    request: Any = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+
+    async def source() -> AsyncGenerator[ServerSentEvent]:
+        yield ServerSentEvent(event="event", data="MARKER-STREAM-DIGEST-OFF")
+
+    try:
+        items: list[ServerSentEvent] = [
+            one async for one in streams.guarded_stream(request, service, "events.read", source())
+        ]
+        assert len(items) == 1
+        entries = await AuditLog(service.db, "hub").entries()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+        assert stream_entries[1].request["digest"] == ""
+    finally:
+        await service.close()
+
+
 @pytest.mark.parametrize("caller", ["agent", "oauth"])
 async def test_every_operation_an_ai_calls_records_what_was_asked_and_answered(
     tmp_path: Path, caller: str
@@ -642,7 +692,9 @@ async def test_every_operation_an_ai_calls_records_what_was_asked_and_answered(
                 after = await _entries(service)
                 assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
                 entry = after[-1]
-                assert entry.action == op.name
+                assert entry.action == (
+                    "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+                )
                 if error is None:
                     assert entry.outcome is AuditOutcome.OK
                     assert result is not None

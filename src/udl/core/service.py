@@ -32,11 +32,12 @@ from udl.audit.operations import StreamAuditRequest
 from udl.audit.writer import (
     AUDIT_WRITE_SECONDS,
     AuditState,
-    audit_enabled,
+    audit_switch,
     check_audit,
     sync_audit_config,
     write_or_keep_small,
 )
+from udl.audit_choices import AuditChoices
 from udl.automations.apps import AppSupervisor
 from udl.automations.bus import EventBus, NewEvent
 from udl.automations.events import DownloadEventData, EventTypeList, EventTypes
@@ -217,9 +218,11 @@ from udl.integrations.models import (
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
 from udl.people.operations import (
+    AuditChoicesChanged,
     AuditEnabledChanged,
     AuditStatus,
     GetAuditStatusRequest,
+    SetAuditChoicesRequest,
     SetAuditEnabledRequest,
 )
 from udl.people.policy import Statement
@@ -368,6 +371,7 @@ class UDLService:
                 UDLService.audit_status,
                 UDLService.set_audit_enabled,
                 UDLService.get_audit_entry,
+                UDLService.set_audit_choices,
             ):
                 self.operations.add(op)
         self.permissions = self.operations.permissions
@@ -551,7 +555,7 @@ class UDLService:
     async def audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status as status
 
-        enabled, configured, signed, warning = await status(
+        enabled, configured, signed, choices, configured_choices, warning = await status(
             self._audit_state,
             self.settings,
             key_store=self.audit_key_store or self._lazy_secrets,
@@ -568,6 +572,33 @@ class UDLService:
             signed=signed,
             warning=warning,
             accepted=accepted,
+            choices=choices,
+            configured_choices=configured_choices,
+            sets={
+                "least": AuditChoices.least(),
+                "standard": AuditChoices.standard(),
+                "everything": AuditChoices.everything(),
+            },
+        )
+
+    async def set_audit_choices(self, request: SetAuditChoicesRequest) -> AuditChoicesChanged:
+        from udl.audit.switch import switch_audit_choices
+
+        choices, recorded, changed_on, changed_off = await switch_audit_choices(
+            self._audit_state.switch_db or self.db,
+            self.audit_log,
+            state=self._audit_state,
+            who=current_principal.get(),
+            clock=self.clock,
+            audit=self.settings.audit,
+            request=request,
+            key_store=self.audit_key_store or self._lazy_secrets,
+        )
+        return AuditChoicesChanged(
+            choices=choices,
+            recorded=recorded,
+            changed_on=changed_on,
+            changed_off=changed_off,
         )
 
     async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
@@ -589,21 +620,29 @@ class UDLService:
             await self._start_checkpoint_loop()
         return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
 
+    async def stream_audit_choices(self) -> AuditChoices | None:
+        """What a stream should gather: None when the log or streams are off, else the choices."""
+        from udl.audit.writer import audit_switch
+
+        enabled, choices = await audit_switch(self._audit_state, self.settings.audit)
+        if not enabled or not choices.streams:
+            return None
+        return choices
+
     async def stream_audit_enabled(self) -> bool:
         """Whether a stream should be audited, asked before anything of it is read or kept."""
-        from udl.audit.writer import audit_enabled
-
-        return await audit_enabled(self._audit_state, self.settings.audit)
+        return await self.stream_audit_choices() is not None
 
     async def audit_stream(self, opened: bool, request: StreamAuditRequest) -> bool:
         """Write the entry for a stream opening or closing, when the audit log is on.
         Returns whether the log is on."""
         from udl.audit.operations import STREAM_CLOSED, STREAM_OPENED
-        from udl.audit.writer import audit_enabled
+        from udl.audit.writer import audit_switch
 
         state = self._audit_state
         audit = self.settings.audit
-        if not await audit_enabled(state, audit):
+        enabled, choices = await audit_switch(state, audit)
+        if not enabled or not choices.streams:
             return False
         await write_or_keep_small(
             state=state,
@@ -622,6 +661,7 @@ class UDLService:
             keys_db=self.audit_keys_db or self.db,
             hub_key_reader=self._audit_hub_key,
             secret_store=self._lazy_secrets,
+            choices=choices,
             seconds=AUDIT_WRITE_SECONDS * 4,
         )
         return True
@@ -756,7 +796,7 @@ class UDLService:
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
-        enabled = await audit_enabled(self._audit_state, self.settings.audit)
+        enabled, choices = await audit_switch(self._audit_state, self.settings.audit)
         if enabled and self._checkpoint_task is None:
             await self._start_checkpoint_loop()
         if name != "set_audit_enabled":
@@ -822,6 +862,7 @@ class UDLService:
                     keys_db=self.audit_keys_db or self.db,
                     hub_key_reader=self._audit_hub_key,
                     secret_store=self._lazy_secrets,
+                    choices=choices,
                     seconds=AUDIT_WRITE_SECONDS * 4,
                 )
 

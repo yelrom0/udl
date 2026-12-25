@@ -24,6 +24,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 # Local Imports
 from udl.audit.jcs import jcs
 from udl.audit.writer import AUDIT_WRITE_SECONDS, finished
+from udl.audit_choices import AuditChoices
 from udl.core.contracts import PermissionService
 from udl.core.service import UDLService
 from udl.errors import NotAllowed, UDLError, Unauthorized
@@ -96,10 +97,10 @@ async def _audit_stream(
     return await service.audit_stream(opened, request)
 
 
-async def _audit_stream_on(service: PermissionService) -> bool:
+async def _audit_stream_choices(service: PermissionService) -> AuditChoices | None:
     if not isinstance(service, UDLService):
-        return False
-    return await service.stream_audit_enabled()
+        return None
+    return await service.stream_audit_choices()
 
 
 type ResourceFor = Callable[[Request, PermissionService], Awaitable[str]]
@@ -173,11 +174,14 @@ async def guarded_stream[T](
 
     next_task: asyncio.Task[T] | None = None
     logging_on = False
+    digest_on = False
     try:
         loop = asyncio.get_running_loop()
         # (Listen before the opening check answers, so an event that arrives meanwhile is kept.)
         next_task = asyncio.create_task(next_item())
-        logging_on = await _audit_stream_on(service)
+        audit_choices = await _audit_stream_choices(service)
+        logging_on = audit_choices is not None
+        digest_on = audit_choices is not None and audit_choices.ai_contents
         if logging_on:
             await finished(
                 _audit_stream(service, True, name, permission),
@@ -204,7 +208,7 @@ async def guarded_stream[T](
                 deadline = loop.time() + STREAM_RECHECK_SECONDS
             yield item
             count += 1
-            if logging_on:
+            if digest_on:
                 try:
                     digest.update(jcs(_jsonable(item)))
                 except Exception as error:  # noqa: BLE001 - a digest failure never ends the stream
@@ -229,7 +233,12 @@ async def guarded_stream[T](
             if logging_on:
                 try:
                     await _audit_stream(
-                        service, False, name, permission, items=count, digest=digest.hexdigest()
+                        service,
+                        False,
+                        name,
+                        permission,
+                        items=count,
+                        digest=digest.hexdigest() if digest_on else "",
                     )
                 except Exception as error:  # noqa: BLE001 - a close entry failure must not break closing
                     log.warning("Could not write the audit entry for closing %s: %s", name, error)
@@ -288,6 +297,7 @@ class McpAccessStream:
         self.service_for = service_for
         self.audit_name = str(scope.get("path") or "mcp")
         self.logging_on = False
+        self.digest_on = False
         self.items = 0
         self.digest = hashlib.sha256()
         self.started = False
@@ -333,10 +343,13 @@ class McpAccessStream:
             chunk = message.get("body", b"")
             if chunk:
                 self.items += 1
-                try:
-                    self.digest.update(jcs(_jsonable(chunk.decode("utf-8", "replace"))))
-                except Exception as error:  # noqa: BLE001 - a digest failure never ends the stream
-                    log.warning("Could not digest an MCP stream item for the audit log: %s", error)
+                if self.digest_on:
+                    try:
+                        self.digest.update(jcs(_jsonable(chunk.decode("utf-8", "replace"))))
+                    except Exception as error:  # noqa: BLE001 - never ends the stream
+                        log.warning(
+                            "Could not digest an MCP stream item for the audit log: %s", error
+                        )
 
     async def _audit(self, opened: bool, *, items: int = 0, digest: str = "") -> bool:
         if self.service_for is None:
@@ -346,11 +359,11 @@ class McpAccessStream:
             service, opened, self.audit_name, "mcp.connect", items=items, digest=digest
         )
 
-    async def _audit_on(self) -> bool:
+    async def _audit_on(self) -> AuditChoices | None:
         if self.service_for is None:
-            return False
+            return None
         service = await self.service_for()
-        return await _audit_stream_on(service)
+        return await _audit_stream_choices(service)
 
     async def _run_app(self) -> None:
         await self.app(self.scope, self.receive, self._tracked_send)
@@ -379,7 +392,9 @@ class McpAccessStream:
                     return
                 current_principal.set(fresh)
                 self.deadline = self.loop.time() + STREAM_RECHECK_SECONDS
-                self.logging_on = await self._audit_on()
+                audit_choices = await self._audit_on()
+                self.logging_on = audit_choices is not None
+                self.digest_on = audit_choices is not None and audit_choices.ai_contents
                 if self.logging_on:
                     await finished(self._audit(True), seconds=AUDIT_WRITE_SECONDS * 4)
             app_task = asyncio.create_task(self._run_app())
@@ -422,7 +437,11 @@ class McpAccessStream:
                     log.warning("Could not clean up the MCP stream %s: %s", self.audit_name, error)
                 if self.logging_on:
                     try:
-                        await self._audit(False, items=self.items, digest=self.digest.hexdigest())
+                        await self._audit(
+                            False,
+                            items=self.items,
+                            digest=self.digest.hexdigest() if self.digest_on else "",
+                        )
                     except Exception as error:  # noqa: BLE001 - a close entry failure must not break
                         log.warning(
                             "Could not write the audit entry for closing %s: %s",
