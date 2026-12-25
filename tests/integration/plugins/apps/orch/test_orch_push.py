@@ -75,6 +75,20 @@ class OpenPull(BaseModel):
     body: str | None = None
 
 
+class GetPull(BaseModel):
+    """What `github_get_pull` is asked."""
+
+    repo: str
+    number: int
+    account: str | None = None
+
+
+class FakePullDetail(BaseModel):
+    """What `github_get_pull` answers: the body a later push reads and keeps."""
+
+    body: str | None = None
+
+
 class FakePull(BaseModel):
     """What `github_open_pull` answers, as a push reads it (a `PullInfo`)."""
 
@@ -99,18 +113,26 @@ class FakeGitHub(AppPlugin[AppSettings]):
     def __init__(self, settings_: AppSettings | None = None, **kwargs: object) -> None:
         super().__init__(settings_ or AppSettings(), **kwargs)  # pyright: ignore[reportArgumentType]
         self.opened: list[dict[str, Any]] = []
+        self.bodies: dict[int, str | None] = {7: "It adds a widget"}
 
     @classmethod
     def operations(cls) -> list[Any]:
         return [
-            cls.operation("open_pull", title="Open a pull", hints=OperationHints(open_world=True))
+            cls.operation("open_pull", title="Open a pull", hints=OperationHints(open_world=True)),
+            cls.operation("get_pull", title="Get a pull", hints=OperationHints(open_world=True)),
         ]
 
     async def open_pull(self, request: OpenPull) -> FakePull:
         """Record the pull that was asked for (a new one, or the same one updated)."""
         asked = request.model_dump()
         self.opened.append(asked)
+        if asked.get("body") is not None:
+            self.bodies[7] = str(asked["body"])
         return FakePull(title=str(asked.get("title") or "It"))
+
+    async def get_pull(self, request: GetPull) -> FakePullDetail:
+        """Answer the pull's current body."""
+        return FakePullDetail(body=self.bodies.get(request.number))
 
 
 def orch_registry() -> PluginRegistry:
@@ -471,18 +493,22 @@ async def test_a_second_push_with_no_body_leaves_the_description(
 ) -> None:
     """(What a person wrote in the pull's description is not a push's to wipe.)"""
     await pushed(service, key="F-1.1", title="It", body="Why it is done this way.")
+    app = await service.apps.get("github")
+    assert isinstance(app, FakeGitHub)
+    app.bodies[7] = f"{app.bodies[7]}\n\nA person's note"
     (worktree / "work.txt").write_text("the work, again\n")
     git("commit", "-am", "fix: the work again", cwd=worktree)
 
     await pushed(service, key="F-1.1")
 
-    app = await service.apps.get("github")
-    assert isinstance(app, FakeGitHub)
     bodies = [one["body"] for one in app.opened]
     assert bodies[0] is not None
     assert bodies[0].startswith("Why it is done this way.\n\nTask: `F-1.1`")
     assert "Local gates" in bodies[0]
-    assert bodies[1] is None
+    assert bodies[1] is not None
+    assert "A person's note" in bodies[1]
+    assert "Why it is done this way." in bodies[1]
+    assert bodies[1].count("<!-- udl:local-gates:start -->") == 1
     assert [one["title"] for one in app.opened] == ["It", None]
 
 

@@ -23,7 +23,7 @@ from typing import Final, Literal, Protocol, runtime_checkable
 from uuid import uuid4
 
 # Package Imports
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 # Local Imports
 from udl.clock import Clock, pause
@@ -717,6 +717,26 @@ async def run_gate(
     return ran
 
 
+LOCAL_GATES_START = "<!-- udl:local-gates:start -->"
+LOCAL_GATES_END = "<!-- udl:local-gates:end -->"
+
+
+def strip_local_gates(text: str) -> str:
+    """Remove every Local gates block and lone marker from text a person or an agent wrote."""
+    cleaned = text
+    while True:
+        start = cleaned.find(LOCAL_GATES_START)
+        if start == -1:
+            break
+        end = cleaned.find(LOCAL_GATES_END, start)
+        if end == -1:
+            cleaned = cleaned[:start] + cleaned[start + len(LOCAL_GATES_START) :]
+            continue
+        cleaned = cleaned[:start] + cleaned[end + len(LOCAL_GATES_END) :]
+    cleaned = cleaned.replace(LOCAL_GATES_END, "")
+    return cleaned.strip("\n")
+
+
 def _guard_text(text: str) -> str:
     """Guard text as one safe line: no line break, markup, block marker or @mention."""
     cleaned = text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
@@ -728,7 +748,7 @@ def _guard_text(text: str) -> str:
 
 def local_gates(guards: Sequence[GuardResult], guard_files: Sequence[str]) -> str:
     """The pull request's Local gates block, one safe line per guard in plan order."""
-    lines = ["<!-- udl:local-gates:start -->", "### Local gates", ""]
+    lines = [LOCAL_GATES_START, "### Local gates", ""]
     for one in guards:
         title = _guard_text(one.title or one.name)
         state = one.state.value.replace("_", " ")
@@ -747,7 +767,7 @@ def local_gates(guards: Sequence[GuardResult], guard_files: Sequence[str]) -> st
     if guard_files:
         names = ", ".join(_guard_text(file) for file in guard_files)
         lines.extend(["", f"Changes its own checks: {names}"])
-    lines.append("<!-- udl:local-gates:end -->")
+    lines.append(LOCAL_GATES_END)
     return "\n".join(lines)
 
 
@@ -800,11 +820,29 @@ async def finish_push(
         within=GIT_QUIET,
     )
     first = not await _has_pull(task, records=records)
-    text = await _body(task, body, records=records) if body or first else None
+    account = await RepoRecords(records).account_for(repo.project, repo.github, service=service)
+    existing: str | None = None
+    if not first and guards is not None and body is None:
+        number = await _pull_number(task, records=records)
+        if number is not None:
+            request: dict[str, object] = {"repo": repo.github, "number": number}
+            if account is not None:
+                request["account"] = account
+            try:
+                detail = await _as_udl(service, "github_get_pull", request)
+            except DoesNotExist, PluginFailed, NotAllowed, ValidationError:
+                detail = None
+            if detail is not None:
+                raw = detail.model_dump().get("body")
+                existing = raw if isinstance(raw, str) else ""
+    clean_body = None if body is None else strip_local_gates(body)
+    text = await _body(task, clean_body, records=records) if body or first else None
+    if text is None and existing is not None:
+        text = strip_local_gates(existing)
     if text is not None and guards is not None:
         block = local_gates(guards, guard_files or ())
         if block:
-            text = f"{text}\n\n{block}"
+            text = f"{text}\n\n{block}" if text else block
     open_request: dict[str, object] = {
         "repo": repo.github,
         "head": branch,
@@ -812,7 +850,6 @@ async def finish_push(
         "base": repo.base_branch,
         "body": text,
     }
-    account = await RepoRecords(records).account_for(repo.project, repo.github, service=service)
     if account is not None:
         open_request["account"] = account
     pull = await _as_udl(service, "github_open_pull", open_request)
@@ -930,6 +967,17 @@ async def _has_pull(task: Task, *, records: AppRecords) -> bool:
     """Whether the task already has a pull (so a push updates it, rather than opening one)."""
     links = await LinkRecords(records).for_owner(task.project, OwnerKind.TASK, task.key)
     return any(link.link_kind == "pull" for link in links)
+
+
+async def _pull_number(task: Task, *, records: AppRecords) -> int | None:
+    """The number of the task's pull, when it has one."""
+    links = await LinkRecords(records).for_owner(task.project, OwnerKind.TASK, task.key)
+    for link in links:
+        if link.link_kind == "pull":
+            ref = pull_ref(link.url)
+            if ref is not None:
+                return ref[1]
+    return None
 
 
 async def _as_udl(service: UDLService, name: str, request: dict[str, object]) -> BaseModel:

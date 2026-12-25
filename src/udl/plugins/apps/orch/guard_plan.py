@@ -93,7 +93,9 @@ def guards_of(project: _ProjectGuards, repo: _RepoGuards) -> list[PlacedGuard]:
 
 
 def matches(paths: Sequence[str], changed: Sequence[str]) -> bool:
-    """Whether any changed file is covered by one of `paths` (git-like globs)."""
+    """Whether any changed file is covered by one of `paths` (git-like globs). Empty: none."""
+    if not paths:
+        return False
     return _matches(paths, changed)
 
 

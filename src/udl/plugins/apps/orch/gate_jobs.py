@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -71,6 +72,15 @@ class GuardChangedWorktree(Exception):
         self.guard = guard
         self.message = f"the guard `{guard}` changed the worktree: {problem}"
         self.output = ""
+
+
+@dataclass(frozen=True)
+class PushRun:
+    """What a push's guards did: the run, their results, and the guard files it changed."""
+
+    run: GateRun
+    guards: tuple[GuardResult, ...]
+    guard_files: tuple[str, ...]
 
 
 class _GateSettings(Protocol):
@@ -865,6 +875,18 @@ class GateJobs:
             if await self._records.swap(fresh, updated):
                 return
 
+    def _masked_results(self, results: Sequence[GuardResult]) -> list[GuardResult]:
+        """Guard results with secrets in their text masked, as stored."""
+        return [
+            one.model_copy(
+                update={
+                    "output": self._service.mask_secrets(one.output),
+                    "why": None if one.why is None else self._service.mask_secrets(one.why),
+                }
+            )
+            for one in results
+        ]
+
     async def _store_guard_files(self, job_id: UUID, files: Sequence[str]) -> None:
         """Store which guard files this push changed."""
         for _ in range(5):
@@ -936,13 +958,14 @@ class GateJobs:
         tmp_dir: str | None = None,
         persist: bool = True,
         only: str | None = None,
-    ) -> GateRun:
+    ) -> PushRun:
         """Run the push guards of `job`'s repo in order and side by side within a step; a failed
         required guard stops the rest and raises NotAllowed naming it."""
         project = await ProjectRecords(self._records).project(job.project)
         if project is None:
             project = Project(name=job.project, title=job.project)
         placed = guard_plan.guards_of(project, repo)
+        touched: list[str] = []
         if only is not None:
             chosen = next((one for one in placed if one.name == only), None)
             if chosen is None:
@@ -956,8 +979,6 @@ class GateJobs:
             touched = [file for file in changed if guard_plan.matches(project.guard_files, [file])]
             if persist:
                 await self._store_guard_files(job.id, touched)
-            else:
-                object.__setattr__(job, "guard_files", touched)
             a_plan = guard_plan.plan(placed, changed)
         held_lane = lane
         if held_lane is None:
@@ -973,17 +994,6 @@ class GateJobs:
         async def on_change(results: list[GuardResult]) -> None:
             if persist:
                 await self._store_guards(job.id, results)
-            else:
-                masked = [
-                    one.model_copy(
-                        update={
-                            "output": self._service.mask_secrets(one.output),
-                            "why": None if one.why is None else self._service.mask_secrets(one.why),
-                        }
-                    )
-                    for one in results
-                ]
-                object.__setattr__(job, "guards", masked)
 
         reuse = await self._reused_guards(job) if only is None else {}
 
@@ -1149,7 +1159,11 @@ class GateJobs:
                 said = "no guards to run: " + "; ".join(
                     f"{one.guard.name} {one.reason}" for one in a_plan.left_out
                 )
-            return GateRun(exit_code=0, output=said, seconds=0.0, ended_at=self._clock.now())
+            return PushRun(
+                run=GateRun(exit_code=0, output=said, seconds=0.0, ended_at=self._clock.now()),
+                guards=tuple(self._masked_results(results)),
+                guard_files=tuple(touched),
+            )
         failed = next(
             (one for one in results if one.state is GuardState.FAILED and one.required),
             None,
@@ -1162,11 +1176,15 @@ class GateJobs:
                 why = f"`{failed.name}` failed: {self._service.mask_secrets(failed.why or '')}"
             raise NotAllowed(why, hint=output or None, exit_code=failed.exit_code)
         output = "\n".join(one.output for one in results if one.output.strip())
-        return GateRun(
-            exit_code=0,
-            output=output,
-            seconds=round(sum(one.seconds or 0.0 for one in results), 1),
-            ended_at=self._clock.now(),
+        return PushRun(
+            run=GateRun(
+                exit_code=0,
+                output=output,
+                seconds=round(sum(one.seconds or 0.0 for one in results), 1),
+                ended_at=self._clock.now(),
+            ),
+            guards=tuple(self._masked_results(results)),
+            guard_files=tuple(touched),
         )
 
     async def _run_running(
@@ -1201,7 +1219,7 @@ class GateJobs:
                 )
                 return
         try:
-            ran = await self.run_push_guards(
+            outcome = await self.run_push_guards(
                 running,
                 task,
                 repo=repo,
@@ -1222,8 +1240,8 @@ class GateJobs:
             await self._end(
                 fresh,
                 state=GateState.PASSED,
-                exit_code=ran.exit_code,
-                output=ran.output,
+                exit_code=outcome.run.exit_code,
+                output=outcome.run.output,
             )
             return
         check = workspace.PushCheck(
@@ -1242,15 +1260,15 @@ class GateJobs:
             records=self._records,
             title=fresh.title or None,
             body=fresh.body or None,
-            ran=ran,
-            guards=fresh.guards,
-            guard_files=fresh.guard_files,
+            ran=outcome.run,
+            guards=outcome.guards,
+            guard_files=outcome.guard_files,
         )
         await self._end(
             fresh,
             state=GateState.PASSED,
-            exit_code=ran.exit_code,
-            output=ran.output,
+            exit_code=outcome.run.exit_code,
+            output=outcome.run.output,
             pull=result.pull or "",
         )
 

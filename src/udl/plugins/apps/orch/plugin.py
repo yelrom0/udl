@@ -6349,7 +6349,7 @@ class Orch(AppPlugin[OrchSettings]):
                 attempts=1,
             )
             try:
-                ran = await gates.run_push_guards(
+                outcome = await gates.run_push_guards(
                     transient,
                     task,
                     repo=repo,
@@ -6370,10 +6370,10 @@ class Orch(AppPlugin[OrchSettings]):
                 records=self.records,
                 title=request.title,
                 body=request.body,
-                ran=ran,
+                ran=outcome.run,
                 max_mib=self.settings.push_max_mib,
-                guards=transient.guards,
-                guard_files=transient.guard_files,
+                guards=outcome.guards,
+                guard_files=outcome.guard_files,
             )
             return result.model_copy(update={"ahead": 0})
         job = await gates.submit(

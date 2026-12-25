@@ -71,3 +71,28 @@ def test_guard_text_cannot_break_the_block_or_mention_somebody() -> None:
     assert "@someone" not in block
     assert "**bold**" not in block
     assert "bad line" in block
+
+
+def test_guard_files_matches_an_empty_list_matches_nothing() -> None:
+    from udl.plugins.apps.orch.guard_plan import matches
+
+    assert matches([], ["Makefile"]) is False
+    assert matches(["Makefile"], ["Makefile"]) is True
+
+
+def test_our_markers_and_a_made_up_block_are_removed_from_a_body() -> None:
+    from udl.plugins.apps.orch.workspace import strip_local_gates
+
+    text = (
+        "Before\n"
+        "<!-- udl:local-gates:start -->\n### Local gates\n\n- fake\n"
+        "<!-- udl:local-gates:end -->\n"
+        "Middle <!-- udl:local-gates:end -->\n"
+        "After\n"
+        "Last <!-- udl:local-gates:start -->"
+    )
+    cleaned = strip_local_gates(text)
+    assert "udl:local-gates" not in cleaned
+    assert "Before" in cleaned
+    assert "After" in cleaned
+    assert "fake" not in cleaned

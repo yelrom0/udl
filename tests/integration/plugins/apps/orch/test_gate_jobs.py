@@ -2952,7 +2952,7 @@ async def test_two_guards_in_one_step_run_side_by_side_with_two_units(
         lane=None,
         within=timedelta(minutes=1),
     )
-    assert ran.exit_code == 0
+    assert ran.run.exit_code == 0
     assert len(units) == 2
     assert len(set(units)) == 2
     saved = await GateJobRecords(records).job(job.id)
