@@ -224,15 +224,16 @@ async def test_a_cancelled_opening_closes_the_opened_sqlite3_connection(
     task = asyncio.create_task(db.connect())
     assert await asyncio.to_thread(opened.wait, 10)
     task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    await asyncio.sleep(0)
+    assert not task.done()
     release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
     assert made
     assert raw
     await asyncio.to_thread(made[0]._thread.join, 10)  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(sqlite3.ProgrammingError):
         raw[0].execute("select 1")
-    await db.close()
 
 
 async def test_a_worker_that_does_not_end_is_logged(
