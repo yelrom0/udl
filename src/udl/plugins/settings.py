@@ -11,7 +11,8 @@ Plugin settings: what a plugin (of any kind) that has a `settings_model` runs wi
    PluginSettings record, and the secret store for the settings that are secrets (SecretStr).
 
 A field marked FileOnly (one that widens what an API client or an AI could reach, such as a
-folder files are sent from) is set in the file only: set_plugin_settings refuses it.
+folder files are sent from) is set in the file only: set_plugin_settings refuses it. Account
+options marked FileOnly follow the same rule.
 """
 
 # System Imports
@@ -30,8 +31,9 @@ from pydantic_core import CoreSchema
 
 @dataclass(frozen=True)
 class FileOnly:
-    """Marks a settings field that only the config file sets: `Annotated[list[Path],
-    FileOnly()]`. Its JSON Schema says so (`fileOnly`), for a settings panel to show."""
+    """Marks a settings field that only the config file sets (or an account option that only the
+    server's own key sets): `Annotated[list[Path], FileOnly()]`. Its JSON Schema says so
+    (`fileOnly`), for a settings panel to show."""
 
     def __get_pydantic_json_schema__(
         self, schema: CoreSchema, handler: GetJsonSchemaHandler
