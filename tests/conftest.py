@@ -12,6 +12,7 @@ import contextlib
 import gc
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -218,28 +219,40 @@ def pytest_unconfigure(config: pytest.Config) -> None:
         run.end()
 
 
+_FAILED: set[str] = set()
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """Remember whether a test failed, for the fixture that removes its own folder on a pass."""
+    if report.failed:
+        _FAILED.add(report.nodeid)
+
+
 @pytest.fixture(autouse=True)
 def isolated_user_dirs(
     tmp_path_factory: pytest.TempPathFactory,
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
-) -> Path:
+) -> Iterator[Path]:
     """Point `$HOME` and the XDG user dirs (and so platformdirs) at a temporary home, and clear
     UDL_* env vars.
 
     Tests can never read or write the real user's config, data or downloads, and a path a host
     shell builds from `$HOME` (`$HOME/.config/opencode/…`) is the temporary home's too. A smoke
     test (`network`) keeps the real `$HOME`: the harnesses it runs read their sign-ins there.
-    And `tempfile`'s folder, and `TMPDIR` for the processes a test starts, are under pytest's base
-    temporary folder, so a folder a test leaves is pruned with its run.
+    And `tempfile`'s folder, and `TMPDIR` for the processes a test starts, are inside the test's
+    own folder, so a passed test leaves neither behind and a failure's stay with its own folder
+    (63.9).
     """
-    home = tmp_path_factory.mktemp("home")
+    own = tmp_path_factory.mktemp("isolated")
+    home = own / "home"
+    home.mkdir()
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", _PLAYWRIGHT_BROWSERS_PATH)
-    # (A test's temporary folders, and its child processes' through `TMPDIR`, are the run's own:
-    # under pytest's base temporary folder, which it prunes to the last few runs. On 30 Nov
+    # (A test's temporary folders, and its child processes' through `TMPDIR`, are in the test's
+    # own folder: removed when a passed test ends, kept with a failed test's folder. On 30 Nov
     # test_hosts.py's folder strategy had left 146,049 `mkdtemp` folders in the shared /tmp.)
-    temp = tmp_path_factory.getbasetemp() / "tmp"
-    temp.mkdir(exist_ok=True)
+    temp = own / "tmp"
+    temp.mkdir()
     monkeypatch.setenv("TMPDIR", str(temp))
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
     # (The marker itself, not any keyword called `network`: a node name or a parametrize id is a
@@ -260,7 +273,11 @@ def isolated_user_dirs(
     for name in os.environ:
         if name.startswith("UDL_"):
             monkeypatch.delenv(name)
-    return home
+    yield home
+    node = getattr(request, "node", None)
+    nodeid = getattr(node, "nodeid", "")
+    if nodeid not in _FAILED:
+        shutil.rmtree(own, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
