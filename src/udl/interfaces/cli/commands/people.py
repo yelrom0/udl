@@ -46,6 +46,12 @@ sessions = typer.Typer(
     invoke_without_command=True,
     rich_markup_mode="markdown",
 )
+notices = typer.Typer(
+    help="Changes other people made to your access.",
+    no_args_is_help=False,
+    invoke_without_command=True,
+    rich_markup_mode="markdown",
+)
 oauth = typer.Typer(
     help="OAuth programs you have allowed, and the hub's OAuth clients.",
     no_args_is_help=False,
@@ -407,6 +413,35 @@ def revoke_token(
 
 
 mark(revoke_token, "revoke_token")
+
+
+def _notices_need_a_person(ctx: typer.Context) -> None:
+    if Runtime.of(ctx).hub is None:
+        usage_error(
+            "Notices are your own: run this through a running hub with your own sign-in "
+            "(`udl --hub <name> …`)"
+        )
+
+
+@notices.callback(invoke_without_command=True)
+def list_access_notices(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """List changes other people made to your access."""
+    if ctx.invoked_subcommand is None:
+        _notices_need_a_person(ctx)
+        _call(ctx, "list_access_notices", {}, as_json)
+
+
+mark(list_access_notices, "list_access_notices")
+
+
+@notices.command("seen")
+def mark_access_notices_seen(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Mark every unseen change to your access as seen."""
+    _notices_need_a_person(ctx)
+    _call(ctx, "mark_access_notices_seen", {}, as_json)
+
+
+mark(mark_access_notices_seen, "mark_access_notices_seen")
 
 
 @oauth.callback(invoke_without_command=True)

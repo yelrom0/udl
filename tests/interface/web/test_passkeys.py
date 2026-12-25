@@ -337,7 +337,7 @@ async def test_a_plain_member_signs_in_with_a_passkey_but_is_closed_by_default(
 
     assert account.status_code == 200, account.text
     assert account.json()["user"]["handle"] == "bob"
-    assert sites.status_code == 403
+    assert sites.status_code == 404
 
 
 async def test_a_disabled_user_gets_no_session_from_a_passkey(tmp_path: Path) -> None:

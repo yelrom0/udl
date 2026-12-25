@@ -1083,6 +1083,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hub/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List changes to your access
+         * @description Changes somebody else made to the caller's access: memberships, roles, hub admin rights, sign-in resets and passkeys, newest first.
+         */
+        get: operations["list_access_notices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hub/notices/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark changes to your access as seen
+         * @description Mark every unseen notice on the caller's own account as seen.
+         */
+        post: operations["mark_access_notices_seen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hub/oauth/clients": {
         parameters: {
             query?: never;
@@ -2244,6 +2284,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/gates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The gate jobs of a project, newest first, with their state and result (63.1).
+         * @description The gate jobs of a project, newest first, with their state and result (63.1).
+         */
+        post: operations["orch_gates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/get_agent": {
         parameters: {
             query?: never;
@@ -2281,6 +2341,26 @@ export interface paths {
          * @description A feature, with its tasks, its links and its notes.
          */
         post: operations["orch_get_feature"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/get_gate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * One gate job, with the end of what it printed (63.1).
+         * @description One gate job, with the end of what it printed (63.1).
+         */
+        post: operations["orch_get_gate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2628,6 +2708,26 @@ export interface paths {
          * @description A project's tasks, by key, narrowed by feature, state, assignee and text.
          */
         post: operations["orch_list_tasks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/list_tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests an agent of udl started in its own terminal that udl found (63.8).
+         * @description Tests an agent of udl started in its own terminal that udl found (63.8).
+         */
+        post: operations["orch_list_tests"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3021,6 +3121,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/run_checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a repo check (63.2): the gate, or a named check, in the task's worktree.
+         * @description Run a repo check (63.2): the gate, or a named check, in the task's worktree.
+         *
+         *     Only the task's own agent (or someone with `orch.write`) may; the check is a GateJob of
+         *     purpose `checks` on the agent's host, with the same caps and lane as a push's gate.
+         */
+        post: operations["orch_run_checks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/run_test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.
+         * @description Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.
+         *
+         *     Only the task's own agent (or someone with `orch.write`) may; the test is a GateJob of
+         *     purpose `test`, does not take a gate lane slot, and an agent has at most
+         *     `tests_per_agent` at once.
+         */
+        post: operations["orch_run_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/runner_install": {
         parameters: {
             query?: never;
@@ -3376,6 +3523,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/stop_gate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a waiting or running gate job (63.1).
+         * @description Stop a waiting or running gate job (63.1).
+         */
+        post: operations["orch_stop_gate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/stop_session": {
         parameters: {
             query?: never;
@@ -3391,6 +3558,26 @@ export interface paths {
          *     dispatched to it and its agent's next turn starts a new one.
          */
         post: operations["orch_stop_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/stop_test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End a found test, through its pidfds, after checking it is still the same run.
+         * @description End a found test, through its pidfds, after checking it is still the same run.
+         */
+        post: operations["orch_stop_test"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4231,6 +4418,81 @@ export interface components {
             thread?: components["schemas"]["Message"][];
         };
         /**
+         * AccessNoticeKind
+         * @description What kind of change to a person's access a notice is about.
+         * @enum {string}
+         */
+        AccessNoticeKind: "passkey_added" | "passkey_removed" | "sign_in_reset" | "member_added" | "role_changed" | "member_removed" | "hub_admin_given" | "hub_admin_taken";
+        /**
+         * AccessNoticeList
+         * @description The caller's access notices and how many are unseen.
+         */
+        AccessNoticeList: {
+            /**
+             * Notices
+             * @description The notices, newest first.
+             */
+            notices: components["schemas"]["AccessNoticeSummary"][];
+            /**
+             * Unseen
+             * @description How many notices have not been seen yet.
+             */
+            unseen: number;
+        };
+        /**
+         * AccessNoticeSummary
+         * @description One change somebody else made to the caller's access.
+         */
+        AccessNoticeSummary: {
+            /**
+             * At
+             * Format: date-time
+             * @description When the change was made.
+             */
+            at: string;
+            /**
+             * By
+             * @description Who made the change.
+             */
+            by: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The notice's id.
+             */
+            id: string;
+            /**
+             * Seen
+             * @description Whether the caller has seen it.
+             * @default false
+             */
+            seen: boolean;
+            /** @description What changed. */
+            what: components["schemas"]["AccessNoticeKind"];
+            /**
+             * Workspace
+             * @description The workspace, when it was one.
+             */
+            workspace?: string | null;
+        };
+        /**
+         * AccessNoticesSeen
+         * @description How many access notices were marked seen.
+         */
+        AccessNoticesSeen: {
+            /**
+             * Marked
+             * @description How many notices were marked seen.
+             */
+            marked: number;
+            /**
+             * Unseen
+             * @description How many are still unseen.
+             * @default 0
+             */
+            unseen: number;
+        };
+        /**
          * AccessRuleDeleted
          * @description Whether an access rule was deleted.
          */
@@ -4704,6 +4966,12 @@ export interface components {
              * @default 3
              */
             max_nudges: number;
+            /**
+             * Max Open Tasks
+             * @description How many tasks it may have in progress at once (63.3): more wait on its queue.
+             * @default 3
+             */
+            max_open_tasks: number;
             /**
              * Model
              * @description The model it runs (empty: its runner's default).
@@ -6440,7 +6708,7 @@ export interface components {
          * @description A stable, machine-readable code for each error type.
          * @enum {string}
          */
-        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "duplicate_key" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy";
+        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "duplicate_key" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy" | "confirmation_required";
         /**
          * ErrorInfo
          * @description A UDLError as data, for API / MCP responses and --json output.
@@ -7463,6 +7731,84 @@ export interface components {
             tasks?: components["schemas"]["Found"][];
         };
         /**
+         * FoundTestSummary
+         * @description A test an agent of udl started that udl found (63.8).
+         */
+        FoundTestSummary: {
+            /** @description The agent whose session started it. */
+            agent: components["schemas"]["Name"];
+            /**
+             * Command
+             * @description The command it runs.
+             */
+            command: string;
+            /**
+             * Ended
+             * @description Whether stopping it ended the run (False: it was already gone).
+             * @default false
+             */
+            ended: boolean;
+            /**
+             * First Seen
+             * Format: date-time
+             * @description When udl first saw it.
+             */
+            first_seen: string;
+            /**
+             * Host
+             * @description The host it runs on.
+             */
+            host: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description udl's own id for it.
+             */
+            id: string;
+            /**
+             * Name
+             * @description The repo test's name.
+             */
+            name: string;
+            /** @description The project the task is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Task
+             * @description The task whose worktree it runs in.
+             */
+            task: string;
+        };
+        /**
+         * FoundTests
+         * @description Found tests, newest first (63.8).
+         */
+        FoundTests: {
+            /**
+             * Items
+             * @description The found tests.
+             */
+            items?: components["schemas"]["FoundTestSummary"][];
+        };
+        /**
+         * FoundTestsRequest
+         * @description The found tests to list (63.8).
+         */
+        FoundTestsRequest: {
+            /**
+             * Limit
+             * @description How many to list at most.
+             * @default 50
+             */
+            limit: number;
+            /** @description The project whose found tests are listed. */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Task
+             * @description Only this task's found tests.
+             */
+            task?: string | null;
+        };
+        /**
          * FreeUsage
          * @description A free model's allowance: what the account has, what this agent has sent, and when the
          *     allowance resets.
@@ -7494,10 +7840,111 @@ export interface components {
             resets_at: string;
         };
         /**
+         * GateInfo
+         * @description One gate job, with the end of what it printed.
+         */
+        GateInfo: {
+            /** @description The agent whose push or check it is. */
+            agent: components["schemas"]["Name"];
+            /**
+             * Attempts
+             * @description How many times it has started.
+             * @default 0
+             */
+            attempts: number;
+            /**
+             * Check
+             * @description The gate, or the name of a check.
+             */
+            check: string;
+            /**
+             * Ended At
+             * @description When it ended.
+             */
+            ended_at?: string | null;
+            /**
+             * Exit Code
+             * @description The gate's exit code, when it ran to one.
+             */
+            exit_code?: number | null;
+            /**
+             * Host
+             * @description The host whose lane runs it.
+             */
+            host: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The job's id.
+             */
+            id: string;
+            /**
+             * Origin Sha
+             * @description Origin's tip of the branch when we looked.
+             */
+            origin_sha: string;
+            /**
+             * Output
+             * @description The end of what it printed, through the service's secret masker.
+             * @default
+             */
+            output: string;
+            /** @description The project the task is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Pull
+             * @description The pull request's URL, when the push opened or updated one.
+             * @default
+             */
+            pull: string;
+            /** @description Whether it is a push's gate or a named check. */
+            purpose: components["schemas"]["GatePurpose"];
+            /**
+             * Queued At
+             * Format: date-time
+             * @description When it was queued.
+             */
+            queued_at: string;
+            /**
+             * Sha
+             * @description The commit the job runs on.
+             */
+            sha: string;
+            /**
+             * Started At
+             * @description When it began running.
+             */
+            started_at?: string | null;
+            /** @description Where it is. */
+            state: components["schemas"]["GateState"];
+            /**
+             * Task
+             * @description The task whose gate this is.
+             */
+            task: string;
+            /**
+             * Why
+             * @description Why it ended as it did.
+             * @default
+             */
+            why: string;
+        };
+        /**
+         * GatePurpose
+         * @description What a gate job is for (63.1): a push's gate, a named check, or a test (63.7).
+         * @enum {string}
+         */
+        GatePurpose: "push" | "checks" | "test";
+        /**
          * GateRun
          * @description The gate a push ran: how it ended, and the end of what it printed.
          */
         GateRun: {
+            /**
+             * Ended At
+             * @description When it ended (None: not recorded); a push reusing a passed gate says from when.
+             */
+            ended_at?: string | null;
             /**
              * Exit Code
              * @description Its exit code (0: it passed, which is the only way a push goes on).
@@ -7513,6 +7960,131 @@ export interface components {
              * @description How long it took, in seconds.
              */
             seconds: number;
+        };
+        /**
+         * GateState
+         * @description Where a gate job is (63.1): waiting for a slot, running, or ended one of these ways.
+         * @enum {string}
+         */
+        GateState: "waiting" | "running" | "passed" | "failed" | "stopped" | "void";
+        /**
+         * GateSummary
+         * @description One gate job in a list (63.1): what it is for and where it is.
+         */
+        GateSummary: {
+            /** @description The agent whose push or check it is. */
+            agent: components["schemas"]["Name"];
+            /**
+             * Attempts
+             * @description How many times it has started.
+             * @default 0
+             */
+            attempts: number;
+            /**
+             * Check
+             * @description The gate, or the name of a check.
+             */
+            check: string;
+            /**
+             * Ended At
+             * @description When it ended.
+             */
+            ended_at?: string | null;
+            /**
+             * Exit Code
+             * @description The gate's exit code, when it ran to one.
+             */
+            exit_code?: number | null;
+            /**
+             * Host
+             * @description The host whose lane runs it.
+             */
+            host: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The job's id.
+             */
+            id: string;
+            /**
+             * Origin Sha
+             * @description Origin's tip of the branch when we looked.
+             */
+            origin_sha: string;
+            /** @description The project the task is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Pull
+             * @description The pull request's URL, when the push opened or updated one.
+             * @default
+             */
+            pull: string;
+            /** @description Whether it is a push's gate or a named check. */
+            purpose: components["schemas"]["GatePurpose"];
+            /**
+             * Queued At
+             * Format: date-time
+             * @description When it was queued.
+             */
+            queued_at: string;
+            /**
+             * Sha
+             * @description The commit the job runs on.
+             */
+            sha: string;
+            /**
+             * Started At
+             * @description When it began running.
+             */
+            started_at?: string | null;
+            /** @description Where it is. */
+            state: components["schemas"]["GateState"];
+            /**
+             * Task
+             * @description The task whose gate this is.
+             */
+            task: string;
+            /**
+             * Why
+             * @description Why it ended as it did.
+             * @default
+             */
+            why: string;
+        };
+        /**
+         * Gates
+         * @description Gate jobs, newest first (63.1).
+         */
+        Gates: {
+            /**
+             * Items
+             * @description The jobs, newest first.
+             */
+            items?: components["schemas"]["GateSummary"][];
+        };
+        /**
+         * GatesRequest
+         * @description The gate jobs to list (63.1), newest first.
+         */
+        GatesRequest: {
+            /**
+             * Host
+             * @description Only this host's jobs.
+             */
+            host?: string | null;
+            /**
+             * Limit
+             * @description How many to list at most.
+             * @default 50
+             */
+            limit: number;
+            /** @description The project whose jobs are listed; name one when the caller may read several. */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Task
+             * @description Only this task's jobs.
+             */
+            task?: string | null;
         };
         /**
          * GetAgentRequest
@@ -7552,6 +8124,18 @@ export interface components {
             key: string;
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+        };
+        /**
+         * GetGateRequest
+         * @description One gate job, with its output (63.1).
+         */
+        GetGateRequest: {
+            /**
+             * Job
+             * Format: uuid
+             * @description The job's id.
+             */
+            job: string;
         };
         /**
          * GetProjectRequest
@@ -10727,20 +11311,37 @@ export interface components {
              * @description The pull's title (None: the task's own).
              */
             title?: string | null;
+            /**
+             * Wait
+             * @description Hold until the gate job has ended (63.1: without it, the call answers at once with the
+             *     queued job; a udl that does not serve runs the job itself).
+             * @default false
+             */
+            wait: boolean;
         };
         /**
          * PushResult
          * @description What a push did: the branch it pushed, the gate it passed, and the pull it opened (or
-         *     updated).
+         *     updated). Without waiting (63.1), the gate and pull may still be in the queued job.
          */
         PushResult: {
+            /**
+             * Ahead
+             * @description How many gate jobs are before it on its host (63.1).
+             */
+            ahead?: number | null;
             /**
              * Branch
              * @description The branch it pushed.
              */
             branch: string;
-            /** @description The gate it passed first. */
-            gate: components["schemas"]["GateRun"];
+            /** @description The gate it passed first (None: a job is still queued or running). */
+            gate?: components["schemas"]["GateRun"] | null;
+            /**
+             * Job
+             * @description The gate job's id (63.1).
+             */
+            job?: string | null;
             /**
              * Key
              * @description The task whose work it is.
@@ -10750,9 +11351,11 @@ export interface components {
             project: components["schemas"]["Name"];
             /**
              * Pull
-             * @description The pull request's URL.
+             * @description The pull request's URL (None: not opened yet).
              */
-            pull: string;
+            pull?: string | null;
+            /** @description The job's state when the call answered. */
+            state?: components["schemas"]["GateState"] | null;
         };
         /**
          * Question
@@ -11155,6 +11758,14 @@ export interface components {
                 [key: string]: string;
             };
             /**
+             * Checks
+             * @description Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
+             *     `gate` is refused: it is the repo's own gate.
+             */
+            checks?: {
+                [key: string]: string[];
+            };
+            /**
              * Gate
              * @description The argv that is its gate (e.g. ["make", "check"]), run before a push.
              */
@@ -11174,6 +11785,13 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
+            /**
+             * Tests
+             * @description Named test commands an agent may run (63.7): name → command.
+             */
+            tests?: {
+                [key: string]: components["schemas"]["TestCommand"];
+            };
         };
         RequestURL: string;
         /**
@@ -11550,6 +12168,30 @@ export interface components {
             run: components["schemas"]["RunDetail"] | null;
         };
         /**
+         * RunChecksRequest
+         * @description Run a repo check (63.2): the repo's gate, or a named check, in the task's worktree.
+         */
+        RunChecksRequest: {
+            /**
+             * @description The check to run: `gate` (the repo's gate), or a name from the repo's `checks`.
+             * @default gate
+             */
+            check: components["schemas"]["Name"];
+            /**
+             * Key
+             * @description The task whose worktree it runs in.
+             */
+            key: string;
+            /** @description The project it is in (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Wait
+             * @description Hold until the check's gate job has ended (else answer at once with the queued job).
+             * @default false
+             */
+            wait: boolean;
+        };
+        /**
          * RunDetail
          * @description A run, with what it gave and logged.
          */
@@ -11734,6 +12376,32 @@ export interface components {
          * @enum {string}
          */
         RunStatus: "queued" | "running" | "awaiting_approval" | "succeeded" | "failed" | "cancelled" | "skipped";
+        /**
+         * RunTestRequest
+         * @description Run one of a repo's test commands (63.7): its argv and then `args`, in the worktree.
+         */
+        RunTestRequest: {
+            /**
+             * Args
+             * @description Arguments appended to the test's argv, each a plain argument.
+             */
+            args?: string[];
+            /**
+             * Key
+             * @description The task whose worktree it runs in.
+             */
+            key: string;
+            /** @description The project it is in (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The test name from the repo's `tests`. */
+            test: components["schemas"]["Name"];
+            /**
+             * Wait
+             * @description Hold until the test job has ended (else answer at once with the queued job).
+             * @default true
+             */
+            wait: boolean;
+        };
         /**
          * RunnerFailed
          * @description The harness failed: its message is what it said (or what udl could see), never a secret.
@@ -12606,7 +13274,7 @@ export interface components {
          * @description Where a session is: what its dispatcher last saw of it.
          * @enum {string}
          */
-        SessionState: "starting" | "running" | "idle" | "limited" | "failed" | "ended";
+        SessionState: "starting" | "running" | "idle" | "waiting" | "limited" | "failed" | "ended";
         /**
          * SessionSummary
          * @description One of a person's browser sessions (never its token).
@@ -12862,6 +13530,11 @@ export interface components {
              */
             max_nudges?: number | null;
             /**
+             * Max Open Tasks
+             * @description How many tasks it may have in progress at once (63.3), 1 to 10.
+             */
+            max_open_tasks?: number | null;
+            /**
              * Model
              * @description The model it runs (empty: its runner's default).
              */
@@ -13083,6 +13756,13 @@ export interface components {
                 [key: string]: string;
             } | null;
             /**
+             * Checks
+             * @description Named checks beside the gate (63.2): name → argv; `gate` is refused.
+             */
+            checks?: {
+                [key: string]: string[];
+            } | null;
+            /**
              * Gate
              * @description The argv that is its gate (e.g. ["make", "check"]), run before a push.
              */
@@ -13096,6 +13776,13 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description Its project's name (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+            /**
+             * Tests
+             * @description Named test commands an agent may run (63.7): name → command.
+             */
+            tests?: {
+                [key: string]: components["schemas"]["TestCommand"];
+            } | null;
         };
         /** SetRoleRequestBody */
         SetRoleRequestBody: {
@@ -13726,6 +14413,24 @@ export interface components {
             chat: string;
         };
         /**
+         * StopGateRequest
+         * @description Stop a waiting or running gate job (63.1).
+         */
+        StopGateRequest: {
+            /**
+             * Job
+             * Format: uuid
+             * @description The job's id.
+             */
+            job: string;
+            /**
+             * Reason
+             * @description Why it was stopped (kept in the job's `why`).
+             * @default
+             */
+            reason: string;
+        };
+        /**
          * StopSessionRequest
          * @description Stopping a session: it ends, and nothing it was doing goes on.
          */
@@ -13736,6 +14441,24 @@ export interface components {
              * @description The session's id.
              */
             session: string;
+        };
+        /**
+         * StopTestRequest
+         * @description Stop a found test (63.8).
+         */
+        StopTestRequest: {
+            /**
+             * Reason
+             * @description Why it was stopped.
+             * @default
+             */
+            reason: string;
+            /**
+             * Test
+             * Format: uuid
+             * @description udl's id for it.
+             */
+            test: string;
         };
         /**
          * Strategy
@@ -14329,6 +15052,23 @@ export interface components {
              * @description The tasks themselves.
              */
             tasks?: components["schemas"]["Task"][];
+        };
+        /**
+         * TestCommand
+         * @description A test command a person set on a repo (63.7): an argv, and how long it may run.
+         */
+        TestCommand: {
+            /**
+             * Argv
+             * @description The command, as an argv (never a shell line).
+             */
+            argv?: string[];
+            /**
+             * Minutes
+             * @description How long it may run before the reaper ends it.
+             * @default 10
+             */
+            minutes: number;
         };
         /**
          * TextDelta
@@ -19502,6 +20242,136 @@ export interface operations {
             };
         };
     };
+    list_access_notices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessNoticeList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    mark_access_notices_seen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessNoticesSeen"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     list_oauth_clients: {
         parameters: {
             query?: never;
@@ -23950,6 +24820,84 @@ export interface operations {
             };
         };
     };
+    orch_gates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Gates"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_get_agent: {
         parameters: {
             query?: never;
@@ -24048,6 +24996,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FeatureInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_get_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GetGateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateInfo"];
                 };
             };
             /** @description Bad Request */
@@ -25283,6 +26309,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Tasks"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_list_tests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FoundTestsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FoundTests"];
                 };
             };
             /** @description Bad Request */
@@ -26667,6 +27771,162 @@ export interface operations {
             };
         };
     };
+    orch_run_checks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunChecksRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_run_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunTestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_runner_install: {
         parameters: {
             query?: never;
@@ -27915,6 +29175,84 @@ export interface operations {
             };
         };
     };
+    orch_stop_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopGateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_stop_session: {
         parameters: {
             query?: never;
@@ -27935,6 +29273,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_stop_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopTestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FoundTestSummary"];
                 };
             };
             /** @description Bad Request */

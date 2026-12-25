@@ -61,6 +61,7 @@ from udl.interfaces.security import (
     api_key_of,
     workspace_in_path,
 )
+from udl.interfaces.streams import McpAccessStream
 from udl.interfaces.web.app import add_web_routes
 from udl.interfaces.web.oauth import add_oauth_routes
 from udl.interfaces.web.passkeys import add_passkey_routes
@@ -72,6 +73,7 @@ from udl.interfaces.web.sessions import (
     caller_known,
     renew_session_cookie,
 )
+from udl.people.access_changes import AccessWatcher
 from udl.people.oauth_server import OAuthServer
 from udl.people.permissions import connect_refused, may_connect
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -83,6 +85,7 @@ log = logging.getLogger(__name__)
 _STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.DOES_NOT_EXIST: 404,
     ErrorCode.NOT_ALLOWED: 403,
+    ErrorCode.CONFIRMATION_REQUIRED: 403,
     ErrorCode.UNAUTHORIZED: 401,
     ErrorCode.PLUGIN_ERROR: 400,  # (the request names a tool udl does not have)
     ErrorCode.CONFIG_ERROR: 400,  # (or options the tool does not take)
@@ -456,10 +459,27 @@ class KeyRequired:
         error = 'error="invalid_token", ' if invalid_token else ""
         return f'Bearer {error}resource_metadata="{metadata}", scope="read write"'
 
+    async def _refuse(
+        self, scope: Scope, receive: Receive, send: Send, error: Unauthorized | NotAllowed
+    ) -> None:
+        if isinstance(error, Unauthorized):
+            sent = api_key_of(Request(scope).headers) or ""
+            refused = JSONResponse(
+                error.to_info().model_dump(mode="json"),
+                401,
+                {
+                    "WWW-Authenticate": self._challenge(
+                        scope, invalid_token=sent.startswith(OAUTH_ACCESS_PREFIX)
+                    )
+                },
+            )
+        else:
+            # (A write from another origin: answered here, as the API's own handler would.)
+            refused = JSONResponse(error.to_info().model_dump(mode="json"), 403)
+        await refused(scope, receive, send)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            # (The key, a token or the owner: no page speaks MCP with a cookie. A write's origin
-            # is still checked, as everywhere.)
+        async def current_principal_for_mcp() -> Principal:
             request = Request(scope)
             principal = await authenticate(
                 self.settings,
@@ -473,23 +493,14 @@ class KeyRequired:
                 principal.role, hub_admin=principal.hub_admin
             ):
                 raise connect_refused(current_workspace.get() or "default")
-        except Unauthorized as e:
-            sent = api_key_of(Request(scope).headers) or ""
-            refused = JSONResponse(
-                e.to_info().model_dump(mode="json"),
-                401,
-                {
-                    "WWW-Authenticate": self._challenge(
-                        scope, invalid_token=sent.startswith(OAUTH_ACCESS_PREFIX)
-                    )
-                },
-            )
-            await refused(scope, receive, send)
-            return
-        except NotAllowed as e:
-            # (A write from another origin: answered here, as the API's own handler would.)
-            refused = JSONResponse(e.to_info().model_dump(mode="json"), 403)
-            await refused(scope, receive, send)
+            return principal
+
+        try:
+            # (The key, a token or the owner: no page speaks MCP with a cookie. A write's origin
+            # is still checked, as everywhere.)
+            principal = await current_principal_for_mcp()
+        except (Unauthorized, NotAllowed) as e:
+            await self._refuse(scope, receive, send, e)
             return
         name = current_workspace.get() or "default"
         if (
@@ -508,10 +519,28 @@ class KeyRequired:
         if isinstance(state, dict):
             state["workspace"] = name
         called = current_principal.set(principal)
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            current_principal.reset(called)
+
+        async def recheck(watcher: AccessWatcher) -> Principal | Unauthorized | NotAllowed:
+            watcher.reset()
+            try:
+                return await current_principal_for_mcp()
+            except (Unauthorized, NotAllowed) as error:
+                return error
+
+        async def refuse(error: Unauthorized | NotAllowed) -> None:
+            await self._refuse(scope, receive, send, error)
+
+        stream = McpAccessStream(
+            self.app,
+            scope,
+            receive,
+            str(scope.get("method", "GET")),
+            send,
+            recheck,
+            refuse,
+            lambda: current_principal.reset(called),
+        )
+        await stream.run()
 
 
 def is_local(host: str) -> bool:

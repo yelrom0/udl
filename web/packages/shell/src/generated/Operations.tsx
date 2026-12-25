@@ -18,6 +18,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Registry } from "../plugins/registry";
 import { contributed, shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
+import { ConfirmationCancelled } from "../stores/confirmation";
 import { ask } from "../stores/confirms";
 import { confirmation } from "./confirm";
 import { ResultView } from "./ResultView";
@@ -137,6 +138,9 @@ export function OperationCard({
 				setAnswer({ value });
 			}
 		} catch (error) {
+			if (error instanceof ConfirmationCancelled) {
+				return;
+			}
 			if (live.current && mine === sequence.current) {
 				setAnswer({ problem: saidBy(error) });
 			}

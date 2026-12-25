@@ -19,6 +19,7 @@ const ANSWERS: Record<string, unknown> = {
 			projects: ["udl"],
 			brief: "You build udl.",
 			max_nudges: 4,
+			max_open_tasks: 3,
 			enabled: true,
 			paused: false,
 		},

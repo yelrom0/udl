@@ -9,14 +9,15 @@ keeping every workspace with at least one owner.
 
 # System Imports
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from weakref import WeakValueDictionary
 
 # Local Imports
 from udl.db.manager import DBManager
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.errors import NotAllowed
 from udl.hub.records import WorkspaceName
+from udl.people.access_changes import notify_access_changed
 from udl.people.records import (
     AccessRule,
     Membership,
@@ -98,25 +99,47 @@ class Memberships:
         )
         return found[0] if found else None
 
-    async def set(self, user: UserHandle, workspace: WorkspaceName, role: Role) -> Membership:
+    async def set(
+        self,
+        user: UserHandle,
+        workspace: WorkspaceName,
+        role: Role,
+        *,
+        also: Sequence[Record] = (),
+    ) -> Membership:
         """Give `user` `role` in `workspace`, creating or updating their membership.
 
-        Raises NotAllowed when that would demote the workspace's only owner."""
+        `also` records are written in the same batch as the membership. Raises NotAllowed
+        when that would demote the workspace's only owner."""
         wanted = role
         async with self._lock_for(workspace):
             existing = await self.get(user, workspace)
             if existing is None:
-                created = await self._hub.upsert_record(
-                    Membership(user=user, workspace=workspace, role=wanted)
-                )
+                new = Membership(user=user, workspace=workspace, role=wanted)
+                if also:
+                    created = await self._hub.upsert_records([new, *also])
+                    membership = created[0]
+                    if not isinstance(membership, Membership):
+                        raise RuntimeError("the created record is not a membership")
+                    created_membership = membership
+                else:
+                    created_membership = await self._hub.upsert_record(new)
                 await self._drop_person_access(user, workspace)
-                return created
+                return created_membership
             demoting = existing.role is Role.OWNER and wanted is not Role.OWNER
             if demoting:
                 await self._keep_owner(workspace)
-            updated = await self._hub.upsert_record(existing.model_copy(update={"role": wanted}))
+            changed = existing.model_copy(update={"role": wanted})
+            if also:
+                stored = await self._hub.upsert_records([changed, *also])
+                updated = stored[0]
+                if not isinstance(updated, Membership):
+                    raise RuntimeError("the updated record is not a membership")
+            else:
+                updated = await self._hub.upsert_record(changed)
             if demoting:
-                await self._ensure_owner(workspace, existing)
+                await self._ensure_owner(workspace, existing, also=also)
+            await self._notify_user(user)
             return updated
 
     async def remove(self, user: UserHandle, workspace: WorkspaceName) -> bool:
@@ -137,6 +160,7 @@ class Memberships:
             await self._drop_person_access(user, workspace)
             if removing_owner:
                 await self._ensure_owner(workspace, existing)
+            await self._notify_user(user)
             return True
 
     async def _drop_person_access(self, user: UserHandle, workspace: WorkspaceName) -> None:
@@ -151,6 +175,11 @@ class Memberships:
         ):
             await self._hub.delete_record(AccessRule, rule.id)
 
+    async def _notify_user(self, handle: UserHandle) -> None:
+        found = await self._hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
+        if found:
+            notify_access_changed(user_id=found[0].id)
+
     async def _owners(self, workspace: WorkspaceName) -> list[Membership]:
         return await active_owners(self._hub, workspace)
 
@@ -159,7 +188,9 @@ class Memberships:
         if len(await self._owners(workspace)) <= 1:
             raise NotAllowed(LAST_OWNER, hint=LAST_OWNER_HINT)
 
-    async def _ensure_owner(self, workspace: WorkspaceName, previous: Membership) -> None:
+    async def _ensure_owner(
+        self, workspace: WorkspaceName, previous: Membership, *, also: Sequence[Record] = ()
+    ) -> None:
         """Undo a change when another writer left `workspace` with no owner.
 
         The hub's database refuses Lease records (they are runtime-scoped, RecordScope.RUNTIME,
@@ -172,4 +203,6 @@ class Memberships:
         if await self._owners(workspace):
             return
         await self._hub.upsert_record(previous)
+        for record in also:
+            await self._hub.delete_record(type(record), record.id)
         raise NotAllowed(LAST_OWNER, hint=LAST_OWNER_HINT)
