@@ -58,7 +58,9 @@ async def test_every_operation_that_changes_something_writes_one_audit_entry(
                 after = await _entries(service)
                 assert called, f"{op.name} did not reach its method"
                 assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
-                assert after[-1].action == op.name
+                assert after[-1].action == (
+                    "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+                )
                 assert after[-1].outcome is AuditOutcome.OK
                 object.__setattr__(op, "method", refuse)
                 before = len(after)
@@ -66,7 +68,9 @@ async def test_every_operation_that_changes_something_writes_one_audit_entry(
                     await service.call(op.name, op.request.model_construct())
                 after = await _entries(service)
                 assert len(after) == before + 1
-                assert after[-1].action == op.name
+                assert after[-1].action == (
+                    "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+                )
                 assert after[-1].outcome is AuditOutcome.REFUSED
             finally:
                 object.__setattr__(op, "method", original)
@@ -154,7 +158,9 @@ async def test_every_hub_operation_that_changes_something_writes_one_audit_entry
                 after = await AuditLog(services.hub, "hub").entries()
                 assert called, f"{op.name} did not reach its method"
                 assert len(after) == before + 1, f"{op.name} wrote {len(after) - before} entries"
-                assert after[-1].action == op.name
+                assert after[-1].action == (
+                    "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+                )
                 assert after[-1].outcome is AuditOutcome.OK
                 object.__setattr__(op, "method", refuse)
                 before = len(after)
@@ -162,7 +168,9 @@ async def test_every_hub_operation_that_changes_something_writes_one_audit_entry
                     await ops.call(op.name, op.request.model_construct())
                 after = await AuditLog(services.hub, "hub").entries()
                 assert len(after) == before + 1
-                assert after[-1].action == op.name
+                assert after[-1].action == (
+                    "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+                )
                 assert after[-1].outcome is AuditOutcome.REFUSED
             finally:
                 object.__setattr__(op, "method", original)

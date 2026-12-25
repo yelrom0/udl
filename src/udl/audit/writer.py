@@ -14,6 +14,7 @@ from uuid import UUID
 # Package Imports
 from pydantic import BaseModel, JsonValue, ValidationError
 
+from udl.audit_choices import DETAILS, RECORD_KINDS, AuditChoices
 from udl.audit.contents import content_digest, store_content
 
 # Local Imports
@@ -92,6 +93,24 @@ async def audit_enabled(state: AuditState, audit: AuditSettings) -> bool:
     value = found[0].enabled if found else False
     state.last_enabled = value
     return value
+
+
+async def audit_choices(state: AuditState, audit: AuditSettings) -> AuditChoices:
+    """The choices in force: the stored ones, overridden by what the config file sets."""
+    from udl.audit_choices import AuditChoices, effective_choices
+
+    stored = AuditChoices.standard()
+    db = state.switch_db
+    if db is not None:
+        try:
+            found = await db.list_records(
+                AuditSwitch, RecordQuery(where={"key": "global"}, limit=1)
+            )
+        except Exception:
+            found = []
+        if found:
+            stored = found[0].choices
+    return effective_choices(stored, audit.record, audit.details, audit.reads)
 
 
 async def _checkpoint_due(db: DBManager, log_name: str, clock: Clock) -> bool:
@@ -514,8 +533,10 @@ async def audit_switch_change(
     who: Principal | None,
     clock: Clock,
     audit: AuditSettings,
+    request: Mapping[str, JsonValue] | None = None,
+    target_key: str = "enabled",
 ) -> None:
-    """Append one switch entry (audit.turned_on or audit.turned_off) to the log."""
+    """Append one switch entry (audit.turned_on, audit.turned_off, audit.choices_changed)."""
     via = _audit_via(who, current_caller.get())
     at = clock.now()
     retention = audit.retention
@@ -528,8 +549,8 @@ async def audit_switch_change(
         credential=clean_text(who.credential) if who is not None and who.credential else None,
         origin=_origin(who),
         action=action,
-        request={},
-        target=AuditTarget(kind="audit", key="enabled"),
+        request=dict(request or {}),
+        target=AuditTarget(kind="audit", key=target_key),
         outcome=AuditOutcome.OK,
         by=decided_by(who, via),
         keep_until=None if retention is None else at + retention,
@@ -665,9 +686,16 @@ async def sync_audit_config(
             log.warning("Could not write the audit turned-off entry: %s", error)
 
 
-async def set_audit_switch(db: DBManager, enabled: bool) -> None:
-    """Store the audit log's switch value."""
-    await db.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=enabled))
+async def set_audit_switch(
+    db: DBManager, enabled: bool, *, choices: AuditChoices | None = None
+) -> None:
+    """Store the audit log's switch value, keeping its choices unless given."""
+    found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
+    if choices is None:
+        choices = found[0].choices if found else AuditChoices.standard()
+    await db.upsert_record(
+        AuditSwitch(id=UUID(int=0), key="global", enabled=enabled, choices=choices)
+    )
 
 
 async def check_audit(
@@ -750,12 +778,40 @@ async def audit_call(
         return
     if op.name == "set_audit_enabled" and getattr(request, "enabled", None) is False:
         return
+    if op.name == "set_audit_choices":
+        from udl.people.operations import AuditChoicesChanged
+
+        if isinstance(result, AuditChoicesChanged) and not result.recorded:
+            return
     by = decided_by(who, _audit_via(who, current_caller.get()))
-    if op.hints.read_only and not audit.reads and not op.hints.sensitive and by is not DecidedBy.AI:
-        return
+    choices = await audit_choices(state, audit)
+    always = op.name in {"set_audit_enabled", "set_audit_choices"}
+    if not always:
+        if op.name in {"stream.opened", "stream.closed"}:
+            kind = "streams"
+        elif op.name == "mcp.connected":
+            kind = "sign_ins"
+        elif op.hints.read_only and op.hints.sensitive:
+            kind = "sensitive_reads"
+        elif op.hints.read_only and by is DecidedBy.AI:
+            kind = "ai_reads"
+        elif op.hints.read_only:
+            kind = "reads"
+        elif by is DecidedBy.AI:
+            kind = "ai_changes"
+        elif by is DecidedBy.RULE:
+            kind = "automations"
+        else:
+            kind = "changes"
+        if not getattr(choices, kind):
+            return
+        if error is not None and not choices.refused:
+            return
     secret_values: list[str] = []
     secrets_readable = True
-    if secret_store is not None:
+    if secret_store is not None and (
+        choices.request or choices.ai_contents or choices.address or choices.program
+    ):
         secret_values, secrets_readable = await _secret_values(secret_store)
     validation = error if isinstance(error, ValidationError) else None
 
@@ -807,7 +863,30 @@ async def audit_call(
             return redact(validated, max_field=limit, secrets=secret_values), []
         return {}, []
 
-    recorded, _ = record_request(audit.max_field)
+    left_out = choices.left_out_details()
+    if (
+        op.name in {"stream.opened", "stream.closed"}
+        and not choices.ai_contents
+        and isinstance(request, BaseModel)
+        and "digest" in type(request).model_fields
+    ):
+        request = request.model_copy(update={"digest": ""})
+    entry_action = "audit.choices_changed" if op.name == "set_audit_choices" else op.name
+    if op.name == "set_audit_choices":
+        from udl.people.operations import AuditChoicesChanged
+
+        if isinstance(result, AuditChoicesChanged):
+            chosen = result.choices
+            recorded = {
+                "on": [name for name in (*RECORD_KINDS, *DETAILS) if getattr(chosen, name)],
+                "off": [name for name in (*RECORD_KINDS, *DETAILS) if not getattr(chosen, name)],
+            }
+        else:
+            recorded = {}
+    elif choices.request:
+        recorded, _ = record_request(audit.max_field)
+    else:
+        recorded = {}
     via = _audit_via(who, current_caller.get())
     at = clock.now()
     retention = audit.retention
@@ -839,7 +918,7 @@ async def audit_call(
         code = ErrorCode.UDL_ERROR
     asked_raw: JsonValue | None = None
     answered_raw: JsonValue | None = None
-    if by is DecidedBy.AI and secrets_readable:
+    if by is DecidedBy.AI and choices.ai_contents and secrets_readable:
         # (What the AI asked and was answered is kept whole: `max_field` is only for the
         # entry's own request, so a long text is not replaced by its head and a hash.)
         asked_raw, whole_errors = record_request(None)
@@ -861,21 +940,33 @@ async def audit_call(
         else:
             answered_value = {"error": type(error).__name__}
         answered_raw = answered_value
+    origin = (
+        _origin(who, secret_values) if choices.address or choices.program else AuditOrigin()
+    )
+    if not choices.address:
+        origin = origin.model_copy(update={"address": None})
+    if not choices.program:
+        origin = origin.model_copy(update={"user_agent": None})
     entry = AuditEntry(
         log=log_name,
         at=at,
         actor=_principal_label(who),
         on_behalf_of=_on_behalf_of(who),
         via=via,
-        credential=who.credential if who is not None else None,
-        action=op.name,
+        credential=who.credential if who is not None and choices.credential else None,
+        action=entry_action,
         request=recorded,
-        target=await audit_target(op, request, service=service, workspace=workspace),
+        target=(
+            AuditTarget(kind="audit", key="choices")
+            if op.name == "set_audit_choices"
+            else await audit_target(op, request, service=service, workspace=workspace)
+        ),
         outcome=outcome,
         error=code,
         by=by,
-        origin=_origin(who, secret_values),
-        correlation=_clean_optional(await _correlation(db, who)),
+        origin=origin,
+        left_out=left_out,
+        correlation=_clean_optional(await _correlation(db, who)) if choices.links else None,
         keep_until=None if retention is None else at + retention,
     )
     for attempt in range(2):

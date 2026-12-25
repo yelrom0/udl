@@ -219,8 +219,10 @@ from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
 from udl.people.operations import (
     AuditEnabledChanged,
+    AuditChoicesChanged,
     AuditStatus,
     GetAuditStatusRequest,
+    SetAuditChoicesRequest,
     SetAuditEnabledRequest,
 )
 from udl.people.policy import Statement
@@ -542,12 +544,33 @@ class UDLService:
     async def audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status as status
 
-        enabled, configured, signed = await status(
+        enabled, configured, signed, choices, configured_choices = await status(
             self._audit_state,
             self.settings,
             key_store=self.audit_key_store or self._lazy_secrets,
         )
-        return AuditStatus(enabled=enabled, configured=configured, signed=signed)
+        return AuditStatus(
+            enabled=enabled,
+            configured=configured,
+            signed=signed,
+            choices=choices,
+            configured_choices=configured_choices,
+        )
+
+    async def set_audit_choices(self, request: SetAuditChoicesRequest) -> AuditChoicesChanged:
+        from udl.audit.switch import switch_audit_choices
+
+        choices, recorded = await switch_audit_choices(
+            self._audit_state.switch_db or self.db,
+            self.audit_log,
+            state=self._audit_state,
+            who=current_principal.get(),
+            clock=self.clock,
+            audit=self.settings.audit,
+            request=request,
+            key_store=self.audit_key_store or self._lazy_secrets,
+        )
+        return AuditChoicesChanged(choices=choices, recorded=recorded)
 
     async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
         from udl.audit.switch import switch_audit
@@ -569,20 +592,27 @@ class UDLService:
 
     async def stream_audit_enabled(self) -> bool:
         """Whether a stream should be audited, asked before anything of it is read or kept."""
-        from udl.audit.writer import audit_enabled
+        from udl.audit.writer import audit_choices, audit_enabled
 
-        return await audit_enabled(self._audit_state, self.settings.audit)
+        if not await audit_enabled(self._audit_state, self.settings.audit):
+            return False
+        return (await audit_choices(self._audit_state, self.settings.audit)).streams
 
     async def audit_stream(self, opened: bool, request: StreamAuditRequest) -> bool:
         """Write the entry for a stream opening or closing, when the audit log is on.
         Returns whether the log is on."""
         from udl.audit.operations import STREAM_CLOSED, STREAM_OPENED
-        from udl.audit.writer import audit_call, audit_enabled
+        from udl.audit.writer import audit_call, audit_choices, audit_enabled
 
         state = self._audit_state
         audit = self.settings.audit
         if not await audit_enabled(state, audit):
             return False
+        choices = await audit_choices(state, audit)
+        if not choices.streams:
+            return False
+        if not choices.ai_contents:
+            request = request.model_copy(update={"digest": ""})
         await audit_call(
             state=state,
             db=self.db,

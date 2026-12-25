@@ -9,13 +9,14 @@ them in the people area.
 """
 
 # System Imports
-from typing import Final
+from typing import Final, Literal
 from uuid import UUID
 
 # Package Imports
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 # Local Imports
+from udl.audit_choices import AuditChoices
 from udl.auth.addresses import locked_address
 from udl.core.operations import ui_field
 from udl.hub.records import WorkspaceName
@@ -631,6 +632,10 @@ class AuditStatus(_Frozen):
     signed: bool | None = None
     """Whether checkpoints can be signed: None while the log is off; False when the secret
     store cannot be used, so no checkpoints are written."""
+    choices: AuditChoices = Field(default_factory=AuditChoices.standard)
+    """What is recorded now: every kind and every detail."""
+    configured_choices: list[str] = Field(default_factory=list)
+    """The choices the config file sets (they cannot be changed from the page)."""
 
 
 class SetAuditEnabledRequest(_Frozen):
@@ -643,4 +648,33 @@ class AuditEnabledChanged(_Frozen):
     """The audit log's new state, and whether the change was recorded in it."""
 
     enabled: bool
+    recorded: bool = True
+
+
+class SetAuditChoicesRequest(_Frozen):
+    """Change what the audit log records: a set to start from, and/or single choices."""
+
+    set: Literal["least", "standard", "everything"] | None = None
+    changes: bool | None = None
+    automations: bool | None = None
+    ai_changes: bool | None = None
+    ai_reads: bool | None = None
+    reads: bool | None = None
+    sensitive_reads: bool | None = None
+    refused: bool | None = None
+    streams: bool | None = None
+    sign_ins: bool | None = None
+    request: bool | None = None
+    ai_contents: bool | None = None
+    address: bool | None = None
+    program: bool | None = None
+    credential: bool | None = None
+    links: bool | None = None
+    changed: bool | None = None
+
+
+class AuditChoicesChanged(_Frozen):
+    """The choices in force now, and whether the change was recorded in the log."""
+
+    choices: AuditChoices
     recorded: bool = True

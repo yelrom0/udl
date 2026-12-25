@@ -12,6 +12,50 @@ was stored last, that change is written as `audit.turned_on` or `audit.turned_of
 config file. A log that cannot be written never stops udl from starting: turning off goes
 without the entry, and turning on warns and refuses changes until the entry can be written.
 
+## Choosing what is recorded
+
+The owner (on a hub, a hub admin) chooses which kinds of calls get an entry and what an
+entry holds. The question is asked before anything is read, redacted, hashed or kept, so
+what is turned off is never gathered and leaves no byte in udl's files or log. An entry
+always has its time, who (with the person an agent acts for), what was done, on what, the
+result and its place in the chain; what was left out by choice is named in `left_out`.
+
+Kinds (`[audit.record]`):
+
+| Kind | What it is | Default |
+|---|---|---|
+| `changes` | a call that changes something, by a person | on |
+| `automations` | a call by an automation, a schedule or udl itself | on |
+| `ai_changes` | a change by an AI | on |
+| `ai_reads` | an AI's reads | on |
+| `reads` | a person's reads | off |
+| `sensitive_reads` | transcripts, exports, the log itself, somebody else's sessions | on |
+| `refused` | calls that were refused or failed, of the kinds above | on |
+| `streams` | live views opening and closing | on |
+| `sign_ins` | udl's own entries about signing in, tokens and devices | on |
+
+Details (`[audit.details]`): `request` (the request's values), `ai_contents` (what an AI
+asked and was answered, whole), `address`, `program` (the user agent), `credential` (which
+token or session), `links` (the run, chat or agent session it belongs to) and `changed`
+(what it changed). All are on by default. With `ai_contents` off, `asked` and `answered`
+are empty and a stream has no digest.
+
+Three sets fill in the choices: **Least** (changes, automations, AI changes, refused,
+sign-ins; no details), **Standard** (the defaults above) and **Everything** (every kind and
+detail). Change them with `udl audit record --set least`, `udl audit record --off address
+--on reads` (or `POST /hub/audit/choices`); `udl audit record` shows them. The change is
+recorded as `audit.choices_changed`, whatever is chosen. `[audit.record]` and
+`[audit.details]` in the config file beat the stored choice and cannot be changed from the
+page; `[audit] reads = true` still means `reads` on. The settings are stored in the hub's
+database, so a choice counts from the next call in every process and workspace; what was
+written before stays as it is.
+
+Room: each entry is a few hundred bytes plus its request, target and origin. The two
+expensive details are `request` (up to `max_field` per value, cut with a hash when longer)
+and `ai_contents` (a compressed copy of every AI request and answer, whole; around 1.3 KB
+per call, so ~1.3 MB a day at 1,000 calls). Turning off `ai_contents` saves the contents
+and the two digests; turning off `request` leaves only who, what, on what and the result.
+
 ## What is recorded
 
 - Every operation that changes something is one entry: who, through what interface, for

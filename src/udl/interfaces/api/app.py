@@ -319,7 +319,10 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
         from udl.audit.operations import audit_operations
 
         for op in audit_operations(
-            UDLService.audit_status, UDLService.set_audit_enabled, UDLService.get_audit_entry
+            UDLService.audit_status,
+            UDLService.set_audit_enabled,
+            UDLService.get_audit_entry,
+            UDLService.set_audit_choices,
         ):
             service.operations.add(op)
     add_routes(app, service.operations)  # (the operations plugins add)

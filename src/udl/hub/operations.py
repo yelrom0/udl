@@ -73,6 +73,7 @@ from udl.people.operations import (
     AccessNoticesSeen,
     AccessNoticeSummary,
     AuditEnabledChanged,
+    AuditChoicesChanged,
     AuditStatus,
     CreateTokenRequest,
     DeleteOAuthClientRequest,
@@ -115,6 +116,7 @@ from udl.people.operations import (
     SessionList,
     SessionRevoked,
     SessionSummary,
+    SetAuditChoicesRequest,
     SetAuditEnabledRequest,
     SetHubAdminRequest,
     SetMembershipRequest,
@@ -491,12 +493,34 @@ class HubOperations:
     async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status
 
-        enabled, configured, signed = await audit_status(
+        enabled, configured, signed, choices, configured_choices = await audit_status(
             self.services.audit_state,
             self.settings,
             key_store=self.services.base_store(),
         )
-        return AuditStatus(enabled=enabled, configured=configured, signed=signed)
+        return AuditStatus(
+            enabled=enabled,
+            configured=configured,
+            signed=signed,
+            choices=choices,
+            configured_choices=configured_choices,
+        )
+
+    async def set_audit_choices(self, request: SetAuditChoicesRequest) -> AuditChoicesChanged:
+        from udl.audit.switch import switch_audit_choices
+        from udl.people.principals import current_principal
+
+        choices, recorded = await switch_audit_choices(
+            self.services.hub,
+            "hub",
+            state=self.services.audit_state,
+            who=current_principal.get(),
+            clock=self.services.clock,
+            audit=self.settings.audit,
+            request=request,
+            key_store=self.services.base_store(),
+        )
+        return AuditChoicesChanged(choices=choices, recorded=recorded)
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
         from udl.audit.contents import entry_view, may_see_entry_contents
@@ -2037,6 +2061,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             HubOperations.get_audit_status,
             HubOperations.set_audit_enabled,
             HubOperations.get_audit_entry,
+            HubOperations.set_audit_choices,
         ),
         Operation(
             name="get_workspace",
