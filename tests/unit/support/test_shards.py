@@ -111,7 +111,6 @@ def test_deal_with_no_parts_refuses() -> None:
 
 
 def test_deal_with_no_files_and_parts() -> None:
-    assert shards.deal([], {}, 0) if False else True
     assert shards.deal([], {}, 4) == [[], [], [], []]
 
 

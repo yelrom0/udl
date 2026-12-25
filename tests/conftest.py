@@ -9,6 +9,7 @@ Fixtures shared by every test
 # System Imports
 import asyncio
 import contextlib
+import functools
 import gc
 import logging
 import os
@@ -339,14 +340,21 @@ def _collected() -> Iterator[None]:
     gc.collect()
 
 
-def _shard_files(config: pytest.Config) -> tuple[set[str], set[str], Path]:
-    """The shard's chosen files, every test file, and the repository root."""
-    shard = config.getoption("shard", default=None)
+@functools.cache
+def _shard_plan(shard: str) -> tuple[frozenset[str], frozenset[str]]:
+    """The files of `shard`, and every test file, dealt once per run."""
     root = TESTS_DIR.parent
     files = sorted(str(path.relative_to(root)) for path in TESTS_DIR.rglob("test_*.py"))
-    part, total = shards.parse_shard(str(shard))
+    part, total = shards.parse_shard(shard)
     chosen = shards.for_part(files, shards.load_weights(), part, total)
-    return chosen, set(files), root
+    return frozenset(chosen), frozenset(files)
+
+
+def _shard_files(config: pytest.Config) -> tuple[frozenset[str], frozenset[str], Path]:
+    """The shard's chosen files, every test file, and the repository root."""
+    shard = config.getoption("shard", default=None)
+    chosen, known = _shard_plan(str(shard))
+    return chosen, known, TESTS_DIR.parent
 
 
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
@@ -365,7 +373,7 @@ def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool 
     if relative not in known:
         # (Left for collection: modifyitems names it as a file no part deals.)
         return None
-    return relative not in chosen
+    return True if relative not in chosen else None
 
 
 @pytest.hookimpl(tryfirst=True)  # before -m deselects anything

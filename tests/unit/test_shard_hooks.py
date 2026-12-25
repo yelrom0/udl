@@ -40,6 +40,7 @@ class _Config:
     def __init__(self, shard: str | None) -> None:
         self.shard = shard
         self.hook = _Hook([])
+        self.stash: dict[object, object] = {}
 
     def getoption(self, name: str, default: object = None) -> object:
         return self.shard if name == "shard" else default
@@ -54,7 +55,7 @@ def test_ignore_collect_skips_a_file_of_another_part() -> None:
     chosen, known, root = hooks._shard_files(_Config("1/4"))
     chosen_file = next(iter(chosen))
     other = next(name for name in sorted(known) if name not in chosen)
-    assert hooks.pytest_ignore_collect(root / chosen_file, _Config("1/4")) is False
+    assert hooks.pytest_ignore_collect(root / chosen_file, _Config("1/4")) is None
     assert hooks.pytest_ignore_collect(root / other, _Config("1/4")) is True
     assert hooks.pytest_ignore_collect(root / other, _Config(None)) is None
 
@@ -83,7 +84,19 @@ def test_modifyitems_refuses_a_file_no_part_deals_and_one_outside(tmp_path: Path
         hooks.pytest_collection_modifyitems(_Config("1/4"), _items([tmp_path / "test_x.py"]))
 
 
-def test_a_bad_shard_is_refused() -> None:
+def test_a_bad_shard_is_refused_by_configure(monkeypatch: pytest.MonkeyPatch) -> None:
     hooks = _conftest()
-    with pytest.raises(ValueError, match="shard"):
-        hooks._shard_files(_Config("x"))
+
+    class _Run:
+        @staticmethod
+        def begin() -> object:
+            return object()
+
+        @staticmethod
+        def joined() -> object:
+            return object()
+
+    monkeypatch.setattr(hooks, "Run", _Run)
+    config = _Config("x")
+    with pytest.raises(pytest.UsageError, match="shard"):
+        hooks.pytest_configure(config)
