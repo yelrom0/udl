@@ -478,18 +478,26 @@ async def _agent_session_correlation(db: DBManager, who: Principal | None) -> st
         return None
     try:
         from udl.db.records import RecordQuery, record_kind
+        from udl.plugins.apps.orch.agents import SessionState
         from udl.plugins.apps.orch.records import AgentSession
 
         kind = record_kind("orch_agent_session")
         if kind is not AgentSession:
             return None
-        sessions = await db.list_records(AgentSession, RecordQuery(where={"agent": who.name}))
+        sessions: list[AgentSession] = []
+        for state in (SessionState.RUNNING, SessionState.STARTING):
+            sessions.extend(
+                await db.list_records(
+                    AgentSession,
+                    RecordQuery(where={"agent": who.name, "state": state}, limit=1),
+                )
+            )
     except Exception:  # noqa: BLE001 - (a missing plugin or table means no session to name)
         return None
-    for session in sorted(sessions, key=lambda one: one.created_at, reverse=True):
-        if session.state.value != "ended":
-            return f"session:{session.id}"
-    return None
+    if not sessions:
+        return None
+    newest = max(sessions, key=lambda one: one.created_at)
+    return f"session:{newest.id}"
 
 
 async def _correlation(db: DBManager, who: Principal | None) -> str | None:
