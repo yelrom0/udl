@@ -401,11 +401,12 @@ async def test_a_person_without_the_project_is_refused_before_the_chat_starts(
     monkeypatch.setattr(reading, "readable", cannot)
     token = as_owner()
     try:
-        with pytest.raises(NotAllowed):
-            await service.call(
-                "orch_chat_start",
-                {"runner": "fake", "about": {"item": "task:udl:26.1"}},
-            )
+        for request in (
+            {"runner": "fake", "about": {"item": "task:udl:26.1"}},
+            {"provider": "fake", "model": "fake-1", "about": {"item": "task:udl:26.1"}},
+        ):
+            with pytest.raises(NotAllowed):
+                await service.call("orch_chat_start", request)
     finally:
         current_principal.reset(token)
     assert PROMPTS == []

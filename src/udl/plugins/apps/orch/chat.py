@@ -427,6 +427,11 @@ class Chats:
     async def start(self, request: StartChatRequest, *, owner: str) -> ChatInfo:
         """Start a chat: the person's harness, in their folder, with a token of its own (and
         `manual` permissions, so it asks udl before it acts), or a provider's model (66.3)."""
+        if request.about is not None and request.about.item:
+            project = reading.project_of(request.about.item)
+            who = await reading.principal_for(self._service, self._records, owner)
+            if not await reading.readable(self._service, who, project):
+                raise NotAllowed("You may not read that item's project")
         if request.provider:
             chat = await self._records.save(
                 stored.Chat(
@@ -450,11 +455,6 @@ class Chats:
             return await self.info(chat)
         if request.runner is None:  # (validated by StartChatRequest)
             raise NotAllowed("Name a harness runner or an AI provider")
-        if request.about is not None and request.about.item:
-            project = reading.project_of(request.about.item)
-            who = await reading.principal_for(self._service, self._records, owner)
-            if not await reading.readable(self._service, who, project):
-                raise NotAllowed("You may not read that item's project")
         runner = await self._harnesses.runner(request.host, request.runner)
         directory = request.directory
         temporary = False
