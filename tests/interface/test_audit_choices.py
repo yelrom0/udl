@@ -49,7 +49,7 @@ async def test_nothing_of_what_is_off_is_found_in_the_files_the_log_or_the_pendi
     service = harness.service()
     await service.start()
     try:
-        who = Principal(kind=PrincipalKind.AGENT, name="bot", credential=marker)
+        who = Principal(kind=PrincipalKind.AGENT, name="bot", role="implementer", credential=marker)
         token = current_principal.set(who)
         origin = current_origin.set(
             RequestOrigin(address=marker, user_agent=marker, request_id=marker)
@@ -296,11 +296,7 @@ async def test_each_kind_gets_an_entry_only_when_on(
     await service.start()
     try:
         op = (
-            next(
-                one
-                for one in service.operations
-                if one.hints.read_only and one.hints.sensitive
-            )
+            next(one for one in service.operations if one.hints.read_only and one.hints.sensitive)
             if operation == "sensitive"
             else service.operations.get(operation)
         )
