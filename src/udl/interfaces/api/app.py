@@ -337,9 +337,8 @@ def create_app(
         failed = ErrorInfo(code=ErrorCode.UDL_ERROR, message="udl failed; its log says why")
         return JSONResponse(failed.model_dump(mode="json"), 500)
 
-    from fastapi.sse import EventSourceResponse
-
     from fastapi.routing import iter_route_contexts
+    from fastapi.sse import EventSourceResponse
 
     stream_patterns = tuple(
         route.path_regex
@@ -585,9 +584,7 @@ class CalledThroughTheAPI:
     """Marks the operations a request runs as the API's (current_caller), in the request's own
     task (a plain ASGI middleware, unlike Starlette's BaseHTTPMiddleware)."""
 
-    def __init__(
-        self, app: ASGIApp, *, stream_patterns: tuple[re.Pattern[str], ...] = ()
-    ) -> None:
+    def __init__(self, app: ASGIApp, *, stream_patterns: tuple[re.Pattern[str], ...] = ()) -> None:
         self.app = app
         self.stream_patterns = stream_patterns
 

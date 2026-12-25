@@ -183,9 +183,7 @@ def add_preference_routes(app: FastAPI, settings: Settings) -> None:
         hub = workspace_services.hub
         records = await hub.list_records(Workspace, RecordQuery(where={}))
         active = sorted(
-            record.name
-            for record in records
-            if record.status is WorkspaceStatus.ACTIVE
+            record.name for record in records if record.status is WorkspaceStatus.ACTIVE
         )
         principal = current_principal.get()
         if (
