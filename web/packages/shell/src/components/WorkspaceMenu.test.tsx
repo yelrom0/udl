@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setCurrentWorkspace } from "../workspace";
 import { WorkspaceMenu } from "./WorkspaceMenu";
@@ -14,13 +14,20 @@ function listing(body: unknown, ok = true): typeof globalThis.fetch {
 	return vi.fn(async () => new Response(JSON.stringify(body), { status: ok ? 200 : 500 }));
 }
 
+async function settled(): Promise<void> {
+	await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+	await act(async () => {
+		await Promise.resolve();
+	});
+}
+
 describe("the workspace menu", () => {
 	it("shows nothing when the person may open only one workspace", async () => {
 		vi.stubGlobal("fetch", listing({ workspaces: ["acme"] }));
 		setCurrentWorkspace("acme");
-		const { container } = render(<WorkspaceMenu />);
-		await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
-		expect(container.querySelector("[data-testid=workspace-menu]")).toBeNull();
+		render(<WorkspaceMenu />);
+		await settled();
+		expect(screen.queryByLabelText("Workspace: acme")).toBeNull();
 	});
 
 	it("lists the workspaces and goes to the same page in another one", async () => {
@@ -39,18 +46,18 @@ describe("the workspace menu", () => {
 	it("draws nothing when the list cannot be read", async () => {
 		vi.stubGlobal("fetch", listing({}, false));
 		setCurrentWorkspace("acme");
-		const { container } = render(<WorkspaceMenu />);
-		await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
-		expect(container.querySelector("[data-testid=workspace-menu]")).toBeNull();
+		render(<WorkspaceMenu />);
+		await settled();
+		expect(screen.queryByLabelText("Workspace: acme")).toBeNull();
 	});
 
 	it("draws nothing for a broken answer or a failed request", async () => {
 		for (const body of [null, "text", {}, { workspaces: "acme" }]) {
 			vi.stubGlobal("fetch", listing(body));
 			setCurrentWorkspace("acme");
-			const { container, unmount } = render(<WorkspaceMenu />);
-			await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
-			expect(container.querySelector("[data-testid=workspace-menu]")).toBeNull();
+			const { unmount } = render(<WorkspaceMenu />);
+			await settled();
+			expect(screen.queryByLabelText("Workspace: acme")).toBeNull();
 			unmount();
 		}
 		vi.stubGlobal(
@@ -59,9 +66,9 @@ describe("the workspace menu", () => {
 				throw new Error("offline");
 			}),
 		);
-		const { container } = render(<WorkspaceMenu />);
-		await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
-		expect(container.querySelector("[data-testid=workspace-menu]")).toBeNull();
+		render(<WorkspaceMenu />);
+		await settled();
+		expect(screen.queryByLabelText("Workspace: acme")).toBeNull();
 	});
 
 	it("uses the browser's own navigation when no navigator is given", async () => {
@@ -85,11 +92,13 @@ describe("the workspace menu", () => {
 			),
 		);
 		setCurrentWorkspace("acme");
-		const { container, unmount } = render(<WorkspaceMenu />);
+		const { unmount } = render(<WorkspaceMenu />);
 		unmount();
 		answer(new Response(JSON.stringify({ workspaces: ["acme", "other"] }), { status: 200 }));
-		await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
-		expect(container.querySelector("[data-testid=workspace-menu]")).toBeNull();
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(screen.queryByLabelText("Workspace: acme")).toBeNull();
 	});
 
 	it("says when the workspace is not available and still offers another one", async () => {

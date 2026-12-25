@@ -393,6 +393,7 @@ async def test_every_plain_route_without_a_token_declaration_is_named(tmp_path: 
             "GET /readyz",
             "GET /redoc",
             "GET /session/preferences",
+            "GET /session/workspaces",
             "GET /ui/assets/{path:path}",
             "GET /ui/generated.json",
             "GET /ui/plugins.json",
@@ -501,7 +502,7 @@ async def test_the_preferences_class_picks_the_kind_and_validates(tmp_path: Path
 
 
 async def test_workspaces_menu_lists_what_a_signed_in_person_may_open(tmp_path: Path) -> None:
-    async with hub_client(tmp_path) as (client, app, hub, harness):
+    async with hub_client(tmp_path) as (client, app, hub, _harness):
         await hub.upsert_record(Workspace(name="third"))
         await hub.upsert_record(Workspace(name="paused", status=WorkspaceStatus.SUSPENDED))
         await person_cookie(client, app, "bob")
@@ -517,7 +518,7 @@ async def test_workspaces_menu_lists_what_a_signed_in_person_may_open(tmp_path: 
 async def test_a_stream_workspace_in_the_address_and_a_different_header_are_refused(
     tmp_path: Path,
 ) -> None:
-    async with hub_client(tmp_path) as (client, app, hub, harness):
+    async with hub_client(tmp_path) as (client, _app, _hub, _harness):
         await owner_cookie(client)
         answer = await client.get(
             "/events/stream?workspace=other",
@@ -538,3 +539,81 @@ def test_both_preference_kinds_have_the_right_scope_and_never_sync() -> None:
     assert UIPreference.unique == (("key",),)
     assert PersonPreference.example().key == "menu.favourites"
     assert UIPreference.example().key == "menu.favourites"
+
+
+async def ask_stream(app: FastAPI, token: str, workspace: str) -> int:
+    started = asyncio.Event()
+    status: list[int] = []
+    incoming: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+
+    async def receive() -> dict[str, object]:
+        return await incoming.get()
+
+    async def send(message: dict[str, object]) -> None:
+        if message["type"] == "http.response.start":
+            status.append(int(message["status"]))  # type: ignore[arg-type]
+            started.set()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/events/stream",
+        "raw_path": b"/events/stream",
+        "query_string": f"workspace={workspace}".encode(),
+        "headers": [
+            (b"host", b"127.0.0.1:8765"),
+            (b"cookie", f"{SESSION_COOKIE}={token}".encode()),
+        ],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8765),
+    }
+    task = asyncio.create_task(app(scope, receive, send))  # type: ignore[arg-type]
+    await asyncio.wait_for(started.wait(), 2)
+    incoming.put_nowait({"type": "http.disconnect"})
+    try:
+        await asyncio.wait_for(task, 2)
+    except TimeoutError:
+        task.cancel()
+    return status[0]
+
+
+async def test_a_stream_opens_in_the_workspace_named_in_its_address(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, app, hub, _harness):
+        await hub.upsert_record(Workspace(name="third"))
+        await hub.upsert_record(Workspace(name="paused", status=WorkspaceStatus.SUSPENDED))
+        await person_cookie(client, app, "bob")
+        token = client.cookies.get(SESSION_COOKIE)
+        assert token
+        assert await ask_stream(app, token, "other") == 200
+        for refused in ("third", "paused", "gone"):
+            got = await ask_stream(app, token, refused)
+            assert got in {403, 404}, (refused, got)
+
+
+async def test_the_workspace_in_the_address_is_ignored_on_every_other_route() -> None:
+    import re
+
+    from starlette.types import Receive, Scope, Send
+
+    from udl.core.operations import current_workspace
+    from udl.interfaces.api.app import CalledThroughTheAPI
+
+    seen: list[str] = []
+
+    async def inner(scope: Scope, receive: Receive, send: Send) -> None:
+        seen.append(current_workspace.get() or "default")
+
+    app = CalledThroughTheAPI(inner, stream_patterns=(re.compile("^/stream$"),))
+    for path, expected in (("/other", "default"), ("/stream", "other")):
+        scope: Scope = {
+            "type": "http",
+            "method": "GET",
+            "path": path,
+            "query_string": b"workspace=other",
+            "headers": [],
+        }
+        await app(scope, inner, inner)  # type: ignore[arg-type]
+        assert seen[-1] == expected

@@ -2,11 +2,28 @@
 export function workspaceFromLocation(): string | null {
 	const match = /^\/ui\/w\/([^/]+)(?:\/|$)/.exec(window.location.pathname);
 	const name = match?.[1];
-	return name === undefined ? null : decodeURIComponent(name);
+	if (name === undefined) {
+		return null;
+	}
+	try {
+		return decodeURIComponent(name);
+	} catch {
+		// (A malformed escape names a workspace that isn't available, not a blank page.)
+		return name;
+	}
 }
 
 /** `base` for `default` (where what is already stored counts), a workspace-scoped key otherwise. */
 export function scopedKey(base: string): string {
 	const workspace = workspaceFromLocation();
 	return workspace === null || workspace === "default" ? base : `${base}:${workspace}`;
+}
+
+/** The page's address for a path under `/ui`, keeping the workspace in the page's address. */
+export function workspaceHref(path: string): string {
+	const workspace = workspaceFromLocation();
+	if (workspace === null || workspace === "default") {
+		return path;
+	}
+	return path.replace(/^\/ui(?=\/)/, `/ui/w/${encodeURIComponent(workspace)}`);
 }

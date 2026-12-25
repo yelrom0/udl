@@ -3,6 +3,7 @@ import { KeyLink } from "../keyLink";
 import { LinkChip } from "../linkChip";
 import { type Link, movesFrom, type Readiness, type TaskSession } from "../model";
 import { Section } from "../sections";
+import { workspaceHref } from "../workspace";
 
 /** The keys of a list, each a link to its own page, or a line saying there are none. */
 export function Keys({
@@ -188,7 +189,9 @@ export function SessionLine({
 			) : (
 				<a
 					className="link link-hover text-sm"
-					href={`/ui/p/orch/agents/${encodeURIComponent(session.agent)}?session=${encodeURIComponent(session.id)}`}
+					href={workspaceHref(
+						`/ui/p/orch/agents/${encodeURIComponent(session.agent)}?session=${encodeURIComponent(session.id)}`,
+					)}
 				>
 					{session.agent}'s session, {session.state}
 				</a>

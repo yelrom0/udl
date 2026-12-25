@@ -28,7 +28,15 @@ let chosen: string | null = null;
 export function workspaceFromLocation(): string | null {
 	const match = /^\/ui\/w\/([^/]+)(?:\/|$)/.exec(window.location.pathname);
 	const name = match?.[1];
-	return name === undefined ? null : decodeURIComponent(name);
+	if (name === undefined) {
+		return null;
+	}
+	try {
+		return decodeURIComponent(name);
+	} catch {
+		// (A malformed escape names a workspace that isn't available, not a blank page.)
+		return name;
+	}
 }
 
 /** The address prefix the shell is served under for this page (`/ui` or `/ui/w/<name>`). */

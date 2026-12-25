@@ -339,9 +339,11 @@ def create_app(
 
     from fastapi.sse import EventSourceResponse
 
+    from fastapi.routing import iter_route_contexts
+
     stream_patterns = tuple(
         route.path_regex
-        for route in app.routes
+        for route in iter_route_contexts(app.routes)
         if getattr(route, "response_class", None) is EventSourceResponse
         and hasattr(route, "path_regex")
     )

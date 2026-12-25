@@ -1,5 +1,6 @@
 import { KeyLink } from "../keyLink";
 import type { Action } from "../model";
+import { workspaceHref } from "../workspace";
 import { Card } from "./cards";
 
 /** The three groups an action can be in (28.2), in the order a person reads them. */
@@ -17,7 +18,7 @@ function Row({ action }: { readonly action: Action }) {
 				{action.agent !== null ? (
 					<a
 						className="link link-hover"
-						href={`/ui/p/orch/agents/${encodeURIComponent(action.agent)}`}
+						href={workspaceHref(`/ui/p/orch/agents/${encodeURIComponent(action.agent)}`)}
 					>
 						{action.title}
 					</a>

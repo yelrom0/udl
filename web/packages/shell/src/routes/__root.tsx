@@ -273,6 +273,7 @@ function Layout() {
 					<Link to="/" className="btn btn-ghost px-2 text-xl">
 						udl
 					</Link>
+					{wide && <WorkspaceMenu />}
 				</div>
 				<div className="flex h-full min-w-0 flex-1 items-center justify-end gap-1 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
 					<span
@@ -286,7 +287,6 @@ function Layout() {
 						/>
 						<span className={connection === "live" ? "sr-only" : undefined}>{connection}</span>
 					</span>
-					<WorkspaceMenu />
 					<HeaderPoint />
 					<PanelButtons />
 					{wide ? <ThemeAndSignOut onSignOut={signOutNow} /> : null}
@@ -296,6 +296,11 @@ function Layout() {
 				<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
 				<div className="drawer-side z-10">
 					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
+					{!wide && (
+						<div className="border-b border-base-300 p-2">
+							<WorkspaceMenu />
+						</div>
+					)}
 					<Menu
 						pages={shownPages}
 						path={path}
