@@ -2,7 +2,7 @@ import type { RouteProps, UIContext } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
 import { pageCrumbs } from "../crumbs";
-import { useAgents } from "../hooks";
+import { useAgents, usePageProject } from "../hooks";
 import type { AgentDetail, AgentInfo, AgentUsage } from "../model";
 import { Page, Said } from "../page";
 import { workspaceHref } from "../workspace";
@@ -141,11 +141,14 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
  * humans, it reports to them — and a target that is not a manager, or one already below it, is
  * refused with the reason.
  */
-export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
-	const { items, usage, loaded, error, refresh } = useAgents(ctx);
+export const AgentsPage: Component<RouteProps> = ({ ctx, search }) => {
+	const page = usePageProject(ctx, "agents", search);
+	const ready = page.loaded && page.error === null;
+	const { items, usage, loaded, error, refresh } = useAgents(ctx, page.project, ready);
 	const [editing, setEditing] = useState<AgentDetail | null>(null);
 	const [making, setMaking] = useState(false);
-	const reading = !loaded && error === null;
+	const shownError = page.error ?? error;
+	const reading = shownError === null && (!loaded || !page.loaded);
 	const edit = (agent: AgentDetail): void => {
 		setMaking(false);
 		setEditing(agent);
@@ -153,7 +156,7 @@ export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Agents")} title="Agents">
 			<Said>Who reports to whom, what each is doing, and the tasks queued for it.</Said>
-			{error !== null && <p className="text-error">{error}</p>}
+			{shownError !== null && <p className="text-error">{shownError}</p>}
 			{reading && <Said>Reading the agents…</Said>}
 			<div className="flex flex-wrap gap-2">
 				<button

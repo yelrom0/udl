@@ -1,5 +1,5 @@
 import type { UIContext } from "@udl/ui-sdk";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { questionCrumbs } from "../crumbs";
 import { usePageProject } from "../hooks";
 import { messageOf } from "../json";
@@ -24,24 +24,33 @@ export function QuestionPageView({
 	const ready = page.loaded && page.error === null;
 	const [found, setFound] = useState<QuestionThread | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const liveProject = useRef(page.project);
+	liveProject.current = page.project;
 
 	const read = useCallback(async (): Promise<void> => {
 		if (!ready) {
 			return;
 		}
+		const asked = page.project;
 		try {
 			const value = await ctx.call("orch_get_question", {
 				key: questionKey,
-				project: page.project,
+				project: asked,
 			});
-			setFound(questionThreadOf(value));
-			setError(null);
+			if (liveProject.current === asked) {
+				setFound(questionThreadOf(value));
+				setError(null);
+			}
 		} catch (failure) {
-			setError(messageOf(failure));
+			if (liveProject.current === asked) {
+				setError(messageOf(failure));
+			}
 		}
 	}, [ctx, questionKey, page.project, ready]);
 
 	useEffect(() => {
+		setFound(null);
+		setError(null);
 		void read();
 	}, [read]);
 

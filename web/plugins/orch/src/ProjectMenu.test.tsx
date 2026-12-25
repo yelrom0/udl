@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectMenu } from "./ProjectMenu";
 import { chooseProject, selectedProject } from "./stores/project";
 import { fakeCtx } from "./testing/fake";
@@ -69,7 +69,7 @@ describe("the project menu (45.12)", () => {
 	it("opens on a click with the search field focused, and filters by name and title, any case", async () => {
 		drawn();
 		fireEvent.click(await screen.findByRole("button", { name: "alpha" }));
-		const field = screen.getByRole("searchbox", { name: "Search projects" });
+		const field = screen.getByRole("combobox", { name: "Search projects" });
 		expect(document.activeElement).toBe(field);
 		expect(screen.getAllByRole("option")).toHaveLength(2);
 
@@ -89,31 +89,35 @@ describe("the project menu (45.12)", () => {
 	it("moves with the arrow keys and chooses with Enter", async () => {
 		const fake = drawn();
 		fireEvent.click(await screen.findByRole("button", { name: "alpha" }));
-		const field = screen.getByRole("searchbox", { name: "Search projects" });
+		const field = screen.getByRole("combobox", { name: "Search projects" });
+		expect(field.getAttribute("aria-expanded")).toBe("true");
+		expect(field.getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
+		expect(field.getAttribute("aria-activedescendant")).toBe(screen.getAllByRole("option")[0]?.id);
 		fireEvent.keyDown(field, { key: "ArrowDown" });
 		expect(screen.getAllByRole("option")[1]?.className).toContain("active");
+		expect(field.getAttribute("aria-activedescendant")).toBe(screen.getAllByRole("option")[1]?.id);
 		fireEvent.keyDown(field, { key: "ArrowUp" });
 		expect(screen.getAllByRole("option")[0]?.className).toContain("active");
 		fireEvent.keyDown(field, { key: "ArrowDown" });
 		fireEvent.keyDown(field, { key: "Enter" });
 		expect(selectedProject()).toBe("zebra");
 		expect(fake.navigations).toEqual(["/p/orch/board?project=zebra"]);
-		expect(screen.queryByRole("searchbox")).toBeNull();
+		expect(screen.queryByRole("combobox")).toBeNull();
 	});
 
 	it("closes with Escape and with a click outside, and focuses the button again", async () => {
 		drawn();
 		const button = await screen.findByRole("button", { name: "alpha" });
 		fireEvent.click(button);
-		const field = screen.getByRole("searchbox", { name: "Search projects" });
+		const field = screen.getByRole("combobox", { name: "Search projects" });
 		fireEvent.keyDown(field, { key: "Escape" });
-		expect(screen.queryByRole("searchbox")).toBeNull();
+		expect(screen.queryByRole("combobox")).toBeNull();
 		expect(document.activeElement).toBe(button);
 
 		fireEvent.click(button);
-		expect(screen.getByRole("searchbox")).toBeTruthy();
+		expect(screen.getByRole("combobox")).toBeTruthy();
 		fireEvent.mouseDown(document.body);
-		expect(screen.queryByRole("searchbox")).toBeNull();
+		expect(screen.queryByRole("combobox")).toBeNull();
 	});
 
 	it("keeps a choice made on a page that needs no project, without changing its address", async () => {
@@ -152,12 +156,76 @@ describe("the project menu (45.12)", () => {
 		fireEvent.click(await screen.findByRole("button", { name: "project-000" }));
 		expect(screen.getByRole("listbox").className).toContain("overflow-y-auto");
 		expect(within(screen.getByRole("listbox")).getAllByRole("option")).toHaveLength(200);
-		fireEvent.change(screen.getByRole("searchbox", { name: "Search projects" }), {
+		fireEvent.change(screen.getByRole("combobox", { name: "Search projects" }), {
 			target: { value: "project 199" },
 		});
 		expect(screen.getAllByRole("option").map((one) => one.textContent)).toEqual([
 			"Project 199project-199",
 		]);
+	});
+
+	it("scrolls the marked row into view as the arrow keys move it", async () => {
+		const many = Array.from({ length: 200 }, (_, index) => ({
+			name: `project-${String(index).padStart(3, "0")}`,
+			title: `Project ${index}`,
+		}));
+		const scroll = vi.fn();
+		const original = HTMLElement.prototype.scrollIntoView;
+		HTMLElement.prototype.scrollIntoView = scroll;
+		try {
+			drawn({ projects: many });
+			fireEvent.click(await screen.findByRole("button", { name: "project-000" }));
+			const field = screen.getByRole("combobox", { name: "Search projects" });
+			scroll.mockClear();
+			fireEvent.keyDown(field, { key: "ArrowDown" });
+			await waitFor(() => {
+				expect(scroll).toHaveBeenCalled();
+			});
+			expect(scroll.mock.contexts.at(-1)).toBe(screen.getAllByRole("option")[1]);
+		} finally {
+			HTMLElement.prototype.scrollIntoView = original;
+		}
+	});
+
+	it("reads the list again each time it opens, keeping the old one until the answer", async () => {
+		let answer: (value: unknown) => void = () => {};
+		let calls = 0;
+		const fake = fakeCtx((name) => {
+			if (name !== "orch_list_projects") {
+				throw new Error(`unexpected call ${name}`);
+			}
+			calls += 1;
+			if (calls === 1) {
+				return TWO as never;
+			}
+			return new Promise<never>((resolve) => {
+				answer = resolve as (value: unknown) => void;
+			});
+		});
+		render(<ProjectMenu ctx={fake.ctx} />);
+		const button = await screen.findByRole("button", { name: "alpha" });
+		fireEvent.click(button);
+		expect(calls).toBe(2);
+		expect(screen.getAllByRole("option")).toHaveLength(2);
+		answer({
+			projects: [
+				{ name: "alpha", title: "Alpha work" },
+				{ name: "beta", title: "Beta work" },
+				{ name: "zebra", title: "Zebra work" },
+			],
+		});
+		await waitFor(() => {
+			expect(screen.getAllByRole("option")).toHaveLength(3);
+		});
+	});
+
+	it("says Choose a project when the address names one that is not available", async () => {
+		window.history.replaceState(null, "", "/ui/p/orch/board?project=gone");
+		chooseProject("alpha");
+		drawn();
+		const button = await screen.findByRole("button", { name: "Choose a project" });
+		expect(button.textContent).not.toContain("alpha");
+		expect(screen.queryByRole("button", { name: "alpha" })).toBeNull();
 	});
 
 	it("draws nothing when the list cannot be read", async () => {

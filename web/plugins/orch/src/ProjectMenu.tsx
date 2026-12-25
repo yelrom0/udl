@@ -43,9 +43,11 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
 	const [active, setActive] = useState(0);
+	const loaded = useRef(false);
 	const root = useRef<HTMLDivElement>(null);
 	const field = useRef<HTMLInputElement>(null);
 	const button = useRef<HTMLButtonElement>(null);
+	const activeRow = useRef<HTMLButtonElement | null>(null);
 
 	useEffect(() => {
 		let live = true;
@@ -55,9 +57,10 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 				if (live) {
 					setProjects(projectsOf(answer));
 					setFailed(false);
+					loaded.current = true;
 				}
 			} catch {
-				if (live) {
+				if (live && !loaded.current) {
 					setFailed(true);
 				}
 			}
@@ -67,12 +70,45 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 		};
 	}, [ctx]);
 
+	useEffect(() => {
+		if (!open) {
+			return;
+		}
+		let live = true;
+		void (async () => {
+			try {
+				const answer = await ctx.call("orch_list_projects", {});
+				if (live) {
+					setProjects(projectsOf(answer));
+					setFailed(false);
+					loaded.current = true;
+				}
+			} catch {
+				if (live && !loaded.current) {
+					setFailed(true);
+				}
+			}
+		})();
+		return () => {
+			live = false;
+		};
+	}, [ctx, open]);
+
+	useEffect(() => {
+		if (open && active >= 0) {
+			activeRow.current?.scrollIntoView?.({ block: "nearest" });
+		}
+	}, [active, open]);
+
 	const inAddress = addressProject();
-	const current =
-		projects.find((one) => one.name === inAddress)?.name ??
-		projects.find((one) => one.name === selected)?.name ??
-		projects[0]?.name ??
-		"";
+	const addressKnown = inAddress === "" || projects.some((one) => one.name === inAddress);
+	const current = !addressKnown
+		? ""
+		: (projects.find((one) => one.name === inAddress)?.name ??
+			projects.find((one) => one.name === selected)?.name ??
+			projects[0]?.name ??
+			"");
+	const label = current === "" ? "Choose a project" : current;
 	const matching = useMemo(() => projects.filter((one) => fits(one, query)), [projects, query]);
 
 	useEffect(() => {
@@ -109,7 +145,7 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 		}
 	};
 
-	if (failed || projects.length <= 1 || current === "") {
+	if (failed || projects.length <= 1 || (current === "" && inAddress === "")) {
 		return null;
 	}
 
@@ -121,7 +157,7 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 				className="btn btn-sm btn-ghost max-w-44 gap-1"
 				aria-haspopup="listbox"
 				aria-expanded={open}
-				title={current}
+				title={label}
 				onClick={() => {
 					if (open) {
 						close();
@@ -130,7 +166,7 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 					}
 				}}
 			>
-				<span className="truncate">{current}</span>
+				<span className="truncate">{label}</span>
 				<span aria-hidden="true">▾</span>
 			</button>
 			{open && (
@@ -138,7 +174,12 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 					<input
 						ref={field}
 						type="search"
+						role="combobox"
 						aria-label="Search projects"
+						aria-controls="project-menu-list"
+						aria-expanded="true"
+						aria-activedescendant={matching.length > 0 ? `project-option-${active}` : undefined}
+						aria-autocomplete="list"
 						className="input input-sm input-bordered mb-1 w-full"
 						placeholder="Search projects"
 						value={query}
@@ -168,10 +209,21 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 					{matching.length === 0 ? (
 						<p className="px-2 py-1 text-sm opacity-70">No project found</p>
 					) : (
-						<div role="listbox" aria-label="Projects" className="max-h-72 overflow-y-auto">
+						<div
+							id="project-menu-list"
+							role="listbox"
+							aria-label="Projects"
+							className="max-h-72 overflow-y-auto"
+						>
 							{matching.map((one, index) => (
 								<div key={one.name}>
 									<button
+										ref={(node) => {
+											if (index === active) {
+												activeRow.current = node;
+											}
+										}}
+										id={`project-option-${index}`}
 										type="button"
 										role="option"
 										aria-selected={one.name === current}

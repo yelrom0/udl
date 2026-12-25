@@ -57,8 +57,20 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
 		<Page ctx={ctx} crumbs={pageCrumbs("Ready to merge")} title="Ready to merge">
 			<Said>{WHAT}</Said>
 			<div className="grid gap-4 lg:grid-cols-2">
-				<Merge ctx={ctx} merge={inbox.merge} project={inbox.project} refresh={refresh} />
-				<Actions actions={inbox.actions} ctx={ctx} project={inbox.project} refresh={refresh} />
+				<Merge
+					ctx={ctx}
+					key={inbox.project}
+					merge={inbox.merge}
+					project={inbox.project}
+					refresh={refresh}
+				/>
+				<Actions
+					actions={inbox.actions}
+					ctx={ctx}
+					key={inbox.project}
+					project={inbox.project}
+					refresh={refresh}
+				/>
 			</div>
 		</Page>
 	);
@@ -94,7 +106,13 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
 			<Said>{ACTIONS}</Said>
-			<Actions actions={inbox.actions} ctx={ctx} project={inbox.project} refresh={refresh} />
+			<Actions
+				actions={inbox.actions}
+				ctx={ctx}
+				key={inbox.project}
+				project={inbox.project}
+				refresh={refresh}
+			/>
 		</Page>
 	);
 };

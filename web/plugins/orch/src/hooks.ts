@@ -347,9 +347,13 @@ export function useChatRunners(ctx: UIContext): Refreshable<RunnersState> {
 	return useLoaded(ctx, runnersOnLocal, NO_RUNNERS);
 }
 
-/** Every agent (29.6). */
-export function useAgents(ctx: UIContext): Refreshable<AgentsState> {
-	return useLoaded(ctx, agentsStore, NO_AGENTS);
+/** Every agent (29.6), of the page's project when it has one. */
+export function useAgents(ctx: UIContext, project = "", ready = true): Refreshable<AgentsState> {
+	const make = useCallback(
+		(inner: UIContext) => (ready ? agentsStore(inner, project) : idleLoaded(NO_AGENTS)),
+		[project, ready],
+	);
+	return useLoaded(ctx, make, NO_AGENTS);
 }
 
 /** One agent, its queue and its project's rates (29.6). */
@@ -387,15 +391,20 @@ async function keysOf(
  * are what a person names.
  */
 export function useKeys(ctx: UIContext): readonly string[] {
-	const selected = useSelectedProject();
+	const page = usePageProject(ctx, "chat", {});
+	const project = page.project;
+	const ready = page.loaded && page.error === null;
 	const [keys, setKeys] = useState<readonly string[]>(NO_KEYS);
 	useEffect(() => {
+		if (!ready) {
+			return;
+		}
 		let stopped = false;
 		const read = async (): Promise<void> => {
 			const found = [
-				...(await keysOf(ctx, "orch_list_tasks", "tasks", "key", selected)),
-				...(await keysOf(ctx, "orch_list_features", "features", "key", selected)),
-				...(await keysOf(ctx, "orch_list_questions", "questions", "key", selected)),
+				...(await keysOf(ctx, "orch_list_tasks", "tasks", "key", project)),
+				...(await keysOf(ctx, "orch_list_features", "features", "key", project)),
+				...(await keysOf(ctx, "orch_list_questions", "questions", "key", project)),
 			];
 			if (!stopped) {
 				setKeys([...new Set(found)]);
@@ -405,7 +414,7 @@ export function useKeys(ctx: UIContext): readonly string[] {
 		return () => {
 			stopped = true;
 		};
-	}, [ctx, selected]);
+	}, [ctx, project, ready]);
 	return keys;
 }
 

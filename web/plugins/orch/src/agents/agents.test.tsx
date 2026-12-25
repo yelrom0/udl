@@ -116,6 +116,7 @@ const ANSWERS: Record<string, unknown> = {
 async function read() {
 	await settle();
 	await screen.findByRole("heading", { level: 1, name: "Agents" });
+	await screen.findByLabelText("Humans");
 }
 
 describe("the agents' page (29.6)", () => {
@@ -786,7 +787,7 @@ describe("an agent's editor: an edited agent while the read is out (29.6)", () =
 			return ANSWERS[name] as never;
 		});
 		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
-		await screen.findByRole("heading", { level: 1, name: "Agents" });
+		await screen.findByLabelText("deepseek-a");
 		fireEvent.click(
 			within(screen.getByLabelText("deepseek-a")).getByRole("button", { name: "Edit" }),
 		);

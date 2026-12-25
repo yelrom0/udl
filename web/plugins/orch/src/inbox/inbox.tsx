@@ -1,6 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Entry } from "../contents";
 import { trail } from "../crumbs";
 import { useInbox, usePageProject } from "../hooks";
@@ -45,6 +45,10 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 	const [who, setWho] = useState<"me" | "all" | undefined>(undefined);
 	const page = usePageProject(ctx, "inbox", search);
 	const ready = page.loaded && page.error === null;
+	useEffect(() => {
+		void page.project;
+		setWho(undefined);
+	}, [page.project]);
 
 	const { inbox, error, refresh } = useInbox(ctx, who, page.project, ready);
 	const now = useNow();
