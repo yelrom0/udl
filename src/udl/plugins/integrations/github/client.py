@@ -729,9 +729,8 @@ def _app_permissions(method: str, url: str) -> dict[str, str]:
     """The permissions an app's call needs: only those the endpoint and method require.
     An address without a permission here is refused at once rather than asked for with
     metadata only and failing later with a riddle."""
-    raw = url.split("?", 1)[0]
-    path = raw[raw.index("/", 8) :] if raw.startswith(("http://", "https://")) else raw
-    found = re.match(r"^/repos/[^/]+/[^/]+", path)
+    path = url.split("?", 1)[0]
+    found = re.search(r"/repos/[^/]+/[^/]+", path)
     rest = path[found.end() :] if found is not None else path
     if method == "GET":
         if rest == "/user" or (found is not None and rest == ""):

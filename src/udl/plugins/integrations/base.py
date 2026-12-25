@@ -373,6 +373,7 @@ class Integration[S: IntegrationSettings, A: AccountOptions](ABC):
     settings_model: ClassVar[type[IntegrationSettings]] = IntegrationSettings
     account_model: ClassVar[type[AccountOptions]] = AccountOptions
     connect: ClassVar[tuple[ConnectMethod, ...]]  # how its accounts connect, the usual first
+    fixed_options: ClassVar[tuple[str, ...]] = ()  # options set once when an account is created
     # What an account may be connected for (e.g. read, send), the default first.
     access_levels: ClassVar[tuple[str, ...]] = ()
     # For ConnectMethod.TOKENS: the tokens an account is connected with (its SecretStr fields).
