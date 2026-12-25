@@ -47,6 +47,7 @@ from uuid import UUID
 # Package Imports
 import pydantic_core
 from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
+from pydantic.fields import FieldInfo
 
 # Local Imports
 from udl.automations.bus import NewEvent
@@ -965,25 +966,22 @@ def _file_only_fields(plugin: type[Integration[Any, Any]]) -> list[str]:
 _MISSING: Final = object()
 
 
-def _default_of(plugin: type[Integration[Any, Any]], name: str) -> object:
-    """The default of the account option `name` of `plugin`, or `_MISSING` when it is required.
+def _default_of(field: FieldInfo, adapter: TypeAdapter[object] | None) -> object:
+    """The default of an account option, or `_MISSING` when it is required.
     (The model's own default: a model with a required field cannot be built without it.)"""
-    field = plugin.account_model.model_fields[name]
     if field.is_required():
         return _MISSING
     default = field.get_default(call_default_factory=True)
-    annotation = field.annotation
-    if annotation is None:
+    if adapter is None:
         return default
-    return TypeAdapter(annotation).dump_python(default, mode="json")
+    return adapter.dump_python(default, mode="json")
 
 
-def _in_option_form(annotation: Any, value: object) -> object:
+def _in_option_form(adapter: TypeAdapter[object] | None, value: object) -> object:
     """`value` in its option's own form (validated with its type, dumped as JSON), or `value` as
     it is when it cannot be read that way (a stored value that is not valid still compares)."""
-    if value is _MISSING or annotation is None:
+    if value is _MISSING or adapter is None:
         return value
-    adapter = TypeAdapter(annotation)
     try:
         return adapter.dump_python(adapter.validate_python(value), mode="json")
     except ValidationError, ValueError, TypeError:
@@ -1000,10 +998,13 @@ def _changed_file_only(
         return []
     changed: list[str] = []
     for name in fields:
-        default = _default_of(plugin, name)
-        annotation = plugin.account_model.model_fields[name].annotation
-        old = _in_option_form(annotation, before.get(name, default))
-        new = _in_option_form(annotation, after.get(name, default))
+        field = plugin.account_model.model_fields[name]
+        adapter: TypeAdapter[object] | None = (
+            TypeAdapter(field.annotation) if field.annotation is not None else None
+        )
+        default = _default_of(field, adapter)
+        old = _in_option_form(adapter, before.get(name, default))
+        new = _in_option_form(adapter, after.get(name, default))
         if old != new:
             changed.append(name)
     return changed
@@ -1018,7 +1019,8 @@ def _caller_via(who: Principal | None) -> Caller | None:
 
 
 def _over_mcp_or_automation(who: Principal | None) -> bool:
-    """Whether `who` is calling over MCP or by an automation."""
+    """Whether `who` is calling over MCP or by an automation: neither may do what only a person
+    may do (change a FileOnly account option, or call a person-only operation)."""
     return over_mcp_or_automation(_caller_via(who))
 
 

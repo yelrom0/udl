@@ -817,7 +817,8 @@ current_caller: ContextVar[Caller | None] = ContextVar("udl_current_caller", def
 
 
 def over_mcp_or_automation(caller: Caller | None) -> bool:
-    """Whether `caller` is over MCP or an automation: neither may change a FileOnly thing."""
+    """Whether `caller` is over MCP or an automation: neither may do what only a person may do
+    (change a FileOnly thing, or call a person-only operation)."""
     return caller in (Caller.MCP, Caller.AUTOMATION)
 
 
