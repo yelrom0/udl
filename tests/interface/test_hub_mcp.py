@@ -29,7 +29,7 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
 from udl.audit.log import AuditLog
-from udl.audit.models import AuditVia, DecidedBy
+from udl.audit.models import AuditEntry, AuditVia, DecidedBy
 from udl.config import APISettings, Settings, WebSettings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
@@ -258,13 +258,13 @@ async def test_an_audit_entry_is_written_when_the_caller_is_cancelled(
         written = anyio.Event()
         original_append = AuditLog.append
 
-        async def hold(self: AuditLog, entry: object) -> object:
-            if getattr(entry, "action", "") != "fake_do_thing":
-                return await original_append(self, entry)  # type: ignore[arg-type]
+        async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+            if entry.action != "fake_do_thing":
+                return await original_append(self, entry)
             if where == "entry":
                 started.set()
                 await release.wait()
-            result = await original_append(self, entry)  # type: ignore[arg-type]
+            result = await original_append(self, entry)
             written.set()
             return result
 
@@ -393,12 +393,12 @@ async def test_the_hub_stopping_while_an_mcp_call_is_written_keeps_its_entry(
             started = anyio.Event()
             original_append = AuditLog.append
 
-            async def hold(self: AuditLog, entry: object) -> object:
-                if getattr(entry, "action", "") != "fake_do_thing":
-                    return await original_append(self, entry)  # type: ignore[arg-type]
+            async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+                if entry.action != "fake_do_thing":
+                    return await original_append(self, entry)
                 started.set()
                 await release.wait()
-                return await original_append(self, entry)  # type: ignore[arg-type]
+                return await original_append(self, entry)
 
             monkeypatch.setattr(AuditLog, "append", hold)
             path = "/w/alpha/mcp"
