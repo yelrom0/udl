@@ -16,6 +16,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 # Local Imports
+from udl.audit.keys import AuditAcceptedKey
 from udl.audit_choices import AuditChoices
 from udl.auth.addresses import locked_address
 from udl.core.operations import ui_field
@@ -632,6 +633,10 @@ class AuditStatus(_Frozen):
     signed: bool | None = None
     """Whether checkpoints can be signed: None while the log is off; False when the secret
     store cannot be used, so no checkpoints are written."""
+    warning: str | None = None
+    """What is wrong with the signing key, when the store's key is not the published one."""
+    accepted: list[AuditAcceptedKey] = Field(default_factory=list[AuditAcceptedKey])
+    """Public keys accepted for imported logs, with the log, when and by whom."""
     choices: AuditChoices = Field(default_factory=AuditChoices.standard)
     """What is recorded now: every kind and every detail."""
     configured_choices: list[str] = Field(default_factory=list)

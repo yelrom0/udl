@@ -32,11 +32,10 @@ from udl.audit.operations import StreamAuditRequest
 from udl.audit.writer import (
     AUDIT_WRITE_SECONDS,
     AuditState,
-    audit_call,
     audit_switch,
     check_audit,
-    finished,
     sync_audit_config,
+    write_or_keep_small,
 )
 from udl.audit_choices import AuditChoices
 from udl.automations.apps import AppSupervisor
@@ -365,6 +364,16 @@ class UDLService:
         )
         # (Known as soon as the service is made, so the interfaces can offer them before it starts.)
         self.operations = OperationRegistry.discover(registry)
+        if not settings.hub.enabled:
+            from udl.audit.operations import audit_operations
+
+            for op in audit_operations(
+                UDLService.audit_status,
+                UDLService.set_audit_enabled,
+                UDLService.get_audit_entry,
+                UDLService.set_audit_choices,
+            ):
+                self.operations.add(op)
         self.permissions = self.operations.permissions
         self.event_types = EventTypes.discover(registry)
         self.http: HttpClientFactory = http or api_client
@@ -452,6 +461,7 @@ class UDLService:
                 self._checkpoint_stop,
                 state=self.audit_state,
                 audit=self.settings.audit,
+                keys_db=self.audit_keys_db or self.db,
             )
         )
 
@@ -545,15 +555,23 @@ class UDLService:
     async def audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status as status
 
-        enabled, configured, signed, choices, configured_choices = await status(
+        enabled, configured, signed, choices, configured_choices, warning = await status(
             self._audit_state,
             self.settings,
             key_store=self.audit_key_store or self._lazy_secrets,
+            keys_db=self.audit_keys_db or self.db,
+        )
+        from udl.audit.keys import AuditAcceptedKey
+
+        accepted = await (self.audit_keys_db or self.db).list_records(
+            AuditAcceptedKey, RecordQuery()
         )
         return AuditStatus(
             enabled=enabled,
             configured=configured,
             signed=signed,
+            warning=warning,
+            accepted=accepted,
             choices=choices,
             configured_choices=configured_choices,
             sets={
@@ -596,6 +614,7 @@ class UDLService:
             enabled=request.enabled,
             key_store=self.audit_key_store or self._lazy_secrets,
             keys_db=self.db,
+            hub_key=self._audit_hub_key,
         )
         if request.enabled:
             await self._start_checkpoint_loop()
@@ -618,14 +637,14 @@ class UDLService:
         """Write the entry for a stream opening or closing, when the audit log is on.
         Returns whether the log is on."""
         from udl.audit.operations import STREAM_CLOSED, STREAM_OPENED
-        from udl.audit.writer import audit_call, audit_switch
+        from udl.audit.writer import audit_switch
 
         state = self._audit_state
         audit = self.settings.audit
         enabled, choices = await audit_switch(state, audit)
         if not enabled or not choices.streams:
             return False
-        await audit_call(
+        await write_or_keep_small(
             state=state,
             db=self.db,
             log_name=self.audit_log,
@@ -639,9 +658,11 @@ class UDLService:
             error=None,
             workspace=self.workspace or "default",
             key_store=self.audit_key_store or self._lazy_secrets,
-            hub_key=await self._audit_hub_key(),
+            keys_db=self.audit_keys_db or self.db,
+            hub_key_reader=self._audit_hub_key,
             secret_store=self._lazy_secrets,
             choices=choices,
+            seconds=AUDIT_WRITE_SECONDS * 4,
         )
         return True
 
@@ -778,13 +799,15 @@ class UDLService:
         enabled, choices = await audit_switch(self._audit_state, self.settings.audit)
         if enabled and self._checkpoint_task is None:
             await self._start_checkpoint_loop()
-        await check_audit(
-            self._audit_state,
-            self.db,
-            self.audit_log,
-            read_only=op.hints.read_only,
-            enabled=enabled,
-        )
+        if name != "set_audit_enabled":
+            await check_audit(
+                self._audit_state,
+                self.db,
+                self.audit_log,
+                read_only=op.hints.read_only,
+                enabled=enabled,
+                hub_key=self._audit_hub_key,
+            )
         who = principal()
         outcome_error: BaseException | None = None
         result: BaseModel | None = None
@@ -821,29 +844,27 @@ class UDLService:
             raise
         finally:
             if enabled:
-
-                async def write_entry() -> None:
-                    await audit_call(
-                        state=self._audit_state,
-                        db=self.db,
-                        log_name=self.audit_log,
-                        audit=self.settings.audit,
-                        enabled=True,
-                        clock=self.clock,
-                        op=op,
-                        who=who,
-                        request=request,
-                        result=result,
-                        error=outcome_error,
-                        service=self,
-                        workspace=self.workspace or "default",
-                        key_store=self.audit_key_store or self._lazy_secrets,
-                        hub_key=await self._audit_hub_key(),
-                        secret_store=self._lazy_secrets,
-                        choices=choices,
-                    )
-
-                await finished(write_entry(), seconds=AUDIT_WRITE_SECONDS * 4)
+                await write_or_keep_small(
+                    state=self._audit_state,
+                    db=self.db,
+                    log_name=self.audit_log,
+                    audit=self.settings.audit,
+                    enabled=True,
+                    clock=self.clock,
+                    op=op,
+                    who=who,
+                    request=request,
+                    result=result,
+                    error=outcome_error,
+                    service=self,
+                    workspace=self.workspace or "default",
+                    key_store=self.audit_key_store or self._lazy_secrets,
+                    keys_db=self.audit_keys_db or self.db,
+                    hub_key_reader=self._audit_hub_key,
+                    secret_store=self._lazy_secrets,
+                    choices=choices,
+                    seconds=AUDIT_WRITE_SECONDS * 4,
+                )
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""

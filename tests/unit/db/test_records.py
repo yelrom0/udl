@@ -49,15 +49,14 @@ def test_a_base_for_kinds_is_not_a_kind() -> None:
     class Base(Record):
         shared: str = ""
 
+    class Kind(Base):
+        kind = "test_based"
+
+        @classmethod
+        def example(cls) -> Kind:
+            return cls()
+
     try:
-
-        class Kind(Base):
-            kind = "test_based"
-
-            @classmethod
-            def example(cls) -> Kind:
-                return cls()
-
         assert Kind in record_kinds()
         assert Base not in record_kinds()
     finally:
@@ -111,19 +110,18 @@ def test_a_kind_s_indexed_fields_are_ones_every_database_can_compare(
 
 
 def test_an_indexed_field_may_be_typed_with_an_alias() -> None:
+    class Named(Record):
+        kind = "test_named"
+        indexed = ("name", "other")
+
+        name: Name
+        other: Name | None = None
+
+        @classmethod
+        def example(cls) -> Named:
+            return cls(name="x")
+
     try:
-
-        class Named(Record):
-            kind = "test_named"
-            indexed = ("name", "other")
-
-            name: Name
-            other: Name | None = None
-
-            @classmethod
-            def example(cls) -> Named:
-                return cls(name="x")
-
         assert indexed_type(Named, "name") == (str, False)
         assert indexed_type(Named, "other") == (str, True)
     finally:

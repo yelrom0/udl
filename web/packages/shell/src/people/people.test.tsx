@@ -3800,7 +3800,7 @@ describe("allowing a program to connect", () => {
 		...overrides,
 	});
 
-	it("shows the program, host, workspaces and permissions, then returns with the code", async () => {
+	it("shows the program, host, workspaces and permissions, then stays on udl for a program here", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-1");
 		const assign = fakeAssign();
 		const calls = serve((call) => {
@@ -3816,6 +3816,7 @@ describe("allowing a program to connect", () => {
 			if (call.path === "/auth/oauth/requests/req-1" && call.method === "POST") {
 				return answer(200, {
 					redirect_to: "http://localhost:12345/callback?code=abc&state=xyz",
+					expires_in: 600,
 				});
 			}
 			return answer(200, EMPTY);
@@ -3838,14 +3839,317 @@ describe("allowing a program to connect", () => {
 		fireEvent.click(screen.getByRole("radio", { name: "Read" }));
 		expect((screen.getByRole("radio", { name: "Read" }) as HTMLInputElement).checked).toBe(true);
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		await waitFor(() => {
-			expect(assign).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc&state=xyz");
-		});
+		expect(await screen.findByRole("heading", { name: "Where is Test app running?" })).toBeTruthy();
+		expect(assign).not.toHaveBeenCalled();
+		const field = screen.getByLabelText("Address to paste into the terminal") as HTMLInputElement;
+		expect(field.value).toBe("http://localhost:12345/callback?code=abc&state=xyz");
+		expect(screen.getByText("On this computer")).toBeTruthy();
+		expect(screen.getByText("On another computer, for example over SSH")).toBeTruthy();
+		expect(screen.getByText(/Whoever has this address can connect as you/)).toBeTruthy();
+		const link = screen.getByRole("link", {
+			name: "Continue to Test app",
+		}) as HTMLAnchorElement;
+		expect(link.href).toBe("http://localhost:12345/callback?code=abc&state=xyz");
+		expect(link.target).toBe("_blank");
+		expect(link.rel).toBe("noopener noreferrer");
+		expect(
+			screen.getByText(/Did the page not load\? Then Test app runs on another computer/),
+		).toBeTruthy();
 		expect(calls.find((call) => call.method === "POST")?.body).toEqual({
 			allow: true,
 			workspace: "default",
 			scopes: ["read"],
 		});
+	});
+
+	it("sends a program at a web address back at once, as before", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-web");
+		const assign = fakeAssign();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-web" && call.method === "GET") {
+				return answer(
+					200,
+					request({ client_name: "Web app", redirect_host: "app.example", local: false }),
+				);
+			}
+			if (call.path === "/auth/oauth/requests/req-web" && call.method === "POST") {
+				return answer(200, {
+					redirect_to: "https://app.example/callback?code=abc&state=xyz",
+					expires_in: 60,
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Web app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await waitFor(() => {
+			expect(assign).toHaveBeenCalledWith("https://app.example/callback?code=abc&state=xyz");
+		});
+		expect(screen.queryByRole("heading", { name: "Where is Web app running?" })).toBeNull();
+	});
+
+	it("keeps the address out of the address bar, the history and the browser's storage", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-1");
+		const historyBefore = window.history.length;
+		fakeAssign();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "POST") {
+				return answer(200, {
+					redirect_to: "http://localhost:12345/callback?code=secret-code-123",
+					expires_in: 600,
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		expect(await screen.findByRole("heading", { name: "Where is Test app running?" })).toBeTruthy();
+		expect(window.location.href).not.toContain("secret-code-123");
+		expect(window.history.length).toBe(historyBefore);
+		expect(localStorage.length).toBe(0);
+		expect(sessionStorage.length).toBe(0);
+		expect(JSON.stringify(localStorage)).not.toContain("secret-code-123");
+		expect(JSON.stringify(sessionStorage)).not.toContain("secret-code-123");
+	});
+
+	it("copies the address and says when it has copied", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-1");
+		const writeText = vi.fn(async () => undefined);
+		Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+		fakeAssign();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "POST") {
+				return answer(200, {
+					redirect_to: "http://localhost:12345/callback?code=abc",
+					expires_in: 600,
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
+		fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+		expect(writeText).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc");
+		expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
+	});
+
+	it("selects the address instead when the clipboard may not be used", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-1");
+		Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+		fakeAssign();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "POST") {
+				return answer(200, {
+					redirect_to: "http://localhost:12345/callback?code=abc",
+					expires_in: 600,
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
+		const field = screen.getByLabelText("Address to paste into the terminal") as HTMLInputElement;
+		fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+		expect(document.activeElement).toBe(field);
+		expect(field.selectionStart).toBe(0);
+		expect(field.selectionEnd).toBe(field.value.length);
+		expect(screen.getByRole("alert").textContent).toContain("copy it by hand");
+	});
+
+	it("selects the address instead when the clipboard refuses the copy", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-1");
+		const writeText = vi.fn(async () => {
+			throw new Error("clipboard refused");
+		});
+		Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+		fakeAssign();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "POST") {
+				return answer(200, {
+					redirect_to: "http://localhost:12345/callback?code=abc",
+					expires_in: 600,
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
+		const field = screen.getByLabelText("Address to paste into the terminal") as HTMLInputElement;
+		fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+		expect(writeText).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc");
+		await waitFor(() => {
+			expect(screen.getByRole("alert").textContent).toContain("copy it by hand");
+		});
+		expect(document.activeElement).toBe(field);
+		expect(field.selectionStart).toBe(0);
+		expect(field.selectionEnd).toBe(field.value.length);
+	});
+
+	it("counts down how long the address works, then forgets it and says to start again", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-1");
+		const assign = fakeAssign();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "POST") {
+				return answer(200, {
+					redirect_to: "http://localhost:12345/callback?code=abc",
+					expires_in: 3,
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
+		expect(screen.getByText(/works for 0:03/)).toBeTruthy();
+		await new Promise((resolve) => setTimeout(resolve, 1100));
+		expect(await screen.findByText(/works for 0:02/)).toBeTruthy();
+		await new Promise((resolve) => setTimeout(resolve, 2200));
+		expect(
+			await screen.findByText(/This sign-in took too long\. Start it again in Test app\./),
+		).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Start again" })).toBeNull();
+		expect(screen.queryByLabelText("Address to paste into the terminal")).toBeNull();
+		expect(screen.queryByRole("link", { name: "Continue to Test app" })).toBeNull();
+		expect(screen.queryByText("On another computer, for example over SSH")).toBeNull();
+		expect(screen.queryByText("On this computer")).toBeNull();
+		expect(document.body.textContent).not.toContain("code=abc");
+		expect(assign).not.toHaveBeenCalled();
+	});
+
+	it("keeps the page for a refused program on this computer, with the answer to paste", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-1");
+		const assign = fakeAssign();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "POST") {
+				return answer(200, {
+					redirect_to: "http://localhost:12345/callback?error=access_denied&state=xyz",
+					expires_in: 0,
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
+		expect(await screen.findByRole("heading", { name: "Not allowed" })).toBeTruthy();
+		expect(screen.getByText("Test app gets no access. You can close this page.")).toBeTruthy();
+		expect(screen.queryByText(/Whoever has this address/)).toBeNull();
+		expect(screen.queryByText("Almost done")).toBeNull();
+		expect(assign).not.toHaveBeenCalled();
+		const field = screen.getByLabelText("Address to paste into the terminal") as HTMLInputElement;
+		expect(field.value).toBe("http://localhost:12345/callback?error=access_denied&state=xyz");
+		expect(screen.queryByText(/works for/)).toBeNull();
+		expect(screen.queryByText(/code=/)).toBeNull();
+		const link = screen.getByRole("link", {
+			name: "Continue to Test app",
+		}) as HTMLAnchorElement;
+		expect(link.href).toBe("http://localhost:12345/callback?error=access_denied&state=xyz");
+	});
+
+	it("forgets the address when the page is left", async () => {
+		window.history.replaceState({}, "", "/ui/authorize#req-1");
+		fakeAssign();
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "GET") {
+				return answer(200, request());
+			}
+			if (call.path === "/auth/oauth/requests/req-1" && call.method === "POST") {
+				return answer(200, {
+					redirect_to: "http://localhost:12345/callback?code=abc",
+					expires_in: 600,
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Allow Test app to connect?" });
+		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+		expect(await screen.findByRole("heading", { name: "Where is Test app running?" })).toBeTruthy();
+		cleanup();
+		expect(document.body.textContent).not.toContain("code=abc");
+		expect(document.body.textContent).not.toContain("Where is Test app running?");
+		vi.restoreAllMocks();
+		window.history.replaceState({}, "", "/ui/authorize");
+		expect(window.location.hash).toBe("");
+		draw("/ui/authorize");
+		await screen.findByRole("heading", { name: "Authorization request" });
+		expect(screen.queryByRole("heading", { name: "Where is Test app running?" })).toBeNull();
+		expect(document.body.textContent).not.toContain("code=abc");
 	});
 
 	it("shows no alert when an allow confirmation is cancelled", async () => {
@@ -3879,7 +4183,6 @@ describe("allowing a program to connect", () => {
 
 	it("sends both scopes when Read and change is chosen", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-both");
-		const assign = fakeAssign();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -3891,7 +4194,10 @@ describe("allowing a program to connect", () => {
 				return answer(200, request());
 			}
 			if (call.path === "/auth/oauth/requests/req-both" && call.method === "POST") {
-				return answer(200, { redirect_to: "http://localhost:12345/callback?code=abc" });
+				return answer(200, {
+					redirect_to: "http://localhost:12345/callback?code=abc",
+					expires_in: 600,
+				});
 			}
 			return answer(200, EMPTY);
 		});
@@ -3900,9 +4206,11 @@ describe("allowing a program to connect", () => {
 		fireEvent.click(screen.getByRole("radio", { name: "Read" }));
 		fireEvent.click(screen.getByRole("radio", { name: "Read and change" }));
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		await waitFor(() => {
-			expect(assign).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc");
-		});
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
+		const link = screen.getByRole("link", {
+			name: "Continue to Test app",
+		}) as HTMLAnchorElement;
+		expect(link.href).toBe("http://localhost:12345/callback?code=abc");
 		expect(calls.find((call) => call.method === "POST")?.body).toEqual({
 			allow: true,
 			workspace: "default",
@@ -4173,7 +4481,6 @@ describe("allowing a program to connect", () => {
 
 	it("keeps Allow disabled while an admin has not approved the program and checks again", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-pending");
-		const assign = fakeAssign();
 		let approved = false;
 		serve((call) => {
 			if (call.path === "/auth/methods") {
@@ -4186,7 +4493,10 @@ describe("allowing a program to connect", () => {
 				return answer(200, request({ approved }));
 			}
 			if (call.path === "/auth/oauth/requests/req-pending" && call.method === "POST") {
-				return answer(200, { redirect_to: "http://localhost:12345/callback?code=abc" });
+				return answer(200, {
+					redirect_to: "http://localhost:12345/callback?code=abc",
+					expires_in: 600,
+				});
 			}
 			return answer(200, EMPTY);
 		});
@@ -4206,9 +4516,11 @@ describe("allowing a program to connect", () => {
 			);
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Allow" }));
-		await waitFor(() => {
-			expect(assign).toHaveBeenCalledWith("http://localhost:12345/callback?code=abc");
-		});
+		await screen.findByRole("heading", { name: "Where is Test app running?" });
+		const link = screen.getByRole("link", {
+			name: "Continue to Test app",
+		}) as HTMLAnchorElement;
+		expect(link.href).toBe("http://localhost:12345/callback?code=abc");
 	});
 
 	it("keeps Allow disabled when the program asks for a workspace the person is not in", async () => {

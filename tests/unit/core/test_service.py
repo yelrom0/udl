@@ -1970,6 +1970,8 @@ async def test_an_unwritten_entry_refuses_changes_until_the_log_can_be_written(
 
     monkeypatch.setattr(AuditLog, "append", original)
     await service.call("download", DownloadRequest(urls=[B]))
+
+
 def test_mask_secrets_walks_nested_dicts_lists_sets_and_models() -> None:
     class Nested(BaseModel):
         hidden: SecretStr
@@ -1988,4 +1990,3 @@ def test_mask_secrets_walks_nested_dicts_lists_sets_and_models() -> None:
     )
     masked = service.mask_secrets("a secret-one b secret-two c secret-three d secret-four")
     assert masked == "a *** b *** c *** d ***"
-

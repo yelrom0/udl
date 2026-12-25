@@ -32,12 +32,14 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
+from udl.audit.chain import AuditLogKeys, AuditPublicKey
 from udl.audit.log import move_log
 
 # Local Imports
 from udl.audit.models import AuditEntry, AuditEntryView, GetAuditEntryRequest
 from udl.audit.operations import audit_operations
 from udl.automations.runtime import WorkspaceRuntimeStatus
+from udl.clock import Clock
 from udl.config import DBConnectionConfig, Settings, data_dir, expand_path
 from udl.core.operations import (
     APISpec,
@@ -49,12 +51,14 @@ from udl.core.operations import (
     valid_name,
 )
 from udl.core.service import UDLService
+from udl.db.manager import DBManager
 from udl.db.models import DownloadQuery, SiteQuery
 from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
     AlreadyExists,
     ConfigError,
     ConfirmationRequired,
+    DatabaseError,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
@@ -351,7 +355,12 @@ class HubOperations:
 
     async def call(self, name: str, request: BaseModel) -> BaseModel:
         """Run the hub operation called `name`, with `request`, checking its hub rule."""
-        from udl.audit.writer import audit_call, audit_switch, check_audit
+        from udl.audit.writer import (
+            AUDIT_WRITE_SECONDS,
+            audit_switch,
+            check_audit,
+            write_or_keep_small,
+        )
         from udl.people.permissions import required_permission
         from udl.people.principals import current_principal
 
@@ -359,14 +368,15 @@ class HubOperations:
         enabled, choices = await audit_switch(self.services.audit_state, self.settings.audit)
         if enabled:
             await self.services.start_checkpoint_loop()
-        await check_audit(
-            self.services.audit_state,
-            self.services.hub,
-            "hub",
-            read_only=op.hints.read_only,
-            enabled=enabled,
-            label="The hub's",
-        )
+        if name != "set_audit_enabled":
+            await check_audit(
+                self.services.audit_state,
+                self.services.hub,
+                "hub",
+                read_only=op.hints.read_only,
+                enabled=enabled,
+                label="The hub's",
+            )
         who = current_principal.get()
         outcome_error: BaseException | None = None
         result: BaseModel | None = None
@@ -473,7 +483,7 @@ class HubOperations:
             raise
         finally:
             if enabled:
-                await audit_call(
+                await write_or_keep_small(
                     state=self.services.audit_state,
                     db=self.services.hub,
                     log_name="hub",
@@ -487,23 +497,31 @@ class HubOperations:
                     error=outcome_error,
                     workspace=None,
                     key_store=self.services.base_store(),
+                    keys_db=self.services.hub,
                     secret_store=self.services.base_store(),
                     choices=choices,
+                    seconds=AUDIT_WRITE_SECONDS * 4,
                 )
 
     async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status
         from udl.audit_choices import AuditChoices
 
-        enabled, configured, signed, choices, configured_choices = await audit_status(
+        enabled, configured, signed, choices, configured_choices, warning = await audit_status(
             self.services.audit_state,
             self.settings,
             key_store=self.services.base_store(),
+            keys_db=self.services.hub,
         )
+        from udl.audit.keys import AuditAcceptedKey
+
+        accepted = await self.services.hub.list_records(AuditAcceptedKey, RecordQuery())
         return AuditStatus(
             enabled=enabled,
             configured=configured,
             signed=signed,
+            warning=warning,
+            accepted=accepted,
             choices=choices,
             configured_choices=configured_choices,
             sets={
@@ -1589,6 +1607,9 @@ class HubOperations:
         service: UDLService,
     ) -> ExportWorkspaceResponse:
         source = service.db.database(service.db.primary)
+        keys_db = service.audit_keys_db or service.db
+        logs = await _verified_logs(service.db, keys_db)
+        log_keys = {log: await _log_keys_to_write(source, keys_db, log) for log in logs}
         secrets = list(await service.secrets.list())
         exported_at = self.services.clock.now()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1615,6 +1636,15 @@ class HubOperations:
             try:
                 await target.connect()
                 counts = await _copy_workspace(source, target)
+                for log in logs:
+                    await move_log(source, target, log)
+                    keys_record = log_keys.get(log)
+                    if keys_record is not None:
+                        existing = await target.list_records(
+                            AuditLogKeys, RecordQuery(where={"log": log}, limit=1)
+                        )
+                        if not existing:
+                            await target.upsert_record(keys_record)
             finally:
                 await target.close()
             manifest = WorkspaceExportManifest(
@@ -1698,7 +1728,19 @@ class HubOperations:
                     service = await self.services.get(request.name)
                     target = service.db.database(service.db.primary)
                     await source.connect()
+                    logs = await _verified_logs(source, own_keys=True)
+                    await _check_imported_keys_allowed(self.hub, source, logs)
                     await _copy_workspace(source, target)
+                    for log in logs:
+                        await move_log(source, target, log)
+                    who = current_principal.get()
+                    await _accept_imported_keys(
+                        self.hub,
+                        source,
+                        logs,
+                        clock=self.services.clock,
+                        by=who.name if who is not None else "owner",
+                    )
                 finally:
                     await source.close()
             return await self._workspace(request.name)
@@ -1969,6 +2011,124 @@ def _storage_conflicts(first: StorageKey, second: StorageKey) -> bool:
     return True
 
 
+async def _verified_logs(
+    source: DBManager | DatabasePlugin,
+    keys_db: DBManager | DatabasePlugin | None = None,
+    *,
+    own_keys: bool = False,
+) -> list[str]:
+    """Verify every audit log in `source` whole before anything is copied; return their names."""
+    from udl.audit.chain import AuditGenesis, verify_database
+    from udl.db.records import RecordQuery
+
+    found = await source.list_records(AuditGenesis, RecordQuery())
+    logs = sorted(one.log for one in found)
+    for log in logs:
+        report = await verify_database(source, log, keys_db=keys_db, own_keys=own_keys)
+        if not report.ok:
+            raise DatabaseError(
+                f"The audit log {log!r} does not verify: {'; '.join(report.findings)}",
+                hint="Keep the log that verifies.",
+            )
+    return logs
+
+
+async def _source_log_keys(source: DBManager | DatabasePlugin, log: str) -> list[AuditPublicKey]:
+    """The public keys that signed one log in an export file."""
+    from udl.audit.chain import AuditGenesis, AuditLogKeys, AuditPublicKey
+    from udl.db.records import RecordQuery
+
+    found = await source.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
+    keys: list[AuditPublicKey] = list(found[0].keys) if found else []
+    if not keys:
+        genesis = await source.list_records(AuditGenesis, RecordQuery(where={"log": log}, limit=1))
+        if genesis and genesis[0].hub_key:
+            keys = [AuditPublicKey(key=genesis[0].hub_key, since=genesis[0].started_at)]
+    return keys
+
+
+async def _check_imported_keys_allowed(
+    hub: DBManager | DatabasePlugin,
+    source: DBManager | DatabasePlugin,
+    logs: list[str],
+) -> None:
+    """Refuse an import that brings a stranger's key for a log this hub owns."""
+    from udl.audit.chain import AuditGenesis
+    from udl.audit.keys import AuditAcceptedKey, AuditSigningKeys
+    from udl.db.records import RecordQuery
+
+    own_found = await hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    own_texts: set[str] = {one.key for one in own_found[0].keys} if own_found else set()
+    workspaces = await hub.list_records(Workspace, RecordQuery())
+    own_logs = {"hub", *(workspace.name for workspace in workspaces)}
+    own_logs.update(str(workspace.id) for workspace in workspaces)
+    geneses = await hub.list_records(AuditGenesis, RecordQuery())
+    own_logs.update(genesis.log for genesis in geneses)
+    accepted = await hub.list_records(AuditAcceptedKey, RecordQuery())
+    accepted_pairs = {(one.log, one.key) for one in accepted}
+    for log in logs:
+        for key in await _source_log_keys(source, log):
+            if key.key in own_texts or (log, key.key) in accepted_pairs:
+                continue
+            if log in own_logs:
+                raise NotAllowed(
+                    f"The import carries a key for this hub's own log {log!r}",
+                    hint="Import only a workspace exported from another hub.",
+                )
+
+
+async def _accept_imported_keys(
+    hub: DBManager | DatabasePlugin,
+    source: DBManager | DatabasePlugin,
+    logs: list[str],
+    *,
+    clock: Clock,
+    by: str,
+) -> None:
+    """Record the public keys of imported logs as accepted by this hub, so a later verify
+    trusts them for those logs and no others."""
+    from udl.audit.keys import AuditAcceptedKey, AuditSigningKeys
+    from udl.db.records import RecordQuery
+
+    own_found = await hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    own_texts: set[str] = {one.key for one in own_found[0].keys} if own_found else set()
+    existing = await hub.list_records(AuditAcceptedKey, RecordQuery())
+    known = {(one.log, one.key) for one in existing}
+    now = clock.now()
+    for log in logs:
+        for key in await _source_log_keys(source, log):
+            if key.key in own_texts or (log, key.key) in known:
+                continue
+            await hub.upsert_record(
+                AuditAcceptedKey(
+                    log=log,
+                    key=key.key,
+                    since=key.since,
+                    until=key.until,
+                    at=now,
+                    by=by,
+                )
+            )
+            known.add((log, key.key))
+
+
+async def _log_keys_to_write(
+    source: DBManager | DatabasePlugin,
+    keys_db: DBManager | DatabasePlugin,
+    log: str,
+) -> AuditLogKeys | None:
+    """The public keys to put beside an exported log: its own list when it carries one,
+    otherwise this hub's published keys."""
+    from udl.audit.keys import AuditSigningKeys
+    from udl.db.records import RecordQuery
+
+    found = await source.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
+    if found:
+        return None
+    keys_found = await keys_db.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    return AuditLogKeys(log=log, keys=keys_found[0].keys if keys_found else [])
+
+
 async def _copy_workspace(source: DatabasePlugin, target: DatabasePlugin) -> _Counts:
     counts = _Counts()
     for site in await source.list_sites(SiteQuery()):
@@ -1991,7 +2151,7 @@ async def _copy_workspace(source: DatabasePlugin, target: DatabasePlugin) -> _Co
                 await target.update_download(download)
             counts.downloads += 1
     for kind in record_kinds():
-        if kind.scope is RecordScope.HUB:
+        if kind.scope is RecordScope.HUB or kind.append_only:
             continue
         total = 0
         offset = 0

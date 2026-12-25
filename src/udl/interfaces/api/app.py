@@ -54,6 +54,7 @@ from udl.integrations.accounts import CALLBACK_PATH
 from udl.interfaces.adapters import add_hub_routes, add_routes
 from udl.interfaces.api.docs import add_docs_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
+from udl.interfaces.api.stopping import StopRequests
 from udl.interfaces.body_limit import BodyLimit
 from udl.interfaces.mcp.server import create_server
 from udl.interfaces.proxy import ForwardedHeaders
@@ -207,10 +208,16 @@ class _McpRoute(Route):
         return match, child_scope
 
 
-def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService) -> FastAPI:
+def create_app(
+    settings: Settings,
+    *,
+    make_service: ServiceFactory = UDLService,
+    stopping: asyncio.Event | None = None,
+) -> FastAPI:
     """The API, on a service made from `settings` (started and closed by the app's lifespan).
-    The service is made first: the operations its plugins add are routes too."""
-
+    The service is made first: the operations its plugins add are routes too. `stopping` is set
+    when the server is told to stop, so live streams end before the lifespan shutdown."""
+    stopping = stopping if stopping is not None else asyncio.Event()
     service = make_service(settings)
     public = settings.public_url
     public_host = urlsplit(public).hostname if public else None
@@ -282,6 +289,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     )
     add_docs_routes(app)
     app.state.settings = settings
+    app.state.stopping = stopping
     app.state.service = service
     app.state.workspace_services = workspace_services
     app.state.workspace_runtimes = workspace_runtimes
@@ -315,16 +323,6 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     # (The event stream before the generated routes: /events/stream is not /events/{id}.)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)
-    if not settings.hub.enabled:
-        from udl.audit.operations import audit_operations
-
-        for op in audit_operations(
-            UDLService.audit_status,
-            UDLService.set_audit_enabled,
-            UDLService.get_audit_entry,
-            UDLService.set_audit_choices,
-        ):
-            service.operations.add(op)
     add_routes(app, service.operations)  # (the operations plugins add)
     if settings.hub.enabled:
         add_hub_routes(app, hub_operations())  # (the hub's workspace operations)
@@ -379,6 +377,7 @@ def create_app(settings: Settings, *, make_service: ServiceFactory = UDLService)
     app.add_middleware(ForwardedHeaders, trusted_proxies=settings.hub.trusted_proxies)
     if is_local(settings.api.host) or (settings.hub.enabled and public_host is not None):
         app.add_middleware(LocalHostsOnly, public_host=public_host)
+    app.add_middleware(StopRequests, stopping=stopping)
 
     async def caller_is_known(scope: Scope) -> bool:
         return await caller_known(settings, Request(scope), tokens=tokens, people=people)
@@ -700,7 +699,6 @@ class KeyRequired:
             refuse,
             lambda: current_principal.reset(called),
             service_for=self.service_for,
-
         )
         await stream.run()
 

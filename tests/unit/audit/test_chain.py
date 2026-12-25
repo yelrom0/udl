@@ -266,3 +266,219 @@ async def test_verify_database_checks_the_chain_and_checkpoints(tmp_path: Path) 
         )
         with pytest.raises(DatabaseError, match="entry 2"):
             await verify_database(db, "hub")
+
+
+async def test_verify_names_the_signed_part_and_unsigned_tail_and_gaps(tmp_path: Path) -> None:
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import verify_database, write_checkpoint
+    from udl.audit.keys import ensure_keys, load_signing_key
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig, SecretsSettings
+    from udl.db.manager import DBManager
+    from udl.plugins.secrets.memory import MemorySecretStore
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    db = DBManager(settings(tmp_path, connections=[connection]).db, registry(), clock=FakeClock())
+    store = MemorySecretStore(SecretsSettings())
+    async with db:
+        key = await load_signing_key(store)
+        await ensure_keys(db, store, FakeClock())
+        short = AuditLog(db, "short")
+        for _ in range(3):
+            await short.append(_entry(0).model_copy(update={"log": "short"}))
+        report = await verify_database(db, "short")
+        assert report.ok
+        assert report.signed_up_to == 0
+        assert report.unsigned_from == 1
+        assert report.unsigned_to == 3
+
+        long = AuditLog(db, "long")
+        for _ in range(2001):
+            await long.append(_entry(0).model_copy(update={"log": "long"}))
+        report = await verify_database(db, "long")
+        assert not report.ok
+        assert report.findings == ["no signature for entries 1 to 2001, though one was due"]
+
+        gap = AuditLog(db, "gap")
+        await gap.append(_entry(0).model_copy(update={"log": "gap"}))
+        await write_checkpoint(db, "gap", key, FakeClock())
+        for _ in range(2002):
+            await gap.append(_entry(0).model_copy(update={"log": "gap"}))
+        await write_checkpoint(db, "gap", key, FakeClock())
+        report = await verify_database(db, "gap")
+        assert not report.ok
+        assert report.findings == ["no signature for entries 2 to 2002, though one was due"]
+        assert report.signed_up_to == 2003
+
+
+async def test_verify_checks_a_foreign_genesis_key_and_says_so(tmp_path: Path) -> None:
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import verify_database, write_checkpoint
+    from udl.audit.keys import ensure_keys, load_signing_key
+    from udl.audit.log import AuditLog, move_log
+    from udl.config import DBConnectionConfig, SecretsSettings
+    from udl.db.manager import DBManager
+    from udl.plugins.secrets.memory import MemorySecretStore
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    clock = FakeClock()
+    source = DBManager(
+        settings(tmp_path / "one", connections=[connection]).db, registry(), clock=clock
+    )
+    target = DBManager(
+        settings(tmp_path / "two", connections=[connection]).db, registry(), clock=clock
+    )
+    store = MemorySecretStore(SecretsSettings())
+    async with source, target:
+        key = await load_signing_key(store)
+        await ensure_keys(source, store, clock)
+        log = AuditLog(source, "hub")
+        for _ in range(3):
+            await log.append(_entry(0))
+        await write_checkpoint(source, "hub", key, clock)
+        await move_log(source, target, "hub")
+        report = await verify_database(target, "hub")
+        assert not report.ok
+        assert report.findings == [
+            "the checkpoint at entry 3 is signed with a key this hub does not know"
+        ]
+        assert report.foreign_key is not None
+        # Only an import may trust the keys that came with the log file.
+        trusted = await verify_database(target, "hub", own_keys=True)
+        assert trusted.ok
+        assert trusted.foreign_key is not None
+
+
+async def test_verify_uses_the_logs_own_keys_when_the_genesis_names_none(tmp_path: Path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import (
+        AuditLogKeys,
+        AuditPublicKey,
+        verify_database,
+        write_checkpoint,
+    )
+    from udl.audit.keys import public_key_text
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig
+    from udl.db.manager import DBManager
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    clock = FakeClock()
+    db = DBManager(settings(tmp_path / "one", connections=[connection]).db, registry(), clock=clock)
+    key = Ed25519PrivateKey.generate()
+    async with db:
+        await AuditLog(db, "hub").append(_entry(0))
+        await write_checkpoint(db, "hub", key, clock)
+        await db.upsert_record(
+            AuditLogKeys(
+                log="hub",
+                keys=[AuditPublicKey(key=public_key_text(key.public_key()), since=clock.now())],
+            )
+        )
+        report = await verify_database(db, "hub")
+        assert not report.ok
+        assert report.findings == [
+            "the checkpoint at entry 1 is signed with a key this hub does not know"
+        ]
+        trusted = await verify_database(db, "hub", own_keys=True)
+        assert trusted.ok
+        assert trusted.foreign_key is not None
+
+
+async def test_verify_refuses_a_log_signed_with_a_key_written_into_it(
+    tmp_path: Path,
+) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import (
+        AuditLogKeys,
+        AuditPublicKey,
+        verify_database,
+        write_checkpoint,
+    )
+    from udl.audit.keys import ensure_keys, load_signing_key, public_key_text
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig, SecretsSettings
+    from udl.db.manager import DBManager
+    from udl.plugins.secrets.memory import MemorySecretStore
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    clock = FakeClock()
+    db = DBManager(settings(tmp_path, connections=[connection]).db, registry(), clock=clock)
+    store = MemorySecretStore(SecretsSettings())
+    other = Ed25519PrivateKey.generate()
+    async with db:
+        await load_signing_key(store)
+        await ensure_keys(db, store, clock)
+        await AuditLog(db, "hub", hub_key=public_key_text(other.public_key())).append(_entry(0))
+        await write_checkpoint(db, "hub", other, clock)
+        report = await verify_database(db, "hub")
+        assert not report.ok
+        assert "signed with a key this hub does not know" in report.findings[0]
+        await db.upsert_record(
+            AuditLogKeys(
+                log="hub",
+                keys=[AuditPublicKey(key=public_key_text(other.public_key()), since=clock.now())],
+            )
+        )
+        report = await verify_database(db, "hub")
+        assert not report.ok
+        assert report.foreign_key is not None
+        assert (await verify_database(db, "hub", own_keys=True)).ok
+
+
+async def test_foreign_key_names_the_accepted_key_when_our_own_key_was_valid_too(
+    tmp_path: Path,
+) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import AuditPublicKey, verify_database, write_checkpoint
+    from udl.audit.keys import (
+        AuditAcceptedKey,
+        ensure_keys,
+        load_signing_key,
+        public_key_text,
+    )
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig, SecretsSettings
+    from udl.db.manager import DBManager
+    from udl.plugins.secrets.memory import MemorySecretStore
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    clock = FakeClock()
+    db = DBManager(
+        settings(tmp_path / "keys", connections=[connection]).db, registry(), clock=clock
+    )
+    log_db = DBManager(
+        settings(tmp_path / "log", connections=[connection]).db, registry(), clock=clock
+    )
+    store = MemorySecretStore(SecretsSettings())
+    other = Ed25519PrivateKey.generate()
+    other_text = public_key_text(other.public_key())
+    async with db, log_db:
+        await load_signing_key(store)
+        await ensure_keys(db, store, clock)
+        await AuditLog(log_db, "hub", hub_key="").append(_entry(0))
+        await write_checkpoint(log_db, "hub", other, clock)
+        await db.upsert_record(
+            AuditAcceptedKey(
+                log="hub",
+                key=other_text,
+                since=clock.now(),
+                at=clock.now(),
+                by="owner",
+            )
+        )
+        report = await verify_database(log_db, "hub", keys_db=db)
+        assert report.ok
+        assert report.foreign_key == other_text
+        assert AuditPublicKey(key=other_text, since=clock.now())

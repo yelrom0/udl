@@ -20,7 +20,12 @@ export const Route = createFileRoute("/authorize")({
 	component: AuthorizePage,
 });
 
-type Stage = "loading" | "form" | "answered" | "error";
+type Stage = "loading" | "form" | "almost" | "answered" | "error";
+
+function clockText(seconds: number): string {
+	const minutes = Math.floor(seconds / 60);
+	return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
 
 function AuthorizePage() {
 	const [requestId, setRequestId] = useState<string | null>(null);
@@ -30,8 +35,41 @@ function AuthorizePage() {
 	const [workspace, setWorkspace] = useState("");
 	const [chosen, setChosen] = useState<string[]>([]);
 	const [busy, setBusy] = useState(false);
+	// The address holds a secret: it lives in this page's memory only, never in the address bar,
+	// the history or the browser's storage, and it goes when the page is left or the time is over
+	// (32.33).
+	const [almost, setAlmost] = useState<{
+		address: string | null;
+		deadline: number | null;
+		allowed: boolean;
+	} | null>(null);
+	const [remaining, setRemaining] = useState(0);
+	const [copied, setCopied] = useState(false);
+	const [copyProblem, setCopyProblem] = useState<string | null>(null);
+	const field = useRef<HTMLInputElement | null>(null);
 	const started = useRef(false);
 	const oauthAvailable = usePeople((people) => people.oauthAvailable);
+
+	useEffect(() => {
+		if (almost === null || almost.deadline === null) {
+			return;
+		}
+		const deadline = almost.deadline;
+		const tick = () => {
+			const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+			setRemaining(left);
+			if (left <= 0) {
+				setAlmost((current) =>
+					current === null || current.address === null
+						? current
+						: { address: null, deadline: null, allowed: current.allowed },
+				);
+			}
+		};
+		tick();
+		const timer = window.setInterval(tick, 250);
+		return () => window.clearInterval(timer);
+	}, [almost]);
 
 	useEffect(() => {
 		if (started.current) {
@@ -69,9 +107,24 @@ function AuthorizePage() {
 			requestId,
 			allow ? { allow: true, workspace, scopes: chosen } : { allow: false },
 		)
-			.then((redirectTo) => {
+			.then((answered) => {
+				if (info.local) {
+					// A program on this computer may be running on another computer over SSH: stay
+					// on udl and offer the address to copy instead of sending the browser to a
+					// localhost page that may not load there.
+					setAlmost({
+						address: answered.redirectTo,
+						deadline: answered.expiresIn > 0 ? Date.now() + answered.expiresIn * 1000 : null,
+						allowed: allow,
+					});
+					setRemaining(answered.expiresIn);
+					setCopied(false);
+					setCopyProblem(null);
+					setStage("almost");
+					return;
+				}
 				setStage("answered");
-				window.location.assign(redirectTo);
+				window.location.assign(answered.redirectTo);
 			})
 			.catch((error: unknown) => {
 				setProblem(said(error));
@@ -141,6 +194,109 @@ function AuthorizePage() {
 					<p role="alert" className="mt-3 text-error">
 						{problem ?? "This request has to be started again from the program."}
 					</p>
+				</div>
+			</div>
+		);
+	}
+
+	if (stage === "almost" && almost !== null) {
+		const copy = () => {
+			const address = almost.address;
+			if (address === null) {
+				return;
+			}
+			const byHand = () => {
+				const input = field.current;
+				if (input !== null) {
+					input.focus();
+					input.select();
+					input.setSelectionRange(0, input.value.length);
+				}
+				setCopyProblem("Could not copy. The address is selected: copy it by hand.");
+			};
+			if (navigator.clipboard === undefined) {
+				byHand();
+				return;
+			}
+			navigator.clipboard
+				.writeText(address)
+				.then(() => setCopied(true))
+				.catch(byHand);
+		};
+		const ways =
+			almost.address === null ? (
+				<p className="mt-3">This sign-in took too long. Start it again in {info.client_name}.</p>
+			) : (
+				<>
+					<div className="mt-4">
+						<h2 className="font-semibold">On this computer</h2>
+						<a
+							className="btn btn-primary mt-2 w-full"
+							href={almost.address}
+							target="_blank"
+							rel="noopener noreferrer"
+						>
+							Continue to {info.client_name}
+						</a>
+						{almost.allowed ? (
+							<p className="mt-2 text-sm">
+								Did the page not load? Then {info.client_name} runs on another computer: copy the
+								address below.
+							</p>
+						) : null}
+					</div>
+					<div className="mt-4">
+						<h2 className="font-semibold">On another computer, for example over SSH</h2>
+						<p className="mt-1 text-sm">Copy this address and paste it into the terminal there.</p>
+						<label className="label" htmlFor="oauth-address">
+							Address to paste into the terminal
+						</label>
+						<input
+							id="oauth-address"
+							ref={field}
+							className="input input-bordered w-full font-mono text-xs"
+							readOnly
+							value={almost.address}
+						/>
+						{almost.allowed ? (
+							<p className="mt-2 text-sm text-warning">
+								Whoever has this address can connect as you. Paste it only into a terminal where you
+								started this sign-in yourself, and never send it to anyone.
+							</p>
+						) : null}
+						{copyProblem === null ? null : (
+							<p role="alert" className="mt-2 text-sm text-error">
+								{copyProblem}
+							</p>
+						)}
+						<div className="mt-2 flex flex-col gap-2 sm:flex-row">
+							<button type="button" className="btn btn-outline flex-1" onClick={copy}>
+								{copied ? "Copied" : "Copy"}
+							</button>
+						</div>
+						{almost.deadline === null ? null : (
+							<p className="mt-3 text-sm opacity-80">
+								This address works for {clockText(remaining)}.
+							</p>
+						)}
+					</div>
+				</>
+			);
+		return (
+			<div className="flex min-h-screen items-center justify-center p-4">
+				<div className="card w-full max-w-md bg-base-200 p-6 shadow">
+					{almost.allowed ? (
+						<>
+							<h1 className="card-title text-xl">Where is {info.client_name} running?</h1>
+							{ways}
+						</>
+					) : (
+						<>
+							<h1 className="card-title text-xl">Not allowed</h1>
+							<p className="mt-2">{info.client_name} gets no access. You can close this page.</p>
+							<div className="mt-3 text-sm">{ways}</div>
+						</>
+					)}
 				</div>
 			</div>
 		);

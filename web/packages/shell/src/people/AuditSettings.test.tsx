@@ -46,7 +46,8 @@ describe("the audit log's settings", () => {
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-				const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+				const url =
+					typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 				const path = new URL(url, "http://localhost").pathname;
 				if (path.endsWith("/hub/audit/choices")) {
 					bodies.push(JSON.parse(String(init?.body ?? "{}")));
@@ -69,9 +70,7 @@ describe("the audit log's settings", () => {
 		expect(await screen.findByText(/Will no longer be recorded: changes/)).toBeTruthy();
 		expect(bodies).toEqual([]);
 		fireEvent.click(screen.getByRole("button", { name: "Save" }));
-		await waitFor(() =>
-			expect(bodies).toContainEqual({ changes: false, reads: true }),
-		);
+		await waitFor(() => expect(bodies).toContainEqual({ changes: false, reads: true }));
 	});
 
 	it("does not show the section to somebody without the permission", async () => {
@@ -79,7 +78,13 @@ describe("the audit log's settings", () => {
 			"fetch",
 			vi.fn(async () =>
 				answer(
-					{ code: "not_allowed", message: "Not allowed", hint: null, tool: null, retry_after: null },
+					{
+						code: "not_allowed",
+						message: "Not allowed",
+						hint: null,
+						tool: null,
+						retry_after: null,
+					},
 					403,
 				),
 			),

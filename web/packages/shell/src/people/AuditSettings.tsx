@@ -4,7 +4,7 @@
  * What the config file sets is shown but not changeable here; the server refuses it too.
  */
 
-import { UdlError, type components } from "@udl/api";
+import { type components, UdlError } from "@udl/api";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 
@@ -16,7 +16,11 @@ type ChoiceName = keyof Choices;
 
 const KINDS: readonly (readonly [ChoiceName, string, string])[] = [
 	["changes", "Changes by a person", "Without it you can't see who changed something."],
-	["automations", "Automations and udl itself", "Without it you can't see what a schedule or udl did."],
+	[
+		"automations",
+		"Automations and udl itself",
+		"Without it you can't see what a schedule or udl did.",
+	],
 	["ai_changes", "Changes by an AI", "Without it you can't see what an AI changed."],
 	["ai_reads", "Reads by an AI", "Without it you can't see what an AI read."],
 	["reads", "Reads by a person", "Without it you can't see what a person read."],
@@ -25,18 +29,42 @@ const KINDS: readonly (readonly [ChoiceName, string, string])[] = [
 		"Sensitive reads",
 		"Without it you can't see who read transcripts, exports, the log or another person's sessions.",
 	],
-	["refused", "Refused or failed calls", "Without it you can't see calls that were refused or failed."],
+	[
+		"refused",
+		"Refused or failed calls",
+		"Without it you can't see calls that were refused or failed.",
+	],
 	["streams", "Live views", "Without it you can't see live views opening and closing."],
 	["sign_ins", "MCP clients connecting", "Without it you can't see which MCP client connected."],
 ];
 
 const DETAILS: readonly (readonly [ChoiceName, string, string])[] = [
 	["request", "The request's values", "Without it you can't see what was asked."],
-	["ai_contents", "What an AI asked and was answered", "Without it you can't see either side of an AI call."],
-	["address", "The address", "Where a call came from. Without it you can't tell where somebody signed in from."],
-	["program", "The program", "Which program called (its user agent). Without it you can't tell what called."],
-	["credential", "The credential", "Which token, session or device called. Without it you can't tell which was used."],
-	["links", "The links", "The run, chat or agent session it belongs to. Without it you can't follow the call."],
+	[
+		"ai_contents",
+		"What an AI asked and was answered",
+		"Without it you can't see either side of an AI call.",
+	],
+	[
+		"address",
+		"The address",
+		"Where a call came from. Without it you can't tell where somebody signed in from.",
+	],
+	[
+		"program",
+		"The program",
+		"Which program called (its user agent). Without it you can't tell what called.",
+	],
+	[
+		"credential",
+		"The credential",
+		"Which token, session or device called. Without it you can't tell which was used.",
+	],
+	[
+		"links",
+		"The links",
+		"The run, chat or agent session it belongs to. Without it you can't follow the call.",
+	],
 ];
 
 const CHOICE_NAMES: readonly ChoiceName[] = [...KINDS, ...DETAILS].map(([name]) => name);
@@ -84,7 +112,7 @@ export function AuditSettings() {
 		try {
 			const answer = await api.call("get_audit_status", undefined);
 			setStatus(answer);
-			setDraft(answer.choices);
+			setDraft(answer.choices ?? null);
 			setDraftEnabled(answer.enabled);
 			setDenied(false);
 			setSaid(null);
@@ -106,13 +134,13 @@ export function AuditSettings() {
 	const currentChoices: Choices = status?.choices ?? ({} as Choices);
 
 	const save = useCallback(async () => {
-		if (status === null || draft === null) return;
+		if (status === null || draft === null || status.choices === undefined) return;
 		setBusy(true);
 		try {
 			const body: ChoicesRequest = {};
 			let choicesChanged = false;
 			for (const name of CHOICE_NAMES) {
-				if (draft[name] !== currentChoices[name]) {
+				if (draft[name] !== status.choices[name]) {
 					body[name] = draft[name];
 					choicesChanged = true;
 				}
@@ -238,9 +266,14 @@ export function AuditSettings() {
 					))}
 				</fieldset>
 			</div>
-			<p role="status">{stoppedText}</p>
+			<output className="block">{stoppedText}</output>
 			<div className="flex items-center gap-2">
-				<button type="button" className="btn btn-primary" disabled={busy || !dirty} onClick={() => void save()}>
+				<button
+					type="button"
+					className="btn btn-primary"
+					disabled={busy || !dirty}
+					onClick={() => void save()}
+				>
 					Save
 				</button>
 				{said !== null ? <p className="text-error">{said}</p> : null}

@@ -2046,6 +2046,71 @@
         "pattern": "^[A-Za-z_:][\\w:.-]*$",
         "type": "string"
       },
+      "AuditAcceptedKey": {
+        "description": "A public key this hub accepted for one imported log, with when it signed and who\naccepted it.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "log": {
+            "minLength": 1,
+            "title": "Log",
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "log",
+          "key",
+          "since",
+          "at",
+          "by"
+        ],
+        "title": "AuditAcceptedKey",
+        "type": "object"
+      },
       "AuditChoices": {
         "additionalProperties": false,
         "description": "One bool for every kind and every detail the audit log can record.",
@@ -2704,6 +2769,14 @@
         "additionalProperties": false,
         "description": "Whether the audit log is on, whether the config file decides it, and whether its\ncheckpoints can be signed.",
         "properties": {
+          "accepted": {
+            "description": "Public keys accepted for imported logs, with the log, when and by whom.",
+            "items": {
+              "$ref": "#/components/schemas/AuditAcceptedKey"
+            },
+            "title": "Accepted",
+            "type": "array"
+          },
           "choices": {
             "$ref": "#/components/schemas/AuditChoices",
             "description": "What is recorded now: every kind and every detail."
@@ -2750,6 +2823,18 @@
             ],
             "description": "Whether checkpoints can be signed: None while the log is off; False when the secret\nstore cannot be used, so no checkpoints are written.",
             "title": "Signed"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is wrong with the signing key, when the store's key is not the published one.",
+            "title": "Warning"
           }
         },
         "required": [
@@ -4886,6 +4971,7 @@
           "plugin_failed",
           "over_cap",
           "database_error",
+          "audit_answer_withheld",
           "duplicate_key",
           "conflict",
           "download_error",

@@ -212,6 +212,7 @@ class WorkspaceServices:
                 self._checkpoint_stop,
                 state=self.audit_state,
                 audit=self.settings.audit,
+                keys_db=self._hub,
             )
         )
 

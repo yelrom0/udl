@@ -114,9 +114,7 @@ test("Settings gathers every settings page, reachable by keyboard, wide and on a
 	await goThroughSettingsByKeyboard(page, true, PAGES.slice(1));
 });
 
-test("the audit log settings choose, say what stops, save, and fit a phone", async ({
-	page,
-}) => {
+test("the audit log settings choose, say what stops, save, and fit a phone", async ({ page }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto("/ui/settings");
 	const section = page.locator("#audit-log");
@@ -132,8 +130,14 @@ test("the audit log settings choose, say what stops, save, and fit a phone", asy
 	await page.reload();
 	await expect(page.locator("#audit-log").getByLabel(/Reads by a person/)).toBeChecked();
 	// (Put the choices back.)
-	await page.locator("#audit-log").getByLabel(/Reads by a person/).uncheck();
-	await page.locator("#audit-log").getByLabel(/Changes by a person/).check();
+	await page
+		.locator("#audit-log")
+		.getByLabel(/Reads by a person/)
+		.uncheck();
+	await page
+		.locator("#audit-log")
+		.getByLabel(/Changes by a person/)
+		.check();
 	await page.locator("#audit-log").getByRole("button", { name: "Save" }).click();
 	await expect(page.locator("#audit-log").getByLabel(/Changes by a person/)).toBeChecked();
 

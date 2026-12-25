@@ -7,6 +7,7 @@
 
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
+import { WIDE_QUERY } from "./layout";
 
 // (A test's page starts empty: each test renders its own, and the one before it is taken away.)
 afterEach(cleanup);
@@ -14,19 +15,17 @@ afterEach(cleanup);
 const QUERY = "(prefers-color-scheme: dark)";
 
 export class FakeMediaQueryList extends EventTarget implements MediaQueryList {
-	#dark: boolean;
+	readonly media: string;
+	#matches: boolean;
 
-	constructor(dark: boolean) {
+	constructor(media: string, matches: boolean) {
 		super();
-		this.#dark = dark;
+		this.media = media;
+		this.#matches = matches;
 	}
 
 	get matches(): boolean {
-		return this.#dark;
-	}
-
-	get media(): string {
-		return QUERY;
+		return this.#matches;
 	}
 
 	get onchange(): ((this: MediaQueryList, event: MediaQueryListEvent) => unknown) | null {
@@ -37,11 +36,11 @@ export class FakeMediaQueryList extends EventTarget implements MediaQueryList {
 		// (No `onchange` is set: listeners are added with addEventListener, as in a browser.)
 	}
 
-	set dark(dark: boolean) {
-		if (this.#dark === dark) {
+	set matchesNow(value: boolean) {
+		if (this.#matches === value) {
 			return;
 		}
-		this.#dark = dark;
+		this.#matches = value;
 		this.dispatchEvent(new Event("change"));
 	}
 
@@ -50,32 +49,43 @@ export class FakeMediaQueryList extends EventTarget implements MediaQueryList {
 	removeListener(_listener: (event: MediaQueryListEvent) => void): void {}
 }
 
-let system: FakeMediaQueryList | undefined;
+const mediaLists = new Map<string, FakeMediaQueryList>();
 
-/** The one media query list `matchMedia` hands out, with what the system is now. */
-function systemQuery(): FakeMediaQueryList {
-	system ??= new FakeMediaQueryList(false);
-	return system;
+/** The media query list `matchMedia` hands out for `media`, with what the system is now. */
+function listFor(media: string): FakeMediaQueryList {
+	let list = mediaLists.get(media);
+	if (list === undefined) {
+		list = new FakeMediaQueryList(media, false);
+		mediaLists.set(media, list);
+	}
+	return list;
 }
 
 export function startFakingMatchMedia(): void {
-	const query = systemQuery();
+	mediaLists.clear();
+	listFor(QUERY);
+	listFor(WIDE_QUERY);
 	vi.stubGlobal("matchMedia", (given: string) => {
-		if (given !== QUERY) {
-			throw new Error(`the test only knows ${QUERY}, not ${given}`);
+		if (given !== QUERY && given !== WIDE_QUERY) {
+			throw new Error(`the test only knows ${QUERY} and ${WIDE_QUERY}, not ${given}`);
 		}
-		return query;
+		return listFor(given);
 	});
 }
 
 /** Say the system changed (dark or light), as a browser does. */
 export function systemIs(dark: boolean): void {
-	systemQuery().dark = dark;
+	listFor(QUERY).matchesNow = dark;
+}
+
+/** Say the viewport became wide (or narrow), as a browser does. */
+export function viewportIsWide(wide: boolean): void {
+	listFor(WIDE_QUERY).matchesNow = wide;
 }
 
 export function stopFakingMatchMedia(): void {
 	vi.unstubAllGlobals();
-	system = undefined;
+	mediaLists.clear();
 }
 
 /**

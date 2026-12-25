@@ -48,7 +48,7 @@ export function SettingsNav({ pages }: { pages: readonly NavEntry[] }) {
 		<>
 			<nav
 				aria-label="Settings"
-				className="hidden w-56 shrink-0 border-r border-base-300 bg-base-100 p-4 lg:block"
+				className="udl-settings-nav hidden w-56 shrink-0 border-r border-base-300 bg-base-100 p-4 lg:block"
 			>
 				<SettingsGroups groups={groups} />
 			</nav>

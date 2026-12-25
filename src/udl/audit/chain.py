@@ -19,8 +19,10 @@ from udl.audit.jcs import jcs
 from udl.audit.models import AuditEntry
 from udl.clock import Clock
 from udl.db.manager import DBManager
+from udl.db.models import utcnow
 from udl.db.records import Record, RecordQuery, RecordScope, SyncRule
 from udl.errors import DatabaseError
+from udl.plugins.databases.base import DatabasePlugin
 
 
 def entry_hash(entry: AuditEntry) -> str:
@@ -73,14 +75,16 @@ class AuditGenesis(Record):
 
     log: str = Field(min_length=1)
     hub_key: str = ""
+    started_at: AwareDatetime = Field(default_factory=utcnow)
 
     @classmethod
     def example(cls) -> Self:
         return cls(log="hub", hub_key="")
 
     def digest(self) -> str:
-        """The hash of this genesis."""
-        return genesis_hash(self.log, self.created_at, self.hub_key)
+        """The hash of this genesis: its name, its start and the key it began under. The
+        record's own `created_at` is stamped anew when a log is moved, so it is not hashed."""
+        return genesis_hash(self.log, self.started_at, self.hub_key)
 
 
 class AuditPublicKey(BaseModel):
@@ -102,9 +106,28 @@ class AuditKeys(BaseModel):
     keys: list[AuditPublicKey] = Field(default_factory=list[AuditPublicKey])
 
 
-def genesis_hash(log: str, created_at: datetime, hub_key: str) -> str:
-    """The hash of a log's genesis: `{log, created_at, hub_key}` in canonical JSON."""
-    data = {"log": log, "created_at": created_at.isoformat(), "hub_key": hub_key}
+class AuditLogKeys(Record):
+    """The public signing keys of one log, with their times, carried beside the log when it
+    is exported or imported. Append-only like the log's entries and checkpoints."""
+
+    kind = "audit_log_keys"
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+    append_only = True
+    indexed = ("log",)
+    unique = (("log",),)
+
+    log: str = Field(min_length=1)
+    keys: list[AuditPublicKey] = Field(default_factory=list[AuditPublicKey])
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(log="hub", keys=[])
+
+
+def genesis_hash(log: str, started_at: datetime, hub_key: str) -> str:
+    """The hash of a log's genesis: `{log, started_at, hub_key}` in canonical JSON."""
+    data = {"log": log, "started_at": started_at.isoformat(), "hub_key": hub_key}
     return hashlib.sha256(jcs(data)).hexdigest()
 
 
@@ -232,15 +255,51 @@ class AuditVerification(BaseModel):
     entries: int
     checkpoints: int
     ok: bool = True
+    signed_up_to: int = 0
+    """The last entry a checkpoint signs, 0 when none does."""
+    unsigned_from: int | None = None
+    unsigned_to: int | None = None
+    findings: list[str] = Field(default_factory=list[str])
+    foreign_key: str | None = None
+    """The genesis key when it is not one of this hub's keys."""
+
+
+def _checkpoint_verifies(
+    candidates: list[AuditPublicKey], checkpoint: AuditCheckpoint
+) -> AuditPublicKey | None:
+    """The candidate key that verifies `checkpoint`, or None; an unreadable key is not valid."""
+    from udl.audit.keys import public_key_from_text
+
+    for key in candidates:
+        public = None
+        try:
+            public = public_key_from_text(key.key)
+        except Exception:  # noqa: BLE001 - a key that cannot be read is not valid
+            public = None
+        if public is not None and verify_checkpoint(public, checkpoint):
+            return key
+    return None
+
+
+def _key_is_valid_at(key: AuditPublicKey, at: datetime) -> bool:
+    """Whether `key` was in use at `at`."""
+    return key.since <= at and (key.until is None or at <= key.until)
 
 
 async def verify_database(
-    db: DBManager, log: str, *, keys_db: DBManager | None = None
+    db: DBManager | DatabasePlugin,
+    log: str,
+    *,
+    keys_db: DBManager | DatabasePlugin | None = None,
+    own_keys: bool = False,
 ) -> AuditVerification:
     """Verify a log's chain and every checkpoint's signature in `db`, naming the first bad
-    entry. Raises DatabaseError when anything does not hold. `keys_db` is where the signing
-    keys are kept (a workspace on a hub keeps them in the hub)."""
-    from udl.audit.keys import AuditSigningKeys, public_key_from_text
+    entry. Raises DatabaseError when the chain, contents or checkpoint hashes do not hold.
+
+    By itself the check trusts this hub's own keys and the keys it has accepted for this log.
+    `own_keys=True` is for checking an export file before it is imported: the file's own key
+    list (and its genesis key) are trusted for that one check."""
+    from udl.audit.keys import AuditAcceptedKey, AuditSigningKeys
     from udl.audit.log import AuditLog
 
     log_object = AuditLog(db, log)
@@ -256,7 +315,27 @@ async def verify_database(
         key=lambda one: one.seq,
     )
     keys_found = await (keys_db or db).list_records(AuditSigningKeys, RecordQuery(limit=1))
-    keys = keys_found[0].keys if keys_found else []
+    own_keys_list = keys_found[0].keys if keys_found else []
+    accepted = await (keys_db or db).list_records(AuditAcceptedKey, RecordQuery(where={"log": log}))
+    log_keys_found = await db.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
+    log_keys = log_keys_found[0].keys if log_keys_found else []
+    genesis_key = genesis_found[0].hub_key if genesis_found else ""
+    genesis_started = genesis_found[0].started_at if genesis_found else None
+    if own_keys:
+        candidates = list(log_keys)
+        if not candidates and genesis_key:
+            since = checkpoints[0].at if checkpoints else genesis_started
+            candidates.append(AuditPublicKey(key=genesis_key, since=since or utcnow()))
+    else:
+        candidates = list(own_keys_list)
+        candidates.extend(
+            AuditPublicKey(key=one.key, since=one.since, until=one.until) for one in accepted
+        )
+    own_texts = {one.key for one in own_keys_list}
+    foreign: str | None = None
+    if genesis_key and genesis_key not in own_texts:
+        foreign = genesis_key
+    findings: list[str] = []
     for checkpoint in checkpoints:
         if checkpoint.seq < 1 or checkpoint.seq > len(entries):
             raise DatabaseError(f"Audit checkpoint at entry {checkpoint.seq} is outside the log")
@@ -264,13 +343,38 @@ async def verify_database(
             raise DatabaseError(
                 f"Audit checkpoint at entry {checkpoint.seq} does not match the log"
             )
-        valid = [
-            key
-            for key in keys
-            if key.since <= checkpoint.at and (key.until is None or checkpoint.at <= key.until)
-        ]
-        if not valid or not verify_checkpoint(public_key_from_text(valid[-1].key), checkpoint):
-            raise DatabaseError(
-                f"Audit checkpoint at entry {checkpoint.seq} has no valid signature"
-            )
-    return AuditVerification(log=log, entries=len(entries), checkpoints=len(checkpoints))
+        valid = [key for key in candidates if _key_is_valid_at(key, checkpoint.at)]
+        fitted = _checkpoint_verifies(valid, checkpoint)
+        if fitted is not None:
+            if fitted.key not in own_texts:
+                foreign = foreign or fitted.key
+            continue
+        findings.append(
+            f"the checkpoint at entry {checkpoint.seq} is signed with a key this hub does not know"
+        )
+        if foreign is None:
+            foreign = genesis_key or (log_keys[0].key if log_keys else None)
+    last = checkpoints[-1].seq if checkpoints else 0
+    gaps: list[tuple[int, int]] = []
+    previous = 0
+    for checkpoint in checkpoints:
+        if checkpoint.seq - previous - 1 > 2000:
+            gaps.append((previous + 1, checkpoint.seq - 1))
+        previous = checkpoint.seq
+    if len(entries) - last > 2000:
+        gaps.append((last + 1, len(entries)))
+    for start, end in gaps:
+        findings.append(f"no signature for entries {start} to {end}, though one was due")
+    unsigned_from = last + 1 if len(entries) > last else None
+    unsigned_to = len(entries) if len(entries) > last else None
+    return AuditVerification(
+        log=log,
+        entries=len(entries),
+        checkpoints=len(checkpoints),
+        ok=not findings,
+        signed_up_to=last,
+        unsigned_from=unsigned_from,
+        unsigned_to=unsigned_to,
+        findings=findings,
+        foreign_key=foreign,
+    )

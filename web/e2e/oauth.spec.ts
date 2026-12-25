@@ -70,8 +70,13 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 	}
 
 	await pressByKeyboard(page, "Allow");
-	await expect(page).toHaveURL(/\/ui\/account\?code=/);
-	const returned = new URL(page.url());
+	await expect(page.getByRole("heading", { name: "Where is Test app running?" })).toBeVisible();
+	expect(page.url()).not.toContain("code=");
+	const continueLink = page.getByRole("link", { name: "Continue to Test app" });
+	await expect(continueLink).toHaveAttribute("target", "_blank");
+	const [opened] = await Promise.all([page.context().waitForEvent("page"), continueLink.click()]);
+	await opened.waitForURL(/\/ui\/account\?code=/);
+	const returned = new URL(opened.url());
 	const code = returned.searchParams.get("code") ?? "";
 	expect(code).not.toBe("");
 	expect(returned.searchParams.get("state")).toBe("st-allow");
@@ -110,12 +115,98 @@ test("consent allows and refuses a program from signed out at 360px by keyboard,
 		await page.goto(`${url}/ui/authorize#${refused.requestId}`);
 		await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
 		await pressByKeyboard(page, "Don't allow");
-		await expect(page).toHaveURL(/\/ui\/account\?/);
-		const refusal = new URL(page.url());
+		await expect(page.getByRole("heading", { name: "Not allowed" })).toBeVisible();
+		await expect(page.getByText("Test app gets no access. You can close this page.")).toBeVisible();
+		const refusalLink = page.getByRole("link", { name: "Continue to Test app" });
+		const [refusedPage] = await Promise.all([
+			page.context().waitForEvent("page"),
+			refusalLink.click(),
+		]);
+		await refusedPage.waitForURL(/\/ui\/account\?/);
+		const refusal = new URL(refusedPage.url());
 		expect(refusal.searchParams.get("error")).toBe("access_denied");
 		expect(refusal.searchParams.get("state")).toBe("st-deny");
 	} finally {
 		await api.dispose();
+	}
+});
+
+test("a program on this computer stays on udl with a copyable address that finishes the sign-in, wide and on a phone", async ({
+	page,
+	playwright,
+	context,
+}) => {
+	const { url } = hub();
+	const handle = unique("nina");
+	const password = "correct horse battery";
+	const codes = await acceptPasswordInvite(page, handle, password);
+	await signOut(page);
+	await page.goto(`${url}/ui/login`);
+	await signIn(page, handle, password, codes[0] ?? "");
+	await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+	await page.goto(`${url}/ui/account`);
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	for (const width of [1280, 360]) {
+		await page.setViewportSize({ width, height: 800 });
+		const redirectUri = `http://localhost:43210/callback`;
+		const clientId = await registerClient(playwright, url, { redirectUri });
+		const state = `st-copy-${width}`;
+		const { requestId, verifier } = await startAuthorization(playwright, url, clientId, state, {
+			redirectUri,
+		});
+		await page.goto(`${url}/ui/`);
+		await page.goto(`${url}/ui/authorize#${requestId}`);
+		await expect(page.getByRole("heading", { name: "Allow Test app to connect?" })).toBeVisible();
+		const historyBefore = await page.evaluate(() => window.history.length);
+		await page.getByRole("button", { name: "Allow", exact: true }).click();
+		await expect(page.getByRole("heading", { name: "Where is Test app running?" })).toBeVisible();
+		const field = page.getByLabel("Address to paste into the terminal");
+		const address = await field.inputValue();
+		expect(address.startsWith(`${redirectUri}?code=`)).toBe(true);
+		expect(page.url()).not.toContain("code=");
+		expect(await page.evaluate(() => window.history.length)).toBe(historyBefore);
+		const storage = await page.evaluate(() => [
+			window.location.href,
+			JSON.stringify(window.localStorage),
+			JSON.stringify(window.sessionStorage),
+		]);
+		for (const text of storage) {
+			expect(text).not.toContain("code=");
+		}
+		await expect(page.getByText("On this computer")).toBeVisible();
+		await expect(page.getByText("On another computer, for example over SSH")).toBeVisible();
+		await expect(page.getByText(/Whoever has this address can connect as you/)).toBeVisible();
+		await expect(
+			page.getByText(/Did the page not load\? Then Test app runs on another computer/),
+		).toBeVisible();
+		await expect(page.getByText(/This address works for \d+:\d\d/)).toBeVisible();
+		expect(await fits(page)).toBe(true);
+		await page.getByRole("button", { name: "Copy", exact: true }).click();
+		await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+		const copied = await page.evaluate(() => navigator.clipboard.readText());
+		expect(copied).toBe(address);
+		const returned = new URL(copied);
+		expect(returned.searchParams.get("state")).toBe(state);
+		const code = returned.searchParams.get("code") ?? "";
+		expect(code).not.toBe("");
+		const api = await playwright.request.newContext({ baseURL: url });
+		try {
+			const exchanged = await api.post("/oauth/token", {
+				form: {
+					grant_type: "authorization_code",
+					code,
+					redirect_uri: redirectUri,
+					client_id: clientId,
+					code_verifier: verifier,
+					resource: `${url}/w/default/mcp`,
+				},
+			});
+			const text = await exchanged.text();
+			expect(exchanged.status(), text).toBe(200);
+		} finally {
+			await api.dispose();
+		}
 	}
 });
 

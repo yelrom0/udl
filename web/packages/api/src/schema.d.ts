@@ -5356,6 +5356,46 @@ export interface components {
         };
         AttrName: string;
         /**
+         * AuditAcceptedKey
+         * @description A public key this hub accepted for one imported log, with when it signed and who
+         *     accepted it.
+         */
+        AuditAcceptedKey: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By */
+            by: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at?: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id?: string;
+            /** Key */
+            key: string;
+            /** Log */
+            log: string;
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /** Until */
+            until?: string | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at?: string;
+        };
+        /**
          * AuditChoices
          * @description One bool for every kind and every detail the audit log can record.
          */
@@ -5615,6 +5655,11 @@ export interface components {
          *     checkpoints can be signed.
          */
         AuditStatus: {
+            /**
+             * Accepted
+             * @description Public keys accepted for imported logs, with the log, when and by whom.
+             */
+            accepted?: components["schemas"]["AuditAcceptedKey"][];
             /** @description What is recorded now: every kind and every detail. */
             choices?: components["schemas"]["AuditChoices"];
             /** Configured */
@@ -5639,6 +5684,11 @@ export interface components {
              *     store cannot be used, so no checkpoints are written.
              */
             signed?: boolean | null;
+            /**
+             * Warning
+             * @description What is wrong with the signing key, when the store's key is not the published one.
+             */
+            warning?: string | null;
         };
         /**
          * AuditTarget
@@ -6809,7 +6859,7 @@ export interface components {
          * @description A stable, machine-readable code for each error type.
          * @enum {string}
          */
-        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "duplicate_key" | "conflict" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy" | "confirmation_required";
+        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "audit_answer_withheld" | "duplicate_key" | "conflict" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy" | "confirmation_required";
         /**
          * ErrorInfo
          * @description A UDLError as data, for API / MCP responses and --json output.

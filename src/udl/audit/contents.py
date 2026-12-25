@@ -18,8 +18,10 @@ from udl.audit.models import AuditContent, AuditEntry, AuditEntryView, Hash
 from udl.core.contracts import PermissionService
 from udl.core.operations import Operation
 from udl.db.manager import DBManager
+from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import Conflict, DatabaseError, DoesNotExist
+from udl.plugins.databases.base import DatabasePlugin
 
 
 class ContentStored(BaseModel):
@@ -41,7 +43,9 @@ def _pack(content: JsonValue) -> tuple[str, int]:
     return base64.b64encode(zlib.compress(raw)).decode(), len(raw)
 
 
-async def store_content(db: DBManager, log: str, content: JsonValue) -> ContentStored:
+async def store_content(
+    db: DBManager | DatabasePlugin, log: str, content: JsonValue
+) -> ContentStored:
     """Keep `content` for `log`, once per log however often it is stored, and give its digest
     and size."""
     digest = content_digest(content)
@@ -57,7 +61,7 @@ async def store_content(db: DBManager, log: str, content: JsonValue) -> ContentS
     return ContentStored(digest=digest, size=size)
 
 
-async def load_content(db: DBManager, log: str, digest: str) -> JsonValue | None:
+async def load_content(db: DBManager | DatabasePlugin, log: str, digest: str) -> JsonValue | None:
     """The content whose digest is `digest` in `log`, or None when it isn't there."""
     if not digest:
         return None
@@ -79,7 +83,9 @@ async def load_content(db: DBManager, log: str, digest: str) -> JsonValue | None
     return value
 
 
-async def check_contents(db: DBManager, log: str, entries: list[AuditEntry]) -> None:
+async def check_contents(
+    db: DBManager | DatabasePlugin, log: str, entries: list[AuditEntry]
+) -> None:
     """Refuse the first entry whose asked or answered content is missing, changed, or another
     entry's."""
     for entry in entries:
@@ -100,7 +106,9 @@ async def check_contents(db: DBManager, log: str, entries: list[AuditEntry]) -> 
                 )
 
 
-async def _content_size(db: DBManager, log: str, digest: str) -> NonNegativeInt | None:
+async def _content_size(
+    db: DBManager | DatabasePlugin, log: str, digest: str
+) -> NonNegativeInt | None:
     if not digest:
         return None
     found = await db.list_records(
@@ -110,7 +118,7 @@ async def _content_size(db: DBManager, log: str, digest: str) -> NonNegativeInt 
 
 
 async def entry_view(
-    db: DBManager,
+    db: DBManager | DatabasePlugin,
     log: str,
     seq: int,
     *,
@@ -130,11 +138,15 @@ async def entry_view(
     answered_size = await _content_size(db, log, found.answered)
     asked_content: JsonValue | None = None
     answered_content: JsonValue | None = None
+    request: JsonObject = found.request
     if see:
         if found.asked:
             asked_content = await load_content(db, log, found.asked)
         if found.answered:
             answered_content = await load_content(db, log, found.answered)
+    else:
+        fields: list[JsonValue] = [str(name) for name in found.request]
+        request = {"fields": fields}
     return AuditEntryView(
         log=found.log,
         seq=found.seq,
@@ -148,7 +160,7 @@ async def entry_view(
         target=found.target,
         outcome=found.outcome,
         error=found.error,
-        request=found.request,
+        request=request,
         by=found.by,
         left_out=found.left_out,
         correlation=found.correlation,

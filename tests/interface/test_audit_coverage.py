@@ -11,12 +11,13 @@ from pydantic import BaseModel
 
 # Local Imports
 from support.interfaces import Harness
+from udl.audit.keys import AuditSigningKeys
 from udl.audit.log import AuditLog
 from udl.audit.models import AuditEntry, AuditOutcome, AuditSwitch
 from udl.core.operations import Operation
 from udl.core.service import UDLService
-from udl.db.records import RecordQuery
-from udl.errors import NotAllowed
+from udl.db.records import Record, RecordQuery
+from udl.errors import DatabaseError, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.operations import HubOperations, hub_operations
 from udl.hub.services import WorkspaceServices
@@ -342,6 +343,112 @@ async def test_switched_off_a_broken_log_does_not_stop_operations(
 
         monkeypatch.setattr(AuditLog, "append", broken)
         await service.call("get_config", {})
+    finally:
+        await service.close()
+
+
+async def test_a_failing_hub_key_read_keeps_the_result_and_blocks_the_next_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+        service.hub_db = service.db
+        service.audit_keys_db = service.db
+        op = service.operations.get("emit_event")
+        original_method = op.method
+        original_list = service.db.list_records
+        fail = True
+
+        async def stub(_service: UDLService, request: BaseModel) -> BaseModel:
+            return Dummy()
+
+        async def flaky(kind: type[Record], query: RecordQuery) -> list[Record]:
+            if fail and kind is AuditSigningKeys:
+                raise DatabaseError("hub database is down")
+            return await original_list(kind, query)
+
+        object.__setattr__(op, "method", stub)
+        monkeypatch.setattr(service.db, "list_records", flaky)
+        try:
+            before = [entry.action for entry in await _entries(service)]
+            result = await service.call(op.name, op.request.model_construct())
+            assert isinstance(result, Dummy)
+            with pytest.raises(DatabaseError, match="changes are refused"):
+                await service.call(op.name, op.request.model_construct())
+            assert [entry.action for entry in await _entries(service)] == before
+
+            fail = False
+            await service.call(op.name, op.request.model_construct())
+            actions = [entry.action for entry in await _entries(service)]
+            assert actions == [*before, op.name, op.name]
+        finally:
+            object.__setattr__(op, "method", original_method)
+    finally:
+        await service.close()
+
+
+async def test_a_failing_hub_key_in_audit_stream_keeps_the_stream_and_writes_it_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit.operations import StreamAuditRequest
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+        service.hub_db = service.db
+        service.audit_keys_db = service.db
+        op = service.operations.get("emit_event")
+        original_method = op.method
+        original_list = service.db.list_records
+        fail = True
+
+        async def stub(_service: UDLService, request: BaseModel) -> BaseModel:
+            return Dummy()
+
+        async def flaky(kind: type[Record], query: RecordQuery) -> list[Record]:
+            if fail and kind is AuditSigningKeys:
+                raise DatabaseError("hub database is down")
+            return await original_list(kind, query)
+
+        object.__setattr__(op, "method", stub)
+        monkeypatch.setattr(service.db, "list_records", flaky)
+        try:
+            assert await service.audit_stream(
+                True, StreamAuditRequest(stream="/x", permission="events.read")
+            )
+            fail = False
+            await service.call(op.name, op.request.model_construct())
+            actions = [entry.action for entry in await _entries(service)]
+            assert actions[-2:] == ["stream.opened", op.name]
+        finally:
+            object.__setattr__(op, "method", original_method)
+    finally:
+        await service.close()
+
+
+async def test_a_target_or_correlation_that_cannot_be_read_is_left_out_of_the_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.audit import writer
+
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": True})
+    service = harness.service()
+    await service.start()
+    try:
+
+        async def broken(*args: object, **kwargs: object) -> None:
+            raise DatabaseError("cannot read it")
+
+        monkeypatch.setattr(writer, "audit_target", broken)
+        monkeypatch.setattr(writer, "_correlation", broken)
+        await service.call("get_config", {})
+        entries = await _entries(service)
+        assert entries[-1].action == "get_config"
+        assert entries[-1].target is None
+        assert entries[-1].correlation is None
     finally:
         await service.close()
 

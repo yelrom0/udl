@@ -5,7 +5,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -43,7 +43,7 @@ from udl.config import AuditSettings
 from udl.core.contracts import PermissionService
 from udl.core.operations import Caller, Operation, current_caller
 from udl.db.records import RecordQuery
-from udl.errors import DatabaseError, DuplicateKey, ErrorCode, UDLError
+from udl.errors import AuditAnswerWithheld, DatabaseError, DuplicateKey, ErrorCode, UDLError
 from udl.people.principals import Principal, PrincipalKind
 from udl.plugins.secrets.base import SecretStore
 
@@ -144,6 +144,7 @@ async def checkpoint_loop(
     *,
     state: AuditState | None = None,
     audit: AuditSettings | None = None,
+    keys_db: DBManager | None = None,
 ) -> None:
     """Write a checkpoint when one is due, at least hourly even when nothing more is written.
     While the log is off, or nothing new was written, the loop does nothing."""
@@ -155,7 +156,7 @@ async def checkpoint_loop(
             if state is not None and audit is not None and not await audit_enabled(state, audit):
                 pass
             elif await checkpoint_due(db, log_name, clock):
-                await _checkpoint(db, log_name, key_store, clock, state=warned)
+                await checkpoint(db, log_name, key_store, clock, state=warned, keys_db=keys_db)
         except Exception as error:  # noqa: BLE001 - a checkpoint check failure does not stop udl
             log.warning(
                 "Could not check whether an audit checkpoint is due for %s: %s", log_name, error
@@ -164,23 +165,27 @@ async def checkpoint_loop(
             await asyncio.wait_for(stop.wait(), timeout=CHECKPOINT_CHECK_SECONDS)
 
 
-async def _checkpoint(
+async def checkpoint(
     db: DBManager,
     log_name: str,
     key_store: SecretStore,
     clock: Clock,
     *,
     state: AuditState | None = None,
+    keys_db: DBManager | None = None,
 ) -> None:
     """Sign a checkpoint at the log's head when the log reaches a checkpoint every 1,000 entries.
 
     The same failure is warned about once, not on every check (an unusable secret store is
     tried again each minute, and its warning once is enough)."""
     from udl.audit.chain import write_checkpoint
-    from udl.audit.keys import load_signing_key
+    from udl.audit.keys import ensure_keys, get_signing_key
 
     try:
-        key = await load_signing_key(key_store)
+        await ensure_keys(keys_db or db, key_store, clock)
+        key = await get_signing_key(key_store)
+        if key is None:
+            raise RuntimeError("The audit signing key is missing from the secret store")
         await write_checkpoint(db, log_name, key, clock)
     except Exception as error:  # noqa: BLE001 - a checkpoint failure does not undo the call
         said = str(error)
@@ -261,6 +266,13 @@ async def _append_shielded(
     """Write one entry in a task of its own so a cancelled caller cannot stop it, within a
     time limit; a cancellation that arrives meanwhile is raised once the entry is stored."""
     return await finished(AuditLog(db, log_name, hub_key=hub_key).append(entry))
+
+
+async def append_shielded(
+    db: DBManager, log_name: str, entry: AuditEntry, *, hub_key: str = ""
+) -> AuditEntry:
+    """Public wrapper for writing one entry shielded from a cancelled caller."""
+    return await _append_shielded(db, log_name, entry, hub_key=hub_key)
 
 
 _KIND_BY_OP: dict[str, str] = {
@@ -528,18 +540,26 @@ async def _agent_session_correlation(db: DBManager, who: Principal | None) -> st
         return None
     try:
         from udl.db.records import RecordQuery, record_kind
+        from udl.plugins.apps.orch.agents import SessionState
         from udl.plugins.apps.orch.records import AgentSession
 
         kind = record_kind("orch_agent_session")
         if kind is not AgentSession:
             return None
-        sessions = await db.list_records(AgentSession, RecordQuery(where={"agent": who.name}))
+        sessions: list[AgentSession] = []
+        for state in (SessionState.RUNNING, SessionState.STARTING):
+            sessions.extend(
+                await db.list_records(
+                    AgentSession,
+                    RecordQuery(where={"agent": who.name, "state": state}, limit=1),
+                )
+            )
     except Exception:  # noqa: BLE001 - (a missing plugin or table means no session to name)
         return None
-    for session in sorted(sessions, key=lambda one: one.created_at, reverse=True):
-        if session.state.value != "ended":
-            return f"session:{session.id}"
-    return None
+    if not sessions:
+        return None
+    newest = max(sessions, key=lambda one: one.created_at)
+    return f"session:{newest.id}"
 
 
 async def _correlation(db: DBManager, who: Principal | None) -> str | None:
@@ -797,6 +817,7 @@ async def check_audit(
     read_only: bool,
     enabled: bool,
     label: str = "This workspace's",
+    hub_key: Callable[[], Awaitable[str]] | None = None,
 ) -> None:
     """Refuse a change while the log cannot be written; retry the pending entry first."""
     if not enabled:
@@ -813,7 +834,8 @@ async def check_audit(
                 await store_content(db, content_log, content)
                 state.pending_contents.pop(0)
             while state.pending:
-                await _append_shielded(db, log_name, state.pending[0])
+                key = await hub_key() if hub_key is not None else ""
+                await _append_shielded(db, log_name, state.pending[0], hub_key=key)
                 state.pending.pop(0)
             state.blocked = None
         except Exception as audit_error:
@@ -845,6 +867,149 @@ async def _secret_values(secret_store: SecretStore) -> tuple[list[str], bool]:
     return values, True
 
 
+def _outcome_and_code(error: BaseException | None) -> tuple[AuditOutcome, ErrorCode | None]:
+    """The outcome and error code an entry records for a call that ended with `error`."""
+    if error is None:
+        return AuditOutcome.OK, None
+    if isinstance(error, UDLError):
+        outcome = (
+            AuditOutcome.REFUSED
+            if error.code
+            in {
+                ErrorCode.NOT_ALLOWED,
+                ErrorCode.UNAUTHORIZED,
+                ErrorCode.DOES_NOT_EXIST,
+                ErrorCode.CONFLICT,
+                ErrorCode.NOT_FOUND,
+                ErrorCode.ALREADY_EXISTS,
+                ErrorCode.IN_USE,
+                ErrorCode.INVALID_FILTER,
+            }
+            else AuditOutcome.FAILED
+        )
+        return outcome, error.code
+    if isinstance(error, ValidationError):
+        return AuditOutcome.REFUSED, ErrorCode.UDL_ERROR
+    return AuditOutcome.FAILED, ErrorCode.UDL_ERROR
+
+
+def _small_entry(
+    *,
+    state: AuditState,
+    log_name: str,
+    audit: AuditSettings,
+    clock: Clock,
+    op: Operation,
+    who: Principal | None,
+    error: BaseException | None,
+    failure: BaseException,
+    reason: str,
+) -> AuditEntry:
+    """The small pending entry kept when the whole entry cannot be written."""
+    at = clock.now()
+    outcome, code = _outcome_and_code(error)
+    by = decided_by(who, _audit_via(who, current_caller.get()))
+    minimal = AuditEntry(
+        log=log_name,
+        at=at,
+        actor=_principal_label(who),
+        on_behalf_of=_on_behalf_of(who),
+        via=_audit_via(who, current_caller.get()),
+        credential=who.credential if who is not None else None,
+        action=op.name,
+        request={"left_out": reason},
+        outcome=outcome,
+        error=code,
+        by=by,
+        keep_until=None if audit.retention is None else at + audit.retention,
+    )
+    state.pending.append(minimal)
+    state.blocked = str(failure)
+    return minimal
+
+
+async def write_or_keep_small(
+    *,
+    state: AuditState,
+    db: DBManager,
+    log_name: str,
+    audit: AuditSettings,
+    enabled: bool,
+    clock: Clock,
+    op: Operation,
+    who: Principal | None,
+    request: BaseModel | Mapping[str, object] | None,
+    result: BaseModel | None,
+    error: BaseException | None,
+    service: PermissionService | None = None,
+    workspace: str | None = None,
+    key_store: SecretStore | None = None,
+    keys_db: DBManager | None = None,
+    hub_key: str = "",
+    hub_key_reader: Callable[[], Awaitable[str]] | None = None,
+    secret_store: SecretStore | None = None,
+    choices: AuditChoices | None = None,
+    seconds: float | None = None,
+) -> None:
+    """Write the call's entry, or keep a small pending one if it cannot be written in time.
+
+    An AI's read answer is withheld when its entry is lost, even if only the small entry was
+    kept. Every caller that writes a call's entry goes through here, so a timeout ends the same
+    way as any other write failure."""
+
+    async def write_entry() -> None:
+        try:
+            await audit_call(
+                state=state,
+                db=db,
+                log_name=log_name,
+                audit=audit,
+                enabled=enabled,
+                clock=clock,
+                op=op,
+                who=who,
+                request=request,
+                result=result,
+                error=error,
+                service=service,
+                workspace=workspace,
+                key_store=key_store,
+                keys_db=keys_db,
+                hub_key=hub_key,
+                hub_key_reader=hub_key_reader,
+                secret_store=secret_store,
+                choices=choices,
+            )
+        except AuditAnswerWithheld:
+            raise
+        except Exception as write_error:
+            log.error("Could not write the audit entry for %s: %s", op.name, write_error)
+            reason = (
+                "the entry could not be written in time"
+                if isinstance(write_error, TimeoutError)
+                else "the entry could not be built"
+            )
+            _small_entry(
+                state=state,
+                log_name=log_name,
+                audit=audit,
+                clock=clock,
+                op=op,
+                who=who,
+                error=error,
+                failure=write_error,
+                reason=reason,
+            )
+            by = decided_by(who, _audit_via(who, current_caller.get()))
+            if by is DecidedBy.AI and op.hints.read_only:
+                raise AuditAnswerWithheld(
+                    f"The audit log cannot be written, so the answer is withheld: {write_error}",
+                    hint="Fix the audit log's database and try again.",
+                ) from write_error
+
+    await finished(write_entry(), seconds=seconds)
+
+
 async def audit_call(
     *,
     state: AuditState,
@@ -861,7 +1026,9 @@ async def audit_call(
     service: PermissionService | None = None,
     workspace: str | None = None,
     key_store: SecretStore | None = None,
+    keys_db: DBManager | None = None,
     hub_key: str = "",
+    hub_key_reader: Callable[[], Awaitable[str]] | None = None,
     secret_store: SecretStore | None = None,
     choices: AuditChoices | None = None,
 ) -> None:
@@ -878,7 +1045,7 @@ async def audit_call(
     by = decided_by(who, _audit_via(who, current_caller.get()))
     if choices is None:
         _enabled, choices = await audit_switch(state, audit)
-    always = op.name in {"set_audit_enabled", "set_audit_choices"}
+    always = op.name in {"set_audit_enabled", "set_audit_choices", "import_workspace"}
     if not always:
         if op.name in {"stream.opened", "stream.closed"}:
             kind = "streams"
@@ -958,94 +1125,107 @@ async def audit_call(
 
     left_out = choices.left_out_details()
     entry_action = "audit.choices_changed" if op.name == "set_audit_choices" else op.name
-    recorded: JsonValue
-    if op.name == "set_audit_choices":
-        from udl.people.operations import AuditChoicesChanged
-
-        if isinstance(result, AuditChoicesChanged):
-            recorded = {"on": list(result.changed_on), "off": list(result.changed_off)}
-        else:
-            recorded = {}
-    elif choices.request:
-        recorded, _ = record_request(audit.max_field)
-    else:
-        recorded = {}
     via = _audit_via(who, current_caller.get())
     at = clock.now()
-    retention = audit.retention
-    if error is None:
-        outcome = AuditOutcome.OK
-        code = None
-    elif isinstance(error, UDLError):
-        outcome = (
-            AuditOutcome.REFUSED
-            if error.code
-            in {
-                ErrorCode.NOT_ALLOWED,
-                ErrorCode.UNAUTHORIZED,
-                ErrorCode.DOES_NOT_EXIST,
-                ErrorCode.CONFLICT,
-                ErrorCode.NOT_FOUND,
-                ErrorCode.ALREADY_EXISTS,
-                ErrorCode.IN_USE,
-                ErrorCode.INVALID_FILTER,
-            }
-            else AuditOutcome.FAILED
-        )
-        code = error.code
-    elif isinstance(error, ValidationError):
-        outcome = AuditOutcome.REFUSED
-        code = ErrorCode.UDL_ERROR
-    else:
-        outcome = AuditOutcome.FAILED
-        code = ErrorCode.UDL_ERROR
-    asked_raw: JsonValue | None = None
-    answered_raw: JsonValue | None = None
-    if by is DecidedBy.AI and choices.ai_contents and secrets_readable:
-        # (What the AI asked and was answered is kept whole: `max_field` is only for the
-        # entry's own request, so a long text is not replaced by its head and a hash.)
-        asked_raw, whole_errors = record_request(None)
-        answered_value: JsonValue
-        if error is None and isinstance(result, AuditEntryView) and op.name == "get_audit_entry":
-            answered_value = {"entries": [result.seq]}
-        elif error is None and result is not None:
-            answered_value = redact(result, max_field=None, secrets=secret_values)
-        elif error is None:
-            answered_value = None
-        elif validation is not None:
-            answered_value = {"validation": whole_errors}
-        elif isinstance(error, UDLError):
-            answered_value = redact_object(
-                error.to_info().model_dump(mode="json"),
-                max_field=None,
-                secrets=secret_values,
-            )
+    try:
+        recorded: JsonValue
+        if op.name == "set_audit_choices":
+            from udl.people.operations import AuditChoicesChanged
+
+            if isinstance(result, AuditChoicesChanged):
+                recorded = {"on": list(result.changed_on), "off": list(result.changed_off)}
+            else:
+                recorded = {}
+        elif choices.request:
+            recorded, _ = record_request(audit.max_field)
         else:
-            answered_value = {"error": type(error).__name__}
-        answered_raw = answered_value
-    origin = _origin(who, secret_values, choices=choices)
-    entry = AuditEntry(
-        log=log_name,
-        at=at,
-        actor=_principal_label(who),
-        on_behalf_of=_on_behalf_of(who),
-        via=via,
-        credential=who.credential if who is not None and choices.credential else None,
-        action=entry_action,
-        request=recorded,
-        target=(
-            AuditTarget(kind="audit", key="choices")
-            if op.name == "set_audit_choices"
-            else await audit_target(op, request, service=service, workspace=workspace)
-        ),
-        outcome=outcome,
-        error=code,
-        by=by,
-        origin=origin,
-        left_out=left_out,
-        correlation=_clean_optional(await _correlation(db, who)) if choices.links else None,
-        keep_until=None if retention is None else at + retention,
-    )
+            recorded = {}
+        via = _audit_via(who, current_caller.get())
+        at = clock.now()
+        retention = audit.retention
+        outcome, code = _outcome_and_code(error)
+        asked_raw: JsonValue | None = None
+        answered_raw: JsonValue | None = None
+        if by is DecidedBy.AI and choices.ai_contents and secrets_readable:
+            # (What the AI asked and was answered is kept whole: `max_field` is only for the
+            # entry's own request, so a long text is not replaced by its head and a hash.)
+            asked_raw, whole_errors = record_request(None)
+            answered_value: JsonValue
+            if (
+                error is None
+                and isinstance(result, AuditEntryView)
+                and op.name == "get_audit_entry"
+            ):
+                answered_value = {"entries": [result.seq]}
+            elif error is None and result is not None:
+                answered_value = redact(result, max_field=None, secrets=secret_values)
+            elif error is None:
+                answered_value = None
+            elif validation is not None:
+                answered_value = {"validation": whole_errors}
+            elif isinstance(error, UDLError):
+                answered_value = redact_object(
+                    error.to_info().model_dump(mode="json"),
+                    max_field=None,
+                    secrets=secret_values,
+                )
+            else:
+                answered_value = {"error": type(error).__name__}
+            answered_raw = answered_value
+        if op.name == "set_audit_choices":
+            target: AuditTarget | None = AuditTarget(kind="audit", key="choices")
+        else:
+            try:
+                target = await audit_target(op, request, service=service, workspace=workspace)
+            except Exception as target_error:  # noqa: BLE001 - the entry is written without a target
+                log.warning("Could not read the audit target for %s: %s", op.name, target_error)
+                target = None
+        correlation: str | None = None
+        if choices.links:
+            try:
+                correlation = _clean_optional(await _correlation(db, who))
+            except Exception as correlation_error:  # noqa: BLE001 - the entry is written without it
+                log.warning(
+                    "Could not read the audit correlation for %s: %s", op.name, correlation_error
+                )
+                correlation = None
+        entry = AuditEntry(
+            log=log_name,
+            at=at,
+            actor=_principal_label(who),
+            on_behalf_of=_on_behalf_of(who),
+            via=via,
+            credential=who.credential if who is not None and choices.credential else None,
+            action=entry_action,
+            request=recorded,
+            target=target,
+            outcome=outcome,
+            error=code,
+            by=by,
+            origin=_origin(who, secret_values, choices=choices),
+            left_out=left_out,
+            correlation=correlation,
+            keep_until=None if retention is None else at + retention,
+        )
+    except Exception as build_error:
+        log.error("Could not build the audit entry for %s: %s", op.name, build_error)
+        _small_entry(
+            state=state,
+            log_name=log_name,
+            audit=audit,
+            clock=clock,
+            op=op,
+            who=who,
+            error=error,
+            failure=build_error,
+            reason="the entry could not be built",
+        )
+        if by is DecidedBy.AI and op.hints.read_only:
+            raise AuditAnswerWithheld(
+                f"The audit log cannot be written, so the answer is withheld: {build_error}",
+                hint="Fix the audit log's database and try again.",
+            ) from build_error
+        return
     for attempt in range(2):
         try:
             if asked_raw is not None:
@@ -1056,13 +1236,16 @@ async def audit_call(
                 await store_content(db, log_name, asked_raw)
             if answered_raw is not None:
                 await store_content(db, log_name, answered_raw)
-            await _append_shielded(db, log_name, entry, hub_key=hub_key)
+            key = await hub_key_reader() if hub_key_reader is not None else hub_key
+            await _append_shielded(db, log_name, entry, hub_key=key)
             if key_store is not None and await _checkpoint_due(db, log_name, clock):
-                await _checkpoint(db, log_name, key_store, clock, state=state)
+                await checkpoint(db, log_name, key_store, clock, state=state, keys_db=keys_db)
             if not state.pending:
                 state.blocked = None
             return
         except Exception as audit_error:
+            if isinstance(audit_error, TimeoutError):
+                raise
             if (
                 attempt == 0
                 and entry.request
@@ -1084,7 +1267,7 @@ async def audit_call(
             )
             state.blocked = str(audit_error)
             if by is DecidedBy.AI and op.hints.read_only:
-                raise DatabaseError(
+                raise AuditAnswerWithheld(
                     f"The audit log cannot be written, so the answer is withheld: {audit_error}",
                     hint="Fix the audit log's database and try again.",
                 ) from audit_error

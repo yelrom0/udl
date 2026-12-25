@@ -20,9 +20,9 @@ answers), or stand on its own (`"plugin": null`: a page, a widget, a theme of it
 | `generated` | How it guides the page udl generates for its plugin (below). |
 
 `contributes` points: `nav`, `routes`, `settings`, `accountSetup`, `eventViews`, `filterEditors`,
-`actionEditors`, `widgets`, `themes`, `operationViews`, `resultViews`, `fieldWidgets`. Each mount the
-manifest names must exist in the entry under the same key, and the shell says which one is missing
-when it is not.
+`actionEditors`, `widgets`, `themes`, `operationViews`, `resultViews`, `fieldWidgets`, `panels`,
+`header`. Each mount the manifest names must exist in the entry under the same key, and the shell
+says which one is missing when it is not.
 
 ## The generated page, and who draws what
 
@@ -101,3 +101,11 @@ guidance with the plugin's on top. A name no operation matches is listed on the 
 `pnpm build` writes the bundle folder (`dist/<name>/`), and `pnpm test` type-checks and tests it. The
 shell's own Vitest suite covers what a contribution is given and when it is drawn; `web/e2e` covers it
 in a browser, in both themes.
+
+## The header point
+
+`header: { bell: … }` draws one icon (2rem high) beside the shell's own controls on every page —
+orch's bell, which says how many things wait on a person. The contribution is given `{}` and no
+context of its own; it is a button or a link with a name for screen readers and a tooltip, and the
+shell draws every contribution in the registry's order. A header contribution is drawn only when
+the person may read its plugin's area, and nothing is drawn when no plugin fills the point.

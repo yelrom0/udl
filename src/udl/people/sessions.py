@@ -186,7 +186,6 @@ class PersonSessions:
             if record.signed_in_with != signed_in_with:
                 continue
             if await self._revoke_record(record):
-
                 ended += 1
         return ended
 

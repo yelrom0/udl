@@ -144,6 +144,50 @@ async def test_an_ai_read_is_recorded_with_what_it_asked_and_got(tmp_path: Path)
         await service.close()
 
 
+async def test_an_ai_read_gets_no_answer_when_its_entry_cannot_be_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.interfaces import Harness
+    from udl.audit.writer import audit_call
+    from udl.core.models import GetConfigRequest
+    from udl.core.operations import Caller, current_caller
+    from udl.people.principals import Principal, PrincipalKind
+
+    harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
+    service = harness.service()
+    await service.start()
+    try:
+        op = next(one for one in service.operations if one.name == "get_config")
+
+        def explode(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("redaction exploded")
+
+        monkeypatch.setattr("udl.audit.writer.redact", explode)
+        agent = Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
+        token = current_caller.set(Caller.MCP)
+        try:
+            with pytest.raises(DatabaseError, match="answer is withheld"):
+                await audit_call(
+                    state=service.audit_state,
+                    db=service.db,
+                    log_name="hub",
+                    audit=service.settings.audit,
+                    enabled=True,
+                    clock=service.clock,
+                    op=op,
+                    who=agent,
+                    request=GetConfigRequest(),
+                    result=None,
+                    error=None,
+                )
+        finally:
+            current_caller.reset(token)
+        assert len(service.audit_state.pending) == 1
+        assert service.audit_state.pending[0].outcome is AuditOutcome.OK
+    finally:
+        await service.close()
+
+
 async def test_an_ai_read_gets_no_answer_when_its_entry_cannot_be_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1004,6 +1048,196 @@ async def test_get_audit_entry_hides_contents_the_caller_could_not_read(
             current_principal.reset(token)
     finally:
         await service.close()
+
+
+async def test_without_the_calls_own_permission_request_shows_only_field_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.interfaces import Harness
+    from udl.audit.models import AuditEntryView
+    from udl.people.permissions import required_permission
+    from udl.people.policy import Statement
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+        log = AuditLog(service.db, "hub")
+        asked = await store_content(service.db, "hub", {"note": "secret question"})
+        ai_entry = await log.append(
+            AuditEntry(
+                log="hub",
+                actor="agent:a",
+                via=AuditVia.MCP,
+                action="connect_account",
+                request={"name": "acme", "password": "hunter2"},
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.AI,
+                asked=asked.digest,
+            )
+        )
+        person_entry = await log.append(
+            AuditEntry(
+                log="hub",
+                actor="user:bob",
+                via=AuditVia.API,
+                action="get_config",
+                request={"section": "audit"},
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.RULE,
+            )
+        )
+        statements = (
+            Statement(effect="allow", permissions=("audit.read",), resources=("workspace",)),
+        )
+
+        async def allowed(*_args: object, **_kwargs: object) -> tuple[Statement, ...]:
+            return statements
+
+        monkeypatch.setattr("udl.people.grants.statements_for", allowed)
+        original = required_permission
+
+        def audit_required(op: object) -> str:
+            if getattr(op, "name", "") == "get_audit_entry":
+                return "audit.read"
+            return original(op)  # type: ignore[arg-type]
+
+        monkeypatch.setattr("udl.people.permissions.required_permission", audit_required)
+        token = current_principal.set(Principal(kind=PrincipalKind.USER, name="bob"))
+        try:
+            for entry in (ai_entry, person_entry):
+                hidden = await service.call("get_audit_entry", {"seq": entry.seq})
+                assert isinstance(hidden, AuditEntryView)
+                assert hidden.request == {"fields": sorted(entry.request)}
+                assert "secret question" not in str(hidden)
+                assert "hunter2" not in str(hidden)
+        finally:
+            current_principal.reset(token)
+    finally:
+        await service.close()
+
+
+async def test_turning_the_log_off_empties_pending_entries_and_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.interfaces import Harness
+    from udl.audit.operations import audit_operations
+    from udl.audit.writer import audit_call
+    from udl.core.operations import Caller, current_caller
+    from udl.people.operations import SetAuditEnabledRequest
+    from udl.people.principals import Principal, PrincipalKind
+
+    harness = Harness(tmp_path)
+    service = harness.service()
+    for op in audit_operations(
+        type(service).audit_status,
+        type(service).set_audit_enabled,
+        type(service).get_audit_entry,
+        type(service).set_audit_choices,
+    ):
+        if op.name not in service.operations:
+            service.operations.add(op)
+    await service.start()
+    try:
+        await service.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+
+        async def failing(*_args: object, **_kwargs: object) -> object:
+            raise DatabaseError("the database is down")
+
+        monkeypatch.setattr("udl.audit.writer.store_content", failing)
+        monkeypatch.setattr("udl.audit.contents.store_content", failing)
+        op = service.operations.get("connect_account")
+        who = Principal(kind=PrincipalKind.AGENT, name="bot", via=Caller.MCP)
+        token = current_caller.set(Caller.MCP)
+        try:
+            await audit_call(
+                state=service.audit_state,
+                db=service.db,
+                log_name="hub",
+                audit=service.settings.audit,
+                enabled=True,
+                clock=service.clock,
+                op=op,
+                who=who,
+                request={"note": "something"},
+                result=None,
+                error=None,
+            )
+        finally:
+            current_caller.reset(token)
+        assert service.audit_state.pending
+        assert service.audit_state.pending_contents
+        await service.call("set_audit_enabled", SetAuditEnabledRequest(enabled=False))
+        assert service.audit_state.pending == []
+        assert service.audit_state.pending_contents == []
+        monkeypatch.undo()
+        await service.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+        actions = [entry.action for entry in await AuditLog(service.db, "hub").entries()]
+        assert "connect_account" not in actions
+        assert actions[-1] == "audit.turned_on"
+    finally:
+        await service.close()
+
+
+async def test_turning_the_log_off_logs_pending_entries_when_the_flush_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+    from uuid import UUID
+
+    from support.engine import settings as make_settings
+    from udl.audit.models import AuditSwitch
+    from udl.audit.switch import switch_audit
+    from udl.audit.writer import AuditState
+
+    clock = FakeClock()
+    cfg = make_settings(tmp_path)
+    db = DBManager(cfg.db, registry(), clock=clock)
+    async with db:
+        await db.upsert_record(AuditSwitch(id=UUID(int=0), key="global", enabled=True))
+        state = AuditState(switch_db=db)
+        pending = AuditEntry(
+            log="hub",
+            actor="agent:bot",
+            via=AuditVia.MCP,
+            action="connect_account",
+            request={},
+            outcome=AuditOutcome.OK,
+            by=DecidedBy.AI,
+        )
+        state.pending.append(pending)
+        seen: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+        async def fail(*args: object, **kwargs: object) -> None:
+            seen.append((args, kwargs))
+            raise DatabaseError("disk full")
+
+        monkeypatch.setattr("udl.audit.writer.append_shielded", fail)
+
+        async def hub_key() -> str:
+            return "the-hub-key"
+
+        with caplog.at_level(logging.ERROR):
+            await switch_audit(
+                db,
+                "hub",
+                state=state,
+                who=None,
+                clock=clock,
+                audit=cfg.audit,
+                enabled=False,
+                hub_key=hub_key,
+            )
+        assert state.pending == []
+        assert seen
+        assert seen[0][1].get("hub_key") == "the-hub-key"
+        assert any(
+            "connect_account" in record.message
+            and "agent:bot" in record.message
+            and pending.at.isoformat() in record.message
+            for record in caplog.records
+        )
 
 
 async def test_the_secret_store_is_read_once_for_a_short_time_and_forgotten_on_change(

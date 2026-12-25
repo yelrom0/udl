@@ -649,5 +649,10 @@ def audit_verify(ctx: typer.Context, as_json: JsonOption = False) -> None:
             keys_db=service.audit_keys_db or service.hub_db or service.db,
         )
         show(report, as_json, render.model)
+        if not report.ok:
+            if not as_json:
+                for finding in report.findings:
+                    typer.echo(finding)
+            raise typer.Exit(code=1)
 
     run(ctx, work, local=True)

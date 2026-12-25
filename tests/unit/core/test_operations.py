@@ -17,7 +17,16 @@ from pydantic import BaseModel
 
 # Local Imports
 from support.engine import registry, settings
-from support.operations import Echoed, EchoRequest, Found, Gizmo, LookupRequest, echo, lookup
+from support.operations import (
+    Echoed,
+    EchoRequest,
+    Found,
+    Gizmo,
+    LookupRequest,
+    echo,
+    lookup,
+    service_operations,
+)
 from udl.config import Settings
 from udl.core.models import GetConfigRequest
 from udl.core.operations import (
@@ -503,7 +512,11 @@ def make_service(tmp_path: Path) -> UDLService:
 def test_a_service_s_operations_are_udl_s_and_its_plugins(tmp_path: Path) -> None:
     service = make_service(tmp_path)
 
-    assert service.operations.names() == [*operations(), *GIZMO]
+    assert service.operations.names() == [
+        *operations(),
+        *GIZMO,
+        *[name for name in service_operations() if name not in operations()],
+    ]
 
 
 async def test_a_plugin_s_operation_is_called_like_udl_s(tmp_path: Path) -> None:
