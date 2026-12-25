@@ -957,6 +957,7 @@ async def cleanup_ended_task_volumes(
         if not name or not task or task not in finished:
             continue
         await base.run([engine, "volume", "rm", "-f", name], check=False)
+        _CACHE_READY.discard((base.host.name, name))
         removed.append(name)
     return removed
 

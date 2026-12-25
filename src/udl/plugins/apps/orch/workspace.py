@@ -717,7 +717,7 @@ async def run_gate(
                 owner=user,
                 job_id=str(temp_job_id),
             )
-            cache_note = mounts.note if hasattr(mounts, "note") else None
+            cache_note = mounts.note
             container_shell = ContainerShell(
                 shell,
                 engine=engine.binary,

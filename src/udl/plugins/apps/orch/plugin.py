@@ -377,6 +377,12 @@ if TYPE_CHECKING:
 __all__ = ["EventEmission", "Orch", "OrchContext", "Stopping", "Subscription"]
 
 log = logging.getLogger(__name__)
+_DROP_TASKS: set[asyncio.Task[None]] = set()
+
+
+def _drop_done(task: asyncio.Task[None]) -> None:
+    _DROP_TASKS.discard(task)
+
 
 _PROJECTS: Final = ("orch", "projects")
 """The CLI group the projects' commands are under (`udl orch projects`)."""
@@ -3865,7 +3871,7 @@ class Orch(AppPlugin[OrchSettings]):
         return as_shape(Task, moved)
 
     async def _drop_task_volumes(self, project: str, key: str) -> None:
-        """Remove a finished task's container cache volumes on every host that ran one."""
+        """Remove a finished task's container cache volumes in the background, per host."""
         if self.service is None:
             return
         from udl.hosts.container import (
@@ -3878,20 +3884,35 @@ class Orch(AppPlugin[OrchSettings]):
         names = container_hosts()
         if not names:
             return
-        for host in await self.service.hosts.all():
-            if host.name not in names:
-                continue
+        try:
+            hosts = [one for one in await self.service.hosts.all() if one.name in names]
+        except Exception:
+            log.warning("listing hosts for cache volume cleanup", exc_info=True)
+            return
+        service = self.service
+
+        async def drop_on(host: Host) -> None:
             try:
-                shell = await self.service.hosts.shell(host.name)
-                engine = await choose_engine(shell, host.container_engine)
-                await cleanup_ended_task_volumes(
-                    shell,
-                    engine=engine.binary,
-                    owner_id=udl_id(),
-                    finished={f"{project}/{key}"},
+                shell = await asyncio.wait_for(service.hosts.shell(host.name), timeout=15)
+                engine = await asyncio.wait_for(
+                    choose_engine(shell, host.container_engine), timeout=15
+                )
+                await asyncio.wait_for(
+                    cleanup_ended_task_volumes(
+                        shell,
+                        engine=engine.binary,
+                        owner_id=udl_id(),
+                        finished={f"{project}/{key}"},
+                    ),
+                    timeout=60,
                 )
             except Exception:
                 log.warning("dropping cache volumes of %s/%s", project, key, exc_info=True)
+
+        for host in hosts:
+            task: asyncio.Task[None] = asyncio.create_task(drop_on(host))
+            _DROP_TASKS.add(task)
+            task.add_done_callback(_drop_done)
 
     async def split_task(self, request: SplitTaskRequest) -> Tasks:
         """Split a task into several: the first keeps its key (so its links and its notes stay
