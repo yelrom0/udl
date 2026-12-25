@@ -219,12 +219,8 @@ class AppTokens:
         """Every page of a GET, following GitHub's Link header; `next_link` refuses another host."""
         url: str | None = path
         while url is not None:
-            if url.startswith(self.api_url):
-                value, nxt = await self._request_page("GET", url[len(self.api_url) :], token=token)
-            else:
-                value, nxt = await self._request_page("GET", url, token=token)
+            value, url = await self._request_page("GET", url, token=token)
             yield value
-            url = nxt
 
     async def _paged(self, path: str, *, token: str) -> list[JsonObject]:
         """All pages of a GET list, following GitHub's Link header."""

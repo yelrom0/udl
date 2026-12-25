@@ -358,3 +358,45 @@ def test_every_known_github_call_has_a_permission_and_unknown_ones_are_refused()
         _app_permissions("GET", "https://api.github.com/repos/a/b/unknown")
     with pytest.raises(ConfigError):
         _app_permissions("DELETE", "https://api.github.com/repos/a/b/pulls/1")
+
+
+async def test_every_public_github_client_call_has_a_permission(
+    fake: FakeGitHub,
+) -> None:
+    import inspect
+
+    from pydantic import SecretStr
+
+    from udl.plugins.integrations.github.client import GitHubClient, new_client
+
+    client = new_client(SecretStr("token"), api_url=BASE, http=fake.http())
+    assert isinstance(client, GitHubClient)
+    calls = {
+        "user": (),
+        "get_repo": ("acme", "widgets"),
+        "list_pulls": ("acme/widgets",),
+        "pulls_page": ("acme/widgets",),
+        "get_pull": ("acme/widgets", 7),
+        "get_commit": ("acme/widgets", "abc"),
+        "pulls_if_changed": ("acme/widgets", None),
+        "open_pull": ("acme/widgets", "branch", "main", "Title"),
+        "update_pull": ("acme/widgets", 7, "Title"),
+        "merge_pull": ("acme/widgets", 7),
+        "list_check_runs": ("acme/widgets", "abc"),
+        "checks_if_changed": ("acme/widgets", "abc", None),
+        "comments_if_changed": ("acme/widgets", 7, None),
+        "review_comments_if_changed": ("acme/widgets", 7, None),
+        "list_comments": ("acme/widgets", 7),
+        "add_comment": ("acme/widgets", 7, "body"),
+        "list_review_comments": ("acme/widgets", 7),
+        "rerun_failed_jobs": ("acme/widgets", 1),
+    }
+    for name, method in inspect.getmembers(client, inspect.iscoroutinefunction):
+        if name.startswith("_") or name in {"paginate", "token"}:
+            continue
+        assert name in calls, f"new public call {name} needs a permission test"
+        try:
+            await method(*calls[name])
+        except Exception as error:
+            assert "no permission is known" not in str(error).lower(), name
+            assert "has no permission" not in str(error).lower(), name
