@@ -34,6 +34,14 @@ async function routeToWorkspace(): Promise<boolean> {
 	if (pathname.startsWith("/ui/w/") || !pathname.startsWith("/ui")) {
 		return true;
 	}
+	const rest = pathname.slice("/ui".length) || "/";
+	if (
+		["/login", "/invite", "/reset", "/pair", "/authorize", "/device"].some(
+			(one) => rest === one || rest.startsWith(`${one}/`),
+		)
+	) {
+		return true;
+	}
 	try {
 		const workspaces = await globalThis.fetch("/session/workspaces", {
 			credentials: "same-origin",
@@ -73,7 +81,6 @@ async function routeToWorkspace(): Promise<boolean> {
 		const chosen =
 			(last !== null && names.includes(last) ? last : null) ??
 			(names.includes("default") ? "default" : (names[0] ?? "default"));
-		const rest = pathname.slice("/ui".length) || "/";
 		const target = `/ui/w/${encodeURIComponent(chosen)}${rest}${window.location.search}${window.location.hash}`;
 		if (target !== `${pathname}${window.location.search}${window.location.hash}`) {
 			window.location.replace(target);
