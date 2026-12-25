@@ -284,3 +284,31 @@ def test_the_apis_422_answer_never_repeats_a_secret_env_value() -> None:
         answer = client.post("/guards", json={"command": ["make"], "env": env})
         assert answer.status_code == 422
         assert "hunter2-value" not in answer.text
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields"),
+    [
+        (ProjectData, {"name": "udl", "title": "udl"}),
+        (ProjectRecord, {"name": "udl", "title": "udl"}),
+        (
+            RepoData,
+            {"project": "udl", "name": "udl", "github": "acme/x", "account": "github:work"},
+        ),
+        (
+            RepoRecord,
+            {"project": "udl", "name": "udl", "github": "acme/x", "account": "github:work"},
+        ),
+    ],
+    ids=["project", "project record", "repo", "repo record"],
+)
+def test_a_refusal_from_inside_never_repeats_the_value(
+    kind: type[ProjectData] | type[ProjectRecord] | type[RepoData] | type[RepoRecord],
+    fields: dict[str, str],
+) -> None:
+    guard = {"command": ["make"], "env": {"API_TOKEN": "hunter2-value"}}
+
+    with pytest.raises(ValidationError) as caught:
+        kind.model_validate({**fields, "guards": {"check": guard}})
+
+    assert "hunter2-value" not in str(caught.value)

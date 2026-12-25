@@ -30,9 +30,8 @@ from typing import Annotated, Final, TypeIs
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
-from fastapi import FastAPI, Request, Response, Security
-
 # Package Imports
+from fastapi import FastAPI, Request, Response, Security
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse

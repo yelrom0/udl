@@ -3332,28 +3332,21 @@ class Orch(AppPlugin[OrchSettings]):
                     hint="A repo is its GitHub repository (owner/repo) and the github account "
                     "udl reaches it through (github:<name>).",
                 )
-            guards: dict[str, Guard | Literal["off"]] = dict(default_repo_guards())
-            if requested_gate is not None:
-                gate_guard = guards.get("gate")
-                if isinstance(gate_guard, Guard):
-                    guards["gate"] = gate_guard.model_copy(update={"command": requested_gate})
-                else:
-                    guards["gate"] = Guard(command=requested_gate, title="gate", on="push")
-            if requested_checks is not None:
-                _replace_request_guards(guards, requested_checks)
-            given["guards"] = guards
+        guards: dict[str, Guard | Literal["off"]] = (
+            dict(default_repo_guards()) if found is None else dict(found.guards)
+        )
+        if requested_gate is not None:
+            gate_guard = guards.get("gate")
+            if isinstance(gate_guard, Guard):
+                guards["gate"] = gate_guard.model_copy(update={"command": requested_gate})
+            else:
+                guards["gate"] = Guard(command=requested_gate, title="gate", on="push")
+        if requested_checks is not None:
+            _replace_request_guards(guards, requested_checks)
+        given["guards"] = guards
+        if found is None:
             found = stored.Repo(project=project, name=request.name, **given)
         else:
-            guards = dict(found.guards)
-            if requested_gate is not None:
-                gate_guard = guards.get("gate")
-                if isinstance(gate_guard, Guard):
-                    guards["gate"] = gate_guard.model_copy(update={"command": requested_gate})
-                else:
-                    guards["gate"] = Guard(command=requested_gate, title="gate", on="push")
-            if requested_checks is not None:
-                _replace_request_guards(guards, requested_checks)
-            given["guards"] = guards
             found = found.model_copy(update=given)
         return as_shape(Repo, await repos.save_repo(found))
 

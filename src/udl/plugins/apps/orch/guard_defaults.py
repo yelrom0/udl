@@ -169,6 +169,16 @@ def _dependencies(text: str) -> set[str]:
     return names
 
 
+def _has_uv_settings(text: str) -> bool:
+    """Whether a pyproject.toml has a [tool.uv] table."""
+    try:
+        loaded: object = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return False
+    tool = _as_dict(_as_dict(loaded).get("tool"))
+    return "uv" in tool
+
+
 def _scripts(text: str) -> set[str]:
     """The script names a package.json has."""
     try:
@@ -179,7 +189,22 @@ def _scripts(text: str) -> set[str]:
     scripts = data.get("scripts")
     if not _is_dict(scripts):
         return set()
-    return {str(name) for name in scripts}
+    return {
+        str(name)
+        for name, command in scripts.items()
+        if not (isinstance(command, str) and "no test specified" in command)
+    }
+
+
+def _has_check_target(makefile: str) -> bool:
+    """Whether a Makefile has a target named exactly `check` (not `check :=`, not `check-links`)."""
+    for line in makefile.splitlines():
+        if not line or line[0] in " \t#":
+            continue
+        match = re.match(r"^([^:=]+?)\s*::?(?!=)", line)
+        if match is not None and "check" in match.group(1).split():
+            return True
+    return False
 
 
 def _guard(rule: DefaultGuard, command: list[str]) -> Guard:
@@ -199,12 +224,14 @@ async def guards_for(shell: HostShell, checkout: str) -> dict[str, Guard]:
     makefile = await _read(shell, checkout, "Makefile")
     if makefile is None:
         makefile = await _read(shell, checkout, "makefile")
-    if makefile is not None and re.search(r"^check\s*:", makefile, re.MULTILINE):
+    if makefile is not None and _has_check_target(makefile):
         return {"check": _guard(MAKE_DEFAULT, ["make", "check"])}
 
     guards: dict[str, Guard] = {}
     pyproject = await _read(shell, checkout, "pyproject.toml")
-    if pyproject is not None:
+    if pyproject is not None and (
+        await _exists(shell, checkout, "uv.lock") or _has_uv_settings(pyproject)
+    ):
         dependencies = _dependencies(pyproject)
         for rule in PYTHON_DEFAULTS:
             if rule.tool in dependencies and rule.name not in guards:
@@ -217,6 +244,10 @@ async def guards_for(shell: HostShell, checkout: str) -> dict[str, Guard]:
             manager = "pnpm"
         elif await _exists(shell, checkout, "yarn.lock"):
             manager = "yarn"
+        elif await _exists(shell, checkout, "bun.lock") or await _exists(
+            shell, checkout, "bun.lockb"
+        ):
+            manager = "bun"
         else:
             manager = "npm"
         for rule in NODE_DEFAULTS:

@@ -42,6 +42,7 @@ async def test_a_uv_python_checkout_gets_its_tools(tmp_path: Path) -> None:
         "pyproject.toml",
         pyproject("ruff", "pyright", "pytest"),
     )
+    write(tmp_path, "uv.lock", "")
     guards = await fitted(tmp_path)
     assert set(guards) == {"format", "lint", "types", "test"}
     assert guards["format"].command == ["uv", "run", "ruff", "format", "--check", "."]
@@ -55,6 +56,7 @@ async def test_a_uv_python_checkout_gets_its_tools(tmp_path: Path) -> None:
 
 async def test_mypy_is_used_when_pyright_is_not_a_dependency(tmp_path: Path) -> None:
     write(tmp_path, "pyproject.toml", pyproject("mypy"))
+    write(tmp_path, "uv.lock", "")
     guards = await fitted(tmp_path)
     assert guards["types"].command == ["uv", "run", "mypy", "."]
 
@@ -105,6 +107,7 @@ async def test_a_makefile_with_a_check_target_gets_only_make_check(tmp_path: Pat
 
 async def test_uv_and_pnpm_side_by_side_keep_both_sets(tmp_path: Path) -> None:
     write(tmp_path, "pyproject.toml", pyproject("ruff", "pytest"))
+    write(tmp_path, "uv.lock", "")
     write(tmp_path, "package.json", package(["lint", "test"]))
     write(tmp_path, "pnpm-lock.yaml", "")
     guards = await fitted(tmp_path)
@@ -125,7 +128,8 @@ async def test_a_tool_or_script_that_is_not_there_gives_no_guard(tmp_path: Path)
     write(tmp_path, "package.json", package(["test"]))
     write(tmp_path, "package-lock.json", "")
     guards = await fitted(tmp_path)
-    assert set(guards) == {"test", "node-test"}
+    assert set(guards) == {"test"}
+    assert guards["test"].command == ["npm", "run", "test"]
 
 
 def test_changed_removed_and_switched_off_defaults_survive_a_restart_and_a_new_table(
@@ -185,3 +189,53 @@ def test_the_shipped_data_has_no_address_path_or_env_value() -> None:
     for one in DEFAULT_GUARDS:
         env = getattr(one, "env", {})
         assert env == {}
+
+
+UV = '[project]\nname = "x"\ndependencies = ["pytest"]\n'
+UV_SETTINGS = UV + "\n[tool.uv]\npackage = false\n"
+NO_TEST = json.dumps({"scripts": {"test": 'echo "Error: no test specified" && exit 1'}})
+TEST = json.dumps({"scripts": {"test": "x"}})
+
+
+@pytest.mark.parametrize(
+    ("files", "commands"),
+    [
+        ({"Makefile": "check := yes\nall:\n\ttrue\n"}, {}),
+        ({"Makefile": "check-links:\n\ttrue\n"}, {}),
+        ({"Makefile": "lint check: deps\n\ttrue\n"}, {"check": ["make", "check"]}),
+        ({"Makefile": "check:: deps\n\ttrue\n"}, {"check": ["make", "check"]}),
+        ({"pyproject.toml": UV}, {}),
+        ({"pyproject.toml": UV, "uv.lock": ""}, {"test": ["uv", "run", "pytest"]}),
+        ({"pyproject.toml": UV_SETTINGS}, {"test": ["uv", "run", "pytest"]}),
+        ({"pyproject.toml": "not = [toml", "uv.lock": ""}, {}),
+        ({"package.json": NO_TEST, "package-lock.json": "{}"}, {}),
+        ({"package.json": TEST, "bun.lock": ""}, {"test": ["bun", "run", "test"]}),
+        ({"package.json": TEST, "bun.lockb": ""}, {"test": ["bun", "run", "test"]}),
+        ({"package.json": "[1]"}, {}),
+        ({"package.json": "{"}, {}),
+    ],
+    ids=[
+        "a variable called check",
+        "another target that starts with it",
+        "one of two targets",
+        "a double-colon target",
+        "Python without uv",
+        "uv's lock file",
+        "uv's settings",
+        "a broken pyproject.toml",
+        "the test script npm init writes",
+        "bun",
+        "bun's older lock file",
+        "a package.json that is a list",
+        "a broken package.json",
+    ],
+)
+async def test_what_fits_an_odd_checkout(
+    tmp_path: Path, files: dict[str, str], commands: dict[str, list[str]]
+) -> None:
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+
+    guards = await guards_for(LocalShell(Host.local(str(tmp_path))), str(tmp_path))
+
+    assert {name: guard.command for name, guard in guards.items()} == commands
