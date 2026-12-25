@@ -14,75 +14,42 @@ type ChoicesRequest = components["schemas"]["SetAuditChoicesRequest"];
 
 type ChoiceName = keyof Choices;
 
-const KINDS: readonly (readonly [ChoiceName, string])[] = [
-	["changes", "Changes by a person — a person changes something."],
-	["automations", "Automations and udl itself — an automation, a schedule or udl changes something."],
-	["ai_changes", "Changes by an AI — an AI changes something."],
-	["ai_reads", "Reads by an AI — an AI reads something."],
-	["reads", "Reads by a person — a person reads something."],
+const KINDS: readonly (readonly [ChoiceName, string, string])[] = [
+	["changes", "Changes by a person", "Without it you can't see who changed something."],
+	["automations", "Automations and udl itself", "Without it you can't see what a schedule or udl did."],
+	["ai_changes", "Changes by an AI", "Without it you can't see what an AI changed."],
+	["ai_reads", "Reads by an AI", "Without it you can't see what an AI read."],
+	["reads", "Reads by a person", "Without it you can't see what a person read."],
 	[
 		"sensitive_reads",
-		"Sensitive reads — someone reads transcripts, exports, the log itself or another person's sessions.",
+		"Sensitive reads",
+		"Without it you can't see who read transcripts, exports, the log or another person's sessions.",
 	],
-	["refused", "Refused or failed calls — a call is refused or fails."],
-	["streams", "Live views opening and closing — a live view opens and closes."],
-	["sign_ins", "MCP clients connecting — an MCP client connects (mcp.connected)."],
+	["refused", "Refused or failed calls", "Without it you can't see calls that were refused or failed."],
+	["streams", "Live views", "Without it you can't see live views opening and closing."],
+	["sign_ins", "MCP clients connecting", "Without it you can't see which MCP client connected."],
 ];
 
-const DETAILS: readonly (readonly [ChoiceName, string])[] = [
-	["request", "The request's values — keep what was asked."],
-	["ai_contents", "What an AI asked and was answered, whole — keep both sides of an AI call."],
-	["address", "The address it came from — keep where the call came from."],
-	["program", "The program (user agent) — keep which program called."],
-	["credential", "Which token or session — keep the credential used."],
-	["links", "The run, chat or agent session it belongs to — keep what it belongs to."],
+const DETAILS: readonly (readonly [ChoiceName, string, string])[] = [
+	["request", "The request's values", "Without it you can't see what was asked."],
+	["ai_contents", "What an AI asked and was answered", "Without it you can't see either side of an AI call."],
+	["address", "The address", "Where a call came from. Without it you can't tell where somebody signed in from."],
+	["program", "The program", "Which program called (its user agent). Without it you can't tell what called."],
+	["credential", "The credential", "Which token, session or device called. Without it you can't tell which was used."],
+	["links", "The links", "The run, chat or agent session it belongs to. Without it you can't follow the call."],
 ];
 
 const CHOICE_NAMES: readonly ChoiceName[] = [...KINDS, ...DETAILS].map(([name]) => name);
 
-const STANDARD: Choices = {
-	changes: true,
-	automations: true,
-	ai_changes: true,
-	ai_reads: true,
-	reads: false,
-	sensitive_reads: true,
-	refused: true,
-	streams: true,
-	sign_ins: true,
-	request: true,
-	ai_contents: true,
-	address: true,
-	program: true,
-	credential: true,
-	links: true,
-	changed: true,
-};
-
-const LEAST: Choices = {
-	...STANDARD,
-	ai_reads: false,
-	reads: false,
-	sensitive_reads: false,
-	streams: false,
-	request: false,
-	ai_contents: false,
-	address: false,
-	program: false,
-	credential: false,
-	links: false,
-	changed: false,
-};
-
-const EVERYTHING: Choices = { ...STANDARD, reads: true, changed: true };
-
 function Toggle({
-	label,
+	title,
+	sentence,
 	on,
 	disabled,
 	onChange,
 }: {
-	label: string;
+	title: string;
+	sentence: string;
 	on: boolean;
 	disabled: boolean;
 	onChange: (next: boolean) => void;
@@ -91,13 +58,16 @@ function Toggle({
 		<label className="flex items-start gap-2">
 			<input
 				type="checkbox"
-				aria-label={label}
+				aria-label={title}
 				className="toggle toggle-sm mt-0.5"
 				checked={on}
 				disabled={disabled}
 				onChange={(event) => onChange(event.target.checked)}
 			/>
-			<span>{label}</span>
+			<span className="flex flex-col">
+				<span>{title}</span>
+				<span className="text-xs opacity-70">{sentence}</span>
+			</span>
 		</label>
 	);
 }
@@ -114,7 +84,7 @@ export function AuditSettings() {
 		try {
 			const answer = await api.call("get_audit_status", undefined);
 			setStatus(answer);
-			setDraft(answer.choices ?? STANDARD);
+			setDraft(answer.choices);
 			setDraftEnabled(answer.enabled);
 			setDenied(false);
 			setSaid(null);
@@ -133,7 +103,7 @@ export function AuditSettings() {
 
 	const configuredNames = status?.configured_choices ?? [];
 	const configured = new Set<string>(configuredNames);
-	const currentChoices: Choices = status?.choices ?? STANDARD;
+	const currentChoices: Choices = status?.choices ?? ({} as Choices);
 
 	const save = useCallback(async () => {
 		if (status === null || draft === null) return;
@@ -162,9 +132,11 @@ export function AuditSettings() {
 	}, [draft, draftEnabled, load, status]);
 
 	const applyPreset = useCallback(
-		(preset: Choices) => {
+		(preset: string) => {
 			if (status === null || draft === null) return;
-			const next: Choices = { ...preset };
+			const chosen = status.sets?.[preset];
+			if (chosen === undefined) return;
+			const next: Choices = { ...chosen };
 			for (const name of configuredNames) {
 				if ((CHOICE_NAMES as readonly string[]).includes(name)) {
 					next[name as ChoiceName] = currentChoices[name as ChoiceName];
@@ -204,7 +176,8 @@ export function AuditSettings() {
 		<section id="audit-log" className="my-8 flex flex-col gap-4">
 			<h2 className="text-xl font-bold">Audit log</h2>
 			<Toggle
-				label="Record an audit log"
+				title="Record an audit log"
+				sentence="Without it nothing is recorded at all."
 				on={draftEnabled}
 				disabled={mainLocked}
 				onChange={(next) => setDraftEnabled(next)}
@@ -231,15 +204,7 @@ export function AuditSettings() {
 						type="button"
 						className="btn btn-sm"
 						disabled={busy}
-						onClick={() =>
-							applyPreset(
-								preset === "least"
-									? LEAST
-									: preset === "standard"
-										? STANDARD
-										: EVERYTHING,
-							)
-						}
+						onClick={() => applyPreset(preset)}
 					>
 						{preset === "least" ? "Least" : preset === "standard" ? "Standard" : "Everything"}
 					</button>
@@ -248,10 +213,11 @@ export function AuditSettings() {
 			<div className="grid gap-4 md:grid-cols-2">
 				<fieldset className="flex flex-col gap-2">
 					<legend className="font-semibold">What gets an entry</legend>
-					{KINDS.map(([name, label]) => (
+					{KINDS.map(([name, title, sentence]) => (
 						<Toggle
 							key={name}
-							label={label}
+							title={title}
+							sentence={sentence}
 							on={draft[name]}
 							disabled={busy || configured.has(name)}
 							onChange={(next) => setDraft({ ...draft, [name]: next })}
@@ -260,10 +226,11 @@ export function AuditSettings() {
 				</fieldset>
 				<fieldset className="flex flex-col gap-2">
 					<legend className="font-semibold">What an entry holds</legend>
-					{DETAILS.map(([name, label]) => (
+					{DETAILS.map(([name, title, sentence]) => (
 						<Toggle
 							key={name}
-							label={label}
+							title={title}
+							sentence={sentence}
 							on={draft[name]}
 							disabled={busy || configured.has(name)}
 							onChange={(next) => setDraft({ ...draft, [name]: next })}

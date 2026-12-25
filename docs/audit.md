@@ -36,7 +36,8 @@ Kinds (`[audit.record]`):
 
 Details (`[audit.details]`): `request` (the request's values), `ai_contents` (what an AI
 asked and was answered, whole), `address`, `program` (the user agent), `credential` (which
-token or session) and `links` (the run, chat or agent session it belongs to). All are on
+token or session, and a device's name) and `links` (the run, chat, agent session or request
+id it belongs to). All are on
 by default. With `ai_contents` off, `asked` and `answered` are empty and a stream has no
 digest. The entry's `changed` field is kept in the model, but udl does not fill it yet, so
 it has no switch here.

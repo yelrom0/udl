@@ -493,6 +493,7 @@ class HubOperations:
 
     async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status
+        from udl.audit_choices import AuditChoices
 
         enabled, configured, signed, choices, configured_choices = await audit_status(
             self.services.audit_state,
@@ -505,6 +506,11 @@ class HubOperations:
             signed=signed,
             choices=choices,
             configured_choices=configured_choices,
+            sets={
+                "least": AuditChoices.least(),
+                "standard": AuditChoices.standard(),
+                "everything": AuditChoices.everything(),
+            },
         )
 
     async def set_audit_choices(self, request: SetAuditChoicesRequest) -> AuditChoicesChanged:

@@ -2138,6 +2138,20 @@
         "additionalProperties": false,
         "description": "The choices in force now, and whether the change was recorded in the log.",
         "properties": {
+          "changed_off": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed Off",
+            "type": "array"
+          },
+          "changed_on": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed On",
+            "type": "array"
+          },
           "choices": {
             "$ref": "#/components/schemas/AuditChoices"
           },
@@ -2716,6 +2730,14 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
+          },
+          "sets": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AuditChoices"
+            },
+            "description": "The three named sets (least, standard, everything), as the server defines them.",
+            "title": "Sets",
+            "type": "object"
           },
           "signed": {
             "anyOf": [

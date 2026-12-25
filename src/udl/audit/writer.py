@@ -43,7 +43,7 @@ from udl.config import AuditSettings
 from udl.core.contracts import PermissionService
 from udl.core.operations import Caller, Operation, current_caller
 from udl.db.records import RecordQuery
-from udl.errors import DatabaseError, ErrorCode, UDLError
+from udl.errors import DatabaseError, DuplicateKey, ErrorCode, UDLError
 from udl.people.principals import Principal, PrincipalKind
 from udl.plugins.secrets.base import SecretStore
 
@@ -85,6 +85,10 @@ async def audit_switch(state: AuditState, audit: AuditSettings) -> tuple[bool, A
 
     stored = AuditChoices.standard()
     value = False
+    if audit.enabled is False:
+        state.last_enabled = False
+        state.last_choices = stored
+        return False, effective_choices(stored, audit.record, audit.details, audit.reads)
     db = state.switch_db
     if db is not None:
         try:
@@ -511,7 +515,7 @@ def _origin(
         ),
         request_id=(
             cleaned(data.request_id)
-            if data is not None and (choices is None or choices.address)
+            if data is not None and (choices is None or choices.links)
             else None
         ),
         interface=interface,
@@ -622,8 +626,6 @@ async def audit_mcp_connected(
     if secret_store is not None and needs_secrets:
         secret_values, readable = await _secret_values(secret_store)
     left_out = choices.left_out_details()
-    if not readable:
-        left_out = [*left_out, "request"]
     recorded: JsonValue = {}
     if choices.request:
         recorded = (
@@ -770,7 +772,7 @@ async def set_audit_switch(
             try:
                 await db.upsert_record(new)
                 return
-            except Exception as error:  # noqa: BLE001 - a concurrent first write; try again
+            except DuplicateKey as error:
                 log.debug("Could not create the audit switch yet: %s", error)
                 continue
         current = found[0]

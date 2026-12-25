@@ -1,6 +1,7 @@
 """The audit log's switch: one place for both a hub and a single udl."""
 
 import contextlib
+from uuid import UUID
 
 from udl.audit.models import AuditSwitch
 from udl.audit.writer import AuditState, audit_switch_change, set_audit_switch
@@ -15,7 +16,7 @@ from udl.clock import Clock
 from udl.config import AuditSettings, Settings
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import ConfigError, DatabaseError
+from udl.errors import ConfigError, DatabaseError, DuplicateKey
 from udl.people.operations import SetAuditChoicesRequest
 from udl.people.principals import Principal
 from udl.plugins.secrets.base import SecretStore
@@ -144,42 +145,65 @@ async def switch_audit_choices(
             "The audit log's choices are set in the config file: " + ", ".join(blocked),
             hint="Change [audit.record] or [audit.details] in the config file.",
         )
-    found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
-    stored = found[0].choices if found else AuditChoices.standard()
-    currently = (
-        audit.enabled
-        if audit.enabled is not None
-        else (found[0].enabled if found else False)
-    )
     preset = request.set
-    if preset == "least":
-        new = AuditChoices.least()
-    elif preset == "standard":
-        new = AuditChoices.standard()
-    elif preset == "everything":
-        new = AuditChoices.everything()
-    else:
-        new = stored
     updates = {name: getattr(request, name) for name in requested}
-    new = new.model_copy(update=updates)
-    changed_on = [
-        name
-        for name in (*RECORD_KINDS, *DETAILS)
-        if getattr(new, name) and not getattr(stored, name)
-    ]
-    changed_off = [
-        name
-        for name in (*RECORD_KINDS, *DETAILS)
-        if getattr(stored, name) and not getattr(new, name)
-    ]
-    if not changed_on and not changed_off:
-        return (
-            effective_choices(stored, audit.record, audit.details, audit.reads),
-            False,
-            [],
-            [],
+
+    def applied(stored: AuditChoices) -> AuditChoices:
+        if preset == "least":
+            new = AuditChoices.least()
+        elif preset == "standard":
+            new = AuditChoices.standard()
+        elif preset == "everything":
+            new = AuditChoices.everything()
+        else:
+            new = stored
+        return new.model_copy(update=updates)
+
+    stored = AuditChoices.standard()
+    currently = audit.enabled if audit.enabled is not None else False
+    changed_on: list[str] = []
+    changed_off: list[str] = []
+    new = stored
+    for _attempt in range(8):
+        found = await db.list_records(
+            AuditSwitch, RecordQuery(where={"key": "global"}, limit=1)
         )
-    await set_audit_switch(db, choices=new)
+        current = found[0] if found else None
+        stored = current.choices if current is not None else AuditChoices.standard()
+        currently = (
+            audit.enabled
+            if audit.enabled is not None
+            else (current.enabled if current is not None else False)
+        )
+        new = applied(stored)
+        changed_on = [
+            name
+            for name in (*RECORD_KINDS, *DETAILS)
+            if getattr(new, name) and not getattr(stored, name)
+        ]
+        changed_off = [
+            name
+            for name in (*RECORD_KINDS, *DETAILS)
+            if getattr(stored, name) and not getattr(new, name)
+        ]
+        if not changed_on and not changed_off:
+            return (
+                effective_choices(stored, audit.record, audit.details, audit.reads),
+                False,
+                [],
+                [],
+            )
+        if current is None:
+            fresh = AuditSwitch(id=UUID(int=0), key="global", enabled=False, choices=new)
+            try:
+                await db.upsert_record(fresh)
+            except DuplicateKey:
+                continue
+            break
+        if await db.swap_record(current, current.model_copy(update={"choices": new})):
+            break
+    else:
+        raise DatabaseError("The audit log's choices kept changing while they were being saved")
     if key_store is not None and currently:
         from udl.audit.keys import ensure_keys
 

@@ -556,6 +556,11 @@ class UDLService:
             signed=signed,
             choices=choices,
             configured_choices=configured_choices,
+            sets={
+                "least": AuditChoices.least(),
+                "standard": AuditChoices.standard(),
+                "everything": AuditChoices.everything(),
+            },
         )
 
     async def set_audit_choices(self, request: SetAuditChoicesRequest) -> AuditChoicesChanged:

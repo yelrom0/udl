@@ -5446,6 +5446,10 @@ export interface components {
          * @description The choices in force now, and whether the change was recorded in the log.
          */
         AuditChoicesChanged: {
+            /** Changed Off */
+            changed_off?: string[];
+            /** Changed On */
+            changed_on?: string[];
             choices: components["schemas"]["AuditChoices"];
             /**
              * Recorded
@@ -5622,6 +5626,13 @@ export interface components {
             configured_choices?: string[];
             /** Enabled */
             enabled: boolean;
+            /**
+             * Sets
+             * @description The three named sets (least, standard, everything), as the server defines them.
+             */
+            sets?: {
+                [key: string]: components["schemas"]["AuditChoices"];
+            };
             /**
              * Signed
              * @description Whether checkpoints can be signed: None while the log is off; False when the secret

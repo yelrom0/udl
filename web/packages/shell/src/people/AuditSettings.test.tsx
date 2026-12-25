@@ -25,6 +25,7 @@ const STATUS = {
 		links: true,
 		changed: true,
 	},
+	sets: {},
 };
 
 function answer(body: unknown, status = 200): Response {
@@ -61,9 +62,7 @@ describe("the audit log's settings", () => {
 		expect(await screen.findByText("Audit log")).toBeTruthy();
 		const reads = await screen.findByLabelText(/Reads by a person/);
 		expect((reads as HTMLInputElement).checked).toBe(false);
-		expect((screen.getByLabelText(/The address it came from/) as HTMLInputElement).disabled).toBe(
-			true,
-		);
+		expect((screen.getByLabelText(/The address/) as HTMLInputElement).disabled).toBe(true);
 		fireEvent.click(reads);
 		expect(await screen.findByText("Nothing will stop being recorded.")).toBeTruthy();
 		fireEvent.click(screen.getByLabelText(/Changes by a person/));

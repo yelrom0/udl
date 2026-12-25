@@ -636,6 +636,8 @@ class AuditStatus(_Frozen):
     """What is recorded now: every kind and every detail."""
     configured_choices: list[str] = Field(default_factory=list)
     """The choices the config file sets (they cannot be changed from the page)."""
+    sets: dict[str, AuditChoices] = Field(default_factory=dict)
+    """The three named sets (least, standard, everything), as the server defines them."""
 
 
 class SetAuditEnabledRequest(_Frozen):
