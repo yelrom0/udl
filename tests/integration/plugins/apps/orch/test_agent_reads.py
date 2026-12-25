@@ -14,21 +14,19 @@ from typing import Any
 
 # Package Imports
 import pytest
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr
 
 # Local Imports
 from support.engine import settings
 from support.orch import orch_registry
 from udl.config import APISettings
 from udl.core.service import UDLService
-from udl.db.manager import DBManager
 from udl.errors import DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.permissions import agent_access_roles
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import Agent as AgentShape
 from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.models import OwnerKind
 from udl.plugins.apps.orch.plugin import Orch
@@ -97,7 +95,7 @@ async def service(tmp_path: Path) -> AsyncIterator[UDLService]:
         yield service
 
 
-def _count(value: Any) -> int:
+def _count(value: JsonValue) -> int:
     if isinstance(value, list):
         return len(value) + sum(_count(one) for one in value)
     if isinstance(value, dict):
@@ -174,7 +172,7 @@ async def test_every_reading_operation_an_agent_role_may_call_shows_the_owners_c
         for name, request in requests.items():
             try:
                 result = await service.call(f"orch_{name}", request)
-            except (DoesNotExist, NotAllowed):
+            except DoesNotExist, NotAllowed:
                 continue
             assert _count(result.model_dump(mode="json")) == owner_counts[name], (
                 role,
