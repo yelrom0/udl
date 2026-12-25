@@ -389,6 +389,7 @@ async def test_every_public_github_client_call_has_a_permission(
         "update_pull": ("acme/widgets", 7, "Title"),
         "merge_pull": ("acme/widgets", 7),
         "list_check_runs": ("acme/widgets", "abc"),
+        "check_annotations": ("acme/widgets", 1000),
         "checks_if_changed": ("acme/widgets", "abc", None),
         "comments_if_changed": ("acme/widgets", 7, None),
         "review_comments_if_changed": ("acme/widgets", 7, None),
