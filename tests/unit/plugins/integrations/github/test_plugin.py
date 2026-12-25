@@ -155,7 +155,12 @@ def test_merging_is_no_tool_for_an_agent() -> None:
 
     assert specs["merge_pull"].hints.mcp is False
     assert specs["merge_pull"].hints.destructive
-    assert all(spec.hints.mcp for name, spec in specs.items() if name != "merge_pull")
+    browser_only = {
+        "merge_pull",
+        "github_make_signing_key",
+        "github_remove_signing_key",
+    }
+    assert all(spec.hints.mcp for name, spec in specs.items() if name not in browser_only)
 
 
 async def test_the_pulls_are_listed_a_page_at_a_time(github: GitHubIntegration) -> None:
