@@ -1,7 +1,9 @@
 """The audit log: one append-only hash chain per log name."""
 
 # System Imports
+import asyncio
 import hashlib
+from weakref import WeakKeyDictionary
 
 # Local Imports
 from udl.audit.chain import (
@@ -21,6 +23,20 @@ from udl.plugins.databases.base import DatabasePlugin
 type Store = DBManager | DatabasePlugin
 
 _MAX_APPEND_ATTEMPTS = 64
+
+# (One lock for each database object and log name: every request makes an AuditLog of its own.
+# Writers in one process take turns here; the retry loop below stays for another process writing
+# to the same log.)
+_TURNS: WeakKeyDictionary[Store, dict[str, asyncio.Lock]] = WeakKeyDictionary()
+
+
+def _turn(db: Store, log: str) -> asyncio.Lock:
+    by_log = _TURNS.setdefault(db, {})
+    lock = by_log.get(log)
+    if lock is None:
+        lock = asyncio.Lock()
+        by_log[log] = lock
+    return lock
 
 
 def canonical(entry: AuditEntry) -> bytes:
@@ -179,6 +195,12 @@ class AuditLog:
         hash filled. A concurrent append is retried until it takes the next place."""
         if entry.log and entry.log != self.log:
             raise ValueError(f"The entry belongs to log {entry.log!r}, not {self.log!r}")
+        async with _turn(self.db, self.log):
+            return await self._append_now(entry)
+
+    async def _append_now(self, entry: AuditEntry) -> AuditEntry:
+        """Append with this process's turn for the log held: the retry loop is for another
+        process writing to it at the same time."""
         for _ in range(_MAX_APPEND_ATTEMPTS):
             head = await self.head()
             genesis = await self.genesis() if head is None else None

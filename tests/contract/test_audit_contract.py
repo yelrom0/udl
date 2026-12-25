@@ -68,6 +68,20 @@ async def test_concurrent_appends_share_one_chain_in_every_plugin(manager: DBMan
     assert [entry.prev_hash for entry in by_seq[1:]] == [entry.hash for entry in by_seq[:-1]]
 
 
+async def test_a_hundred_entries_at_once_all_arrive_in_every_plugin(manager: DBManager) -> None:
+    """(More than `append` has attempts at the next place: none may run out of them.)"""
+    await AuditLog(manager, "hub").append(an_entry())
+    entries = [an_entry(action=f"act-{n}") for n in range(100)]
+
+    # (A log object for each, as every request has its own.)
+    stored = await asyncio.gather(*(AuditLog(manager, "hub").append(one) for one in entries))
+
+    assert {entry.id for entry in stored} == {entry.id for entry in entries}
+    chain = await AuditLog(manager, "hub").entries()
+    assert [entry.seq for entry in chain] == list(range(1, 102))
+    assert [entry.prev_hash for entry in chain[1:]] == [entry.hash for entry in chain[:-1]]
+
+
 async def test_an_entry_is_never_overwritten_or_deleted_in_every_plugin(
     manager: DBManager,
 ) -> None:
