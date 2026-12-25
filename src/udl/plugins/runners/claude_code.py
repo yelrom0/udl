@@ -166,6 +166,8 @@ class _Line(BaseModel):
 class ClaudeCode(AgentRunner[ClaudeCodeOptions]):
     """Claude Code as a runner."""
 
+    supports_only_udl_tools: ClassVar[bool] = True
+
     name: ClassVar[str] = "claude-code"
     options_model: ClassVar[type[RunnerOptions]] = ClaudeCodeOptions
     requires: ClassVar[tuple[Requirement, ...]] = (Requirement.binary("claude"),)
@@ -375,6 +377,8 @@ class ClaudeCode(AgentRunner[ClaudeCodeOptions]):
             argv += ["--mcp-config", f"{folder}/mcp.json"]
             if not spec.own_settings:
                 argv += ["--strict-mcp-config"]
+        if spec.only_udl_tools:
+            argv += ["--tools", ""]
         return argv
 
     def _events(self, line: str) -> list[AgentEvent]:

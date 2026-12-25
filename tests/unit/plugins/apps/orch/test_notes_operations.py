@@ -27,6 +27,7 @@ from udl.plugins.apps.orch.models import (
     FeatureInfo,
     MentionableList,
     NoteInfo,
+    OwnerKind,
     Question,
     TaskInfo,
 )
@@ -59,7 +60,7 @@ async def a_note(service: UDLService, **request: Any) -> NoteInfo:
 async def test_a_note_is_written_on_a_task(service: UDLService) -> None:
     made = await a_note(
         service,
-        owner_kind="task",
+        owner_kind=OwnerKind.TASK,
         owner="26.2",
         text="Its links are scanned as it is saved.",
         note_kind="finding",
@@ -80,8 +81,8 @@ async def test_a_note_is_written_on_a_feature(service: UDLService) -> None:
 
 
 async def test_a_note_is_appended_never_replaced(service: UDLService) -> None:
-    await a_note(service, owner_kind="task", owner="26.1", text="First.")
-    await a_note(service, owner_kind="task", owner="26.1", text="A correction.")
+    await a_note(service, owner_kind=OwnerKind.TASK, owner="26.1", text="First.")
+    await a_note(service, owner_kind=OwnerKind.TASK, owner="26.1", text="A correction.")
 
     read = await service.call("orch_get_task", {"key": "26.1"})
     assert isinstance(read, TaskInfo)
@@ -90,7 +91,7 @@ async def test_a_note_is_appended_never_replaced(service: UDLService) -> None:
 
 async def test_a_note_on_what_is_not_there_is_refused(service: UDLService) -> None:
     with pytest.raises(DoesNotExist, match=r"26\.9"):
-        await a_note(service, owner_kind="task", owner="26.9", text="Nothing to say.")
+        await a_note(service, owner_kind=OwnerKind.TASK, owner="26.9", text="Nothing to say.")
 
 
 def test_a_note_of_no_owner_kind_is_refused() -> None:
@@ -100,7 +101,7 @@ def test_a_note_of_no_owner_kind_is_refused() -> None:
 
 async def test_a_note_is_the_owner_s_when_the_cli_writes_it(service: UDLService) -> None:
     # (No interface set a caller: the person at the keyboard, who is udl's owner.)
-    made = await a_note(service, owner_kind="task", owner="26.1", text="Noted.")
+    made = await a_note(service, owner_kind=OwnerKind.TASK, owner="26.1", text="Noted.")
 
     assert made.author == "user:owner"
     assert made.note_kind == "progress"
@@ -112,7 +113,7 @@ async def test_an_agent_s_note_is_the_agent_s(service: UDLService) -> None:
         Principal(kind=PrincipalKind.AGENT, name="deepseek-a", role="implementer")
     )
     try:
-        made = await a_note(service, owner_kind="task", owner="26.1", text="Noted.")
+        made = await a_note(service, owner_kind=OwnerKind.TASK, owner="26.1", text="Noted.")
     finally:
         current_principal.reset(caller)
 
@@ -122,7 +123,9 @@ async def test_an_agent_s_note_is_the_agent_s(service: UDLService) -> None:
 async def test_a_caller_cannot_write_a_system_note(service: UDLService) -> None:
     # (A system note is udl's own: the moves and the splits write them.)
     with pytest.raises(NotAllowed, match="system"):
-        await a_note(service, owner_kind="task", owner="26.1", text="Moved.", note_kind="system")
+        await a_note(
+            service, owner_kind=OwnerKind.TASK, owner="26.1", text="Moved.", note_kind="system"
+        )
 
 
 def test_a_note_s_author_is_not_the_caller_s_to_say() -> None:
@@ -140,10 +143,10 @@ def test_a_note_s_owner_is_a_key() -> None:
 
 
 async def test_a_reply_is_to_a_note_of_the_same_task(service: UDLService) -> None:
-    first = await a_note(service, owner_kind="task", owner="26.1", text="First.")
+    first = await a_note(service, owner_kind=OwnerKind.TASK, owner="26.1", text="First.")
     reply = await a_note(
         service,
-        owner_kind="task",
+        owner_kind=OwnerKind.TASK,
         owner="26.1",
         text="A reply.",
         reply_to=str(first.id),
@@ -159,17 +162,17 @@ async def test_a_reply_is_to_a_note_of_the_same_task(service: UDLService) -> Non
 
 
 async def test_a_reply_to_a_reply_is_kept_on_the_thread_s_top_note(service: UDLService) -> None:
-    first = await a_note(service, owner_kind="task", owner="26.1", text="First.")
+    first = await a_note(service, owner_kind=OwnerKind.TASK, owner="26.1", text="First.")
     reply = await a_note(
         service,
-        owner_kind="task",
+        owner_kind=OwnerKind.TASK,
         owner="26.1",
         text="A reply.",
         reply_to=str(first.id),
     )
     second = await a_note(
         service,
-        owner_kind="task",
+        owner_kind=OwnerKind.TASK,
         owner="26.1",
         text="A reply to the reply.",
         reply_to=str(reply.id),
@@ -185,11 +188,11 @@ async def test_a_reply_to_a_reply_is_kept_on_the_thread_s_top_note(service: UDLS
 
 
 async def test_a_reply_to_a_note_of_another_task_is_refused(service: UDLService) -> None:
-    first = await a_note(service, owner_kind="task", owner="26.1", text="First.")
+    first = await a_note(service, owner_kind=OwnerKind.TASK, owner="26.1", text="First.")
     with pytest.raises(NotAllowed, match="same item"):
         await a_note(
             service,
-            owner_kind="task",
+            owner_kind=OwnerKind.TASK,
             owner="26.2",
             text="Not a reply here.",
             reply_to=str(first.id),
@@ -205,7 +208,7 @@ async def test_a_mention_this_person_cannot_use_is_refused_before_writing(
     with pytest.raises(NotAllowed, match="cannot mention"):
         await a_note(
             service,
-            owner_kind="task",
+            owner_kind=OwnerKind.TASK,
             owner="26.1",
             text="Ask @nobody.",
             mentions=["nobody"],
@@ -216,7 +219,9 @@ async def test_a_mention_this_person_cannot_use_is_refused_before_writing(
 
 
 async def test_at_name_in_text_is_plain_text_and_gives_no_mention(service: UDLService) -> None:
-    made = await a_note(service, owner_kind="task", owner="26.1", text="@sonnet are you there?")
+    made = await a_note(
+        service, owner_kind=OwnerKind.TASK, owner="26.1", text="@sonnet are you there?"
+    )
     assert made.mentions == []
     assert made.asked_by == ""
 
@@ -244,7 +249,7 @@ async def test_a_picked_model_is_held_as_the_mention(
     assert [one.name for one in listed.models] == ["sonnet"]
     made = await a_note(
         service,
-        owner_kind="task",
+        owner_kind=OwnerKind.TASK,
         owner="26.1",
         text="Ask @sonnet.",
         mentions=["sonnet"],
@@ -310,6 +315,9 @@ async def test_mentionable_names_are_unique_when_two_runners_share_a_model_name(
 ) -> None:
     from udl.plugins.runners.base import RunnerHealth, RunnerModel
     from udl.plugins.runners.manage import RunnerStatus, RunnerStatusList
+    from udl.plugins.runners.opencode import OpenCode
+
+    monkeypatch.setattr(OpenCode, "supports_only_udl_tools", True)
 
     async def offered(self: Orch, request: Any) -> RunnerStatusList:
         return RunnerStatusList(
@@ -336,7 +344,7 @@ async def test_mentionable_names_are_unique_when_two_runners_share_a_model_name(
     by_name = {one.name: one for one in listed.models}
     for name, one in by_name.items():
         made = await a_note(
-            service, owner_kind="task", owner="26.1", text=f"Ask @{name}.", mentions=[name]
+            service, owner_kind=OwnerKind.TASK, owner="26.1", text=f"Ask @{name}.", mentions=[name]
         )
         assert len(made.mentions) == 1
         assert made.mentions[0].runner == one.runner
@@ -440,3 +448,31 @@ async def test_a_reply_to_a_note_of_another_question_is_refused(
 async def test_a_note_on_a_question_that_is_not_there_is_refused(service: UDLService) -> None:
     with pytest.raises(DoesNotExist, match=r"Q-99"):
         await a_note(service, owner_kind="question", owner="Q-99", text="Nothing.")
+
+
+async def test_only_the_person_who_asked_may_retry_a_mention(service: UDLService) -> None:
+    from uuid import uuid4
+
+    from udl.plugins.apps.orch.models import Mention, MentionState
+    from udl.plugins.apps.orch.records import MentionRun
+
+    run = await service.db.upsert_record(
+        MentionRun(
+            project="udl",
+            note=uuid4(),
+            owner_kind=OwnerKind.TASK,
+            owner=uuid4(),
+            owner_key="26.1",
+            model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
+            name="Opus",
+            asked_by="user:alice",
+            state=MentionState.FAILED,
+            error="it broke",
+        )
+    )
+    bob = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+    try:
+        with pytest.raises(NotAllowed, match="Only the person who asked"):
+            await service.call("orch_retry_mention", {"run": str(run.id)})
+    finally:
+        current_principal.reset(bob)

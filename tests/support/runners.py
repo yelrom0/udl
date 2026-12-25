@@ -209,6 +209,8 @@ class FakeRunner(AgentRunner[FakeRunnerOptions]):
     """A runner whose turns are scripted (tests/support/fake_harness.py is the binary the real
     runners' tests point at; this one needs no binary at all)."""
 
+    supports_only_udl_tools: ClassVar[bool] = True
+
     name: ClassVar[str] = "fake"
     options_model: ClassVar[type[RunnerOptions]] = FakeRunnerOptions
     requires: ClassVar[tuple[Requirement, ...]] = ()
