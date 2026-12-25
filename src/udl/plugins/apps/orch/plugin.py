@@ -1048,6 +1048,16 @@ async def _host_field_resource(service: PermissionService, request: BaseModel) -
     return WORKSPACE
 
 
+async def _guard_image_resource(service: PermissionService, request: BaseModel) -> Touches:
+    """A guard's project and the host whose engine looks its image up."""
+    project = await _project_resource(service, request)
+    host = getattr(request, "host", None)
+    on = [project]
+    if isinstance(host, str) and host:
+        on.append(f"host:{host}")
+    return Touches(on=tuple(on))
+
+
 async def _gates_resource(service: PermissionService, request: BaseModel) -> Touches | str:
     resources: list[str] = []
     host = getattr(request, "host", None)
@@ -1251,7 +1261,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "set_project": _set_project_resource,
     "set_repo": _project_and_account_resource,
     "list_guards": _project_resource,
-    "check_guard_image": _project_resource,
+    "check_guard_image": _guard_image_resource,
     "set_guard": _project_resource,
     "remove_guard": _project_resource,
     # Tasks and features named by the request.

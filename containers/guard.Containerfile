@@ -11,7 +11,8 @@ RUN apt-get update \
        libstdc++6 curl wget libnotify-bin \
     && rm -rf /var/lib/apt/lists/*
 
-RUN useradd -u 1000 -m -s /bin/sh udl
+RUN useradd -u 1000 -m -s /bin/sh udl \
+    && ln -s /usr/local/bin/python3 /usr/bin/python3
 
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=pnpm /opt/pnpm /opt/pnpm
