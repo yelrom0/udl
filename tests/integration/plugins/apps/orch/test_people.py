@@ -884,3 +884,81 @@ async def test_a_hub_without_an_api_key_issues_an_agent_token_through_the_operat
         assert found.name == "doer"
         assert found.on_behalf_of is not None
         assert found.on_behalf_of.name == "alice"
+
+
+async def test_a_guest_sees_their_projects_guards_and_no_other(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    """A guest with a viewer seat sees alpha's guards, is refused beta's, and may change none."""
+    from udl.people.records import ProjectRole
+    from udl.plugins.apps.orch.models import Guards
+    from udl.plugins.apps.orch.records import ProjectMember as ProjectMemberRecord
+
+    service, hub = hub_service
+    await add_user(hub, "gina", role=Role.GUEST)
+    for name in ("alpha", "beta"):
+        await service.call("orch_set_project", {"name": name, "title": name.title()})
+        await service.call(
+            "orch_set_repo",
+            {
+                "project": name,
+                "name": f"{name}-repo",
+                "github": f"acme/{name}",
+                "account": "github:work",
+            },
+        )
+        await service.call(
+            "orch_set_guard",
+            {
+                "project": name,
+                "repo": f"{name}-repo",
+                "name": "gate",
+                "guard": {"command": ["make", name]},
+            },
+        )
+    await service.call(
+        "orch_set_feature", {"project": "alpha", "key": "a1", "title": "Alpha screens"}
+    )
+    await service.call(
+        "orch_set_task",
+        {"project": "alpha", "key": "a1.1", "feature": "a1", "title": "Alpha work"},
+    )
+    records = AppRecords(service.db)
+    await records.save(ProjectMemberRecord(project="alpha", user="gina", role=ProjectRole.VIEWER))
+
+    gina = current_principal.set(Principal(kind=PrincipalKind.USER, name="gina"))
+    try:
+        seen = await service.call("orch_list_guards", {"project": "alpha", "repo": "alpha-repo"})
+        assert isinstance(seen, Guards)
+        assert set(seen.guards) == {"gate"}
+        assert seen.may_change is False
+
+        with pytest.raises(DoesNotExist) as beta:
+            await service.call("orch_list_guards", {"project": "beta"})
+        with pytest.raises(DoesNotExist) as nope:
+            await service.call("orch_list_guards", {"project": "nope"})
+        assert str(beta.value) == str(nope.value)
+
+        with pytest.raises(DoesNotExist) as beta_repo:
+            await service.call("orch_list_guards", {"project": "beta", "repo": "beta-repo"})
+        with pytest.raises(DoesNotExist) as nope_repo:
+            await service.call("orch_list_guards", {"project": "nope", "repo": "beta-repo"})
+        assert str(beta_repo.value) == str(nope_repo.value)
+
+        for name, request in [
+            (
+                "orch_set_guard",
+                {
+                    "project": "alpha",
+                    "repo": "alpha-repo",
+                    "name": "format",
+                    "guard": {"command": ["true"]},
+                },
+            ),
+            ("orch_remove_guard", {"project": "alpha", "repo": "alpha-repo", "name": "gate"}),
+            ("orch_run_checks", {"project": "alpha", "key": "a1.1", "check": "gate"}),
+        ]:
+            with pytest.raises(NotAllowed):
+                await service.call(name, request)
+    finally:
+        current_principal.reset(gina)

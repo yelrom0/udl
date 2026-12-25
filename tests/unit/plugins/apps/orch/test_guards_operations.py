@@ -350,10 +350,11 @@ async def test_list_guards_answers_each_guards_last_result(service: UDLService) 
 
     from udl.plugins.apps.orch.guard_runs import GuardResult, GuardState
     from udl.plugins.apps.orch.models import GatePurpose, GateState
-    from udl.plugins.apps.orch.records import GateJob, GateJobRecords
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords, Task
 
     now = datetime.now(UTC)
     records = AppRecords(service.db)
+    await records.save(Task(project="udl", feature="F-1", key="F-1.1", title="It", repo="udl"))
     job = GateJob(
         id=uuid4(),
         project="udl",
