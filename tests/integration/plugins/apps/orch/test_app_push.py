@@ -795,3 +795,71 @@ async def test_two_thousand_branches_fetch_without_a_large_environment(
         _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
     )
     assert _git(checkout, "rev-parse", "refs/remotes/origin/b1999") == main
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_push_leaves_no_lock_no_bundle_and_no_half_ref(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import tempfile
+
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    local = LocalShell(Host.local(str(tmp_path)))
+    checkout = tmp_path / "cancel"
+    _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(checkout))
+    _git(checkout, "config", "user.email", "a@b.test")
+    _git(checkout, "config", "user.name", "A")
+    _git(checkout, "checkout", "-b", "feat/cancel")
+    (checkout / "c.txt").write_text("c\n")
+    _git(checkout, "add", "c.txt")
+    _git(checkout, "commit", "-m", "c")
+    sha = _git(checkout, "rev-parse", "HEAD")
+    base = _git(checkout, "rev-parse", "origin/main")
+
+    class SlowShell:
+        async def run(self, args: list[str], **kwargs: object) -> object:
+            if len(args) > 2 and args[2] == appgit._HOST_BUNDLE:
+                await asyncio.sleep(30)
+            return await local.run(args, **kwargs)  # type: ignore[arg-type]
+
+    slow = SlowShell()
+    service = _service(local)
+    service.hosts = SimpleNamespace(shell=lambda name: _async(slow))  # type: ignore[assignment]
+    before = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))
+    task = asyncio.create_task(
+        appgit.push_from_host(
+            service,
+            _repo(),
+            slow,
+            worktree=str(checkout),
+            branch="feat/cancel",
+            sha=sha,
+            base=base,
+            origin_sha=None,
+            within=timedelta(minutes=1),
+        )
+    )
+    await asyncio.sleep(0.2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    path = appgit.bare_path("udl", "acme/widgets")
+    assert not appgit._lock(path).locked()
+    after = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))
+    assert after == before
+    bare = server.root / "acme" / "widgets.git"
+    assert (
+        subprocess.run(
+            ["git", "-C", str(bare), "rev-parse", "--verify", "refs/heads/feat/cancel"],
+            capture_output=True,
+        ).returncode
+        != 0
+    )
+    incoming = _git(path, "for-each-ref", "--format=%(refname)", "refs/udl/incoming/")
+    assert incoming == ""
+
+
+async def _async(value: object) -> object:
+    return value

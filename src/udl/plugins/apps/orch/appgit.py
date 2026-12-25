@@ -52,7 +52,7 @@ _SAFE_GIT: Final = (
     "-c core.sshCommand=false -c http.proxy= -c core.askPass=true"
 )
 _HOST_BUNDLE: Final = (
-    _UNSET_GIT + "f=$(mktemp) || exit 1; "
+    _UNSET_GIT + "f=$(mktemp) || exit 1; trap 'rm -f \"$f\"' EXIT; "
     f'out=$({_SAFE_GIT} -C "$1" bundle create "$f" "$2" "^$3" 2>&1); rc=$?; '
     'if [ $rc -eq 0 ]; then size=$(wc -c < "$f"); '
     'if [ "$size" -gt "$4" ]; then rm -f "$f"; exit 9; fi; base64 -w0 "$f"; '
@@ -61,7 +61,8 @@ _HOST_BUNDLE: Final = (
     'rm -f "$f"; exit 0'
 )
 _HOST_FETCH: Final = (
-    _UNSET_GIT + "f=$(mktemp) || exit 1; r=$(mktemp) || exit 1; rc=0; "
+    _UNSET_GIT
+    + "f=$(mktemp) || exit 1; r=$(mktemp) || exit 1; trap 'rm -f \"$f\" \"$r\"' EXIT; rc=0; "
     'IFS= read -r n; head -c "$n" | base64 -d > "$f"; '
     'tail -c +$((n + 2)) > "$r"; '
     'if [ -s "$f" ]; then '
