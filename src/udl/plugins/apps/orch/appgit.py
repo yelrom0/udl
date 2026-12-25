@@ -137,7 +137,8 @@ async def _local(
             "-c",
             "credential.helper=",
             "-c",
-            f"credential.{base}.helper=!f() {{ echo username=x-access-token; echo password=$UDL_GIT_TOKEN; }}; f",
+            f"credential.{base}.helper=!f() {{ echo username=x-access-token; "
+            "echo password=$UDL_GIT_TOKEN; }; f",
             "-c",
             "http.followRedirects=false",
         )
@@ -287,7 +288,7 @@ async def fetch_to_host(
                     within=within,
                     stdin=("\n".join(negatives) + "\n") if negatives else "",
                 )
-                data = base64.b64encode(bundle.read_bytes()).decode("ascii")
+                data = base64.b64encode(await asyncio.to_thread(bundle.read_bytes)).decode("ascii")
             except PluginFailed as failed:
                 if (
                     "Refusing to create empty bundle"
@@ -295,7 +296,7 @@ async def fetch_to_host(
                 ):
                     raise
         finally:
-            bundle.unlink(missing_ok=True)
+            await asyncio.to_thread(bundle.unlink, missing_ok=True)
         heads = await _local(
             local,
             ["-C", str(path), "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"],
@@ -462,7 +463,7 @@ async def push_from_host(
                 within=within,
             )
         finally:
-            bundle.unlink(missing_ok=True)
+            await asyncio.to_thread(bundle.unlink, missing_ok=True)
             with contextlib.suppress(PluginFailed):
                 await _local(
                     local,

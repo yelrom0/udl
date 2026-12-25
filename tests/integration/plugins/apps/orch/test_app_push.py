@@ -1,8 +1,8 @@
 """62.2: udl pushes and fetches through its GitHub App's own bare repo and bundles."""
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001
 
-import base64
+import base64  # noqa: F401
 import os
 import subprocess
 import threading
@@ -20,12 +20,12 @@ from udl.errors import NotAllowed
 from udl.hosts.shell import Host, LocalShell
 from udl.plugins.apps.orch import appgit
 
-TOKEN = "ghs_secret_app_token"
+TOKEN = "ghs_secret_app_token"  # noqa: S105
 
 
 def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(
-        ["git", *args],
+    done = subprocess.run(  # noqa: S603
+        ["git", *args],  # noqa: S607
         cwd=cwd,
         check=True,
         capture_output=True,
@@ -278,9 +278,9 @@ async def test_hostile_worktree_config_does_not_run_or_see_the_token(
     monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
     assert _git(server.root / "acme" / "widgets.git", "rev-parse", "refs/heads/feat/2") == sha
     assert not marker.exists()
-    for path in tmp_path.rglob("*"):
+    for path in tmp_path.rglob("*"):  # noqa: ASYNC240
         if path.is_file() and path != trap:
-            try:
+            try:  # noqa: SIM105
                 assert TOKEN not in path.read_text(errors="ignore")
             except OSError:
                 pass
@@ -375,8 +375,8 @@ async def test_a_push_larger_than_the_limit_is_refused_on_the_host_before_it_is_
         )
     bare = server.root / "acme" / "widgets.git"
     assert (
-        subprocess.run(
-            ["git", "-C", str(bare), "rev-parse", "--verify", "refs/heads/feat/big"],
+        subprocess.run(  # noqa: ASYNC221, S603
+            ["git", "-C", str(bare), "rev-parse", "--verify", "refs/heads/feat/big"],  # noqa: S607
             capture_output=True,
         ).returncode
         != 0
@@ -552,8 +552,8 @@ async def test_an_account_lookup_error_is_raised_and_nothing_is_pushed(
         )
     bare = server.root / "acme" / "widgets.git"
     assert (
-        subprocess.run(
-            ["git", "-C", str(bare), "rev-parse", "--verify", "refs/heads/feat/lookup"],
+        subprocess.run(  # noqa: ASYNC221, S603
+            ["git", "-C", str(bare), "rev-parse", "--verify", "refs/heads/feat/lookup"],  # noqa: S607
             capture_output=True,
         ).returncode
         != 0
@@ -612,7 +612,7 @@ async def test_a_redirecting_server_gets_no_password(
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        do_POST = do_GET
+        do_POST = do_GET  # noqa: N815
 
     sink = ThreadingHTTPServer(("127.0.0.1", 0), Sink)
     threading.Thread(target=sink.serve_forever, daemon=True).start()
@@ -628,7 +628,7 @@ async def test_a_redirecting_server_gets_no_password(
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        do_POST = do_GET
+        do_POST = do_GET  # noqa: N815
 
     redirect = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
     threading.Thread(target=redirect.serve_forever, daemon=True).start()
@@ -640,7 +640,7 @@ async def test_a_redirecting_server_gets_no_password(
 
         monkeypatch.setattr(appgit, "app_url", app_url)
         shell = LocalShell(Host.local(str(tmp_path)))
-        with pytest.raises(Exception):
+        with pytest.raises(Exception):  # noqa: B017, PT011
             await appgit.fetch_to_host(
                 _service(shell), _repo(), shell, str(tmp_path / "r"), within=timedelta(minutes=1)
             )
@@ -690,8 +690,8 @@ async def test_two_thousand_branches_fetch_without_a_large_environment(
     bare = server.root / "acme" / "widgets.git"
     main = _git(bare, "rev-parse", "main")
     lines = "".join(f"create refs/heads/b{i} {main}\n" for i in range(2000))
-    subprocess.run(
-        ["git", "-C", str(bare), "update-ref", "--stdin"],
+    subprocess.run(  # noqa: ASYNC221, S603
+        ["git", "-C", str(bare), "update-ref", "--stdin"],  # noqa: S607
         input=lines,
         text=True,
         check=True,
@@ -730,7 +730,7 @@ async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_re
         _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
     )
     server.hold_receive = True
-    before = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))
+    before = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))  # noqa: ASYNC240
     task = asyncio.create_task(
         appgit.push_from_host(
             _service(shell),
@@ -754,19 +754,19 @@ async def test_a_cancelled_push_leaves_no_process_no_bundle_no_half_ref_and_a_re
     await asyncio.sleep(0.2)
     path = appgit.bare_path("udl", "acme/widgets")
     assert not appgit._lock(path).locked()
-    after = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))
+    after = set(Path(tempfile.gettempdir()).glob("udl-push-*.bundle"))  # noqa: ASYNC240
     assert after == before
     bare = server.root / "acme" / "widgets.git"
     assert (
-        subprocess.run(
-            ["git", "-C", str(bare), "rev-parse", "--verify", "refs/heads/feat/cancel"],
+        subprocess.run(  # noqa: ASYNC221, S603
+            ["git", "-C", str(bare), "rev-parse", "--verify", "refs/heads/feat/cancel"],  # noqa: S607
             capture_output=True,
         ).returncode
         != 0
     )
     incoming = _git(path, "for-each-ref", "--format=%(refname)", "refs/udl/incoming/")
     assert incoming == ""
-    ps = subprocess.run(["pgrep", "-af", str(path)], capture_output=True, text=True)
+    ps = subprocess.run(["pgrep", "-af", str(path)], capture_output=True, text=True)  # noqa: ASYNC221, S603, S607
     assert ps.stdout.strip() == ""
     server.discard_receive = False
     await appgit.push_from_host(
@@ -789,19 +789,19 @@ def test_github_refusals_are_said_in_plain_words() -> None:
     assert "no access to this repository" in appgit._refusal(
         PluginFailed(
             "git push failed",
-            hint="remote: Permission to acme/widgets.git denied to app[bot].\nfatal: unable to access: The requested URL returned error: 403",
+            hint="remote: Permission to acme/widgets.git denied to app[bot].\nfatal: unable to access: The requested URL returned error: 403",  # noqa: E501
         )
     )
     assert "workflow files" in appgit._refusal(
         PluginFailed(
             "git push failed",
-            hint="remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: error: refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission.",
+            hint="remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: error: refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission.",  # noqa: E501
         )
     )
     assert "protected" in appgit._refusal(
         PluginFailed(
             "git push failed",
-            hint="remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: error: Changes must be made through a pull request.",
+            hint="remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: error: Changes must be made through a pull request.",  # noqa: E501
         )
     )
 
