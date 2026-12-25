@@ -78,6 +78,13 @@ function draftKey(item: string | undefined): string {
 	return `udl-comments-draft:${item ?? "page"}`;
 }
 
+function joinDraft(first: string, second: string): { text: string; added: number } {
+	if (first === "" || second === "" || /\s$/.test(first)) {
+		return { text: `${first}${second}`, added: first.length };
+	}
+	return { text: `${first}\n${second}`, added: first.length + 1 };
+}
+
 function mentionFromName(name: string): Mentionable {
 	return {
 		name,
@@ -226,6 +233,15 @@ export function Comments({
 	const box = useRef<HTMLTextAreaElement>(null);
 	const currentItem = useRef(item);
 	currentItem.current = item;
+	const currentText = useRef(text);
+	currentText.current = text;
+	const open = useRef(true);
+	useEffect(
+		() => () => {
+			open.current = false;
+		},
+		[],
+	);
 	const back = (at: number): void => {
 		requestAnimationFrame(() => {
 			box.current?.focus();
@@ -398,28 +414,36 @@ export function Comments({
 				...(sent.mentions.length === 0 ? {} : { mentions: sent.mentions }),
 			});
 		} catch (failure) {
-			setError(messageOf(failure));
-			if (sent.item === currentItem.current) {
-				setText((now) => `${sent.text}${now}`);
+			const message = messageOf(failure);
+			if (sent.item === currentItem.current && open.current) {
+				setError(message);
+				const joined = joinDraft(sent.text, currentText.current);
+				setText((now) => joinDraft(sent.text, now).text);
 				setReplyTo((now) => sent.replyTo ?? now);
 				setPicked((now) => [
 					...sent.picked,
 					...now.filter((one) => !sent.picked.some((m) => m.name === one.name)),
 				]);
-				setCaret((at) => at + sent.text.length);
-			} else if (typeof localStorage !== "undefined") {
-				const existing = loadDraft(sent.item);
-				localStorage.setItem(
-					draftKey(sent.item),
-					JSON.stringify({
-						text: `${sent.text}${existing?.text ?? ""}`,
-						kind: sent.kind,
-						reply_to: sent.replyTo,
-						mentions: [
-							...new Set([...sent.picked.map((one) => one.name), ...(existing?.mentions ?? [])]),
-						],
-					}),
-				);
+				setCaret((at) => at + joined.added);
+			} else {
+				if (open.current && sent.item !== currentItem.current) {
+					setError(`Your comment on ${sent.item} wasn't sent and is kept there: ${message}`);
+				}
+				if (typeof localStorage !== "undefined") {
+					const existing = loadDraft(sent.item);
+					const joined = joinDraft(sent.text, existing?.text ?? "");
+					localStorage.setItem(
+						draftKey(sent.item),
+						JSON.stringify({
+							text: joined.text,
+							kind: sent.kind,
+							reply_to: sent.replyTo,
+							mentions: [
+								...new Set([...sent.picked.map((one) => one.name), ...(existing?.mentions ?? [])]),
+							],
+						}),
+					);
+				}
 			}
 		} finally {
 			setBusy(false);
