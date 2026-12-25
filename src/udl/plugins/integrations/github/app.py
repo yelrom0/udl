@@ -343,10 +343,18 @@ class AppTokens:
             except ReauthRequired, NotAllowed:
                 if repo is None:
                     raise
+                asked_workflows = dict(wanted).get("workflows") == "write"
+                if asked_workflows:
+                    self._workflow_write[repo] = False
+                    merged = dict(wanted)
+                    merged.pop("workflows", None)
+                    wanted = tuple(sorted(merged.items()))
+                    body["permissions"] = dict(wanted)
+                    key = (installation_id, repo or "", wanted)
                 self._installations.pop(repo, None)
                 self.invalidate(installation_id, repo)
                 fresh = await self._installation_for(repo)
-                if fresh == installation_id:
+                if fresh == installation_id and not asked_workflows:
                     raise
                 installation_id = fresh
                 answer = _OBJECT.validate_python(
@@ -362,6 +370,14 @@ class AppTokens:
             expires = datetime.fromisoformat(str(answer["expires_at"]).replace("Z", "+00:00"))
             self._cache[key] = (token, expires)
             return token
+
+    def refresh_repo(self, repo: str) -> None:
+        """Forget what was read of a repository's installation, to ask again."""
+        self._workflow_write.pop(repo, None)
+        self._installations.pop(repo, None)
+        for key in list(self._cache):
+            if key[1] == repo:
+                del self._cache[key]
 
     def invalidate(self, installation_id: int, repo: str | None) -> None:
         """Forget the cached tokens for one installation and repository (after a 401)."""

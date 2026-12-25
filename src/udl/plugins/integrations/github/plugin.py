@@ -22,6 +22,7 @@ an agent is never offered it, and it refuses an MCP or automation caller itself.
 import hashlib
 import ipaddress
 import json
+import logging
 import re
 import secrets
 import string
@@ -91,6 +92,8 @@ from udl.plugins.integrations.github.models import (
     GhRepo,
     GhReviewComment,
 )
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "GitHubAppCredentials",
@@ -319,8 +322,21 @@ class CheckInfo(_Model):
             status=run.status,
             conclusion=run.conclusion,
             started_at=run.started_at,
-            output=" ".join(part for part in parts if part),
+            output=" ".join(part for part in parts if part)[:2000],
         )
+
+
+async def _annotations(client: GitHubClient, repo: str, run: GhCheckRun) -> list[str]:
+    """A failed check's annotations, or none when GitHub will not give them."""
+    if run.id == 0 or run.status != "completed":
+        return []
+    if (run.conclusion or "") in ("success", "neutral", "skipped"):
+        return []
+    try:
+        return await client.check_annotations(repo, run.id)
+    except (UDLError, TimeoutError, OSError) as error:
+        log.warning("%s check %s: annotations could not be read (%s)", repo, run.name, error)
+        return []
 
 
 class CommentInfo(_Model):
@@ -535,6 +551,10 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         """An installation token for udl's own git access to `repo` (contents read or write)."""
         tokens = self._app_tokens_for(credentials, options.api_url)
         return await tokens.token(None, repo, {"contents": "write" if write else "read"})
+
+    def refresh_app_repo(self, credentials: GitHubAppCredentials, api_url: str, repo: str) -> None:
+        """Ask GitHub again about a repository's installation and permissions."""
+        self._app_tokens_for(credentials, api_url).refresh_repo(repo)
 
     def _app_tokens_for(self, credentials: GitHubAppCredentials, api_url: str) -> AppTokens:
         key = (credentials.app_id, api_url)
@@ -945,12 +965,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             checks=[
                 CheckInfo.of(
                     run,
-                    annotations=(
-                        await client.check_annotations(repo, run.id)
-                        if run.status == "completed"
-                        and (run.conclusion or "") not in ("success", "neutral", "skipped")
-                        else []
-                    ),
+                    annotations=await _annotations(client, repo, run),
                 )
                 for run in checks
             ],
