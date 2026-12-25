@@ -241,6 +241,23 @@ class _Handle[A: AccountOptions](AccountHandle[A]):
         return await self._manager.credentials(self.account, self._integration)
 
 
+def usual_way(
+    plugin: type[Integration[Any, Any]],
+    *,
+    tokens: bool,
+    existing: Account | AccountInfo | None,
+) -> ConnectMethod:
+    """Which way an account connects when nobody names one."""
+    if tokens:
+        return ConnectMethod.TOKENS
+    if existing is not None and existing.connected_at is not None:
+        return existing.method
+    for way in plugin.connect:
+        if way is not ConnectMethod.APP:
+            return way
+    return plugin.connect[0]
+
+
 class AccountManager:
     """The accounts of a service's databases, with their credentials in its secret store."""
 
@@ -556,8 +573,9 @@ class AccountManager:
         integrations = self._service.integrations
         plugin = integrations.plugin(request.integration)
         integration = await integrations.get(request.integration)
-        method = request.method or (
-            ConnectMethod.TOKENS if request.tokens is not None else plugin.connect[0]
+        existing = await self.find(plugin.name, request.name)
+        method = request.method or usual_way(
+            plugin, tokens=request.tokens is not None, existing=existing
         )
         if method not in plugin.connect:
             ways = ", ".join(str(way) for way in plugin.connect)
@@ -570,7 +588,6 @@ class AccountManager:
                 f"{plugin.name} accounts are not connected for {', '.join(unknown)}",
                 hint=f"They are for {', '.join(plugin.access_levels) or 'nothing in particular'}.",
             )
-        existing = await self.find(plugin.name, request.name)
         if existing is not None and existing.connected_at is not None and not request.reconnect:
             raise AlreadyExists(
                 f"{existing.ref} is connected already",
