@@ -6,8 +6,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from udl.errors import NotAllowed
@@ -22,6 +22,16 @@ IMAGE_LABEL = "udl-image"
 
 def is_digest(image: str) -> bool:
     return DIGEST_RE.search(image) is not None
+
+
+def image_repo(image: str) -> str:
+    """The repository part of an image reference (no tag or digest; keeps a registry port)."""
+    name = image.split("@", 1)[0]
+    last_slash = name.rfind("/")
+    last_colon = name.rfind(":")
+    if last_colon > last_slash:
+        name = name[:last_colon]
+    return name
 
 
 async def resolve_image(
@@ -62,8 +72,39 @@ async def resolve_image(
     )
     value = ident.stdout.strip()
     if value.startswith("sha256:"):
-        return f"{image.split(':', 1)[0]}@{value}"
+        return value
     raise NotAllowed(f"Could not tell the digest of the container image {image!r}")
+
+
+async def inspect_tag_digest(
+    base: HostShell,
+    *,
+    engine: str,
+    tag: str,
+    cancel: CancelToken | None = None,
+) -> tuple[str | None, str | None]:
+    """Ask the registry what a tag points at now, without pulling: (digest, problem)."""
+    if engine.endswith("podman"):
+        done = await base.run([engine, "manifest", "inspect", tag], check=False, cancel=cancel)
+        if done.returncode != 0:
+            lines = (done.stderr or done.stdout).strip().splitlines()
+            return None, lines[-1] if lines else "could not reach the registry"
+        found = re.search(r'"Digest"\s*:\s*"(sha256:[0-9a-f]{64})"', done.stdout)
+        if found is None:
+            return None, "the registry did not give a digest"
+        return f"{image_repo(tag)}@{found.group(1)}", None
+    done = await base.run(
+        [engine, "buildx", "imagetools", "inspect", tag, "--format", "{{.Manifest.Digest}}"],
+        check=False,
+        cancel=cancel,
+    )
+    if done.returncode != 0:
+        lines = (done.stderr or done.stdout).strip().splitlines()
+        return None, lines[-1] if lines else "could not reach the registry"
+    value = done.stdout.strip().splitlines()[-1].strip() if done.stdout.strip() else ""
+    if not value.startswith("sha256:"):
+        return None, "the registry did not give a digest"
+    return f"{image_repo(tag)}@{value}", None
 
 
 @dataclass(frozen=True)
@@ -76,66 +117,160 @@ class Containerfile:
     file_hash: str
 
 
+_ALLOWED_INSTRUCTIONS = {
+    "FROM",
+    "RUN",
+    "COPY",
+    "ADD",
+    "ENV",
+    "ARG",
+    "WORKDIR",
+    "USER",
+    "LABEL",
+    "SHELL",
+    "EXPOSE",
+    "CMD",
+    "ENTRYPOINT",
+    "STOPSIGNAL",
+    "HEALTHCHECK",
+    "VOLUME",
+}
+
+
 def _refuse_sentence(problem: str) -> NotAllowed:
     return NotAllowed(f"the Containerfile is refused: {problem}")
 
 
-def _tokens(line: str) -> list[str]:
-    return line.split()
+def _is_directive(raw: str) -> str | None:
+    stripped = raw.strip()
+    if stripped.startswith("#") or stripped.startswith("//"):
+        body = stripped.lstrip("#/").strip()
+        lower = body.lower()
+        for word in ("syntax", "escape", "check"):
+            if lower.startswith(word) and "=" in body:
+                return word
+    return None
 
 
 def parse_containerfile(text: str) -> Containerfile:
-    """Read a Containerfile and refuse what a branch's build must not reach."""
-    lines = text.splitlines()
-    for raw in lines:
-        if raw.lstrip().lower().startswith("# syntax="):
-            raise _refuse_sentence("# syntax= is not allowed in a guard's Containerfile")
+    """Read a Containerfile and refuse what a branch's build must not reach.
+
+    An allow-list of instructions, not a list of forbidden things: continued lines are joined
+    first, every spelling of the parser directives is refused, and RUN takes no options."""
+    raw_lines = text.splitlines()
+    for raw in raw_lines:
+        directive = _is_directive(raw)
+        if directive is not None:
+            raise _refuse_sentence(
+                f"{directive} directives are not allowed in a guard's Containerfile"
+            )
+    first = next(
+        (
+            line.strip()
+            for line in raw_lines
+            if line.strip() and not line.strip().startswith(("#", "//"))
+        ),
+        "",
+    )
+    if first.startswith("["):
+        raise _refuse_sentence("a JSON first line is not allowed in a guard's Containerfile")
+    joined: list[str] = []
+    current = ""
+    for raw in raw_lines:
+        line = raw.rstrip()
+        if line.endswith("\\"):
+            current += line[:-1] + " "
+            continue
+        current += line
+        joined.append(current)
+        current = ""
+    if current:
+        joined.append(current)
     bases: list[str] = []
     sources: list[str] = []
-    for raw in lines:
+    stages: set[str] = set()
+    saw_from = False
+    for raw in joined:
         line = raw.strip()
-        if not line or line.startswith("#"):
+        if not line or line.startswith("#") or line.startswith("//"):
             continue
-        upper = line.upper()
-        if upper.startswith("FROM "):
-            parts = _tokens(line)
-            rest = [one for one in parts[1:] if not one.startswith("--")]
+        if "<<" in line:
+            raise _refuse_sentence("heredocs are not allowed in a guard's Containerfile")
+        parts = line.split()
+        if not parts:
+            continue
+        instruction = parts[0].upper()
+        if instruction not in _ALLOWED_INSTRUCTIONS:
+            raise _refuse_sentence(f"{parts[0]} is not allowed in a guard's Containerfile")
+        args = parts[1:]
+        if instruction == "FROM":
+            saw_from = True
+            rest = [one for one in args if not one.startswith("--")]
             if not rest:
                 raise _refuse_sentence("a FROM line needs a base image")
             base = rest[0]
-            if not is_digest(base):
+            lowered = base.lower()
+            if lowered == "scratch" or lowered in stages:
+                pass
+            elif is_digest(base):
+                bases.append(base)
+            else:
                 raise _refuse_sentence(f"the base image {base!r} has no digest")
-            bases.append(base)
+            if "AS" in [one.upper() for one in rest]:
+                at = [one.upper() for one in rest].index("AS")
+                if at + 1 < len(rest):
+                    stages.add(rest[at + 1].lower())
             continue
-        if upper.startswith("RUN "):
-            lower = line.lower()
-            if "--mount=" in lower:
-                for kind in ("cache", "secret", "ssh"):
-                    if re.search(rf"--mount=\S*type={kind}\b", lower) or f"type={kind}" in lower:
-                        raise _refuse_sentence(f"RUN --mount=type={kind} is not allowed")
-            if "--network=host" in lower:
-                raise _refuse_sentence("--network=host is not allowed")
-            if "--security=insecure" in lower:
-                raise _refuse_sentence("--security=insecure is not allowed")
+        if instruction == "RUN":
+            if args and args[0].startswith("-"):
+                raise _refuse_sentence("RUN takes no --… options in a guard's Containerfile")
             continue
-        if upper.startswith(("COPY ", "ADD ")):
-            if "--from=" in line:
-                raise _refuse_sentence("COPY --from is not allowed")
-            parts = _tokens(line)
-            args = [one for one in parts[1:] if not one.startswith("--")]
+        if instruction in ("COPY", "ADD"):
+            flags: list[str] = []
+            while args and args[0].startswith("--"):
+                flags.append(args.pop(0))
+            from_value: str | None = None
+            for flag in flags:
+                name, _, value = flag.partition("=")
+                if name in ("--chown", "--chmod"):
+                    continue
+                if name == "--link":
+                    continue
+                if name == "--from":
+                    from_value = value
+                    if value.lower() in stages or is_digest(value):
+                        continue
+                    raise _refuse_sentence(
+                        "COPY --from an image is allowed only by digest, or from an earlier stage"
+                    )
+                raise _refuse_sentence(f"{name} is not allowed on {instruction}")
             if len(args) < 2:
+                raise _refuse_sentence(f"{instruction} needs a source and a destination")
+            if from_value is not None:
                 continue
             for src in args[:-1]:
+                if src in (".", "./") or any(ch in src for ch in "*?["):
+                    raise _refuse_sentence(
+                        f"name the files to copy instead of {src!r} in a guard's Containerfile"
+                    )
                 if src.startswith(("http://", "https://")):
-                    raise _refuse_sentence(f"a COPY source outside the repo is not allowed: {src}")
+                    raise _refuse_sentence(
+                        f"a {instruction} source outside the repo is not allowed: {src}"
+                    )
                 if src.startswith("/") or ".." in src.split("/"):
-                    raise _refuse_sentence(f"a COPY source outside the repo is not allowed: {src}")
+                    raise _refuse_sentence(
+                        f"a {instruction} source outside the repo is not allowed: {src}"
+                    )
                 sources.append(src)
-    if not bases:
+            continue
+    if not saw_from:
         raise _refuse_sentence("a Containerfile needs a FROM line with a base image by digest")
     file_hash = hashlib.sha256(text.encode()).hexdigest()
     return Containerfile(
-        text=text, bases=tuple(bases), sources=tuple(dict.fromkeys(sources)), file_hash=file_hash
+        text=text,
+        bases=tuple(dict.fromkeys(bases)),
+        sources=tuple(dict.fromkeys(sources)),
+        file_hash=file_hash,
     )
 
 
@@ -169,7 +304,6 @@ async def _check_source(base: HostShell, copy: str, sha: str, source: str) -> li
                 raise _refuse_sentence(f"a COPY source outside the repo is not allowed: {path}")
         names.append(path)
     if not names:
-        # (A single file is not listed by ls-tree -r with a path? It is, as a blob.)
         single = await base.run(
             ["git", "-C", copy, "cat-file", "-t", f"{sha}:{source}"], check=False
         )
@@ -241,7 +375,8 @@ async def ensure_built_image(
         build_dir = f"{tmp_dir}/build-{key[:16]}"
         script = (
             'set -eu; b=$1; c=$2; s=$3; shift 3; rm -rf -- "$b"; mkdir -p -- "$b"; '
-            'if [ "$#" -gt 0 ]; then git -c core.hooksPath=/dev/null -C "$c" archive "$s" -- "$@" | tar -x -C "$b"; fi'
+            'if [ "$#" -gt 0 ]; then '
+            'git -c core.hooksPath=/dev/null -C "$c" archive "$s" -- "$@" | tar -x -C "$b"; fi'
         )
         made = await base.run(
             ["sh", "-c", script, "sh", build_dir, copy, sha, *files],
@@ -273,10 +408,9 @@ async def ensure_built_image(
         await base.run(["sh", "-c", 'rm -rf -- "$1"', "sh", build_dir], check=False)
         log_text = (built.stdout or "") + (built.stderr or "")
         if built.returncode != 0:
-            lines = log_text.strip().splitlines()
             raise NotAllowed(
                 "the Containerfile build failed",
-                hint="\n".join(lines[-10:]) or None,
+                hint=log_text.strip() or None,
             )
         return tag, log_text
 
@@ -288,6 +422,7 @@ async def cleanup_old_images(
     owner_id: str | None = None,
     now: datetime | None = None,
     days: int = 14,
+    last_used: Mapping[str, datetime] | None = None,
 ) -> list[str]:
     """Remove images this udl built that no guard has used for `days`, by our labels only."""
     owner = owner_id or udl_id()
@@ -300,20 +435,30 @@ async def cleanup_old_images(
             "--filter",
             f"label={IMAGE_LABEL}",
             "--format",
-            "{{.ID}}|{{.CreatedAt}}",
+            "{{.ID}}|{{.Repository}}:{{.Tag}}|{{.CreatedAt}}",
         ],
         check=False,
     )
     cutoff = (now or datetime.now().astimezone()) - timedelta(days=days)
     removed: list[str] = []
     for line in listed.stdout.splitlines():
-        ident, _, created = line.strip().partition("|")
+        ident, _, rest = line.strip().partition("|")
+        ref, _, created = rest.partition("|")
         if not ident or not created:
             continue
-        try:
-            when = datetime.fromisoformat(created.replace(" ", "T").split(".")[0]).astimezone()
-        except ValueError:
-            continue
+        used: datetime | None = None
+        if last_used is not None:
+            for key in (ident, ref):
+                candidate = last_used.get(key)
+                if candidate is not None and (used is None or candidate > used):
+                    used = candidate
+        if used is not None:
+            when = used
+        else:
+            try:
+                when = datetime.fromisoformat(created.replace(" ", "T").split(".")[0]).astimezone()
+            except ValueError:
+                continue
         if when > cutoff:
             continue
         await base.run([engine, "rmi", ident], check=False)

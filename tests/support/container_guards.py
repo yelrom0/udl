@@ -105,6 +105,10 @@ async def clean(foreign_name: str, *jobs: GateJob) -> None:
             break
         await asyncio.sleep(0.05)
     assert left == []
+    nets = docker("network", "ls", "-q", "--filter", f"label=udl-owner={udl_id()}").split()
+    for net in nets:
+        docker("network", "rm", net)
+    assert docker("network", "ls", "-q", "--filter", f"label=udl-owner={udl_id()}") == ""
     assert docker("inspect", "--format", "{{.State.Running}}", foreign_name) == "true"
 
 

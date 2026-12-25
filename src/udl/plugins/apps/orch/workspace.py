@@ -49,6 +49,7 @@ from udl.hosts.container import (
     udl_id,
 )
 from udl.hosts.images import ensure_built_image, resolve_image
+from udl.hosts.services import ServiceLike, start_services, stop_services
 from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
@@ -641,6 +642,7 @@ async def run_gate(
     run_in: str = "host",
     image: str | None = None,
     containerfile: str | None = None,
+    services: Mapping[str, ServiceLike] | None = None,
     sha: str | None = None,
     network: str = "open",
 ) -> GateRun:
@@ -671,6 +673,8 @@ async def run_gate(
         chosen_argv = list(gate_guard.command) if isinstance(gate_guard, Guard) else []
     created: str | None = None
     copy_path: str | None = None
+    service_containers: list[str] = []
+    service_network: str | None = None
     temp_job_id = job.id if job is not None else uuid4()
     try:
         if tmp_dir is None and task.worktree:
@@ -723,7 +727,22 @@ async def run_gate(
                     )
             else:
                 user = None
-            assert resolved_image is not None
+            guard_env = dict(env or {})
+            job_network = "none" if network == "none" else "open"
+            if services:
+                svc_env, service_containers, service_network = await start_services(
+                    shell,
+                    engine=engine.binary,
+                    job_id=str(temp_job_id),
+                    services=services,
+                    network=network,
+                    internal=network == "none",
+                    user=user,
+                    owner_id=udl_id(),
+                    labels=[f"udl-guard={temp_job_id}"],
+                )
+                guard_env.update(svc_env)
+                job_network = service_network
             mounts = await cache_mounts(
                 shell,
                 engine=engine.binary,
@@ -745,8 +764,8 @@ async def run_gate(
                 job_id=str(temp_job_id),
                 copy=copy_path,
                 mounts=mounts,
-                env=env or {},
-                network="none" if network == "none" else "open",
+                env=guard_env,
+                network=job_network,
                 memory=memory,
                 user=user,
                 source_cwd=task.worktree,
@@ -755,6 +774,13 @@ async def run_gate(
             run_shell = container_shell
 
     except BaseException:
+        if service_network is not None:
+            await stop_services(
+                shell,
+                engine=(await choose_engine(shell, host.container_engine)).binary,
+                containers=service_containers,
+                network=service_network,
+            )
         if copy_path is not None:
             await remove_copy(shell, copy_path)
         if created is not None:
@@ -786,12 +812,26 @@ async def run_gate(
             async with chosen.held():
                 gate = await run()
     except BaseException:
+        if service_network is not None:
+            await stop_services(
+                shell,
+                engine=(await choose_engine(shell, host.container_engine)).binary,
+                containers=service_containers,
+                network=service_network,
+            )
         if copy_path is not None:
             await remove_copy(shell, copy_path)
         if created is not None:
             with contextlib.suppress(Exception):
                 await job_tmp.remove(shell, created, temp_job_id)
         raise
+    if service_network is not None:
+        await stop_services(
+            shell,
+            engine=(await choose_engine(shell, host.container_engine)).binary,
+            containers=service_containers,
+            network=service_network,
+        )
     if copy_path is not None:
         await remove_copy(shell, copy_path)
     capped = over_cap(gate, limits)

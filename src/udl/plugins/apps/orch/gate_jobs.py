@@ -8,7 +8,7 @@ was running when udl stopped is given back once, and one that was interrupted tw
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
@@ -26,6 +26,8 @@ from udl.hosts.container import (
     container_hosts,
     udl_id,
 )
+from udl.hosts.images import cleanup_old_images, is_digest
+from udl.hosts.services import ServiceLike
 from udl.hosts.shell import HostShell, LocalShell, ResourceLimits, enforces, unit_name
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import guard_plan, job_tmp, workspace
@@ -608,6 +610,58 @@ class GateJobs:
         except Exception:
             log.warning("watching task changes for gate jobs", exc_info=True)
 
+    async def _remember_resolved_image(
+        self,
+        project_name: str,
+        repo_name: str,
+        guard_name: str,
+        old_image: str,
+        new_image: str,
+        tag: str,
+    ) -> None:
+        """Write a tag's resolved digest back to the guard that still has that tag, with swap."""
+        for _ in range(5):
+            repo = await RepoRecords(self._records).repo(project_name, repo_name)
+            if repo is not None:
+                stored = repo.guards.get(guard_name)
+                if isinstance(stored, Guard):
+                    if stored.image != old_image:
+                        return
+                    updated = stored.model_copy(update={"image": new_image, "image_tag": tag})
+                    candidate = repo.model_copy(
+                        update={"guards": {**repo.guards, guard_name: updated}}
+                    )
+                    if await self._records.swap(repo, candidate):
+                        return
+                    continue
+            project = await ProjectRecords(self._records).project(project_name)
+            if project is not None:
+                stored = project.guards.get(guard_name)
+                if isinstance(stored, Guard):
+                    if stored.image != old_image:
+                        return
+                    updated = stored.model_copy(update={"image": new_image, "image_tag": tag})
+                    candidate = project.model_copy(
+                        update={"guards": {**project.guards, guard_name: updated}}
+                    )
+                    if await self._records.swap(project, candidate):
+                        return
+                    continue
+            return
+
+    async def _last_image_use(self) -> dict[str, datetime]:
+        """The newest end time of each image any guard run used (for cleanup by last use)."""
+        used: dict[str, datetime] = {}
+        for job in await self._jobs.jobs(limit=500):
+            at = job.ended_at or job.queued_at
+            for one in job.guards:
+                if not one.image:
+                    continue
+                current = used.get(one.image)
+                if current is None or at > current:
+                    used[one.image] = at
+        return used
+
     async def _clean_containers_on(self, host: Host, owner: str, finished: set[str]) -> None:
         """Remove stale guard containers on one host, with its own time limit and try."""
         try:
@@ -623,6 +677,15 @@ class GateJobs:
             await asyncio.wait_for(
                 cleanup_ended_task_volumes(
                     shell, engine=engine.binary, owner_id=owner, finished=finished
+                ),
+                timeout=60,
+            )
+            await asyncio.wait_for(
+                cleanup_old_images(
+                    shell,
+                    engine=engine.binary,
+                    owner_id=owner,
+                    last_used=await self._last_image_use(),
                 ),
                 timeout=60,
             )
@@ -1157,9 +1220,86 @@ class GateJobs:
                 )
 
             containerfile = guard_plan.effective_containerfile(guard, project, repo)
-            extra = {"containerfile": containerfile} if containerfile is not None else {}
-            try:
-                ran = await workspace.run_gate(
+            services: Mapping[str, ServiceLike] | None = guard.services or None
+
+            async def run_it(cf: str | None, svc: Mapping[str, ServiceLike] | None) -> GateRun:
+                if cf is not None and svc is not None:
+                    return await workspace.run_gate(
+                        task,
+                        repo=repo,
+                        host=host,
+                        shell=shell,
+                        service=self._service,
+                        within=timedelta(minutes=minutes),
+                        memory=guard.memory or self._settings.gate_memory,
+                        slots=self._settings.gates_per_host,
+                        unit=unit,
+                        holder=f"gate-job:{job.id}",
+                        lane=held_lane,
+                        argv=guard.command,
+                        job=view,
+                        job_provider=provider,
+                        on_invocation=remember,
+                        tmp_dir=tmp_dir,
+                        env=guard.env,
+                        run_in=run_in,
+                        image=image,
+                        sha=job.sha,
+                        network=guard.network,
+                        containerfile=cf,
+                        services=svc,
+                    )
+                if cf is not None:
+                    return await workspace.run_gate(
+                        task,
+                        repo=repo,
+                        host=host,
+                        shell=shell,
+                        service=self._service,
+                        within=timedelta(minutes=minutes),
+                        memory=guard.memory or self._settings.gate_memory,
+                        slots=self._settings.gates_per_host,
+                        unit=unit,
+                        holder=f"gate-job:{job.id}",
+                        lane=held_lane,
+                        argv=guard.command,
+                        job=view,
+                        job_provider=provider,
+                        on_invocation=remember,
+                        tmp_dir=tmp_dir,
+                        env=guard.env,
+                        run_in=run_in,
+                        image=image,
+                        sha=job.sha,
+                        network=guard.network,
+                        containerfile=cf,
+                    )
+                if svc is not None:
+                    return await workspace.run_gate(
+                        task,
+                        repo=repo,
+                        host=host,
+                        shell=shell,
+                        service=self._service,
+                        within=timedelta(minutes=minutes),
+                        memory=guard.memory or self._settings.gate_memory,
+                        slots=self._settings.gates_per_host,
+                        unit=unit,
+                        holder=f"gate-job:{job.id}",
+                        lane=held_lane,
+                        argv=guard.command,
+                        job=view,
+                        job_provider=provider,
+                        on_invocation=remember,
+                        tmp_dir=tmp_dir,
+                        env=guard.env,
+                        run_in=run_in,
+                        image=image,
+                        sha=job.sha,
+                        network=guard.network,
+                        services=svc,
+                    )
+                return await workspace.run_gate(
                     task,
                     repo=repo,
                     host=host,
@@ -1181,8 +1321,10 @@ class GateJobs:
                     image=image,
                     sha=job.sha,
                     network=guard.network,
-                    **extra,
                 )
+
+            try:
+                ran = await run_it(containerfile, services)
             except NotAllowed as failed:
                 if isinstance(failed, workspace.GateCapped):
                     stopped_names.add(chosen.name)
@@ -1193,27 +1335,17 @@ class GateJobs:
                     why=failed.message,
                     output=failed.hint or "",
                 )
-            if ran.image is not None and guard.image != ran.image:
-                fresh_repo = await RepoRecords(self._records).repo(repo.project, repo.name)
-                if fresh_repo is not None:
-                    stored_guard = fresh_repo.guards.get(chosen.name)
-                    if isinstance(stored_guard, Guard):
-                        updated = stored_guard.model_copy(
-                            update={
-                                "image": ran.image,
-                                "image_tag": guard.image_tag
-                                or (
-                                    guard.image
-                                    if guard.image and "@sha256:" not in guard.image
-                                    else None
-                                ),
-                            }
-                        )
-                        await RepoRecords(self._records).save_repo(
-                            fresh_repo.model_copy(
-                                update={"guards": {**fresh_repo.guards, chosen.name: updated}}
-                            )
-                        )
+            if (
+                containerfile is None
+                and ran.image is not None
+                and guard.image is not None
+                and not is_digest(guard.image)
+                and guard.image != ran.image
+            ):
+                tag = guard.image_tag or guard.image
+                await self._remember_resolved_image(
+                    repo.project, repo.name, chosen.name, guard.image, ran.image, tag
+                )
             return answer(
                 GuardState.PASSED,
                 exit_code=ran.exit_code,

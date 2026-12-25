@@ -201,3 +201,56 @@ async def test_resolve_tag_becomes_digest_and_a_digest_stays(tmp_path: Path) -> 
     assert resolved == "python@sha256:" + "b" * 64
     again = await resolve_image(shell, engine="docker", image=resolved)
     assert again == resolved
+
+
+async def test_inspect_tag_asks_the_registry_without_pulling(tmp_path: Path) -> None:
+    from udl.hosts.images import inspect_tag_digest
+
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    script = folder / "docker"
+    script.write_text(
+        "#!/bin/sh\n"
+        'echo "$*" >> ' + str(tmp_path / "log") + "\n"
+        'case "$*" in *imagetools*) echo "sha256:' + "c" * 64 + '"; exit 0;; esac\n'
+        "exit 1\n"
+    )
+    script.chmod(0o755)
+    host = Host.local(str(tmp_path)).model_copy(
+        update={"env": {"PATH": f"{folder}:{os.environ['PATH']}"}}
+    )
+    digest, problem = await inspect_tag_digest(LocalShell(host), engine="docker", tag="python:3.12")
+    assert problem is None
+    assert digest == "python@sha256:" + "c" * 64
+    assert "pull" not in (tmp_path / "log").read_text()
+
+
+async def test_cleanup_old_images_goes_by_last_use(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from udl.hosts.images import cleanup_old_images
+
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    script = folder / "docker"
+    script.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = images ]; then\n'
+        '  echo "id1|udl-built:old|2020-01-01 00:00:00 +0000"\n'
+        '  echo "id2|udl-built:used|2020-01-01 00:00:00 +0000"\n'
+        "fi\n"
+        "exit 0\n"
+    )
+    script.chmod(0o755)
+    host = Host.local(str(tmp_path)).model_copy(
+        update={"env": {"PATH": f"{folder}:{os.environ['PATH']}"}}
+    )
+    now = datetime(2026, 1, 15, tzinfo=UTC)
+    removed = await cleanup_old_images(
+        LocalShell(host),
+        engine="docker",
+        owner_id="o",
+        now=now,
+        last_used={"id2": now - timedelta(days=1)},
+    )
+    assert removed == ["id1"]

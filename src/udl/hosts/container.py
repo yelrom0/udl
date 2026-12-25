@@ -139,7 +139,7 @@ def container_argv(
     copy: str | None,
     mounts: Sequence[Mount],
     env: Mapping[str, str],
-    network: Literal["open", "none"],
+    network: str,
     memory: int | None,
     pids_limit: int,
     user: str | None,
@@ -147,6 +147,9 @@ def container_argv(
     workdir: str,
     interactive: bool = False,
     source_cwd: str | None = None,
+    read_only: bool = True,
+    cap_add: Sequence[str] = (),
+    network_alias: str | None = None,
 ) -> list[str]:
     """The engine command line that makes a container for one guard run."""
     check_image(image)
@@ -155,16 +158,18 @@ def container_argv(
         "create",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
-        "--read-only",
-        "--tmpfs",
-        "/tmp",  # noqa: S108 - (a tmpfs inside the container)
-        "--name",
-        name,
-        "--pids-limit",
-        str(pids_limit),
     ]
+    if read_only:
+        result += ["--read-only", "--tmpfs", "/tmp"]  # noqa: S108 - (a tmpfs inside the container)
+    for capability in cap_add:
+        result.append(f"--cap-add={capability}")
+    result += ["--name", name, "--pids-limit", str(pids_limit)]
     if network == "none":
         result += ["--network", "none"]
+    elif network != "open":
+        result += ["--network", network]
+        if network_alias is not None:
+            result += ["--network-alias", network_alias]
     if interactive:
         result.append("-i")
     if Path(engine).name == "podman":
@@ -209,7 +214,7 @@ class ContainerShell:
         copy: str,
         mounts: Sequence[Mount] = (),
         env: Mapping[str, str] | None = None,
-        network: Literal["open", "none"] = "open",
+        network: str = "open",
         memory: int | None = None,
         pids_limit: int = 512,
         user: str | None = None,
@@ -227,7 +232,7 @@ class ContainerShell:
         self.copy = copy
         self.mounts = list(mounts)
         self.own_env = dict(env or {})
-        self.network: Literal["open", "none"] = network
+        self.network = network
         self.memory = memory
         self.pids_limit = pids_limit
         self.user = user

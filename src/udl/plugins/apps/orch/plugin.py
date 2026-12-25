@@ -181,6 +181,7 @@ from udl.plugins.apps.orch.models import (
     AskRequest,
     AssignTaskRequest,
     BlockRequest,
+    CheckGuardImageRequest,
     CloseQuestionRequest,
     DeleteProjectRequest,
     DeleteRepoRequest,
@@ -209,7 +210,6 @@ from udl.plugins.apps.orch.models import (
     GetQuestionRequest,
     GetTaskRequest,
     Guard,
-    CheckGuardImageRequest,
     GuardImageCheck,
     GuardLast,
     Guards,
@@ -3543,7 +3543,7 @@ class Orch(AppPlugin[OrchSettings]):
     async def check_guard_image(self, request: CheckGuardImageRequest) -> GuardImageCheck:
         """Ask the engine whether the guard's tag points at a newer image than it kept."""
         from udl.hosts.container import choose_engine
-        from udl.hosts.images import is_digest, resolve_image
+        from udl.hosts.images import inspect_tag_digest, is_digest
 
         project, repo = await self._guard_place(request.project, request.repo)
         guards = project.guards if repo is None else repo.guards
@@ -3564,11 +3564,13 @@ class Orch(AppPlugin[OrchSettings]):
             host = await service.hosts.get(request.host)
             shell = await service.hosts.shell(request.host)
             engine = await choose_engine(shell, host.container_engine)
-            digest = await resolve_image(shell, engine=engine.binary, image=tag)
+            digest, problem = await inspect_tag_digest(shell, engine=engine.binary, tag=tag)
         except Exception as error:  # noqa: BLE001 - (the page shows the one-line reason)
             return GuardImageCheck(
                 name=request.name, image=found.image, tag=tag, problem=str(error)
             )
+        if problem is not None:
+            return GuardImageCheck(name=request.name, image=found.image, tag=tag, problem=problem)
         return GuardImageCheck(
             name=request.name,
             image=found.image,

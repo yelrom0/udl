@@ -637,6 +637,38 @@ def _looks_like_secret(name: str) -> bool:
     return any(word in _SECRET_WORD_PARTS for word in words)
 
 
+class Service(_Model):
+    """One helper service a container guard needs (62.6): a database or the like, on the job's
+    own network, ready before the guard starts and gone with it."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", use_attribute_docstrings=True, hide_input_in_errors=True
+    )
+
+    image: str
+    """Its image, by digest (`name@sha256:...`; a tag is looked up once and kept by digest)."""
+    env: dict[str, str] = Field(default_factory=dict)
+    """Plain environment values for it; a name or value that looks like a secret is refused."""
+    port: PositiveInt = 5432
+    """The port the service listens on inside the job's network."""
+    ready: Gate | None = None
+    """A command run inside the service until it succeeds; None: wait for the port."""
+    memory: PositiveInt | None = None
+    """Its memory limit in bytes."""
+
+    @model_validator(mode="after")
+    def _check(self) -> Service:
+        check_image(self.image)
+        for name, item in self.env.items():
+            if name in {"CI", "HOME", "PATH"}:
+                raise ValueError(f"environment name {name!r} is set by udl itself")
+            if _looks_like_secret(name):
+                raise ValueError(f"environment name {name!r} looks like a secret")
+            if mask_secrets(item) != item or _LOGIN_IN_URL.search(item) is not None:
+                raise ValueError(f"the value of environment name {name!r} looks like a secret")
+        return self
+
+
 class Guard(_Model):
     """One guard: a command that checks a push or runs on request (62.4)."""
 
@@ -674,20 +706,20 @@ class Guard(_Model):
     """A Containerfile path in the repo, for a guard that runs in a container."""
     network: Literal["open", "none"] = "open"
     """A container guard's network: open, or none."""
+    services: dict[str, Service] = Field(default_factory=dict)
+    """Helper services started on the job's own network for this guard (62.6)."""
 
     @model_validator(mode="after")
     def _container_needs_an_image(self) -> Guard:
         if self.run_in == "container":
             has_image = self.image is not None and self.image.strip() != ""
             has_file = self.containerfile is not None and self.containerfile.strip() != ""
-            if has_image == has_file:
+            if not has_image and not has_file:
                 raise ValueError(
                     "a guard that runs in a container needs an image or a containerfile"
                 )
-            if (
-                has_file
-                and (self.containerfile or "").startswith("/")
-                or ".." in (self.containerfile or "").split("/")
+            if (has_file and (self.containerfile or "").startswith("/")) or (
+                has_file and ".." in (self.containerfile or "").split("/")
             ):
                 raise ValueError("a containerfile path must be inside the repo")
         elif self.image is not None or self.containerfile is not None:
@@ -696,6 +728,8 @@ class Guard(_Model):
             )
         if self.image is not None:
             check_image(self.image)
+        if self.services and self.run_in == "host":
+            raise ValueError("services are only for a guard that runs in a container")
         return self
 
     @field_validator("env")
