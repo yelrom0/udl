@@ -102,3 +102,100 @@ async def test_docker_timeout_ends_the_container(docker_ok: None, tmp_path: Path
         ["docker", "ps", "-aq", "--filter", f"name=udl-guard-{job}"], check=False
     )
     assert listed.stdout.strip() == ""
+
+
+async def test_cache_volume_is_a_volume_owned_by_the_guard_and_a_task_gets_a_copy(
+    docker_ok: None, tmp_path: Path
+) -> None:
+    from udl.hosts.container import cache_mounts, cache_volume
+
+    base = LocalShell(Host.local(str(tmp_path)))
+    user = await host_user(base)
+    project = f"p{uuid4().hex[:8]}"
+    repo_name = f"r{uuid4().hex[:8]}"
+    task = f"T-{uuid4().hex[:8]}"
+    repo_volume = cache_volume("repo", project, repo_name)
+    task_volume = cache_volume("task", project, task)
+    try:
+        mounts = await cache_mounts(
+            base,
+            engine="docker",
+            image="python:3.12-slim",
+            project=project,
+            repo_name=repo_name,
+            task=task,
+            branch="main",
+            base_branch="main",
+            owner=user,
+        )
+        assert mounts[0].kind == "volume"
+        copy = tmp_path / "copy"
+        copy.mkdir()
+        job = uuid4().hex
+        shell = ContainerShell(
+            base,
+            engine="docker",
+            engine_name="docker",
+            image="python:3.12-slim",
+            job_id=job,
+            copy=str(copy),
+            mounts=mounts,
+            env={},
+            labels=["udl-tests"],
+            user=user,
+            network="none",
+        )
+        wrote = await shell.run(
+            ["sh", "-c", "echo base > /cache/file.txt && cat /cache/file.txt"], cwd=str(copy)
+        )
+        assert wrote.returncode == 0
+        assert "base" in wrote.stdout
+        task_mounts = await cache_mounts(
+            base,
+            engine="docker",
+            image="python:3.12-slim",
+            project=project,
+            repo_name=repo_name,
+            task=task,
+            branch="feat",
+            base_branch="main",
+            owner=user,
+        )
+        job2 = uuid4().hex
+        shell2 = ContainerShell(
+            base,
+            engine="docker",
+            engine_name="docker",
+            image="python:3.12-slim",
+            job_id=job2,
+            copy=str(copy),
+            mounts=task_mounts,
+            env={},
+            labels=["udl-tests"],
+            user=user,
+            network="none",
+        )
+        seen = await shell2.run(
+            ["sh", "-c", "cat /cache/file.txt; echo task > /cache/file.txt"], cwd=str(copy)
+        )
+        assert "base" in seen.stdout
+        again = await shell.run(["sh", "-c", "cat /cache/file.txt"], cwd=str(copy))
+        assert "base" in again.stdout
+        assert "task" not in again.stdout
+        for made in (job, job2):
+            listed = await base.run(
+                [
+                    "docker",
+                    "ps",
+                    "-a",
+                    "--filter",
+                    f"label=udl-guard={made}",
+                    "--format",
+                    "{{.ID}}",
+                ],
+                check=False,
+            )
+            assert listed.stdout.strip() == ""
+    finally:
+        for volume in (repo_volume, task_volume):
+            await base.run(["docker", "volume", "rm", "-f", volume], check=False)

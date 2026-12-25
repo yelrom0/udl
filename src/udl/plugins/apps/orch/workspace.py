@@ -710,6 +710,7 @@ async def run_gate(
             task=task.key,
             branch=task.branch or "",
             base_branch=repo.base_branch,
+            owner=user,
         )
         container_shell = ContainerShell(
             shell,
