@@ -20,25 +20,30 @@ default), it answers only requests for localhost: a web page that points its own
 import asyncio
 import importlib.metadata
 import ipaddress
+import json
 import logging
 import math
 import re
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated, Final
+from typing import Annotated, Final, TypeIs
 from urllib.parse import parse_qs, quote, urlsplit
+from uuid import uuid4
 
 # Package Imports
 from fastapi import FastAPI, Request, Response, Security
 from fastapi.responses import JSONResponse
+from fastapi.routing import iter_route_contexts
 from fastapi.security import APIKeyHeader
+from fastapi.sse import EventSourceResponse
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.routing import Match, Route
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Local Imports
+from udl.audit.context import RequestOrigin, current_origin
 from udl.automations.runtime import AutomationRuntime
 from udl.config import Settings
 from udl.core.operations import Caller, current_caller, current_workspace
@@ -163,6 +168,28 @@ async def require_api_key(
     renew_session_cookie(request, response, request.app.state.settings)
 
 
+async def _audit_keys(request: Request) -> JSONResponse:
+    """The hub's audit signing keys: the one it uses now and every earlier one."""
+    from udl.audit.keys import AuditSigningKeys
+    from udl.db.records import RecordQuery
+
+    workspaces = request.app.state.workspace_services
+    if request.app.state.settings.hub.enabled and workspaces is not None:
+        db = workspaces.hub
+    else:
+        db = request.app.state.service.db
+    found = await db.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    if not found:
+        return JSONResponse({"current": None, "keys": []})
+    record = found[0]
+    return JSONResponse(
+        {
+            "current": record.current,
+            "keys": [key.model_dump(mode="json") for key in record.keys],
+        }
+    )
+
+
 def accounts_callback_url(settings: Settings) -> str:
     """The URL OAuth authorizations send the browser back to: the public URL when one is
     configured, else this server's local address."""
@@ -243,11 +270,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        # (The MCP sessions end before any database closes: a call that is still running then, and
+        # its audit entry, end on an open one.)
+        if workspace_services is not None and workspace_runtimes is not None:
+            async with service, workspace_services, mcp.session_manager.run(), workspace_runtimes:
+                yield
+            return
         async with service, mcp.session_manager.run():
-            if workspace_services is not None and workspace_runtimes is not None:
-                async with workspace_services, workspace_runtimes:
-                    yield
-                return
             if not settings.automations.enabled:
                 yield
                 return
@@ -293,19 +322,31 @@ def create_app(
     # other detail.)
     app.router.routes.insert(0, Route("/healthz", _health, methods=["GET"]))
     app.router.routes.insert(0, Route("/readyz", _ready, methods=["GET"]))
+    app.router.routes.insert(
+        0, Route("/.well-known/udl-audit-keys.json", _audit_keys, methods=["GET"])
+    )
     # (The event stream before the generated routes: /events/stream is not /events/{id}.)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)
     add_routes(app, service.operations)  # (the operations plugins add)
     if settings.hub.enabled:
         add_hub_routes(app, hub_operations())  # (the hub's workspace operations)
+
     # (A route rather than a mount, which would answer only /mcp/...)
     tokens = _WorkspaceTokens(service, workspace_services)
     people = app.state.people
     for path in (MCP_PATH, "/w/{workspace}/mcp"):
         route = _McpRoute(
             path,
-            McpWorkspace(KeyRequired(mcp_endpoint, settings, tokens, people=people)),
+            McpWorkspace(
+                KeyRequired(
+                    McpConnect(mcp_endpoint, mcp_service, hub_services=lambda: workspace_services),
+                    settings,
+                    tokens,
+                    people=people,
+                    service_for=mcp_service,
+                )
+            ),
         )
         app.router.routes.append(route)
     # (Before /accounts/{account}; and a route of Starlette's, so no API key is asked for: the
@@ -337,10 +378,8 @@ def create_app(
         failed = ErrorInfo(code=ErrorCode.UDL_ERROR, message="udl failed; its log says why")
         return JSONResponse(failed.model_dump(mode="json"), 500)
 
-    from fastapi.sse import EventSourceResponse
-
-    from fastapi.routing import iter_route_contexts
-
+    # (The stream patterns are read once, after every route is there: a route added later is
+    # not a stream the middleware knows.)
     stream_patterns = tuple(
         route.path_regex
         for route in iter_route_contexts(app.routes)
@@ -456,6 +495,109 @@ class McpWorkspace:
             current_workspace.reset(chosen)
 
 
+def _is_object_dict(value: object) -> TypeIs[dict[object, object]]:
+    return isinstance(value, dict)
+
+
+class McpConnect:
+    """Writes an audit entry `mcp.connected` when an MCP client initializes a session, with
+    the name and version it calls itself."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        service_for: Callable[[], Awaitable[UDLService]],
+        *,
+        hub_services: Callable[[], WorkspaceServices | None] | None = None,
+    ) -> None:
+        self.app = app
+        self.service_for = service_for
+        self.hub_services = hub_services
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("method") != "POST":
+            await self.app(scope, receive, send)
+            return
+        chunks: list[bytes] = []
+        more = True
+        while more:
+            message = await receive()
+            chunks.append(message.get("body", b""))
+            more = message.get("more_body", False)
+        body = b"".join(chunks)
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        seen: list[int] = []
+
+        async def capture(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                seen.append(int(message.get("status", 0)))
+            await send(message)
+
+        await self.app(scope, replay, capture)
+        if seen != [200]:
+            return
+        try:
+            loaded: object = json.loads(body)
+        except ValueError, UnicodeDecodeError:
+            return
+        if not _is_object_dict(loaded) or loaded.get("method") != "initialize":
+            return
+        params = loaded.get("params")
+        info: object = params.get("clientInfo") if _is_object_dict(params) else None
+        client: dict[str, object] = {}
+        if _is_object_dict(info):
+            for key, value in info.items():
+                if isinstance(key, str) and (
+                    isinstance(value, (str, int, float, bool)) or value is None
+                ):
+                    client[key] = value
+        from udl.audit.writer import audit_mcp_connected, audit_switch
+
+        path = scope.get("path", "")
+        hub = self.hub_services() if self.hub_services is not None else None
+        if hub is not None and not (isinstance(path, str) and path.startswith("/w/")):
+            # (`/mcp` on a hub is not a workspace's: a hub tool must never open the default one.)
+            enabled, choices = await audit_switch(hub.audit_state, hub.settings.audit)
+            await audit_mcp_connected(
+                state=hub.audit_state,
+                db=hub.hub,
+                log_name="hub",
+                audit=hub.settings.audit,
+                enabled=enabled,
+                clock=hub.clock,
+                who=current_principal.get(),
+                client=client,
+                secret_store=hub.base_store(),
+                choices=choices,
+            )
+            return
+        try:
+            service = await self.service_for()
+        except UDLError:
+            return  # (an unknown or suspended workspace: the tool call itself says why)
+        enabled, choices = await audit_switch(service.audit_state, service.settings.audit)
+        await audit_mcp_connected(
+            state=service.audit_state,
+            db=service.db,
+            log_name=service.audit_log,
+            audit=service.settings.audit,
+            enabled=enabled,
+            clock=service.clock,
+            who=current_principal.get(),
+            client=client,
+            secret_store=service.secrets,
+            choices=choices,
+        )
+
+
 class KeyRequired:
     """An ASGI app (the MCP server) behind the API key, when the server has one."""
 
@@ -466,11 +608,13 @@ class KeyRequired:
         tokens: AgentTokens | None = None,
         *,
         people: PeopleAuth | None = None,
+        service_for: Callable[[], Awaitable[UDLService]] | None = None,
     ) -> None:
         self.app = app
         self.settings = settings
         self.tokens = tokens
         self.people = people
+        self.service_for = service_for
         """The hub's people stores, so a personal token reaches /mcp as it does the API."""
 
     def _challenge(self, scope: Scope, *, invalid_token: bool = False) -> str:
@@ -567,6 +711,7 @@ class KeyRequired:
             recheck,
             refuse,
             lambda: current_principal.reset(called),
+            service_for=self.service_for,
         )
         await stream.run()
 
@@ -585,9 +730,7 @@ class CalledThroughTheAPI:
     """Marks the operations a request runs as the API's (current_caller), in the request's own
     task (a plain ASGI middleware, unlike Starlette's BaseHTTPMiddleware)."""
 
-    def __init__(
-        self, app: ASGIApp, *, stream_patterns: tuple[re.Pattern[str], ...] = ()
-    ) -> None:
+    def __init__(self, app: ASGIApp, *, stream_patterns: tuple[re.Pattern[str], ...] = ()) -> None:
         self.app = app
         self.stream_patterns = stream_patterns
 
@@ -614,12 +757,29 @@ class CalledThroughTheAPI:
                 await response(scope, receive, send)
                 return
             workspace = asked[0]
+        request_id = headers.get("x-request-id") or uuid4().hex
+        client = scope.get("client")
+        origin_data = RequestOrigin(
+            address=client[0] if client is not None else None,
+            user_agent=headers.get("user-agent"),
+            request_id=request_id,
+        )
         called = current_caller.set(Caller.API)
         chosen = current_workspace.set(workspace)
         principal = current_principal.set(None)
+        origin = current_origin.set(origin_data)
+
+        async def send_with_request_id(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                outgoing = MutableHeaders(scope=message)
+                if "x-request-id" not in outgoing:
+                    outgoing["X-Request-ID"] = request_id
+            await send(message)
+
         try:
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, send_with_request_id)
         finally:
+            current_origin.reset(origin)
             current_principal.reset(principal)
             current_workspace.reset(chosen)
             current_caller.reset(called)

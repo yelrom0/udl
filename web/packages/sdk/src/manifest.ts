@@ -114,6 +114,11 @@ export type Id2 = string;
  */
 export type Title2 = string;
 /**
+ * `start` stands beside the workspace (at the top of a phone's menu); `end` is beside the
+ * theme switch, as before.
+ */
+export type Place = "start" | "end";
+/**
  * What it draws in the navbar (29.16): orch's bell is the first.
  */
 export type Header = HeaderItem[];
@@ -223,11 +228,13 @@ export interface Panel {
   shortcut?: Shortcut;
 }
 /**
- * Something the shell draws in the navbar, beside the theme switch (29.16).
+ * Something the shell draws in the navbar (29.16): beside the workspace, or beside the theme
+ * switch.
  */
 export interface HeaderItem {
   id: Id2;
   title: Title2;
+  place?: Place;
 }
 /**
  * How a UI plugin guides the page udl generates for its plugin (24.7): everything here is

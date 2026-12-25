@@ -6,7 +6,7 @@ import { API_KEY, gotoWorkspace, SIGNED_OUT } from "./helpers";
 test("the shell loads", async ({ page }) => {
 	await gotoWorkspace(page, "/ui/");
 
-	await expect(page.getByRole("link", { name: "udl" })).toBeVisible();
+	await expect(page.getByRole("link", { name: "udl", exact: true })).toBeVisible();
 	await expect(page.locator("html")).toHaveAttribute("data-theme", /light|dark/);
 });
 

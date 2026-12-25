@@ -7,15 +7,14 @@
 
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import { workspaceFromLocation } from "../workspace";
+import { scopedKey } from "../workspace";
 
 /** Where the choice is kept. */
 export const KEY = "udl.panels";
 
 /** The key for this page's workspace: the plain key for `default`, a scoped one otherwise. */
 function storageKey(): string {
-	const workspace = workspaceFromLocation();
-	return workspace === null || workspace === "default" ? KEY : `${KEY}:${workspace}`;
+	return scopedKey(KEY);
 }
 
 /** How wide a docked panel is until it is dragged. */

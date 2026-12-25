@@ -29,7 +29,9 @@ from support.clock import FakeClock
 from support.engine import registry
 from support.interfaces import Harness
 from support.ports import free_port
-from udl.config import APISettings, WebSettings
+from udl.config import APISettings, Settings, WebSettings
+from udl.core.jobs import InstanceLock
+from udl.core.service import UDLService
 from udl.errors import UDLError
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
@@ -41,7 +43,7 @@ from udl.interfaces.cli.commands.remote import (
 )
 from udl.interfaces.remote import RemoteHub, find_hub, token_ref
 from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
-from udl.people.records import Membership, Role, User, UserStatus
+from udl.people.records import Invite, Membership, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens
 from udl.plugins.databases.sqlite import SQLitePlugin
@@ -51,7 +53,14 @@ KEY: Final = "s3cret"
 
 @contextmanager
 def hub_served(
-    tmp_path: Path, *, oauth_enabled: bool = True
+    tmp_path: Path,
+    *,
+    oauth_enabled: bool = True,
+    workspaces: tuple[str, ...] = ("default",),
+    token_workspaces: list[str] | None = None,
+    revoked: bool = False,
+    extra_members: tuple[tuple[str, str], ...] = (),
+    invites: tuple[tuple[str, str], ...] = (),
 ) -> Generator[tuple[str, str, FakeClock, str]]:
     """A real hub with OAuth enabled, one user and a session cookie, and one personal token."""
     clock = FakeClock()
@@ -87,7 +96,8 @@ def hub_served(
         manager = hub_manager(settings, plugin_registry, clock=clock)
         await manager.connect()
         try:
-            await manager.upsert_record(Workspace(name="default"))
+            for workspace in workspaces:
+                await manager.upsert_record(Workspace(name=workspace))
             user = await manager.upsert_record(
                 User(
                     handle="alice",
@@ -97,20 +107,65 @@ def hub_served(
                     hub_admin=True,
                 )
             )
-            await manager.upsert_record(
-                Membership(user="alice", workspace="default", role=Role.OWNER)
-            )
+            for workspace in workspaces:
+                await manager.upsert_record(
+                    Membership(user="alice", workspace=workspace, role=Role.OWNER)
+                )
+            for handle, workspace in extra_members:
+                await manager.upsert_record(
+                    User(
+                        handle=handle,
+                        display_name=handle.title(),
+                        email=f"{handle}@example.com",
+                        status=UserStatus.ACTIVE,
+                    )
+                )
+                await manager.upsert_record(
+                    Membership(user=handle, workspace=workspace, role=Role.MEMBER)
+                )
+            for workspace, email in invites:
+                await manager.upsert_record(
+                    Invite(
+                        workspace=workspace,
+                        role=Role.MEMBER,
+                        email=email,
+                        token_hash=f"hash-{workspace}-{email}",
+                        created_by="alice",
+                    )
+                )
             sessions = PersonSessions(manager, clock=clock)
             cookie = await sessions.sign_in(user, signed_in_with="password")
-            issued = await AccessTokens(manager, clock=clock).issue(
-                "alice", "script", scopes=["read", "write"], workspaces=["default"]
+            tokens = AccessTokens(manager, clock=clock)
+            issued = await tokens.issue(
+                "alice",
+                "script",
+                scopes=["read", "write"],
+                workspaces=token_workspaces if token_workspaces is not None else list(workspaces),
             )
+            if revoked:
+                await tokens.revoke(issued.access_token.id)
             return cookie, issued.token
         finally:
             await manager.close()
 
     cookie, token = asyncio.run(seed())
-    app = create_app(hub.settings, make_service=hub.service)
+    calls = 0
+
+    def make_service(config: Settings) -> UDLService:
+        nonlocal calls
+        calls += 1
+        return UDLService(
+            config,
+            registry=plugin_registry,
+            clock=clock,
+            lock=InstanceLock(tmp_path / f"lock-{calls}"),
+            progress_interval=0,
+        )
+
+    app = create_app(
+        hub.settings,
+        make_service=make_service if len(workspaces) > 1 else hub.service,
+    )
     serving = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=serving.run, daemon=True)
     thread.start()
@@ -164,12 +219,48 @@ def _stored(local: Harness) -> tuple[bool, bool]:
     return asyncio.run(check())
 
 
+def _stored_workspace(local: Harness) -> str | None:
+    async def check() -> str | None:
+        async with local.db:
+            hub = await find_hub(local.db, "prod")
+            return None if hub is None else hub.workspace
+
+    return asyncio.run(check())
+
+
+def _stored_token(local: Harness) -> str:
+    async def check() -> str:
+        async with local.db:
+            token = await local.secrets.get(token_ref("prod"))
+            assert token is not None
+            return token.get_secret_value()
+
+    return asyncio.run(check())
+
+
+def _set_site(url: str, token: str, workspace: str, site: str) -> None:
+    async def work() -> None:
+        async with httpx.AsyncClient(base_url=url) as client:
+            answer = await client.put(
+                f"/sites/{site}/strategies",
+                json={"tool": "yt-dlp"},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-UDL-Workspace": workspace,
+                },
+            )
+            assert answer.status_code == 200, answer.text
+
+    asyncio.run(work())
+
+
 def _schedule_approval(
     url: str,
     cookie: str,
     clock: FakeClock,
     code: str,
     done: list[bool] | None = None,
+    workspace: str = "default",
 ) -> None:
     async def approve() -> None:
         async with httpx.AsyncClient(base_url=url) as client:
@@ -184,7 +275,7 @@ def _schedule_approval(
                 json={
                     "user_code": code,
                     "allow": True,
-                    "workspace": "default",
+                    "workspace": workspace,
                     "scopes": ["read", "write"],
                 },
                 headers={
@@ -202,14 +293,19 @@ def _schedule_approval(
 
 
 def _capture_echo(
-    seen: list[str], url: str, cookie: str, clock: FakeClock, done: list[bool] | None = None
+    seen: list[str],
+    url: str,
+    cookie: str,
+    clock: FakeClock,
+    done: list[bool] | None = None,
+    workspace: str = "default",
 ) -> Callable[..., None]:
     def echo(text: object = "", *args: object, **kwargs: object) -> None:
         line = str(text)
         seen.append(line)
         match = re.search(r"code:\s*([A-Z0-9-]+)", line)
         if match is not None:
-            _schedule_approval(url, cookie, clock, match.group(1), done)
+            _schedule_approval(url, cookie, clock, match.group(1), done, workspace)
 
     return echo
 
@@ -368,6 +464,296 @@ def test_login_token_option_still_reads_a_token_from_stdin(tmp_path: Path) -> No
         assert _stored(local) == (True, True)
 
 
+def test_login_with_a_token_for_b_stores_b_and_uses_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path, workspaces=("default", "b"), token_workspaces=["b"]) as (
+        url,
+        _cookie,
+        _clock,
+        token,
+    ):
+        _set_site(url, token, "b", "b.example")
+        by_option = cli(
+            "--workspace", "b", "login", url, "--name", "prod", "--token", stdin=f"{token}\n"
+        )
+        assert by_option.exit_code == 0, by_option.output
+        assert _stored_workspace(local) == "b"
+        listed = cli("--hub", "prod", "sites", "list", "--json")
+        assert listed.exit_code == 0, listed.output
+        assert "b.example" in listed.stdout
+        assert _stored_token(local) == token
+
+        cli("logout", "prod")
+        monkeypatch.setenv("UDL_WORKSPACE", "b")
+        by_env = cli("login", url, "--name", "prod", "--token", stdin=f"{token}\n")
+        assert by_env.exit_code == 0, by_env.output
+        assert _stored_workspace(local) == "b"
+
+
+def test_login_with_a_token_for_b_without_a_workspace_says_to_use_workspace(
+    tmp_path: Path,
+) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path, workspaces=("default", "b"), token_workspaces=["b"]) as (
+        url,
+        _cookie,
+        _clock,
+        token,
+    ):
+        result = cli("login", url, "--name", "prod", "--token", stdin=f"{token}\n")
+    assert result.exit_code == 1
+    assert "--workspace" in result.output
+    assert _stored(local) == (False, False)
+
+
+def test_login_with_a_token_for_default_at_workspace_b_says_so(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path, workspaces=("default", "b"), token_workspaces=["default"]) as (
+        url,
+        _cookie,
+        _clock,
+        token,
+    ):
+        result = cli(
+            "--workspace", "b", "login", url, "--name", "prod", "--token", stdin=f"{token}\n"
+        )
+    assert result.exit_code == 1
+    assert "not for workspace" in result.output
+    assert "--workspace" in result.output
+    assert _stored(local) == (False, False)
+
+
+def test_login_with_a_revoked_token_still_says_it_is_unknown_expired_or_revoked(
+    tmp_path: Path,
+) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(
+        tmp_path, workspaces=("default", "b"), token_workspaces=["b"], revoked=True
+    ) as (url, _cookie, _clock, token):
+        result = cli(
+            "--workspace", "b", "login", url, "--name", "prod", "--token", stdin=f"{token}\n"
+        )
+    assert result.exit_code == 1
+    assert "unknown, expired or revoked" in result.output
+    assert "--workspace" not in result.output
+    assert _stored(local) == (False, False)
+
+
+def test_login_with_a_browser_sign_in_approved_for_b_stores_b(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path, workspaces=("default", "b")) as (url, cookie, clock, _token):
+        seen: list[str] = []
+        done: list[bool] = []
+        monkeypatch.setattr("udl.interfaces.cli.commands.remote.sys.platform", "linux")
+        monkeypatch.setenv("DISPLAY", ":99")
+        with monkeypatch.context() as local_monkeypatch:
+            local_monkeypatch.setattr(
+                "udl.interfaces.cli.commands.remote.typer.echo",
+                _capture_echo(seen, url, cookie, clock, done, "b"),
+            )
+
+            def no_browser(_address: str) -> bool:
+                return False
+
+            local_monkeypatch.setattr(webbrowser, "open", no_browser)
+            result = cli("login", url, "--name", "prod")
+        assert result.exit_code == 0, result.output
+        assert done == [True]
+        assert _stored_workspace(local) == "b"
+        _set_site(url, _stored_token(local), "b", "from-browser.example")
+        listed = cli("--hub", "prod", "sites", "list", "--json")
+        assert listed.exit_code == 0, listed.output
+        assert "from-browser.example" in listed.stdout
+
+
+def test_later_commands_use_the_logged_in_workspace_and_workspace_option_goes_to_default(
+    tmp_path: Path,
+) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path, workspaces=("default", "b"), token_workspaces=["default", "b"]) as (
+        url,
+        _cookie,
+        _clock,
+        token,
+    ):
+        _set_site(url, token, "b", "b.example")
+        _set_site(url, token, "default", "default.example")
+        logged_in = cli(
+            "--workspace", "b", "login", url, "--name", "prod", "--token", stdin=f"{token}\n"
+        )
+        assert logged_in.exit_code == 0, logged_in.output
+        in_b = cli("--hub", "prod", "sites", "list", "--json")
+        in_default = cli("--workspace", "default", "--hub", "prod", "sites", "list", "--json")
+    assert in_b.exit_code == 0, in_b.output
+    assert "b.example" in in_b.stdout
+    assert "default.example" not in in_b.stdout
+    assert in_default.exit_code == 0, in_default.output
+    assert "default.example" in in_default.stdout
+    assert "b.example" not in in_default.stdout
+
+
+def test_udl_mcp_hub_uses_the_logged_in_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp.server.mcpserver import MCPServer
+    from mcp_types import CallToolResult
+
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    seen: list[str] = []
+
+    async def run_stdio(_server: MCPServer) -> None:
+        answer = await _server.call_tool("list_sites", {})
+        assert isinstance(answer, CallToolResult)
+        seen.append(json.dumps(answer.structured_content))
+
+    monkeypatch.setattr(MCPServer, "run_stdio_async", run_stdio)
+    with hub_served(tmp_path, workspaces=("default", "b"), token_workspaces=["b"]) as (
+        url,
+        _cookie,
+        _clock,
+        token,
+    ):
+        _set_site(url, token, "b", "mcp-b.example")
+        logged_in = cli(
+            "--workspace", "b", "login", url, "--name", "prod", "--token", stdin=f"{token}\n"
+        )
+        assert logged_in.exit_code == 0, logged_in.output
+        result = cli("mcp", "--hub", "prod")
+    assert result.exit_code == 0, result.output
+    assert any("mcp-b.example" in text for text in seen)
+
+
+def test_a_hub_logged_in_to_before_keeps_using_default(tmp_path: Path) -> None:
+    from udl.interfaces.remote import save_hub
+
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path, workspaces=("default", "b"), token_workspaces=["default", "b"]) as (
+        url,
+        _cookie,
+        _clock,
+        token,
+    ):
+        _set_site(url, token, "default", "old-default.example")
+        _set_site(url, token, "b", "new-b.example")
+
+        async def store_old() -> None:
+            async with local.db:
+                await save_hub(local.db, RemoteHub(name="prod", url=url))
+                await local.secrets.set(token_ref("prod"), SecretStr(token))
+
+        asyncio.run(store_old())
+        listed = cli("--hub", "prod", "sites", "list", "--json")
+    assert listed.exit_code == 0, listed.output
+    assert "old-default.example" in listed.stdout
+    assert "new-b.example" not in listed.stdout
+
+
+def test_login_refuses_an_invalid_workspace_name_and_keeps_the_hub(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path, workspaces=("default", "b"), token_workspaces=["default", "b"]) as (
+        url,
+        _cookie,
+        _clock,
+        token,
+    ):
+        good = cli(
+            "--workspace",
+            "default",
+            "login",
+            url,
+            "--name",
+            "prod",
+            "--token",
+            stdin=f"{token}\n",
+        )
+        assert good.exit_code == 0, good.output
+        bad = cli(
+            "--workspace",
+            "my ws",
+            "login",
+            url,
+            "--name",
+            "prod",
+            "--token",
+            stdin=f"{token}\n",
+        )
+        assert bad.exit_code == 2, bad.output
+        assert "workspace's name is not valid" in bad.output
+        assert _stored_workspace(local) == "default"
+        listed = cli("--hub", "prod", "sites", "list", "--json")
+    assert listed.exit_code == 0, listed.output
+
+
+def test_members_and_invites_use_the_stored_workspace_without_workspace_option(
+    tmp_path: Path,
+) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(
+        tmp_path,
+        workspaces=("default", "b"),
+        token_workspaces=["default", "b"],
+        extra_members=(("bob", "b"),),
+        invites=(("b", "new@example.com"), ("default", "old@example.com")),
+    ) as (url, _cookie, _clock, token):
+        logged_in = cli(
+            "--workspace", "b", "login", url, "--name", "prod", "--token", stdin=f"{token}\n"
+        )
+        assert logged_in.exit_code == 0, logged_in.output
+        members = cli("--hub", "prod", "users", "--json")
+        assert members.exit_code == 0, members.output
+        assert [one["handle"] for one in json.loads(members.output)["users"]] == ["alice", "bob"]
+        invites = cli("--hub", "prod", "users", "invites", "--json")
+        assert invites.exit_code == 0, invites.output
+        assert [one["email"] for one in json.loads(invites.output)["invites"]] == [
+            "new@example.com"
+        ]
+
+
+def test_members_and_invites_use_default_when_the_hub_has_no_stored_workspace(
+    tmp_path: Path,
+) -> None:
+    from udl.interfaces.remote import save_hub
+
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(
+        tmp_path,
+        workspaces=("default", "b"),
+        token_workspaces=["default", "b"],
+        extra_members=(("bob", "b"),),
+        invites=(("b", "new@example.com"), ("default", "old@example.com")),
+    ) as (url, _cookie, _clock, token):
+
+        async def store_old() -> None:
+            async with local.db:
+                await save_hub(local.db, RemoteHub(name="prod", url=url))
+                await local.secrets.set(token_ref("prod"), SecretStr(token))
+
+        asyncio.run(store_old())
+        members = cli("--hub", "prod", "users", "--json")
+        assert members.exit_code == 0, members.output
+        assert [one["handle"] for one in json.loads(members.output)["users"]] == ["alice"]
+        invites = cli("--hub", "prod", "users", "invites", "--json")
+        assert invites.exit_code == 0, invites.output
+        assert [one["email"] for one in json.loads(invites.output)["invites"]] == [
+            "old@example.com"
+        ]
+
+
 def test_ctrl_c_leaves_nothing_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     local = Harness(tmp_path / "local")
     cli = CLI(local)
@@ -472,8 +858,9 @@ async def test_device_login_slow_down_waits_longer_and_succeeds() -> None:
 
     with fake_hub(_device_start, token=token) as url:
         clock = ImmediateClock()
-        result = await _device_login(RemoteHub(name="hub", url=url), url, clock)
-    assert result == "tok"
+        granted, workspace = await _device_login(RemoteHub(name="hub", url=url), url, clock)
+    assert granted == "tok"
+    assert workspace is None
     assert clock.slept == [timedelta(seconds=5), timedelta(seconds=10)]
 
 

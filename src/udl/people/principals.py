@@ -35,6 +35,13 @@ class PrincipalKind(StrEnum):
     SYSTEM = "system"  # (udl itself, or a system task)
 
 
+def browser_caller(who: Principal | None) -> bool:
+    """Whether `who` is a signed-in browser session or the server's own key."""
+    if who is None or who.kind is PrincipalKind.OWNER:
+        return True
+    return who.kind is PrincipalKind.USER and who.scopes is None
+
+
 class Principal(BaseModel):
     """Who an operation is being run for: the server's owner, a person, an agent, or a chat.
 
@@ -48,6 +55,9 @@ class Principal(BaseModel):
     role: str | None = None
     """The agent's role (implementer, manager or reviewer), or a person's role in the workspace;
     an owner has none."""
+    roles: tuple[str, ...] | None = None
+    """The built-in roles an agent (its `access`) or an automation runs with (57.4); None is
+    the old agent shape, read from `role` and its powers."""
     chat: UUID | None = None
     """The chat a chat's token is for (None for an owner and for an agent)."""
     user_id: UUID | None = None

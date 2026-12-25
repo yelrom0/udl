@@ -81,6 +81,8 @@ __all__ = [
     "BranchPattern",
     "ChatPermissionState",
     "CloseQuestionRequest",
+    "DayProgress",
+    "DayTask",
     "DeleteProjectRequest",
     "DeleteRepoRequest",
     "DropActionRequest",
@@ -568,6 +570,8 @@ class Project(_Model):
     `orch_set_auto_merge`)."""
     merger: str | None = None
     """The agent that merges them: a reviewer or a manager of this project (28.7)."""
+    stack: bool = False
+    """Whether a task may start on top of one that is not merged yet (63.4)."""
 
 
 class ProjectChanged(BaseModel):
@@ -784,6 +788,10 @@ class Task(_Model):
     """The branch it is done on (its repo's branch pattern), once it has one."""
     worktree: str | None = None
     """The worktree it is done in, once the dispatcher has made one."""
+    stacked_on: str | None = None
+    """The task below this one, by key, when its branch is built on that task (63.4)."""
+    base_sha: str | None = None
+    """The commit this task's branch was made off, when it is stacked on another task (63.4)."""
     updated_by: str = ""
     """Who last moved it (a role, or an agent's name)."""
     size: Size | None = None
@@ -1940,8 +1948,8 @@ class Inbox(_Model):
     merge, what is being asked, and what only a person can do — with what every agent is doing
     beside them (28.4). It reads: nothing changes."""
 
-    project: Name
-    """The project it is of."""
+    project: Name | None = None
+    """The project it is of, or None when the caller may read none (an empty inbox)."""
     who: Literal["me", "all"]
     """Whose inbox this is: `me` or `all` (the default the server used)."""
     merge: MergeList
@@ -2115,6 +2123,17 @@ class SetProjectRequest(_Model):
     refused — `orch_set_auto_merge` is its only writer."""
     merger: str | None = None
     """The agent that merges them (28.7): kept as it is, and a change is refused."""
+    stack: bool | None = Field(
+        default=None,
+        json_schema_extra=ui_field(
+            label="Stack tasks",
+            help=(
+                "Start a task on top of one that isn't merged yet. Each task above is rebased "
+                "when the one below moves or merges."
+            ),
+        ),
+    )
+    """Whether a task may start on top of one that is not merged yet (63.4)."""
 
 
 class SetAutoMergeRequest(_Model):
@@ -2416,6 +2435,34 @@ class RecentTask(_Model):
     """How long it really took (its working time)."""
 
 
+class DayTask(_Model):
+    """One task merged on a day: what the day's list says it was."""
+
+    key: Key
+    """Its key."""
+    title: Title
+    """What it is called."""
+    feature: Key
+    """The feature it is part of."""
+    size: Size | None = None
+    """How big it was (None: not sized)."""
+    points: NonNegativeInt = 0
+    """What its size is worth."""
+    merged_at: AwareDatetime
+    """When it merged that day."""
+
+
+class DayProgress(_Model):
+    """The tasks merged on the day asked for (45.5): the day's list behind the burn-up's jump."""
+
+    day: date
+    """The day."""
+    points: NonNegativeInt = 0
+    """The points merged that day."""
+    tasks: list[DayTask] = Field(default_factory=list[DayTask])
+    """The tasks merged that day, by key (unsized ones have size None and 0 points)."""
+
+
 class Progress(_Model):
     """A project's progress (27.10): its burn-up, its pace, its forecast, its features, its
     models and the tasks merged lately."""
@@ -2440,6 +2487,8 @@ class Progress(_Model):
     """The last 20 merged, sized tasks."""
     estimate_ratio: float = 0.0
     """The median of actual ÷ estimated over them (how far the estimates are off)."""
+    day: DayProgress | None = None
+    """The tasks merged on the day asked for (None when no day was asked for)."""
 
 
 class ProgressRequest(_Model):
@@ -2448,7 +2497,11 @@ class ProgressRequest(_Model):
     project: Name
     """The project."""
     since: AwareDatetime | None = None
-    """The day the series starts (None: thirty days before now)."""
+    """The day the series starts (None: thirty days before now; ignored when `all` is true)."""
+    all: bool = False
+    """Start the series at the earliest task day, not thirty days before now (ignores `since`)."""
+    day: date | None = None
+    """The day whose merged tasks to list (None: none)."""
 
 
 class Estimate(_Model):

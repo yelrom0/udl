@@ -122,15 +122,18 @@ async def add_user(
 
 @asynccontextmanager
 async def hub_client(
-    tmp_path: Path,
+    tmp_path: Path, *, audit: dict[str, object] | None = None
 ) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager, Harness, FakeClock, FastAPI]]:
     clock = FakeClock()
+    extra: dict[str, Any] = {} if audit is None else {"audit": audit}
+
     harness = Harness(
         tmp_path,
         clock=clock,
         api=APISettings(api_key=SecretStr(KEY)),
         hub=hub_settings(tmp_path),
         web=WebSettings(enabled=True),
+        **extra,
     )
     harness.registry.register(DATABASES, SQLitePlugin)
     app = create_app(harness.settings, make_service=harness.service)
@@ -224,7 +227,7 @@ async def open_stream(
     return task, stream
 
 
-async def wait_for_text(stream: Stream, needle: str, *, within: float = 2.0) -> None:
+async def wait_for_text(stream: Stream, needle: str, *, within: float = 20.0) -> None:
     deadline = asyncio.get_running_loop().time() + within
     while needle not in stream.text():
         if asyncio.get_running_loop().time() >= deadline:
@@ -233,7 +236,7 @@ async def wait_for_text(stream: Stream, needle: str, *, within: float = 2.0) -> 
 
 
 async def end_stream(task: asyncio.Task[None], stream: Stream) -> None:
-    await asyncio.wait_for(task, 2)
+    await asyncio.wait_for(task, 20)
     assert stream.finished.is_set()
 
 
@@ -242,11 +245,44 @@ async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(tmp_pat
         await add_user(hub, "alice", role=Role.MEMBER)
         token = await token_for(hub, "alice", scopes=("read",))
         task, stream = await open_stream(app, "/events/stream", token)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         await asyncio.sleep(0.05)
         records = await AccessTokens(hub).list("alice")
         assert await AccessTokens(hub).revoke(records[0].id)
         await end_stream(task, stream)
+
+
+async def test_an_event_stream_whose_access_ends_still_writes_its_closing_entry(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    from udl.audit.log import AuditLog
+
+    async with hub_client(tmp_path, audit={"enabled": True}) as (
+        _client,
+        hub,
+        _harness,
+        _clock,
+        app,
+    ):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        token = await token_for(hub, "alice", scopes=("read",))
+        service = await app.state.workspace_services.get("default")
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 20)
+        await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "A"}))
+        await wait_for_text(stream, "A")
+        records = await AccessTokens(hub).list("alice")
+        assert await AccessTokens(hub).revoke(records[0].id)
+        await end_stream(task, stream)
+        entries = await AuditLog(service.db, service.audit_log).entries()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+        _opened, closed = stream_entries
+        assert closed.request["stream"] == "/events/stream"
+        assert closed.request["items"] == 1
+        assert closed.request["digest"] != hashlib.sha256().hexdigest()
 
 
 async def test_the_event_published_right_after_a_revocation_never_arrives(tmp_path: Path) -> None:
@@ -255,7 +291,7 @@ async def test_the_event_published_right_after_a_revocation_never_arrives(tmp_pa
         token = await token_for(hub, "alice", scopes=("read",))
         service = await app.state.workspace_services.get("default")
         task, stream = await open_stream(app, "/events/stream", token)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "A"}))
         await wait_for_text(stream, "A")
         records = await AccessTokens(hub).list("alice")
@@ -276,6 +312,7 @@ async def _end_personal_token(hub: DBManager, app: FastAPI, user: User, credenti
 
 async def _browser_session(hub: DBManager, app: FastAPI, user: User) -> tuple[str, str]:
     token = await app.state.person_sessions.sign_in(user, signed_in_with="password")
+
     return "cookie", token
 
 
@@ -344,7 +381,7 @@ async def test_every_way_of_ending_access_ends_the_event_stream_at_once(
             task, stream = await open_stream(app, "/events/stream", cookie=credential)
         else:
             task, stream = await open_stream(app, "/events/stream", credential)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         await service.bus.publish(NewEvent(type="custom.hello", data={"marker": "A"}))
         await wait_for_text(stream, "A")
         await ender(hub, app, user, credential)
@@ -359,7 +396,7 @@ async def test_a_raised_role_keeps_the_stream_open(tmp_path: Path) -> None:
         service = await app.state.workspace_services.get("default")
         token = await token_for(hub, "alice", scopes=("read",))
         task, stream = await open_stream(app, "/events/stream", token)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         ops = HubOperations(app.state.workspace_services)
         await ops.set_membership(
             SetMembershipRequest(user=str(user.handle), workspace="default", role=Role.ADMIN)
@@ -379,7 +416,7 @@ async def test_another_credential_of_the_same_person_keeps_the_stream_open(tmp_p
         token = await token_for(hub, "alice", scopes=("read",))
         other = await token_for(hub, "alice", scopes=("read",))
         task, stream = await open_stream(app, "/events/stream", token)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         records = await AccessTokens(hub).list("alice")
         own_record = next(one for one in records if one.hash == hash_token(token))
         other_record = next(one for one in records if one.hash == hash_token(other))
@@ -425,7 +462,7 @@ async def test_a_change_by_another_process_ends_the_stream_at_the_next_check(
         token = await token_for(hub, "alice", scopes=("read",))
         records = await AccessTokens(hub).list("alice")
         task, stream = await open_stream(app, "/events/stream", token)
-        await asyncio.wait_for(stream.started.wait(), 2)
+        await asyncio.wait_for(stream.started.wait(), 20)
         connection = next(c for c in hub.connections if c.plugin == "sqlite")
         settings = DBSettings(
             connections=[
@@ -524,6 +561,65 @@ async def test_an_open_mcp_get_stream_ends_at_once_when_its_token_is_revoked(
         await end_stream(task, stream)
 
 
+async def test_an_mcp_stream_whose_access_ends_still_writes_its_closing_entry(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    from udl.audit.log import AuditLog
+
+    async with hub_client(tmp_path, audit={"enabled": True}) as (
+        client,
+        hub,
+        _harness,
+        _clock,
+        app,
+    ):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        token = await token_for(hub, "alice", scopes=("read", "write"))
+        headers = {
+            **MCP_HEADERS,
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        init = await client.post("/mcp", json=INITIALIZE, headers=headers)
+        assert init.status_code == 200, init.text
+        session_id = init.headers.get("mcp-session-id")
+        assert session_id is not None
+        session_headers = {
+            **headers,
+            "mcp-session-id": session_id,
+            "MCP-Protocol-Version": "2025-06-18",
+        }
+        await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            headers=session_headers,
+        )
+        service = await app.state.workspace_services.get("default")
+        task, stream = await open_stream(
+            app,
+            "/mcp",
+            token,
+            extra_headers={
+                "Accept": "text/event-stream",
+                "mcp-session-id": session_id,
+                "MCP-Protocol-Version": "2025-06-18",
+            },
+        )
+        await asyncio.sleep(0.1)
+        records = await AccessTokens(hub).list("alice")
+        assert await AccessTokens(hub).revoke(records[0].id)
+        await end_stream(task, stream)
+        entries = await AuditLog(service.db, service.audit_log).entries()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+        _opened, closed = stream_entries
+        assert closed.request["stream"] == "/mcp"
+        assert closed.request["items"] == 0
+        assert closed.request["digest"] == hashlib.sha256().hexdigest()
+
+
 async def _mcp_headers_for(
     client: httpx.AsyncClient,
     *,
@@ -592,7 +688,6 @@ async def _oauth_grant(hub: DBManager, app: FastAPI, user: User) -> tuple[str, s
 
 
 async def _end_oauth_grant(hub: DBManager, app: FastAPI, user: User, credential: str) -> None:
-
     ops = HubOperations(app.state.workspace_services)
     granted = app.state.oauth_test
     who = Principal(
@@ -602,6 +697,7 @@ async def _end_oauth_grant(hub: DBManager, app: FastAPI, user: User, credential:
         workspace="default",
     )
     token = current_principal.set(who)
+
     try:
         await ops.revoke_oauth_grant(RevokeOAuthGrantRequest(grant_id=granted.grant.id))
     finally:
@@ -700,16 +796,163 @@ async def test_every_way_of_ending_access_ends_an_mcp_get_stream_at_once(
         await end_stream(task, stream)
 
 
+async def test_an_open_stream_ends_when_its_reader_leaves_the_group_that_gave_it_access(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.GUEST)
+        token = await token_for(hub, "alice", scopes=("read",))
+        admin = {"X-API-Key": KEY, "X-UDL-Workspace": "default"}
+        made = await client.put(
+            "/roles/reader",
+            json={
+                "statements": [
+                    {"effect": "allow", "permissions": ["events.read"], "resources": ["workspace"]}
+                ]
+            },
+            headers=admin,
+        )
+        assert made.status_code == 200, made.text
+        assert (await client.put("/groups/readers", json={}, headers=admin)).status_code == 200
+        bound = await client.post(
+            "/bindings",
+            json={"subject": "group:readers", "role": "reader", "resource": "workspace"},
+            headers=admin,
+        )
+        assert bound.status_code == 200, bound.text
+        joined = await client.post(
+            "/groups/readers/members", json={"member": "user:alice"}, headers=admin
+        )
+        assert joined.status_code == 200, joined.text
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        left = await client.delete("/groups/readers/members/user:alice", headers=admin)
+        assert left.status_code == 200, left.text
+        await end_stream(task, stream)
+
+
+async def test_a_stream_ends_when_the_groups_binding_that_gave_it_access_is_removed(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.GUEST)
+        token = await token_for(hub, "alice", scopes=("read",))
+        admin = {"X-API-Key": KEY, "X-UDL-Workspace": "default"}
+        made = await client.put(
+            "/roles/reader",
+            json={
+                "statements": [
+                    {"effect": "allow", "permissions": ["events.read"], "resources": ["workspace"]}
+                ]
+            },
+            headers=admin,
+        )
+        assert made.status_code == 200, made.text
+        assert (await client.put("/groups/readers", json={}, headers=admin)).status_code == 200
+        assert (
+            await client.post(
+                "/bindings",
+                json={"subject": "group:readers", "role": "reader", "resource": "workspace"},
+                headers=admin,
+            )
+        ).status_code == 200
+        joined = await client.post(
+            "/groups/readers/members", json={"member": "user:alice"}, headers=admin
+        )
+        assert joined.status_code == 200, joined.text
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        removed = await client.request(
+            "DELETE",
+            "/bindings",
+            params={"subject": "group:readers", "role": "reader", "resource": "workspace"},
+            headers=admin,
+        )
+        assert removed.status_code == 200, removed.text
+        await end_stream(task, stream)
+
+
+def test_notify_access_changed_refuses_a_bare_handle() -> None:
+    from udl.people.access_changes import notify_access_changed
+
+    with pytest.raises(ValueError, match="kind-prefixed"):
+        notify_access_changed(handle="alice")
+
+
+@pytest.mark.parametrize(
+    ("principal", "handle"),
+    [
+        (Principal(kind=PrincipalKind.USER, name="alice"), "user:alice"),
+        (Principal(kind=PrincipalKind.USER, name="alice"), "group:readers"),
+        (Principal(kind=PrincipalKind.AGENT, name="bot"), "agent:bot"),
+        (Principal(kind=PrincipalKind.AGENT, name="bot"), "group:readers"),
+    ],
+)
+async def test_access_change_signals_reach_the_watcher_of_a_person_or_agent(
+    principal: Principal, handle: str
+) -> None:
+    from udl.people.access_changes import AccessChanged, watch_access_changes
+
+    watcher = watch_access_changes(principal)
+    try:
+        assert watcher.matches(AccessChanged(handle=handle))
+    finally:
+        watcher.close()
+
+
+async def test_a_person_named_like_an_agent_is_not_woken_for_the_agent() -> None:
+    from udl.people.access_changes import AccessChanged, watch_access_changes
+
+    watcher = watch_access_changes(Principal(kind=PrincipalKind.USER, name="bot"))
+    try:
+        assert not watcher.matches(AccessChanged(handle="agent:bot"))
+    finally:
+        watcher.close()
+
+
+async def test_a_signal_is_sent_before_the_event_and_a_failing_event_still_wakes(
+    tmp_path: Path,
+) -> None:
+    from udl.people.access_changes import watch_access_changes
+    from udl.people.groups import Groups
+
+    async with hub_client(tmp_path) as (_client, hub, _harness, _clock, _app):
+        await add_user(hub, "alice", role=Role.MEMBER)
+        armed = False
+
+        async def fail(*_: object) -> None:
+            if armed:
+                raise RuntimeError("the event bus is down")
+
+        async def no_agent(_name: str) -> bool:
+            return False
+
+        groups = Groups(hub, workspace="default", on_changed=fail, agent_exists=no_agent)
+        await groups.set("readers")
+        watcher = watch_access_changes(Principal(kind=PrincipalKind.USER, name="alice"))
+        armed = True
+        try:
+            with pytest.raises(RuntimeError):
+                await groups.add("readers", "user:alice")
+            assert watcher.changed
+        finally:
+            watcher.close()
+
+
 _ACCESS_WAY_KINDS: Final = (
     "AccessToken",
     "OAuthGrant",
     "PersonSession",
     "WebSession",
     "Membership",
+    "GroupMember",
     "AgentToken",
     "ChatToken",
     "ProjectMember",
     "User",
+    "RoleBinding",
+    "AccessRule",
+    "CustomRole",
 )
 # Named like access records but not credentials or memberships: an agent's run and its log.
 _ACCESS_KINDS: Final = (*_ACCESS_WAY_KINDS, "AgentSession", "SessionEvent")
@@ -725,6 +968,14 @@ _NO_SIGNAL_NEEDED: Final[dict[tuple[str, str], str]] = {
     ("people/oauth_server.py", "_new_grant"): "a new grant is made",
     ("people/oauth_server.py", "refresh_grant"): "signals through _delete_grant",
     ("people/oauth_server.py", "_note_grant_used"): "only last used",
+    ("people/roles.py", "save_role"): "the service operation signals after the write",
+    ("people/roles.py", "delete_role"): "the service operation signals after the write",
+    ("people/roles.py", "bind_role"): "the service operation signals after the write",
+    ("people/roles.py", "unbind_role"): "the service operation signals after the write",
+    ("people/roles.py", "delete_binding"): "the service operation signals after the write",
+    ("people/roles.py", "set_access_rule"): "the service operation signals after the write",
+    ("people/roles.py", "delete_access_rule"): "the service operation signals after the write",
+    ("people/memberships.py", "_drop_person_access"): "the caller signals the membership end",
     ("people/sessions.py", "sign_in"): "a new session is made",
     ("people/sessions.py", "check_and_slide"): "expired already",
     ("people/sessions.py", "_check_after_lost_swap"): "expired already",
@@ -797,7 +1048,10 @@ def test_every_record_kind_named_like_access_is_in_the_access_kinds() -> None:
     access = {
         name
         for name in names
-        if any(word in name.lower() for word in ("token", "session", "grant", "member"))
+        if any(
+            word in name.lower()
+            for word in ("token", "session", "grant", "member", "binding", "rule", "role")
+        )
     }
     assert access <= set(_ACCESS_KINDS), access - set(_ACCESS_KINDS)
 

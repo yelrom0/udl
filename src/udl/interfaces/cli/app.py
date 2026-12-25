@@ -258,6 +258,7 @@ app.add_typer(people.tokens, name="tokens")
 app.add_typer(people.sessions, name="sessions")
 app.add_typer(people.notices, name="notices")
 app.add_typer(people.oauth, name="oauth")
+app.add_typer(people.audit, name="audit")
 app.command("serve")(servers.serve)
 app.command("mcp")(servers.mcp)
 app.command("setup")(setup.setup)
@@ -280,7 +281,7 @@ add_commands(
         **hosts.RENDERERS,
         **secrets.RENDERERS,
     },
-    helps={**ai.HELPS, **automations.HELPS, **hosts.HELPS, **secrets.HELPS},
+    helps={**ai.HELPS, **automations.HELPS, **hosts.HELPS, **people.HELPS, **secrets.HELPS},
     groups={
         ("accounts",): accounts.app,
         ("fetch",): fetch.app,

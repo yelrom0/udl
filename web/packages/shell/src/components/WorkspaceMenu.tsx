@@ -6,7 +6,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { preferences } from "../stores/preferences";
-import { basePath, currentWorkspace, workspacePath } from "../workspace";
+import { basePath, currentWorkspace, readWorkspaces, workspacePath } from "../workspace";
+import { destinationInWorkspace } from "../workspacePage";
 
 export function WorkspaceMenu({
 	navigate = (url: string) => window.location.assign(url),
@@ -22,28 +23,11 @@ export function WorkspaceMenu({
 
 	useEffect(() => {
 		let active = true;
-		void (async () => {
-			try {
-				const answer = await fetch("/session/workspaces", {
-					credentials: "same-origin",
-				});
-				if (!answer.ok) {
-					return;
-				}
-				const body: unknown = await answer.json();
-				if (
-					active &&
-					typeof body === "object" &&
-					body !== null &&
-					"workspaces" in body &&
-					Array.isArray(body.workspaces)
-				) {
-					setNames(body.workspaces.filter((one): one is string => typeof one === "string"));
-				}
-			} catch {
-				// (No menu when the list cannot be read: the page still shows its workspace.)
+		void readWorkspaces().then((list) => {
+			if (active && list !== null) {
+				setNames(list);
 			}
-		})();
+		});
 		return () => {
 			active = false;
 		};
@@ -85,15 +69,19 @@ export function WorkspaceMenu({
 		} catch {
 			// (The choice still works when the preference cannot be kept.)
 		}
+		if (name === current) {
+			return;
+		}
 		const here = window.location.pathname;
 		const base = basePath();
 		const withoutBase = here.startsWith(base) ? here.slice(base.length) : here;
 		const path = withoutBase === "" ? "/" : withoutBase;
-		navigate(`${workspacePath(name, path)}${window.location.search}${window.location.hash}`);
+		const destination = await destinationInWorkspace(name, path);
+		navigate(workspacePath(name, destination));
 	};
 
 	return (
-		<div ref={container} className={`dropdown dropdown-end relative ${className}`}>
+		<div ref={container} className={`dropdown dropdown-start relative ${className}`}>
 			<button
 				type="button"
 				className="btn btn-ghost btn-sm max-w-28 truncate sm:max-w-40"

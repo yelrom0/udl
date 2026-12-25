@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
+    from udl.automations.apps import AppSupervisor
     from udl.db.manager import DBManager
     from udl.plugins.registry import PluginRegistry
 
@@ -23,3 +24,6 @@ class PermissionService(Protocol):
     hub_db: DBManager | None
     db: DBManager
     registry: PluginRegistry
+
+    @property
+    def apps(self) -> AppSupervisor | None: ...

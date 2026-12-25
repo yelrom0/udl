@@ -498,12 +498,33 @@ export function switchedNote(
 		: `instead of ${first} until ${new Date(outage.until).toLocaleString()}`;
 }
 
+/** What an open task of an agent waits for (63.5). */
+export type WaitFor = "tests" | "ci" | "bot" | "manager" | "answer" | "limit";
+
+/** One task an agent holds (63.5): what it is doing or waiting for, since when, and what it waits on. */
+export interface OpenTask {
+	readonly project: string;
+	readonly key: string;
+	readonly title: string;
+	/** `working`, `waiting` or `set_aside`. */
+	readonly state: string;
+	readonly waits_for: WaitFor | null;
+	readonly since: string | null;
+	readonly job: string | null;
+	readonly pull: string | null;
+	readonly stacked_on: string | null;
+}
+
 /** An agent, with what its page draws: its status, its session, its queue and its reports. */
 export interface AgentInfo {
 	readonly agent: AgentDetail;
 	readonly status: string;
 	readonly session: SessionSummary | null;
 	readonly queue: readonly QueueEntry[];
+	/** Its open tasks, in udl's order (63.5). */
+	readonly open: readonly OpenTask[];
+	/** How many open tasks it may hold at once (`max_open_tasks`). */
+	readonly limit: number;
 	readonly reports: readonly string[];
 	/** What it has left, in one line (27.14); empty for an agent with nothing to measure. */
 	readonly usage: string;
@@ -868,24 +889,6 @@ export interface RecentTask {
 	readonly actual: string;
 }
 
-/** A project's progress (27.10), as the progress page draws it. */
-export interface ProgressReport {
-	readonly project: string;
-	readonly series: readonly SeriesPoint[];
-	/** The whole scope: every sized task's points, merged or not. */
-	readonly points: number;
-	/** The points merged, all of them (not only those the series' days hold). */
-	readonly merged: number;
-	/** The points merged a day over the last seven. */
-	readonly pace: number;
-	readonly forecast: Forecast;
-	readonly features: readonly FeatureProgress[];
-	readonly models: readonly ModelRow[];
-	readonly recent: readonly RecentTask[];
-	/** The median of actual ÷ estimated over them. */
-	readonly estimate_ratio: number;
-}
-
 /** A forecast, as `orch_progress` sends it, or one that says nothing. */
 function forecastOf(value: JsonValue | undefined): Forecast {
 	const one = asObject(value);
@@ -945,6 +948,68 @@ function recentTaskOf(value: JsonValue): RecentTask {
 	};
 }
 
+/** One sized task merged on a day, as `orch_progress`'s day list sends it (45.5). */
+export interface DayTask {
+	readonly key: string;
+	readonly title: string;
+	readonly feature: string;
+	readonly size: Size | null;
+	readonly points: number;
+	readonly merged_at: string;
+}
+
+/** The tasks merged on the day asked for (45.5). */
+export interface DayProgress {
+	readonly day: string;
+	readonly points: number;
+	readonly tasks: readonly DayTask[];
+}
+
+/** A project's progress (27.10), as `orch_progress` sends it. */
+export interface ProgressReport {
+	readonly project: string;
+	readonly series: readonly SeriesPoint[];
+	/** The whole scope: every sized task's points, merged or not. */
+	readonly points: number;
+	/** The points merged, all of them (not only those the series' days hold). */
+	readonly merged: number;
+	/** The points merged a day over the last seven. */
+	readonly pace: number;
+	readonly forecast: Forecast;
+	readonly features: readonly FeatureProgress[];
+	readonly models: readonly ModelRow[];
+	readonly recent: readonly RecentTask[];
+	/** The median of actual ÷ estimated over them. */
+	readonly estimate_ratio: number;
+	/** The day's list, when one was asked for (null otherwise). */
+	readonly day: DayProgress | null;
+}
+
+/** One day's task, as `orch_progress` sends it. */
+function dayTaskOf(value: JsonValue): DayTask {
+	const one = asObject(value);
+	return {
+		key: asText(one.key),
+		title: asText(one.title),
+		feature: asText(one.feature),
+		size: asSize(one.size),
+		points: asNumber(one.points),
+		merged_at: asText(one.merged_at),
+	};
+}
+
+/** A day's list, or null when none was asked for. */
+function dayProgressOf(value: JsonValue | undefined): DayProgress | null {
+	if (!isObject(value)) {
+		return null;
+	}
+	return {
+		day: asText(value.day),
+		points: asNumber(value.points),
+		tasks: asArray(value.tasks).map(dayTaskOf),
+	};
+}
+
 /** A project's progress (27.10), as `orch_progress` sends it. */
 export function progressReportOf(value: JsonValue | undefined): ProgressReport {
 	const progress = asObject(value);
@@ -959,6 +1024,7 @@ export function progressReportOf(value: JsonValue | undefined): ProgressReport {
 		models: asArray(progress.models).map(modelRowOf),
 		recent: asArray(progress.recent).map(recentTaskOf),
 		estimate_ratio: asNumber(progress.estimate_ratio),
+		day: dayProgressOf(progress.day),
 	};
 }
 
@@ -1034,6 +1100,32 @@ function agentDetailOf(value: JsonValue | undefined): AgentDetail {
 }
 
 /** An agent, as `orch_get_agent` answers it. */
+/** One open task, as `orch_get_agent` and `orch_list_agents` send it (63.5). */
+export function openTaskOf(value: JsonValue): OpenTask {
+	const row = asObject(value);
+	const wait = asText(row.waits_for);
+	const waits: WaitFor | null =
+		wait === "tests" ||
+		wait === "ci" ||
+		wait === "bot" ||
+		wait === "manager" ||
+		wait === "answer" ||
+		wait === "limit"
+			? wait
+			: null;
+	return {
+		project: asText(row.project),
+		key: asText(row.key),
+		title: asText(row.title),
+		state: asText(row.state),
+		waits_for: waits,
+		since: typeof row.since === "string" ? row.since : null,
+		job: typeof row.job === "string" ? row.job : null,
+		pull: typeof row.pull === "string" ? row.pull : null,
+		stacked_on: typeof row.stacked_on === "string" ? row.stacked_on : null,
+	};
+}
+
 export function agentInfoOf(value: JsonValue | undefined): AgentInfo {
 	const info = asObject(value);
 	return {
@@ -1041,6 +1133,8 @@ export function agentInfoOf(value: JsonValue | undefined): AgentInfo {
 		status: asText(info.status),
 		session: sessionSummaryOf(info.session),
 		queue: asArray(info.queue).map(queueEntryOf),
+		open: asArray(info.open).map(openTaskOf),
+		limit: asNumber(info.limit),
 		reports: asArray(info.reports).map((name) => asText(name)),
 		usage: asText(info.usage),
 		current_model: asText(info.current_model),

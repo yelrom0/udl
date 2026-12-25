@@ -45,6 +45,8 @@ from udl.people.ai_setup import NO_PUBLIC_ADDRESS
 from udl.people.credentials import consume_totp as real_consume_totp
 from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import (
+    AccessNotice,
+    AccessNoticeKind,
     Invite,
     Membership,
     PasskeyCredential,
@@ -2465,3 +2467,129 @@ async def _passkey_sign_in(client: httpx.AsyncClient, auth: SoftAuthenticator) -
         "/auth/passkeys/sign-in/verify",
         json={"credential": auth.authenticate(options.json())},
     )
+
+
+async def test_a_hub_admin_sets_up_a_security_key_for_somebody(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        bob = await add_user(hub, harness, handle="bob", hub_admin=False)
+        answer = await sign_in(client, clock, user="alice")
+        headers = write_headers(session_cookie(answer))
+        await clock.advance(timedelta(seconds=30))
+        confirmed = await client.post(
+            "/auth/account/confirm",
+            json={"password": PASSWORD, "code": totp(SECRET, at=clock.now())},
+            headers=headers,
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        options = await client.post(
+            "/auth/passkeys/register/options", json={"user": "bob"}, headers=headers
+        )
+        assert options.status_code == 200, options.text
+        verified = await client.post(
+            "/auth/passkeys/register/verify",
+            json={
+                "user": "bob",
+                "credential": authenticator().register(options.json()),
+                "name": "Bob's YubiKey",
+            },
+            headers=headers,
+        )
+        assert verified.status_code == 200, verified.text
+        notices = await hub.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+        stored = await hub.list_records(PasskeyCredential, RecordQuery(where={"user": "bob"}))
+    assert len(stored) == 1
+    assert stored[0].name == "Bob's YubiKey"
+    assert any(
+        notice.what is AccessNoticeKind.PASSKEY_ADDED and notice.by == "alice" for notice in notices
+    )
+
+
+async def test_a_member_and_a_guest_cannot_set_up_a_key_for_somebody_else(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        await add_user(hub, harness, handle="bob", hub_admin=False)
+        await hub.upsert_record(Membership(user="bob", workspace="default", role=Role.MEMBER))
+        await add_user(hub, harness, handle="carol", hub_admin=False)
+        await hub.upsert_record(Membership(user="carol", workspace="default", role=Role.GUEST))
+        for who, secret in (("bob", SECRET), ("carol", SECRET)):
+            await harness.secrets.set(SecretRef.of("hub", "auth", who, "totp"), SecretStr(secret))
+        for who in ("bob", "carol"):
+            answer = await sign_in(client, clock, user=who)
+            headers = write_headers(session_cookie(answer))
+            await clock.advance(timedelta(seconds=30))
+            confirmed = await client.post(
+                "/auth/account/confirm",
+                json={"password": PASSWORD, "code": totp(SECRET, at=clock.now())},
+                headers=headers,
+            )
+            assert confirmed.status_code == 200, confirmed.text
+            refused = await client.post(
+                "/auth/passkeys/register/options", json={"user": "alice"}, headers=headers
+            )
+            assert refused.status_code == 403, refused.text
+
+
+async def test_the_server_owner_sets_up_a_key_and_the_notice_names_the_owner(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, _clock, _app):
+        bob = await add_user(hub, harness, handle="bob", hub_admin=False)
+        options = await client.post(
+            "/auth/passkeys/register/options", json={"user": "bob"}, headers=HEADERS
+        )
+        assert options.status_code == 200, options.text
+        verified = await client.post(
+            "/auth/passkeys/register/verify",
+            json={
+                "user": "bob",
+                "credential": authenticator().register(options.json()),
+                "name": "Bob's YubiKey",
+            },
+            headers=HEADERS,
+        )
+        assert verified.status_code == 200, verified.text
+        notices = await hub.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+    assert any(
+        notice.what is AccessNoticeKind.PASSKEY_ADDED and notice.by == "the server's owner"
+        for notice in notices
+    )
+
+
+async def test_a_disabled_or_removed_person_cannot_get_a_security_key(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, _clock, _app):
+        disabled = await add_user(hub, harness, handle="bob", hub_admin=False)
+        await hub.upsert_record(disabled.model_copy(update={"status": UserStatus.DISABLED}))
+        removed = await add_user(hub, harness, handle="carol", hub_admin=False)
+        await hub.delete_record(User, removed.id)
+        for who, expected in (("bob", 403), ("carol", 404)):
+            options = await client.post(
+                "/auth/passkeys/register/options", json={"user": who}, headers=HEADERS
+            )
+            assert options.status_code == expected, options.text
+            verified = await client.post(
+                "/auth/passkeys/register/verify",
+                json={"user": who, "credential": {}, "name": "Key"},
+                headers=HEADERS,
+            )
+            assert verified.status_code == expected, verified.text
+
+
+async def test_a_personal_token_cannot_set_up_a_security_key(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
+        await add_user(hub, harness, handle="bob", hub_admin=False)
+        answer = await sign_in(client, clock, user="alice")
+        headers = write_headers(session_cookie(answer))
+        created = await client.post(
+            "/auth/account/tokens",
+            json={"name": "laptop", "scopes": ["read"], "workspaces": ["default"]},
+            headers=headers,
+        )
+        assert created.status_code == 201, created.text
+        token = created.json()["token"]
+        refused = await client.post(
+            "/auth/passkeys/register/options",
+            json={"user": "bob"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert refused.status_code in {401, 403}, refused.text

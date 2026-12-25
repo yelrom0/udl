@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	basePath,
 	currentWorkspace,
+	readWorkspaces,
 	routeToWorkspace,
+	scopedKey,
 	setCurrentWorkspace,
 	WORKSPACE_HEADER,
 	withWorkspaceQuery,
@@ -55,6 +57,36 @@ describe("the workspace a page shows", () => {
 		expect(withWorkspaceQuery("/events/stream?workspace=other")).toBe(
 			"/events/stream?workspace=other",
 		);
+		expect(withWorkspaceQuery("/events/stream?myworkspace=x")).toBe(
+			"/events/stream?myworkspace=x&workspace=acme",
+		);
+		expect(withWorkspaceQuery("/events/stream?q=workspace=y")).toBe(
+			"/events/stream?q=workspace=y&workspace=acme",
+		);
+		expect(withWorkspaceQuery("/events/stream?x=1#tail")).toBe(
+			"/events/stream?x=1&workspace=acme#tail",
+		);
+	});
+
+	it("scopes what the browser keeps by the page's workspace", () => {
+		expect(scopedKey("udl.panels")).toBe("udl.panels");
+		window.history.replaceState({}, "", "/ui/w/acme/tasks");
+		expect(scopedKey("udl.panels")).toBe("udl.panels:acme");
+		window.history.replaceState({}, "", "/ui/w/default/tasks");
+		expect(scopedKey("udl.panels")).toBe("udl.panels");
+	});
+
+	it("reads the workspace list from the session", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["acme", 3, "other"] }))),
+		);
+		expect(await readWorkspaces()).toEqual(["acme", "other"]);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("no", { status: 500 })),
+		);
+		expect(await readWorkspaces()).toBeNull();
 	});
 
 	it("reads the workspace and the base path from the address", () => {

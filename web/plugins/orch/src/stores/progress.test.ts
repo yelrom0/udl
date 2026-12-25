@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeCtx, settle } from "../testing/fake";
 import { progressStore } from "./progress";
 
@@ -37,18 +37,30 @@ const ANSWERS: Record<string, unknown> = {
 	},
 };
 
-describe("the progress store (29.11)", () => {
-	it("reads the projects, then the progress of the one asked for", async () => {
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date("2026-11-27T12:00:00Z"));
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+describe("the progress store (29.11, 45.5)", () => {
+	it("reads the progress of the project it is given, and asks for its range", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 
-		const { store, stop } = progressStore(fake.ctx, "udl", "");
+		const { store, stop } = progressStore(fake.ctx, "udl", "6w");
 		await settle();
 
-		expect(fake.calls[0]?.name).toBe("orch_list_projects");
-		expect(fake.calls[1]?.name).toBe("orch_progress");
-		expect(fake.calls[1]?.request).toEqual({ project: "udl" });
+		// (The page's day is a date; udl's `since` is an aware datetime, and a bare date is
+		// refused as naive.)
+		expect(fake.calls.map((one) => one.name)).toEqual(["orch_progress"]);
+		expect(fake.calls[0]?.request).toEqual({
+			project: "udl",
+			since: "2026-10-16T00:00:00Z",
+		});
 		const state = store.getState();
-		expect(state.projects).toEqual(["udl", "other"]);
 		expect(state.project).toBe("udl");
 		expect(state.report?.series).toHaveLength(2);
 		expect(state.report?.forecast.likely).toBe("2026-11-27T00:00:00Z");
@@ -57,36 +69,44 @@ describe("the progress store (29.11)", () => {
 		stop();
 	});
 
-	it("takes the first project when the page names none, and asks for the day it was given", async () => {
+	it("asks for two weeks when the range is two weeks", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 
-		const { store, stop } = progressStore(fake.ctx, "", "2026-11-13");
+		const { stop } = progressStore(fake.ctx, "udl", "2w");
 		await settle();
 
-		// (The page's day is a date; udl's `since` is an aware datetime, and a bare date is
-		// refused as naive.)
-		expect(fake.calls[1]?.request).toEqual({
+		expect(fake.calls[0]?.request).toEqual({
 			project: "udl",
 			since: "2026-11-13T00:00:00Z",
 		});
-		expect(store.getState().project).toBe("udl");
+		stop();
+	});
+
+	it("asks for all the days when the range is all", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+
+		const { store, stop } = progressStore(fake.ctx, "udl", "all");
+		await settle();
+
+		expect(fake.calls[0]?.request).toEqual({ project: "udl", all: true });
+		expect(store.getState().report?.series).toHaveLength(2);
 		stop();
 	});
 
 	it("reads it again when a task merges, and once for a burst of events", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
-		const { stop } = progressStore(fake.ctx, "udl", "");
+		const { stop } = progressStore(fake.ctx, "udl", "6w");
 		await settle();
 
 		fake.emit("orch.task.merged", { task: "29.2" });
 		await settle();
-		expect(fake.calls).toHaveLength(4);
+		expect(fake.calls).toHaveLength(2);
 
 		for (let line = 0; line < 20; line += 1) {
 			fake.emit("orch.session.ended", { agent: "deepseek-a" });
 		}
 		await settle();
-		expect(fake.calls).toHaveLength(6);
+		expect(fake.calls).toHaveLength(3);
 		stop();
 	});
 
@@ -98,7 +118,7 @@ describe("the progress store (29.11)", () => {
 			}
 			return ANSWERS[name] as never;
 		});
-		const { store, stop } = progressStore(fake.ctx, "udl", "");
+		const { store, stop } = progressStore(fake.ctx, "udl", "6w");
 		await settle();
 
 		fail = true;
@@ -112,14 +132,12 @@ describe("the progress store (29.11)", () => {
 	});
 
 	it("reads no report at all when udl has no project", async () => {
-		const fake = fakeCtx((name) =>
-			name === "orch_list_projects" ? ({ projects: [] } as never) : (ANSWERS[name] as never),
-		);
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
 
-		const { store, stop } = progressStore(fake.ctx, "", "");
+		const { store, stop } = progressStore(fake.ctx, "", "6w");
 		await settle();
 
-		expect(fake.calls.map((one) => one.name)).toEqual(["orch_list_projects"]);
+		expect(fake.calls.map((one) => one.name)).toEqual([]);
 		expect(store.getState().report).toBeNull();
 		expect(store.getState().loaded).toBe(true);
 		stop();

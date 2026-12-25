@@ -15,7 +15,7 @@ from typing import Annotated, Final, Literal, Self
 from uuid import UUID
 
 # Package Imports
-from pydantic import AwareDatetime, Field, StringConstraints, field_validator
+from pydantic import AwareDatetime, Field, StringConstraints, field_validator, model_validator
 
 # Local Imports
 from udl.auth.passwords import hash_password
@@ -23,6 +23,8 @@ from udl.auth.recovery import generate_recovery_codes, hash_recovery_code
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Name, Record, RecordScope, SyncRule
 from udl.hub.records import WorkspaceName
+from udl.people.policy import WORKSPACE, Statement
+from udl.people.resources import ResourcePattern
 from udl.plugins.secrets.base import SecretRef
 
 USER_HANDLE_PATTERN = r"^[a-z0-9][a-z0-9_-]{1,38}$"
@@ -140,6 +142,204 @@ class User(Record):
             status=UserStatus.ACTIVE,
             hub_admin=True,
             default_workspace="default",
+        )
+
+
+GROUP_NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,62}$"
+"""A group's name: lowercase letters, digits, `_` and `-`, up to 63 characters."""
+
+type GroupName = Annotated[str, StringConstraints(pattern=GROUP_NAME_PATTERN)]
+"""What a group is called in its workspace (lowercase, and unique there)."""
+
+GROUP_PROVIDER_PATTERN = r"^(people|provider:[a-z0-9][a-z0-9_-]*)$"
+"""Who manages a group: people, or a provider (which makes it read-only by hand)."""
+
+type GroupProvider = Annotated[str, StringConstraints(pattern=GROUP_PROVIDER_PATTERN)]
+"""A group's manager: `people` or `provider:<name>`."""
+
+GROUP_MEMBER_PATTERN = r"^(user|agent):\S+$"
+"""A group member's name: `user:<handle>` or `agent:<name>`."""
+
+type GroupMemberName = Annotated[str, StringConstraints(pattern=GROUP_MEMBER_PATTERN)]
+"""A person or agent in a group."""
+
+
+class Group(Record):
+    """A named group of people and agents in a workspace (57.1). A group never holds another
+    group; its members are named `user:<handle>` and `agent:<name>`."""
+
+    kind = "group"
+    indexed = ("workspace", "name", "managed_by")
+    unique = (("workspace", "name"),)
+    scope = RecordScope.HUB
+
+    workspace: WorkspaceName
+    name: GroupName
+    title: str = ""
+    description: str = ""
+    managed_by: GroupProvider = "people"
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            workspace="acme",
+            name="editors",
+            title="Editors",
+            description="People who may edit the workspace's content.",
+        )
+
+
+class GroupMember(Record):
+    """A person or agent in a group (57.1), named `user:<handle>` or `agent:<name>`."""
+
+    kind = "group_member"
+    indexed = ("workspace", "group", "member", "managed_by")
+    unique = (("workspace", "group", "member"),)
+    scope = RecordScope.HUB
+
+    workspace: WorkspaceName
+    group: GroupName
+    member: GroupMemberName
+    added_by: str = ""
+    managed_by: GroupProvider = "people"
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(workspace="acme", group="editors", member="user:alice", added_by="user:alice")
+
+
+ROLE_NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,62}$"
+"""A role's name: lowercase letters, digits, `_` and `-`, up to 63 characters."""
+
+type RoleName = Annotated[str, StringConstraints(pattern=ROLE_NAME_PATTERN)]
+"""What a role is called in its workspace (lowercase, and unique there)."""
+
+ROLE_SUBJECT_PATTERN = r"^(user|agent|group):\S+$"
+"""Who a role binding or access rule is for: `user:<handle>`, `agent:<name>` or `group:<name>`."""
+
+type RoleSubject = Annotated[str, StringConstraints(pattern=ROLE_SUBJECT_PATTERN)]
+"""A person, agent or group named in a role binding or access rule."""
+
+
+class CustomRole(Record):
+    """A workspace's own role (57.2): a named list of permission statements, limited to one
+    workspace. A built-in role's name cannot be taken; at most fifty statements."""
+
+    kind = "custom_role"
+    indexed = ("workspace", "name")
+    unique = (("workspace", "name"),)
+    scope = RecordScope.HUB
+
+    workspace: WorkspaceName
+    name: RoleName
+    title: str = ""
+    description: str = ""
+    statements: list[Statement] = Field(default_factory=lambda: list[Statement](), max_length=50)
+
+    @field_validator("name")
+    @classmethod
+    def _not_built_in(cls, value: str) -> str:
+        from udl.people.permissions import BUILT_IN_ROLES
+
+        if value in BUILT_IN_ROLES:
+            raise ValueError(f"{value!r} is a built-in role's name; choose another")
+        return value
+
+    @field_validator("statements")
+    @classmethod
+    def _not_hub(cls, value: list[Statement]) -> list[Statement]:
+        for statement in value:
+            if "hub" in statement.resources:
+                raise ValueError("A workspace role cannot name the hub as a resource")
+        return value
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            workspace="acme",
+            name="reviewer",
+            title="Reviewer",
+            description="May merge in one project.",
+            statements=[
+                Statement(
+                    effect="allow",
+                    permissions=("decide.merge",),
+                    resources=(WORKSPACE,),
+                )
+            ],
+        )
+
+
+class RoleBinding(Record):
+    """A role given to a person, agent or group in a workspace (57.2), optionally limited to a
+    resource and expiring at a moment. The binding's resource limits every statement of the
+    role; an expired binding gives nothing without anything having to run."""
+
+    kind = "role_binding"
+    indexed = ("workspace", "subject", "role", "resource", "expires_at", "created_by")
+    unique = (("workspace", "subject", "role", "resource"),)
+    scope = RecordScope.HUB
+
+    workspace: WorkspaceName
+    subject: RoleSubject
+    role: RoleName
+    resource: ResourcePattern = Field(default=WORKSPACE, min_length=1, max_length=200)
+    expires_at: AwareDatetime | None = None
+    created_by: str = ""
+
+    @field_validator("resource")
+    @classmethod
+    def _not_hub(cls, value: str) -> str:
+        if value == "hub":
+            raise ValueError("A role binding cannot name the hub as a resource")
+        return value
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            workspace="acme",
+            subject="user:alice",
+            role="reviewer",
+            resource="project:udl",
+            created_by="alice",
+        )
+
+
+class AccessRule(Record):
+    """One statement for one person, agent or group (57.2), for exceptions. A deny rule needs a
+    reason, which is shown to the person it denies."""
+
+    kind = "access_rule"
+    indexed = ("workspace", "subject", "expires_at", "created_by")
+    scope = RecordScope.HUB
+
+    workspace: WorkspaceName
+    subject: RoleSubject
+    statement: Statement
+    reason: str = Field(default="", max_length=500)
+    expires_at: AwareDatetime | None = None
+    created_by: str = ""
+
+    @model_validator(mode="after")
+    def _deny_needs_reason(self) -> Self:
+        if self.statement.effect == "deny" and not self.reason.strip():
+            raise ValueError("A deny rule needs a reason")
+        if "hub" in self.statement.resources:
+            raise ValueError("An access rule cannot name the hub as a resource")
+        return self
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            workspace="acme",
+            subject="user:alice",
+            statement=Statement(
+                effect="deny",
+                permissions=("orch.write",),
+                resources=("project:udl",),
+            ),
+            reason="Read only in this project.",
+            created_by="alice",
         )
 
 

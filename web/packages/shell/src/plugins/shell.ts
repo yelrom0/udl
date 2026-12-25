@@ -6,7 +6,9 @@
 import { react } from "@udl/ui-sdk/react";
 import { generatedNav } from "../generated/nav";
 import type { GeneratedUI } from "../generated/spec";
+import { MembersRowActions } from "../people/MembersRowActions";
 import { SignInLocksView } from "../people/SignInLocks";
+import { usePeople } from "../people/store";
 import { plugins, type UIPluginInfo } from "../stores/plugins";
 import { OWN_NAV, UDL } from "./own";
 import { type Point, Registry } from "./registry";
@@ -80,7 +82,8 @@ export function registerPlugin(info: UIPluginInfo): void {
 				: { shortcut: panel.shortcut }),
 		});
 	}
-	// (29.16: what the navbar draws beside the theme switch, by the contribution's key.)
+	// (29.16: what the navbar draws beside the workspace or the theme switch, by the
+	// contribution's key.)
 	for (const item of contributes.header ?? []) {
 		shellRegistry.point("header").add(`${info.name}/${item.id}`, {
 			plugin: identity,
@@ -88,6 +91,7 @@ export function registerPlugin(info: UIPluginInfo): void {
 			id: item.id,
 			entry: item.id,
 			title: item.title,
+			place: item.place ?? "end",
 		});
 	}
 	// (24.7: what it replaces in the page udl generates, by the operation's name or a prefix.)
@@ -168,5 +172,19 @@ export function registerOwn(registry: Registry): void {
 			entry: "list_sign_in_locks",
 			mount: react(SignInLocksView),
 		});
+	}
+	for (const name of ["list_users", "get_user"]) {
+		if (registry.point("rowActions").at(name).length === 0) {
+			registry.point("rowActions").add(name, {
+				plugin: UDL,
+				key: name,
+				entry: name,
+				mount: react(MembersRowActions),
+				visible: ({ row }) =>
+					usePeople.getState().hubAdmin &&
+					row.status === "active" &&
+					typeof row.handle === "string",
+			});
+		}
 	}
 }

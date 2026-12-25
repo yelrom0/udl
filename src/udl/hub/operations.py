@@ -21,7 +21,8 @@ import os
 import secrets
 import shutil
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Final
@@ -32,8 +33,14 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
+from udl.audit.chain import AuditLogKeys, AuditPublicKey
+from udl.audit.log import move_log
+
 # Local Imports
+from udl.audit.models import AuditEntry, AuditEntryView, GetAuditEntryRequest
+from udl.audit.operations import audit_operations
 from udl.automations.runtime import WorkspaceRuntimeStatus
+from udl.clock import Clock
 from udl.config import DBConnectionConfig, Settings, data_dir, expand_path
 from udl.core.operations import (
     APISpec,
@@ -45,12 +52,14 @@ from udl.core.operations import (
     valid_name,
 )
 from udl.core.service import UDLService
+from udl.db.manager import DBManager
 from udl.db.models import DownloadQuery, SiteQuery
 from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
     AlreadyExists,
     ConfigError,
     ConfirmationRequired,
+    DatabaseError,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
@@ -59,6 +68,7 @@ from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus, workspace_not_found
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.people.access_changes import notify_access_changed
+from udl.people.groups import Groups
 from udl.people.leaving import forget_workspace
 from udl.people.lockout import Lockout
 from udl.people.memberships import Memberships
@@ -68,10 +78,14 @@ from udl.people.operations import (
     AccessNoticeList,
     AccessNoticesSeen,
     AccessNoticeSummary,
+    AuditChoicesChanged,
+    AuditEnabledChanged,
+    AuditStatus,
     CreateTokenRequest,
     DeleteOAuthClientRequest,
     DisableUserRequest,
     EnableUserRequest,
+    GetAuditStatusRequest,
     GetMeRequest,
     GetUserRequest,
     InviteLink,
@@ -108,6 +122,8 @@ from udl.people.operations import (
     SessionList,
     SessionRevoked,
     SessionSummary,
+    SetAuditChoicesRequest,
+    SetAuditEnabledRequest,
     SetHubAdminRequest,
     SetMembershipRequest,
     SetOAuthClientRequest,
@@ -121,13 +137,20 @@ from udl.people.operations import (
     UserList,
     UserSummary,
 )
-from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
+from udl.people.principals import (
+    OWNER,
+    Principal,
+    PrincipalKind,
+    browser_caller,
+    current_principal,
+)
 from udl.people.records import (
     INVITE_LIFETIME,
     RESET_LIFETIME,
     AccessNotice,
     AccessNoticeKind,
     AccessToken,
+    Group,
     Invite,
     Membership,
     OAuthClient,
@@ -139,6 +162,7 @@ from udl.people.records import (
     UserHandle,
     UserStatus,
 )
+from udl.people.roles import AccessContext
 from udl.people.sessions import PersonSessions, is_confirmed
 from udl.people.tokens import AccessTokens
 from udl.plugins.databases.base import DatabasePlugin
@@ -273,13 +297,6 @@ def _browser_page(name: str) -> str | None:
     return page_for_operation(name)
 
 
-def _browser_caller(who: Principal | None) -> bool:
-    """Whether `who` is a signed-in browser session or the server's own key."""
-    if who is None or who.kind is PrincipalKind.OWNER:
-        return True
-    return who.kind is PrincipalKind.USER and who.scopes is None
-
-
 def browser_hint(settings: Settings, name: str) -> str:
     """Where in a browser the operation `name` is done."""
     page = _browser_page(name)
@@ -288,6 +305,10 @@ def browser_hint(settings: Settings, name: str) -> str:
         where = f"{base}/ui/p/{page}/" if base else f"/ui/p/{page}/"
         return f"Open {where} in a browser and sign in to do this."
     return "Sign in to the hub in a browser to do this."
+
+
+async def _no_agents(_: str) -> bool:
+    return False
 
 
 class HubOperations:
@@ -341,105 +362,242 @@ class HubOperations:
 
     async def call(self, name: str, request: BaseModel) -> BaseModel:
         """Run the hub operation called `name`, with `request`, checking its hub rule."""
+        from udl.audit.writer import (
+            AUDIT_WRITE_SECONDS,
+            audit_switch,
+            check_audit,
+            write_or_keep_small,
+        )
         from udl.people.permissions import required_permission
         from udl.people.principals import current_principal
 
         op = hub_operations()[name]
-        who = current_principal.get()
-        if op.hints.browser_only and not _browser_caller(who):
-            raise NotAllowed(
-                f"{name} is done in a browser",
-                hint=browser_hint(self.settings, name),
+        enabled, choices = await audit_switch(self.services.audit_state, self.settings.audit)
+        if enabled:
+            await self.services.start_checkpoint_loop()
+        if name != "set_audit_enabled":
+            await check_audit(
+                self.services.audit_state,
+                self.services.hub,
+                "hub",
+                read_only=op.hints.read_only,
+                enabled=enabled,
+                label="The hub's",
             )
-        if who is not None:
-            refuse_scopes(who, name, op.hints)
-            if who.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
-                if name != "get_me":
-                    raise NotAllowed(
-                        f"{name} is not one of the operations an agent or a chat may call",
-                        hint="Only the person's own account operations are allowed here.",
-                    )
-                rule = None
-            else:
-                rule = op.hub_rule or "hub"
-            if rule in ("own", "workspace") and who.kind not in (
-                PrincipalKind.OWNER,
-                PrincipalKind.USER,
-            ):
+        who = current_principal.get()
+        outcome_error: BaseException | None = None
+        result: BaseModel | None = None
+        try:
+            if op.hints.browser_only and not browser_caller(who):
                 raise NotAllowed(
-                    f"{name} is only for a person's own account",
-                    hint="Sign in as a person, or use the server's owner's key.",
+                    f"{name} is done in a browser",
+                    hint=browser_hint(self.settings, name),
                 )
-            if who.workspaces is not None:
-                named = getattr(request, "workspace", None)
-                if isinstance(named, str) and named and named not in who.workspaces:
-                    raise NotAllowed(
-                        f"{name} is not allowed for workspace {named!r}",
-                        hint="This token is limited to other workspaces.",
-                    )
-                if "workspaces" in type(request).model_fields:
-                    wanted = getattr(request, "workspaces", None)
-                    if wanted is None:
+            if who is not None:
+                refuse_scopes(who, name, op.hints)
+                if who.kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
+                    if name != "get_me":
                         raise NotAllowed(
-                            f"{name} cannot make a token for all of your workspaces",
-                            hint="Name only the workspaces this token is limited to.",
+                            f"{name} is not one of the operations an agent or a chat may call",
+                            hint="Only the person's own account operations are allowed here.",
                         )
-                    if any(workspace not in who.workspaces for workspace in wanted):
-                        raise NotAllowed(
-                            f"{name} names a workspace outside this token's limit",
-                            hint="Name only the workspaces this token is limited to.",
-                        )
-            if rule == "hub":
-                await self._require_hub(who, name)
-            elif rule == "workspace":
-                workspace = getattr(request, "workspace", None)
-                if isinstance(workspace, str) and workspace:
-                    if who.kind is PrincipalKind.USER and not who.is_hub_admin:
-                        member = bool(
-                            await self.hub.list_records(
-                                Membership,
-                                RecordQuery(
-                                    where={"user": who.name, "workspace": workspace},
-                                    limit=1,
-                                ),
-                            )
-                        )
-                        if not member:
-                            raise workspace_not_found(workspace)
-                    await self._require_on_workspace(who, workspace, required_permission(op))
+                    rule = None
+
                 else:
-                    await self._require_hub(who, name)
-            elif rule == "own":
-                target = getattr(request, "user", None)
-                if (
-                    isinstance(target, str)
-                    and target
-                    and not (who.kind is PrincipalKind.USER and target == who.name)
+                    rule = op.hub_rule or "hub"
+                if rule in ("own", "workspace") and who.kind not in (
+                    PrincipalKind.OWNER,
+                    PrincipalKind.USER,
                 ):
-                    await self._require_hub(who, name)
-                if who.workspaces is not None and name != "get_me":
                     raise NotAllowed(
-                        f"{name} is about your whole account, and this token is limited to "
-                        f"{', '.join(sorted(who.workspaces))}",
-                        hint="Use a session or a token that is not limited to a workspace.",
+                        f"{name} is only for a person's own account",
+                        hint="Sign in as a person, or use the server's owner's key.",
                     )
-        if op.hints.browser_only and who is not None and who.kind is PrincipalKind.USER:
-            session = None
-            if who.credential is not None:
-                try:
-                    session = await self.services.hub.get_record(
-                        PersonSession, UUID(who.credential)
+                if who.workspaces is not None:
+                    named = getattr(request, "workspace", None)
+                    if isinstance(named, str) and named and named not in who.workspaces:
+                        raise NotAllowed(
+                            f"{name} is not allowed for workspace {named!r}",
+                            hint="This token is limited to other workspaces.",
+                        )
+                    if "workspaces" in type(request).model_fields:
+                        wanted = getattr(request, "workspaces", None)
+                        if wanted is None:
+                            raise NotAllowed(
+                                f"{name} cannot make a token for all of your workspaces",
+                                hint="Name only the workspaces this token is limited to.",
+                            )
+                        if any(workspace not in who.workspaces for workspace in wanted):
+                            raise NotAllowed(
+                                f"{name} names a workspace outside this token's limit",
+                                hint="Name only the workspaces this token is limited to.",
+                            )
+                if rule == "hub":
+                    await self._require_hub(who, name)
+                elif rule == "workspace":
+                    workspace = getattr(request, "workspace", None)
+                    if isinstance(workspace, str) and workspace:
+                        if who.kind is PrincipalKind.USER and not who.is_hub_admin:
+                            member = bool(
+                                await self.hub.list_records(
+                                    Membership,
+                                    RecordQuery(
+                                        where={"user": who.name, "workspace": workspace},
+                                        limit=1,
+                                    ),
+                                )
+                            )
+                            if not member:
+                                raise workspace_not_found(workspace)
+                        await self._require_on_workspace(who, workspace, required_permission(op))
+                    else:
+                        await self._require_hub(who, name)
+                elif rule == "own":
+                    target = getattr(request, "user", None)
+                    if (
+                        isinstance(target, str)
+                        and target
+                        and not (who.kind is PrincipalKind.USER and target == who.name)
+                    ):
+                        await self._require_hub(who, name)
+                    if who.workspaces is not None and name != "get_me":
+                        raise NotAllowed(
+                            f"{name} is about your whole account, and this token is limited to "
+                            f"{', '.join(sorted(who.workspaces))}",
+                            hint="Use a session or a token that is not limited to a workspace.",
+                        )
+            if op.hints.browser_only and who is not None and who.kind is PrincipalKind.USER:
+                session = None
+                if who.credential is not None:
+                    try:
+                        session = await self.services.hub.get_record(
+                            PersonSession, UUID(who.credential)
+                        )
+                    except ValueError:
+                        session = None
+                if session is None or not is_confirmed(session, self.services.clock.now()):
+                    raise ConfirmationRequired(
+                        "Confirm it's you first",
+                        hint="Confirm with your password or a passkey.",
                     )
-                except ValueError:
-                    session = None
-            if session is None or not is_confirmed(session, self.services.clock.now()):
-                raise ConfirmationRequired(
-                    "Confirm it's you first",
-                    hint="Confirm with your password or a passkey.",
+            if not isinstance(request, op.request):
+                request = op.request.model_validate(request.model_dump())
+            result = await op.method(self, request)
+            return result
+
+        except BaseException as error:
+            outcome_error = error
+            raise
+        finally:
+            if enabled:
+                await write_or_keep_small(
+                    state=self.services.audit_state,
+                    db=self.services.hub,
+                    log_name="hub",
+                    audit=self.settings.audit,
+                    enabled=True,
+                    clock=self.services.clock,
+                    op=op,
+                    who=who,
+                    request=request,
+                    result=result,
+                    error=outcome_error,
+                    workspace=None,
+                    key_store=self.services.base_store(),
+                    keys_db=self.services.hub,
+                    secret_store=self.services.base_store(),
+                    choices=choices,
+                    seconds=AUDIT_WRITE_SECONDS * 4,
                 )
-        if not isinstance(request, op.request):
-            request = op.request.model_validate(request.model_dump())
-        return await op.method(self, request)
+
+    async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
+        from udl.audit.switch import audit_status
+        from udl.audit_choices import AuditChoices
+
+        enabled, configured, signed, choices, configured_choices, warning = await audit_status(
+            self.services.audit_state,
+            self.settings,
+            key_store=self.services.base_store(),
+            keys_db=self.services.hub,
+        )
+        from udl.audit.keys import AuditAcceptedKey
+
+        accepted = await self.services.hub.list_records(AuditAcceptedKey, RecordQuery())
+        return AuditStatus(
+            enabled=enabled,
+            configured=configured,
+            signed=signed,
+            warning=warning,
+            accepted=accepted,
+            choices=choices,
+            configured_choices=configured_choices,
+            sets={
+                "least": AuditChoices.least(),
+                "standard": AuditChoices.standard(),
+                "everything": AuditChoices.everything(),
+            },
+        )
+
+    async def set_audit_choices(self, request: SetAuditChoicesRequest) -> AuditChoicesChanged:
+        from udl.audit.switch import switch_audit_choices
+        from udl.people.principals import current_principal
+
+        choices, recorded, changed_on, changed_off = await switch_audit_choices(
+            self.services.hub,
+            "hub",
+            state=self.services.audit_state,
+            who=current_principal.get(),
+            clock=self.services.clock,
+            audit=self.settings.audit,
+            request=request,
+            key_store=self.services.base_store(),
+        )
+        return AuditChoicesChanged(
+            choices=choices,
+            recorded=recorded,
+            changed_on=changed_on,
+            changed_off=changed_off,
+        )
+
+    async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
+        from udl.audit.contents import entry_view, may_see_entry_contents
+
+        async def may_see(entry: AuditEntry) -> bool:
+            return await may_see_entry_contents(
+                None,
+                entry,
+                workspace=None,
+                hub=self.services.hub,
+                db=None,
+                registry=self.services.registry,
+            )
+
+        found = await entry_view(self.services.hub, "hub", request.seq, may_see=may_see)
+        if found is None:
+            raise DoesNotExist(
+                f"There is no audit entry {request.seq}",
+                hint="The audit log's entries are numbered from 1.",
+            )
+        return found
+
+    async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
+        from udl.audit.switch import switch_audit
+        from udl.people.principals import current_principal
+
+        recorded = await switch_audit(
+            self.services.hub,
+            "hub",
+            state=self.services.audit_state,
+            who=current_principal.get(),
+            clock=self.services.clock,
+            audit=self.settings.audit,
+            enabled=request.enabled,
+            key_store=self.services.base_store(),
+            keys_db=self.services.hub,
+        )
+        if request.enabled:
+            await self.services.start_checkpoint_loop()
+        return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
 
     async def _require_hub(self, who: Principal, name: str) -> None:
         """Refuse `who` unless they hold hub.admin on the hub."""
@@ -479,11 +637,42 @@ class HubOperations:
             raise workspace_not_found(name)
         return found[0]
 
+    @asynccontextmanager
+    async def _access_context(self, workspace: str) -> AsyncGenerator[AccessContext]:
+        """The access context for `workspace`: its own database for the apps' records (a
+        temporary connection when the workspace is not running), the hub's for people and
+        groups."""
+        record = await self._workspace(workspace)
+        async with self.services.read_database(record) as db:
+            yield AccessContext(
+                workspace=workspace,
+                hub_db=self.services.hub,
+                db=db,
+                registry=self.services.registry,
+            )
+
     def _memberships(self) -> Memberships:
         return Memberships(self.services.hub, on_removed=self._forget_person)
 
     async def _forget_person(self, user: UserHandle, workspace: WorkspaceName) -> None:
+        await self._remove_person_from_groups(workspace, user)
         await self.services.forget_person(workspace, user)
+
+    async def _remove_person_from_groups(self, workspace: str, user: str) -> None:
+        """Take `user` out of the workspace's groups in the hub's database, without starting
+        the workspace's service (it may be suspended or unable to start)."""
+
+        async def changed(group: Group, added: list[str], removed: list[str]) -> None:
+            await self.services.publish_group_changed(workspace, group.name, added, removed)
+
+        groups = Groups(
+            self.services.hub,
+            hub=True,
+            workspace=workspace,
+            agent_exists=_no_agents,
+            on_changed=changed,
+        )
+        await groups.remove_member_everywhere(f"user:{user}")
 
     async def _user(self, handle: str) -> User:
         found = await self.hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
@@ -695,6 +884,17 @@ class HubOperations:
         await self._workspace(request.workspace)
         if who is not None:
             await self._require_invite(who, request.workspace, request.role, request.hub_admin)
+        from udl.people.permissions import workspace_statements
+        from udl.people.roles import ensure_may_change
+
+        async with self._access_context(request.workspace) as context:
+            await ensure_may_change(
+                context,
+                None,
+                [],
+                list(workspace_statements(request.role.value)),
+                touches_owner=request.role is Role.OWNER,
+            )
         email = request.email.strip().lower()
         if not email:
             raise ConfigError(
@@ -873,6 +1073,17 @@ class HubOperations:
                 "No such invitation for that workspace",
                 hint="List the invitations with `udl users invites`.",
             )
+        from udl.people.permissions import workspace_statements
+        from udl.people.roles import ensure_may_change
+
+        async with self._access_context(invite.workspace) as context:
+            await ensure_may_change(
+                context,
+                None,
+                list(workspace_statements(invite.role.value)),
+                [],
+                touches_owner=invite.role is Role.OWNER,
+            )
         return InviteRevoked(revoked=await self.hub.delete_record(Invite, invite.id))
 
     async def set_membership(self, request: SetMembershipRequest) -> Membership:
@@ -887,6 +1098,21 @@ class HubOperations:
             request.role is Role.OWNER or (existing is not None and existing.role is Role.OWNER)
         ):
             await self._require_on_workspace(who, request.workspace, "workspace.owners")
+        from udl.people.permissions import workspace_statements
+        from udl.people.roles import ensure_may_change
+
+        before = list(workspace_statements(existing.role.value)) if existing is not None else []
+        async with self._access_context(request.workspace) as context:
+            await ensure_may_change(
+                context,
+                None,
+                before,
+                list(workspace_statements(request.role.value)),
+                touches_owner=(
+                    request.role is Role.OWNER
+                    or (existing is not None and existing.role is Role.OWNER)
+                ),
+            )
         notice: AccessNotice | None = None
         if existing is None:
             notice = make_access_notice(
@@ -922,6 +1148,17 @@ class HubOperations:
             return MemberRemoved(removed=False)
         if who is not None and existing.role is Role.OWNER:
             await self._require_on_workspace(who, request.workspace, "workspace.owners")
+        from udl.people.permissions import workspace_statements
+        from udl.people.roles import ensure_may_change
+
+        async with self._access_context(request.workspace) as context:
+            await ensure_may_change(
+                context,
+                None,
+                list(workspace_statements(existing.role.value)),
+                [],
+                touches_owner=existing.role is Role.OWNER,
+            )
         user = await self._user(request.user)
         removed = await memberships.remove(request.user, request.workspace)
         if removed:
@@ -1002,6 +1239,7 @@ class HubOperations:
                     await self.services.hub.upsert_record(notice)
                 except Exception:
                     log.exception("Writing an access notice for %r failed", user.handle)
+
         notify_access_changed(user_id=user.id)
         return self._user_summary(updated, admin=True)
 
@@ -1329,6 +1567,10 @@ class HubOperations:
                 hint="Choose another name, or show it with `udl workspaces show`.",
             ) from e
         try:
+            from udl.people.roles import ensure_may_change
+
+            async with self._access_context(request.name) as context:
+                await ensure_may_change(context, None, [], [])
             await forget_workspace(self.services.hub, request.name, self._forget_oauth)
             await self.hub.upsert_record(
                 workspace.model_copy(update={"status": WorkspaceStatus.ACTIVE})
@@ -1406,6 +1648,12 @@ class HubOperations:
         if self.runtimes is not None:
             await self.runtimes.stop(workspace.name)
         await self.services.close(workspace.name)
+        async with self.services.temporary(workspace) as service:
+            await move_log(service.db, self.services.hub, str(workspace.id))
+        from udl.people.roles import ensure_may_change
+
+        async with self._access_context(workspace.name) as context:
+            await ensure_may_change(context, None, [], [])
         await forget_workspace(self.services.hub, workspace.name, self._forget_oauth)
         await self._drop_secrets(workspace.name)
         await self._drop_databases(workspace)
@@ -1453,6 +1701,9 @@ class HubOperations:
         service: UDLService,
     ) -> ExportWorkspaceResponse:
         source = service.db.database(service.db.primary)
+        keys_db = service.audit_keys_db or service.db
+        logs = await _verified_logs(service.db, keys_db)
+        log_keys = {log: await _log_keys_to_write(source, keys_db, log) for log in logs}
         secrets = list(await service.secrets.list())
         exported_at = self.services.clock.now()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1479,6 +1730,15 @@ class HubOperations:
             try:
                 await target.connect()
                 counts = await _copy_workspace(source, target)
+                for log in logs:
+                    await move_log(source, target, log)
+                    keys_record = log_keys.get(log)
+                    if keys_record is not None:
+                        existing = await target.list_records(
+                            AuditLogKeys, RecordQuery(where={"log": log}, limit=1)
+                        )
+                        if not existing:
+                            await target.upsert_record(keys_record)
             finally:
                 await target.close()
             manifest = WorkspaceExportManifest(
@@ -1548,6 +1808,10 @@ class HubOperations:
                 hint="Choose another name for the imported workspace.",
             ) from e
         try:
+            from udl.people.roles import ensure_may_change
+
+            async with self._access_context(request.name) as context:
+                await ensure_may_change(context, None, [], [])
             await forget_workspace(self.services.hub, request.name, self._forget_oauth)
             await self.hub.upsert_record(
                 stored.model_copy(update={"status": WorkspaceStatus.ACTIVE})
@@ -1562,7 +1826,19 @@ class HubOperations:
                     service = await self.services.get(request.name)
                     target = service.db.database(service.db.primary)
                     await source.connect()
+                    logs = await _verified_logs(source, own_keys=True)
+                    await _check_imported_keys_allowed(self.hub, source, logs)
                     await _copy_workspace(source, target)
+                    for log in logs:
+                        await move_log(source, target, log)
+                    who = current_principal.get()
+                    await _accept_imported_keys(
+                        self.hub,
+                        source,
+                        logs,
+                        clock=self.services.clock,
+                        by=who.name if who is not None else "owner",
+                    )
                 finally:
                     await source.close()
             return await self._workspace(request.name)
@@ -1833,6 +2109,124 @@ def _storage_conflicts(first: StorageKey, second: StorageKey) -> bool:
     return True
 
 
+async def _verified_logs(
+    source: DBManager | DatabasePlugin,
+    keys_db: DBManager | DatabasePlugin | None = None,
+    *,
+    own_keys: bool = False,
+) -> list[str]:
+    """Verify every audit log in `source` whole before anything is copied; return their names."""
+    from udl.audit.chain import AuditGenesis, verify_database
+    from udl.db.records import RecordQuery
+
+    found = await source.list_records(AuditGenesis, RecordQuery())
+    logs = sorted(one.log for one in found)
+    for log in logs:
+        report = await verify_database(source, log, keys_db=keys_db, own_keys=own_keys)
+        if not report.ok:
+            raise DatabaseError(
+                f"The audit log {log!r} does not verify: {'; '.join(report.findings)}",
+                hint="Keep the log that verifies.",
+            )
+    return logs
+
+
+async def _source_log_keys(source: DBManager | DatabasePlugin, log: str) -> list[AuditPublicKey]:
+    """The public keys that signed one log in an export file."""
+    from udl.audit.chain import AuditGenesis, AuditLogKeys, AuditPublicKey
+    from udl.db.records import RecordQuery
+
+    found = await source.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
+    keys: list[AuditPublicKey] = list(found[0].keys) if found else []
+    if not keys:
+        genesis = await source.list_records(AuditGenesis, RecordQuery(where={"log": log}, limit=1))
+        if genesis and genesis[0].hub_key:
+            keys = [AuditPublicKey(key=genesis[0].hub_key, since=genesis[0].started_at)]
+    return keys
+
+
+async def _check_imported_keys_allowed(
+    hub: DBManager | DatabasePlugin,
+    source: DBManager | DatabasePlugin,
+    logs: list[str],
+) -> None:
+    """Refuse an import that brings a stranger's key for a log this hub owns."""
+    from udl.audit.chain import AuditGenesis
+    from udl.audit.keys import AuditAcceptedKey, AuditSigningKeys
+    from udl.db.records import RecordQuery
+
+    own_found = await hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    own_texts: set[str] = {one.key for one in own_found[0].keys} if own_found else set()
+    workspaces = await hub.list_records(Workspace, RecordQuery())
+    own_logs = {"hub", *(workspace.name for workspace in workspaces)}
+    own_logs.update(str(workspace.id) for workspace in workspaces)
+    geneses = await hub.list_records(AuditGenesis, RecordQuery())
+    own_logs.update(genesis.log for genesis in geneses)
+    accepted = await hub.list_records(AuditAcceptedKey, RecordQuery())
+    accepted_pairs = {(one.log, one.key) for one in accepted}
+    for log in logs:
+        for key in await _source_log_keys(source, log):
+            if key.key in own_texts or (log, key.key) in accepted_pairs:
+                continue
+            if log in own_logs:
+                raise NotAllowed(
+                    f"The import carries a key for this hub's own log {log!r}",
+                    hint="Import only a workspace exported from another hub.",
+                )
+
+
+async def _accept_imported_keys(
+    hub: DBManager | DatabasePlugin,
+    source: DBManager | DatabasePlugin,
+    logs: list[str],
+    *,
+    clock: Clock,
+    by: str,
+) -> None:
+    """Record the public keys of imported logs as accepted by this hub, so a later verify
+    trusts them for those logs and no others."""
+    from udl.audit.keys import AuditAcceptedKey, AuditSigningKeys
+    from udl.db.records import RecordQuery
+
+    own_found = await hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    own_texts: set[str] = {one.key for one in own_found[0].keys} if own_found else set()
+    existing = await hub.list_records(AuditAcceptedKey, RecordQuery())
+    known = {(one.log, one.key) for one in existing}
+    now = clock.now()
+    for log in logs:
+        for key in await _source_log_keys(source, log):
+            if key.key in own_texts or (log, key.key) in known:
+                continue
+            await hub.upsert_record(
+                AuditAcceptedKey(
+                    log=log,
+                    key=key.key,
+                    since=key.since,
+                    until=key.until,
+                    at=now,
+                    by=by,
+                )
+            )
+            known.add((log, key.key))
+
+
+async def _log_keys_to_write(
+    source: DBManager | DatabasePlugin,
+    keys_db: DBManager | DatabasePlugin,
+    log: str,
+) -> AuditLogKeys | None:
+    """The public keys to put beside an exported log: its own list when it carries one,
+    otherwise this hub's published keys."""
+    from udl.audit.keys import AuditSigningKeys
+    from udl.db.records import RecordQuery
+
+    found = await source.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
+    if found:
+        return None
+    keys_found = await keys_db.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    return AuditLogKeys(log=log, keys=keys_found[0].keys if keys_found else [])
+
+
 async def _copy_workspace(source: DatabasePlugin, target: DatabasePlugin) -> _Counts:
     counts = _Counts()
     for site in await source.list_sites(SiteQuery()):
@@ -1855,7 +2249,7 @@ async def _copy_workspace(source: DatabasePlugin, target: DatabasePlugin) -> _Co
                 await target.update_download(download)
             counts.downloads += 1
     for kind in record_kinds():
-        if kind.scope is RecordScope.HUB:
+        if kind.scope is RecordScope.HUB or kind.append_only:
             continue
         total = 0
         offset = 0
@@ -1933,6 +2327,12 @@ def _make_hub_operations() -> dict[str, Operation]:
             hub_rule="hub",
             hints=OperationHints(read_only=True, idempotent=True, admin=True),
         ),
+        *audit_operations(
+            HubOperations.get_audit_status,
+            HubOperations.set_audit_enabled,
+            HubOperations.get_audit_entry,
+            HubOperations.set_audit_choices,
+        ),
         Operation(
             name="get_workspace",
             title="Show one of the hub's workspaces",
@@ -2007,7 +2407,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             method=HubOperations.export_workspace,
             api=APISpec("POST", "/hub/workspaces/{name}/export", status=200),
             hub_rule="hub",
-            hints=OperationHints(admin=True),
+            hints=OperationHints(admin=True, sensitive=True),
         ),
         Operation(
             name="import_workspace",
@@ -2269,7 +2669,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             ),
             method=HubOperations.list_tokens,
             api=APISpec("GET", "/hub/tokens", status=200),
-            hints=OperationHints(read_only=True, idempotent=True),
+            hints=OperationHints(read_only=True, idempotent=True, sensitive=True),
             hub_rule="own",
         ),
         Operation(

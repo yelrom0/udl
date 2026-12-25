@@ -13,6 +13,13 @@ import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 test.use({ storageState: SIGNED_IN });
 
+test.afterEach(async ({ page }) => {
+	for (const key of opened.get(page) ?? []) {
+		await call(page, "move_task", { project: "udl", key, to: "cancelled" });
+	}
+	opened.delete(page);
+});
+
 /** The page's own element, by its accessible name (`section[aria-label]`), in its shadow root. */
 function named(page: Page, name: string) {
 	return page.locator(`.udl-plugin-slot [aria-label="${name}"]`).first();
@@ -27,6 +34,9 @@ async function call(page: Page, name: string, body: unknown): Promise<unknown> {
 	expect(answer.ok(), `${name}: ${await answer.text()}`).toBe(true);
 	return answer.json();
 }
+
+/** The tasks each page seeded and still open: moved aside after its test so later runs see none. */
+const opened = new WeakMap<Page, string[]>();
 
 /** What this run seeded: its own feature, its merged tasks and the one still open. */
 interface Seeded {
@@ -66,6 +76,7 @@ async function seed(page: Page, run: string): Promise<Seeded> {
 		title: "Still to do",
 		size: "M",
 	});
+	opened.set(page, [...(opened.get(page) ?? []), open]);
 	return { feature, merged, open };
 }
 
@@ -127,7 +138,7 @@ test("the progress page draws the burn-up, and the forecast udl gives (29.11)", 
 	await expect(named(page, "Hours per point")).toBeVisible();
 });
 
-test("the progress page keeps the project and the day in the URL (29.11)", async ({
+test("the progress page keeps the project, the range and the series in the URL (29.11, 45.5)", async ({
 	page,
 }, testInfo) => {
 	await seed(page, `${testInfo.project.name}-b`);
@@ -135,18 +146,266 @@ test("the progress page keeps the project and the day in the URL (29.11)", async
 	await gotoWorkspace(page, "/ui/p/orch/progress?project=udl");
 
 	await expect(named(page, "Burn-up")).toBeVisible();
-	await expect(page.getByLabel("Project")).toHaveValue("udl");
-	// (Choosing a day writes it into the URL, which is the page's own state.)
-	const since = page.getByLabel("Since");
-	const choices = await since
-		.locator("option")
-		.evaluateAll((ones) =>
-			ones.map((one) => (one as HTMLOptionElement).value).filter((value) => value !== ""),
-		);
-	await since.selectOption(choices[0] ?? "");
-	await expect(page).toHaveURL(/since=\d{4}-\d{2}-\d{2}/);
-	// (And the page draws again for that day: udl takes the date as the aware datetime it is.)
+	// (The header's project menu decides; the page has none of its own.)
+	await expect(page.getByLabel("Project")).toHaveCount(0);
+	await page.getByLabel("Range", { exact: true }).selectOption("2w");
+	await expect(page).toHaveURL(/range=2w/);
 	await expect(named(page, "Burn-up")).toBeVisible();
 	await expect(page.getByRole("group", { name: "Forecast" })).toBeVisible();
+	await page.getByRole("checkbox", { name: "Scope" }).uncheck();
+	await expect(page).toHaveURL(/series=merged,forecast/);
+	await expect(page.locator('.udl-plugin-slot [aria-label="scope"]')).toHaveCount(0);
 	await expect(page.locator(".text-error")).toHaveCount(0);
+});
+
+test("the burn-up can be questioned with the keyboard alone (45.5)", async ({ page }, testInfo) => {
+	const { merged } = await seed(page, `${testInfo.project.name}-c`);
+	await page.goto("/ui/p/orch/progress?project=udl");
+
+	const chart = named(page, "The burn-up's chart");
+	await chart.focus();
+	await page.keyboard.press("Enter");
+	const day = page.locator('.udl-plugin-slot section[aria-label^="Merged on "]');
+	await expect(day).toBeVisible();
+	await expect(day.getByRole("link", { name: new RegExp(merged[0] ?? "") })).toBeVisible();
+	await page.keyboard.press("ArrowLeft");
+	await expect(named(page, "The burn-up's readout")).toContainText("merged");
+});
+
+test.describe("touch", () => {
+	test.use({ hasTouch: true });
+
+	test("the burn-up can be questioned by touch (45.5)", async ({ page }, testInfo) => {
+		await seed(page, `${testInfo.project.name}-d`);
+		await page.goto("/ui/p/orch/progress?project=udl");
+
+		const svg = named(page, "The burn-up's lines");
+		const box = await svg.boundingBox();
+		if (box === null) {
+			throw new Error("the burn-up is not drawn");
+		}
+		await page.touchscreen.tap(box.x + box.width * 0.5, box.y + box.height / 2);
+		await expect(page.locator('.udl-plugin-slot section[aria-label^="Merged on "]')).toBeVisible();
+	});
+});
+async function seedLong(page: Page, run: string): Promise<void> {
+	await page.goto("/ui/");
+	const feature = `e2e-long-${run}`;
+	await call(page, "set_project", { name: "udl", title: "udl" });
+	await call(page, "set_feature", {
+		project: "udl",
+		key: feature,
+		title: "A feature with a long task",
+	});
+	const key = `${feature}.1`;
+	await call(page, "set_task", {
+		project: "udl",
+		key,
+		feature,
+		title: "A merged task whose title is long enough to wrap onto more than one line in the table",
+		size: "M",
+	});
+	await call(page, "move_task", { project: "udl", key, to: "merged" });
+}
+
+test("the hours stay on one line at every width, light and dark (45.5)", async ({
+	page,
+}, testInfo) => {
+	await seedLong(page, `${testInfo.project.name}-hours`);
+	for (const width of [1280, 1440, 1728, 390]) {
+		await page.setViewportSize({ width, height: 900 });
+		await page.goto("/ui/p/orch/progress?project=udl");
+		await expect(named(page, "Recently merged")).toBeVisible();
+		const cells = named(page, "Recently merged").locator("tbody td").filter({ hasText: /h$/ });
+		expect(await cells.count()).toBeGreaterThan(0);
+		for (const cell of await cells.all()) {
+			const rects = await cell.evaluate((node) => {
+				const range = document.createRange();
+				range.selectNodeContents(node);
+				return Array.from(range.getClientRects()).map((rect) => ({
+					top: Math.round(rect.top),
+					text: node.textContent,
+				}));
+			});
+			expect(new Set(rects.map((one) => one.top)).size, JSON.stringify(rects)).toBe(1);
+		}
+		const noSideScroll = await page.evaluate(
+			() => document.documentElement.scrollWidth <= window.innerWidth,
+		);
+		expect(noSideScroll, `width ${width}`).toBe(true);
+	}
+});
+
+test("the pointer over three days matches the table's rows (45.5)", async ({ page }, testInfo) => {
+	await seed(page, `${testInfo.project.name}-days`);
+	await page.goto("/ui/p/orch/progress?project=udl");
+	const chart = named(page, "The burn-up's chart");
+	const box = await chart.boundingBox();
+	if (box === null) {
+		throw new Error("the burn-up is not drawn");
+	}
+	const chosen: { day: string; value: string; bar: string }[] = [];
+	for (const fraction of [0.25, 0.5, 0.75]) {
+		await page.mouse.move(box.x + box.width * fraction, box.y + box.height / 2);
+		const merged = page.getByRole("group", { name: /^Merged/ });
+		const legend = await merged.locator("legend").textContent();
+		const day = (legend ?? "").replace(/^Merged by /, "").trim();
+		expect(day).not.toBe("");
+		const value = ((await merged.locator("p").first().textContent()) ?? "").trim();
+		const bar = await page.locator('progress[aria-label="Points merged"]').getAttribute("value");
+		chosen.push({ day, value, bar: bar ?? "" });
+	}
+	expect(new Set(chosen.map((one) => one.day)).size).toBe(3);
+	await page.getByRole("button", { name: "Show as a table" }).click();
+	const table = page.locator('table[aria-label="The burn-up as a table"]');
+	for (const one of chosen) {
+		const row = table.locator("tbody tr").filter({ hasText: one.day }).first();
+		await expect(row).toBeVisible();
+		const total = ((await row.locator("td").nth(2).textContent()) ?? "").trim();
+		expect(Number(one.value), one.day).toBe(Number(total));
+		expect(Number(one.bar), one.day).toBe(Number(total));
+	}
+});
+test("the burn-up goes back to today on leaving and on Escape (45.5)", async ({
+	page,
+}, testInfo) => {
+	await seed(page, `${testInfo.project.name}-back`);
+	await page.goto("/ui/p/orch/progress?project=udl");
+	const chart = named(page, "The burn-up's chart");
+	const box = await chart.boundingBox();
+	if (box === null) {
+		throw new Error("the burn-up is not drawn");
+	}
+	await page.mouse.move(box.x + box.width * 0.4, box.y + box.height / 2);
+	await expect(page.getByRole("group", { name: /^Merged by / })).toBeVisible();
+	await page.mouse.move(5, 5);
+	await expect(page.getByRole("group", { name: "Merged", exact: true })).toBeVisible();
+	await chart.focus();
+	await page.keyboard.press("ArrowLeft");
+	await expect(page.getByRole("group", { name: /^Merged by / })).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("group", { name: "Merged", exact: true })).toBeVisible();
+});
+
+/** The y of a polyline at x, linearly between its points (its last y past the end). */
+function lineYAt(points: string, x: number): number {
+	const pairs = points
+		.trim()
+		.split(/\s+/)
+		.map((one) => one.split(",").map(Number) as [number, number]);
+	if (pairs.length === 0) {
+		throw new Error("an empty line");
+	}
+	for (let index = 0; index < pairs.length - 1; index += 1) {
+		const [x1, y1] = pairs[index] as [number, number];
+		const [x2, y2] = pairs[index + 1] as [number, number];
+		if (x >= x1 && x <= x2 && x2 !== x1) {
+			return y1 + ((x - x1) / (x2 - x1)) * (y2 - y1);
+		}
+	}
+	const last = pairs[pairs.length - 1] as [number, number];
+	return last[1];
+}
+
+test("the chosen day's numbers sit on their lines, in the past, today and the forecast (45.5)", async ({
+	page,
+}, testInfo) => {
+	await seed(page, `${testInfo.project.name}-lines`);
+	await page.route("**/plugins/orch/progress", async (route) => {
+		const response = await route.fetch();
+		const answer = (await response.json()) as {
+			series: { day: string; points: number }[];
+			points?: number;
+			merged?: number;
+			forecast: { unsized?: number };
+		};
+		const today = new Date(`${answer.series.at(-1)?.day ?? ""}T00:00:00Z`);
+		// (More open work, so the scope line is well above the merged line and the forecast runs on.)
+		const scope = Math.max(
+			answer.series.at(-1)?.points ?? 0,
+			answer.points ?? 0,
+			(answer.merged ?? 0) + 400,
+		);
+		const at = (days: number) =>
+			new Date(today.getTime() + days * 86_400_000).toISOString().replace(".000Z", "Z");
+		await route.fulfill({
+			response,
+			json: {
+				...answer,
+				points: scope,
+				// (A history whose scope was already there, so the two lines are apart in the past.)
+				series: answer.series.map((one) => ({ ...one, points: scope })),
+				forecast: {
+					likely: at(4),
+					early: at(2),
+					late: at(6),
+					unsized: answer.forecast.unsized ?? 0,
+				},
+			},
+		});
+	});
+	try {
+		for (const size of [
+			{ width: 1280, height: 900 },
+			{ width: 390, height: 844 },
+		]) {
+			await page.setViewportSize(size);
+			await page.goto("/ui/p/orch/progress?project=udl");
+			const chart = named(page, "The burn-up's chart");
+			await chart.focus();
+			const checks: { name: string; merged: number; scope: number; legend: string }[] = [];
+			const check = async (name: string) => {
+				const found = await named(page, "The burn-up's lines").evaluate((svg) => {
+					const cross = svg.querySelector('line[aria-label="crosshair"]');
+					const x = Number(cross?.getAttribute("x1") ?? Number.NaN);
+					const texts = Array.from(svg.querySelectorAll("text"));
+					const merged = texts.find(
+						(one) =>
+							one.getAttribute("font-weight") === "600" && /^\d+$/.test(one.textContent ?? ""),
+					);
+					const scope = texts.find((one) => one.textContent?.startsWith("scope "));
+					const points = (label: string) =>
+						svg.querySelector(`polyline[aria-label="${label}"]`)?.getAttribute("points") ?? "";
+					return {
+						x,
+						mergedY: Number(merged?.getAttribute("y") ?? Number.NaN),
+						scopeY: Number(scope?.getAttribute("y") ?? Number.NaN),
+						merged: points("merged"),
+						forecast: points("forecast"),
+						scope: points("scope"),
+					};
+				});
+				const legend =
+					(await page
+						.getByRole("group", { name: /^Merged|^Expected/ })
+						.locator("legend")
+						.textContent()) ?? "";
+				const mergedLine = legend.startsWith("Expected") ? found.forecast : found.merged;
+				const scopeLine = found.scope;
+				expect(Math.abs(found.x), name).toBeGreaterThan(0);
+				expect(
+					Math.abs(lineYAt(mergedLine, found.x) - found.mergedY - 8),
+					`${name} merged`,
+				).toBeLessThan(1.5);
+				expect(
+					Math.abs(lineYAt(scopeLine, found.x) - found.scopeY - 6),
+					`${name} scope`,
+				).toBeLessThan(1.5);
+				checks.push({ name, merged: found.mergedY, scope: found.scopeY, legend });
+			};
+			await page.keyboard.press("ArrowLeft");
+			await check("past");
+			await page.keyboard.press("ArrowRight");
+			await check("today");
+			await page.keyboard.press("ArrowRight");
+			await page.keyboard.press("ArrowRight");
+			await check("forecast");
+			await page.keyboard.press("ArrowRight");
+			await check("after forecast");
+			expect(checks.some((one) => one.legend.startsWith("Expected by "))).toBe(true);
+			expect(checks.some((one) => one.legend.startsWith("Merged by "))).toBe(true);
+		}
+	} finally {
+		await page.unrouteAll({ behavior: "ignoreErrors" });
+	}
 });

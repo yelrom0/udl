@@ -92,7 +92,7 @@ restart. One agent waiting on its harness never holds up another.
 
 ### Readiness
 
-A pull may be merged when all of these hold, and `udl orch readiness 12.1` says which does not:
+A pull may be merged when all of these hold, and `udl orch readiness --key 12.1` says which does not:
 
 - it is not a draft, and GitHub says it merges cleanly;
 - every check on its head concluded `success`, `neutral` or `skipped`;
@@ -106,7 +106,7 @@ A held task is ready but not merged: built now, merged later.
 
 ### Merging
 
-`udl orch merge 12.1 --confirm yelrom0/udl#42` merges a ready pull, and only a ready one: readiness is
+`udl orch merge --key 12.1 --confirm yelrom0/udl#42` merges a ready pull, and only a ready one: readiness is
 checked again for the head being merged, so a pull that moved since it was found ready is refused
 rather than merged blind. `udl orch merge-list` is what is ready, with each pull's head, and
 `udl orch promotion` and `udl orch promote` take a merged task on through a project's promotion
@@ -280,6 +280,40 @@ udl orch readiness --key 12.1     # ready, or the first thing in its way
 udl orch agents session 6f3a1c2e  # what it said, in order (a session's id, from the agent's page)
 ```
 
+### Several tasks at once, and what waits
+
+An agent keeps up to `max_open_tasks` tasks in progress at the same time (3 by default, at most
+10; change it per agent with `udl orch agents set --name <agent> --max-open-tasks <n>`). Its
+other queued tasks wait on its queue; a task that is waiting for something does not stop the
+others from running. An agent is idle only when its open tasks are at that limit or its queue is
+empty.
+
+```sh
+udl orch agents                    # every agent, with its open tasks and what each waits for
+udl orch agents show deepseek-a    # one agent, the same
+```
+
+`udl orch agents` and `udl orch agents show` print each open task with `state` (`working`,
+`waiting` or `set_aside`) and `waits_for` — what it is waiting for, and `since` when that began:
+
+- `tests`: its gate or named check job (queued or running); the job's id is on the row.
+- `ci`: the pull's GitHub checks are still running.
+- `bot`: the pull's review bot has not given its verdict on this head yet.
+- `manager`: a manager's review is needed.
+- `answer`: a question is waiting for a person's answer (or the session failed and needs one).
+- `limit`: the agent ran out of its usage allowance until the reset.
+
+`set_aside` is not a wait: the agent put the task aside until something changes (a new message,
+a check finishing). On the web the agent's page shows the same list, and the task's page has a
+**Tests here** section: its gate and check jobs newest first, in words (`Waiting its turn`,
+`Running`, `Passed`, `Failed`, `Stopped`, `Voided`), when each was queued and ended in the
+reader's own time zone, why it ended (`why`), and the end of its output — only the newest ended
+job's output is read by itself, the rest when **Show output** is clicked. A host's card on the
+Machines page shows the jobs waiting and running there in their order (running first, then the
+queue), with a **Stop** button each, and reads again on gate and host events. When more than two
+jobs wait, `udl orch agents` says so and points at `gates_per_host` (1 by default) as the setting
+that lets a host run more than one at once.
+
 ### 8. Merge it
 
 ```sh
@@ -349,6 +383,8 @@ trouble.
 | `gate_minutes` | 60 | How long one gate or check run gets before it is stopped |
 | `wait_minutes` | 60 | How long `udl orch pr-status --wait` holds |
 | `gates_per_host` | 1 | How many gate runs one host does at once |
+| `tests_per_agent` | 2 | How many test runs one agent may have running at once |
+| `test_quiet_minutes` | 10 | How long a test run may use under 1 % of a core before the reaper ends it |
 | `gate_memory` | 4 GiB | A gate's memory cap (`null`: none) |
 | `session_memory` | 20 GiB | One agent turn's memory cap (`null`: none) |
 | `session_days` | 30 | How long a session's transcript is kept |

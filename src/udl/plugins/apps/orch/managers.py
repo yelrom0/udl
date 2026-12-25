@@ -30,7 +30,6 @@ from udl.plugins.apps.orch.agents import ManagerPowers
 
 __all__ = [
     "POWERS",
-    "POWER_OPERATIONS",
     "in_subtree",
     "managers_of",
     "reports",
@@ -41,24 +40,39 @@ __all__ = [
 POWERS: Final[tuple[str, ...]] = ("assign", "answer", "review", "plan")
 """The four powers a manager may be given, in the card's order."""
 
-POWER_OPERATIONS: Final[dict[str, frozenset[str]]] = {
-    "assign": frozenset({"orch_assign", "orch_reorder_queue", "orch_suggest"}),
-    "answer": frozenset({"orch_answer"}),
-    "review": frozenset({"orch_review_task"}),
-    "plan": frozenset({"orch_set_task", "orch_split_task"}),
-}
-"""What each power switches on: operations of its role's list, over its own subtree."""
-
 
 def switched_on(powers: ManagerPowers | None) -> frozenset[str]:
-    """The operations `powers` switch on (none, when a manager has none of them)."""
+    """The operations `powers` switch on (none, when a manager has none of them), read from the
+    manager's access roles in the permission engine (57.4)."""
     if powers is None:
         return frozenset()
-    on: set[str] = set()
-    for power in POWERS:
-        if getattr(powers, power):
-            on |= POWER_OPERATIONS[power]
-    return frozenset(on)
+    from udl.core.operations import OperationRegistry
+    from udl.people.permissions import (
+        agent_access_roles,
+        evaluate_for,
+        required_permission,
+        workspace_statements,
+    )
+    from udl.people.policy import WORKSPACE
+    from udl.plugins.registry import PluginRegistry
+
+    given = tuple(power for power in POWERS if getattr(powers, power))
+    if not given:
+        return frozenset()
+    power_roles = set(agent_access_roles("manager", given)) - {"agent-supervisor"}
+    statements = [
+        statement for name in sorted(power_roles) for statement in workspace_statements(name)
+    ]
+    supervisor = workspace_statements("agent-supervisor")
+    ops = OperationRegistry.discover(PluginRegistry.discover(builtin_only=True))
+    return frozenset(
+        op.name
+        for op in ops
+        if evaluate_for(statements, required_permission(op), op.hints.narrow, WORKSPACE).allowed
+        and not evaluate_for(
+            supervisor, required_permission(op), op.hints.narrow, WORKSPACE
+        ).allowed
+    )
 
 
 async def reports(agents: stored.AgentRecords, name: str) -> list[stored.Agent]:
