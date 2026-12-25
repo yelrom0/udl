@@ -8,7 +8,10 @@ Which way an account is connected when nobody names one: a connected account's o
 """
 
 # System Imports
+import asyncio
+import json
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 # Package Imports
 import pytest
@@ -18,6 +21,7 @@ from support.cli import CLI
 from support.github import BASE, FakeGitHub
 from support.interfaces import Harness
 from udl.integrations.accounts import usual_way
+from udl.integrations.models import ConnectAccountRequest
 from udl.plugins.integrations.base import Account, ConnectMethod
 from udl.plugins.integrations.github.plugin import GitHubIntegration
 from udl.plugins.registry import INTEGRATIONS
@@ -66,3 +70,40 @@ def test_an_account_never_connected_has_no_way_of_its_own_yet() -> None:
     )
 
     assert usual_way(GitHubIntegration, tokens=False, existing=never) is ConnectMethod.TOKENS
+
+
+def test_an_app_account_keeps_its_own_way_and_says_where_it_is_connected_again(
+    tmp_path: Path,
+) -> None:
+    harness = Harness(tmp_path)
+    harness.registry.register(INTEGRATIONS, GitHubIntegration)
+    fake = FakeGitHub(token=TOKEN)
+    harness.http = fake.http()
+
+    async def connect() -> None:
+        async with harness.service() as service:
+            service.accounts.callback_url = "http://127.0.0.1:8765/accounts/callback"
+            started = await service.connect_account(
+                ConnectAccountRequest(
+                    integration="github",
+                    name="udl-app",
+                    method=ConnectMethod.APP,
+                    options={"api_url": BASE},
+                )
+            )
+            assert started.authorization_url is not None
+            assert started.manifest is not None
+            state = parse_qs(urlsplit(started.authorization_url).query)["state"][0]
+            fake.manifest("code-1", started.manifest)
+            await service.accounts.complete({"code": "code-1", "state": state})
+
+    asyncio.run(connect())
+    cli = CLI(harness)
+
+    result = cli("accounts", "add", "github", "udl-app", "--reconnect", stdin=f"{TOKEN}\n")
+
+    # (It isn't asked for a token, which would make a token account of it.)
+    assert result.exit_code == 2, result.output
+    assert "udl serve" in result.output
+    shown = json.loads(cli("accounts", "show", "github:udl-app", "--json").stdout)
+    assert (shown["method"], shown["status"]) == ("app", "connected")
