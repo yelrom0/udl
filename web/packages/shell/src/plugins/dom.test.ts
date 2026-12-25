@@ -164,4 +164,29 @@ describe("preparing where a plugin draws", () => {
 		expect(host.shadowRoot?.contains(stale.wrapper)).toBe(false);
 		expect(host.shadowRoot?.children).toHaveLength(1);
 	});
+
+	it("makes the wrapper transparent for the header point, whatever its parent's class", async () => {
+		const host = document.createElement("div");
+		const slot = document.createElement("div");
+		slot.className = "udl-header-slot";
+		slot.append(host);
+
+		const header = await prepare(host, GMAIL, {
+			theme: "light",
+			fetch: serving(),
+			point: "header",
+		});
+		expect(header.wrapper.style.backgroundColor).toBe("transparent");
+		expect(header.wrapper.style.getPropertyValue("--root-bg")).toBe("transparent");
+
+		const insideSlot = document.createElement("div");
+		slot.append(insideSlot);
+		const dashboard = await prepare(insideSlot, GMAIL, {
+			theme: "light",
+			fetch: serving(),
+			point: "dashboard",
+		});
+		expect(dashboard.wrapper.style.backgroundColor).toBe("");
+		expect(dashboard.wrapper.style.getPropertyValue("--root-bg")).toBe("");
+	});
 });

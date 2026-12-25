@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 29.9's Done when, proved: a person sets udl up **from the web alone** — the pages udl generates
@@ -87,7 +87,7 @@ test("a person sets udl up from the web alone, and each thing is there", async (
 	made = { account, host: false, project: false, connected: false };
 
 	// -- the 1Password token: udl's own page, its Secrets group ---------------------------
-	await page.goto("/ui/p/udl/");
+	await gotoWorkspace(page, "/ui/p/udl/");
 	await page.getByRole("tab", { name: "operations" }).click();
 	const secrets = card(page, "Sign in to 1Password");
 	await secrets.getByLabel(/Service account token/).fill(token);
@@ -127,7 +127,7 @@ test("a person sets udl up from the web alone, and each thing is there", async (
 	}
 
 	// -- a GitHub account, against the fake ------------------------------------------------
-	await page.goto("/ui/p/github/");
+	await gotoWorkspace(page, "/ui/p/github/");
 	await page.getByRole("tab", { name: "accounts" }).click();
 	const connect = page.locator("form").filter({ hasText: "Connect an account" });
 	await connect.getByLabel(/^Name/).fill(account);
@@ -151,7 +151,7 @@ test("a person sets udl up from the web alone, and each thing is there", async (
 	await expect(page.getByRole("row", { name: new RegExp(account) })).toContainText("Connected");
 
 	// -- a project with a repo, on the orchestrator's page ----------------------------------
-	await page.goto("/ui/p/orch/");
+	await gotoWorkspace(page, "/ui/p/orch/");
 	await page.getByRole("tab", { name: "operations" }).click();
 	const project = card(page, "Create or edit a project");
 	await project.getByRole("textbox", { name: "Project" }).fill("web");

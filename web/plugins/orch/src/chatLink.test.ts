@@ -48,6 +48,30 @@ describe("chatLink (66.4)", () => {
 		expect(readPlace("c-1")).toBeNull();
 	});
 
+	it("keeps a workspace's draft, place and remembered chat apart from default's", () => {
+		localStorage.clear();
+		window.history.pushState({}, "", "/ui/w/udl/p/orch/tasks/1");
+		writeDraft("task:1", { text: "In udl", kind: "progress", reply_to: null, mentions: [] });
+		setPlace("c-1", "panel");
+		rememberCommentChat("task:1", "c-1");
+		rememberPanelChat("c-1");
+		expect(localStorage.getItem("udl-comments-draft:task:1:udl")).not.toBeNull();
+		expect(localStorage.getItem("udl-comments-draft:task:1")).toBeNull();
+		expect(localStorage.getItem("udl-chat-place:c-1:udl")).toBe("panel");
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBeNull();
+		expect(localStorage.getItem("udl-comments-chat:task:1:udl")).toBe("c-1");
+		expect(localStorage.getItem("udl-comments-chat:task:1")).toBeNull();
+		expect(localStorage.getItem("udl.orch.chat:udl")).toBe("c-1");
+		expect(localStorage.getItem("udl.orch.chat")).toBeNull();
+		expect(isWindowPath()).toBe(false);
+		window.history.pushState({}, "", "/ui/w/udl/panel/orch/chat");
+		expect(isWindowPath()).toBe(true);
+		window.history.pushState({}, "", "/ui/w/default/p/orch/tasks/1");
+		expect(readDraft("task:1")).toBeNull();
+		expect(readPlace("c-1")).toBeNull();
+		window.history.pushState({}, "", "/");
+	});
+
 	it("tells a listener which chat the panel was asked to show", () => {
 		localStorage.clear();
 		const picked: string[] = [];

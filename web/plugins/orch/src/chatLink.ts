@@ -6,6 +6,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { basePath, scopedKey } from "./workspace";
 
 export const DRAFT_PREFIX = "udl-comments-draft:";
 export const DRAFT_EVENT = "udl:comments-draft";
@@ -69,7 +70,7 @@ function emit(name: string, detail: unknown): void {
 }
 
 export function draftKey(item: string | undefined): string {
-	return `${DRAFT_PREFIX}${item ?? "page"}`;
+	return scopedKey(`${DRAFT_PREFIX}${item ?? "page"}`);
 }
 
 export function readDraft(item: string | undefined): StoredDraft | null {
@@ -157,7 +158,7 @@ export function subscribeDraft(item: string | undefined, onChange: () => void): 
 }
 
 export function placeKey(chat: string): string {
-	return `${PLACE_PREFIX}${chat}`;
+	return scopedKey(`${PLACE_PREFIX}${chat}`);
 }
 
 export function readPlace(chat: string): ChatPlace | null {
@@ -213,8 +214,12 @@ export interface ReturnSignal {
 	at: number;
 }
 
+function returnKey(): string {
+	return scopedKey(RETURN_KEY);
+}
+
 export function readReturn(): ReturnSignal | null {
-	const raw = readItem(RETURN_KEY);
+	const raw = readItem(returnKey());
 	if (raw === null) return null;
 	try {
 		const parsed: unknown = JSON.parse(raw);
@@ -229,7 +234,7 @@ export function readReturn(): ReturnSignal | null {
 
 export function sendReturn(chat: string): void {
 	const signal: ReturnSignal = { chat, at: Date.now() };
-	writeItem(RETURN_KEY, JSON.stringify(signal));
+	writeItem(returnKey(), JSON.stringify(signal));
 	emit(RETURN_EVENT, signal);
 }
 
@@ -240,7 +245,7 @@ export function subscribeReturn(chat: string, onReturn: () => void): () => void 
 		if (detail?.chat === chat) onReturn();
 	};
 	const onStorage = (event: StorageEvent): void => {
-		if (event.key !== RETURN_KEY && event.key !== null) return;
+		if (event.key !== returnKey() && event.key !== null) return;
 		const signal = readReturn();
 		if (signal?.chat === chat) onReturn();
 	};
@@ -254,7 +259,7 @@ export function subscribeReturn(chat: string, onReturn: () => void): () => void 
 
 /** Remember which chat the shell's panel window should open (this browser only). */
 export function rememberPanelChat(chat: string): void {
-	writeItem("udl.orch.chat", chat);
+	writeItem(scopedKey("udl.orch.chat"), chat);
 }
 
 /** Ask the shell's chat panel to show `chat` in this tab, and remember it for a window. */
@@ -331,9 +336,11 @@ export function aboutItem(about: unknown): string {
 
 /** Remember which chat the comment box of `item` was showing (what its own storage keeps). */
 export function rememberCommentChat(item: string, chat: string): void {
-	writeItem(`udl-comments-chat:${item}`, chat);
+	writeItem(scopedKey(`udl-comments-chat:${item}`), chat);
 }
 
 export function isWindowPath(): boolean {
-	return typeof window !== "undefined" && window.location.pathname.startsWith("/ui/panel/");
+	return (
+		typeof window !== "undefined" && window.location.pathname.startsWith(`${basePath()}/panel/`)
+	);
 }

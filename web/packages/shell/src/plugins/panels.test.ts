@@ -62,7 +62,16 @@ describe("a panel's shortcut", () => {
 	});
 
 	it("is not a shortcut without a modifier, or with no key", () => {
-		for (const text of ["J", "", "Ctrl", "Ctrl+", "Ctrl+J+K+Z", "Hyper+J"]) {
+		for (const text of [
+			"J",
+			"",
+			"Ctrl",
+			"Ctrl+",
+			"Ctrl+Shift",
+			"Shift+J",
+			"Ctrl+J+K+Z",
+			"Hyper+J",
+		]) {
 			expect(shortcutOf(text)).toBeNull();
 		}
 		expect(shortcutOf(null)).toBeNull();

@@ -1,8 +1,12 @@
 /** The search page's own route (`ctx.navigate`'s path of the page's, without the shell's base). */
 export const SEARCH = "/p/orch/search";
 
+import { workspaceHref } from "./workspace";
+
 /** The page's path in the shell, as an anchor writes it (the shell's own base included). */
-const SHELL = "/ui/p/orch/search";
+function shell(): string {
+	return workspaceHref("/ui/p/orch/search");
+}
 
 /** The term that asks for a tag: `tag:bug` (29.15). */
 export function tagQuery(tag: string): string {
@@ -18,7 +22,8 @@ export function searchPath(query: string): string {
 /** The same, as an `href` an anchor takes. */
 export function searchHref(query: string): string {
 	const asked = query.trim();
-	return asked === "" ? SHELL : `${SHELL}?q=${encodeURIComponent(asked)}`;
+	const base = shell();
+	return asked === "" ? base : `${base}?q=${encodeURIComponent(asked)}`;
 }
 
 /** The query a page's search parameters ask for (the page's `?q=`), or "". */

@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 66.1's proof, in a real browser: a task's comment box, worked by keyboard alone at a wide
@@ -61,7 +61,7 @@ test("a comment is written by keyboard alone, wide and on a phone (66.1)", async
 	const name = testInfo.project.name;
 	const feature = `e2e-comments-${name}`;
 	const key = `${feature}.1`;
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await call(page, "set_project", { name: "udl", title: "udl" });
 	await call(page, "set_feature", { project: "udl", key: feature, title: "Comments" });
 	await call(page, "set_task", {
@@ -75,7 +75,7 @@ test("a comment is written by keyboard alone, wide and on a phone (66.1)", async
 	// (The local host is made on first ask, and the runner list reads the stored hosts.)
 	await call(page, "host_health", {});
 	await page.setViewportSize({ width: 1280, height: 900 });
-	await page.goto(`/ui/p/orch/tasks/${key}`);
+	await gotoWorkspace(page, `/ui/p/orch/tasks/${key}`);
 	const box = page.locator('.udl-plugin-slot textarea[aria-label="Comment"]');
 	await expect(box).toBeVisible();
 
@@ -138,13 +138,13 @@ test("a mention deleted by hand comes back with Ctrl+Z (66.1)", async ({ page },
 	const name = testInfo.project.name;
 	const feature = `e2e-comments-undo-${name}`;
 	const key = `${feature}.1`;
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await call(page, "set_project", { name: "udl", title: "udl" });
 	await call(page, "set_feature", { project: "udl", key: feature, title: "Comments undo" });
 	await call(page, "set_task", { project: "udl", key, feature, title: "Undo a mention" });
 	opened.set(page, [...(opened.get(page) ?? []), key]);
 	await call(page, "host_health", {});
-	await page.goto(`/ui/p/orch/tasks/${key}`);
+	await gotoWorkspace(page, `/ui/p/orch/tasks/${key}`);
 	const box = page.locator('.udl-plugin-slot textarea[aria-label="Comment"]');
 	await expect(box).toBeVisible();
 	await tabTo(page, "TEXTAREA Comment");
@@ -171,7 +171,7 @@ test("the chat drafts a comment that is then sent (66.3)", async ({ page }, test
 	const name = testInfo.project.name;
 	const feature = `e2e-comment-chat-${name}`;
 	const key = `${feature}.1`;
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await call(page, "set_project", { name: "udl", title: "udl" });
 	await call(page, "set_feature", { project: "udl", key: feature, title: "Comment chat" });
 	await call(page, "set_task", {
@@ -192,7 +192,7 @@ test("the chat drafts a comment that is then sent (66.3)", async ({ page }, test
 	await call(page, "host_health", {});
 
 	await page.setViewportSize({ width: 1280, height: 900 });
-	await page.goto(`/ui/p/orch/tasks/${key}`);
+	await gotoWorkspace(page, `/ui/p/orch/tasks/${key}`);
 	const box = page.locator('.udl-plugin-slot textarea[aria-label="Comment"]');
 	await expect(box).toBeVisible();
 	await expect(box).toHaveValue("");
@@ -241,7 +241,7 @@ test("a comment chat moves to the side panel, a window, and back to the box with
 	const name = testInfo.project.name;
 	const feature = `e2e-comment-chat-pop-${name}`;
 	const key = `${feature}.1`;
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await call(page, "set_project", { name: "udl", title: "udl" });
 	await call(page, "set_feature", { project: "udl", key: feature, title: "Comment chat pop-out" });
 	await call(page, "set_task", {
@@ -262,7 +262,7 @@ test("a comment chat moves to the side panel, a window, and back to the box with
 	await call(page, "host_health", {});
 
 	await page.setViewportSize({ width: 1280, height: 900 });
-	await page.goto(`/ui/p/orch/tasks/${key}`);
+	await gotoWorkspace(page, `/ui/p/orch/tasks/${key}`);
 	const box = page.locator('.udl-plugin-slot textarea[aria-label="Comment"]');
 	await expect(box).toBeVisible();
 	await page.locator('.udl-plugin-slot button:text-is("Chat about this")').click();

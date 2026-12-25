@@ -10,6 +10,7 @@ import { createStore } from "zustand/vanilla";
 import { subscribePick } from "../chatLink";
 import { asObject, messageOf } from "../json";
 import { type Chat, chatOf, chatsOf } from "../model";
+import { scopedKey } from "../workspace";
 import type { Loaded } from "./inbox";
 import { coalesced } from "./once";
 
@@ -67,7 +68,7 @@ export type Decision = "allow_once" | "allow_chat" | "deny";
 /** What this browser kept, when it can be read at all. */
 function kept(): string | null {
 	try {
-		const value = localStorage.getItem(KEPT);
+		const value = localStorage.getItem(scopedKey(KEPT));
 		return value === null || value === "" ? null : value;
 	} catch {
 		return null;
@@ -78,9 +79,9 @@ function kept(): string | null {
 function keep(chat: string | null): void {
 	try {
 		if (chat === null) {
-			localStorage.removeItem(KEPT);
+			localStorage.removeItem(scopedKey(KEPT));
 		} else {
-			localStorage.setItem(KEPT, chat);
+			localStorage.setItem(scopedKey(KEPT), chat);
 		}
 	} catch {
 		// (Private mode, or a full store: the chat lasts this visit.)

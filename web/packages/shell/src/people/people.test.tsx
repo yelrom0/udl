@@ -7,7 +7,7 @@ import { forgetPluginsList } from "../plugins/list";
 import { onNavigate, routerNavigation } from "../plugins/navigation";
 import { registerGenerated, registerPlugins, shellRegistry } from "../plugins/shell";
 import { BASE } from "../router";
-import { safeNext } from "../routes/login";
+import { nextPath, safeNext } from "../routes/login";
 import { routeTree } from "../routeTree.gen";
 import { answerConfirmation, confirmations } from "../stores/confirmation";
 import { setGenerated } from "../stores/generated";
@@ -4963,6 +4963,15 @@ describe("returning to a next page after signing in", () => {
 		expect(safeNext("/other")).toBeNull();
 		expect(safeNext("/uix/authorize")).toBeNull();
 		expect(safeNext("http://[")).toBeNull();
+	});
+
+	it("keeps a next page inside the current workspace's address", () => {
+		expect(nextPath(undefined)).toBeNull();
+		expect(nextPath("/ui/device")).toBe("/device");
+		window.history.replaceState({}, "", "/ui/w/acme/account");
+		expect(nextPath("/ui/w/acme/tasks")).toBe("/tasks");
+		expect(nextPath("/ui/w/acme")).toBe("/");
+		expect(nextPath("/ui/tasks")).toBe("/tasks");
 	});
 
 	it("sends a signed-out visitor of the authorize page to login with the next address", async () => {
