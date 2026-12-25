@@ -224,6 +224,18 @@ async def _ensure_bare(local: HostShell, path: Path, within: timedelta) -> None:
     )
 
 
+async def _lines(pieces: AsyncIterator[bytes]) -> AsyncIterator[str]:
+    """Whole lines out of a program's output stream."""
+    buffer = b""
+    async for piece in pieces:
+        buffer += piece
+        while b"\n" in buffer:
+            line, buffer = buffer.split(b"\n", 1)
+            yield line.decode("utf-8", "replace")
+    if buffer:
+        yield buffer.decode("utf-8", "replace")
+
+
 async def _receive(pieces: AsyncIterator[bytes], into: Path, *, max_mib: int) -> int:
     """Write the base64 stream of a host's bundle into `into`, checking the framed size and end.
 
@@ -375,22 +387,24 @@ async def fetch_to_host(
             within=within,
             url=url,
         )
-        known = await shell.run(
-            [
-                "sh",
-                "-c",
-                _UNSET_GIT
-                + _SAFE_GIT
-                + ' -C "$1" for-each-ref --format="%(objectname)" refs/remotes/origin/',
-                "sh",
-                checkout,
-            ],
-            env=_bare_env(),
-            within=within,
-        )
-        candidates = [
-            line.strip() for line in known.stdout.splitlines() if hex_sha.match(line.strip())
+        known = [
+            line.strip()
+            async for line in _lines(
+                shell.stream(
+                    [
+                        "sh",
+                        "-c",
+                        _UNSET_GIT + _SAFE_GIT + ' -C "$1" for-each-ref --format="%(objectname)" '
+                        "refs/remotes/origin/",
+                        "sh",
+                        checkout,
+                    ],
+                    env=_bare_env(),
+                    within=within,
+                )
+            )
         ]
+        candidates = [line for line in known if hex_sha.match(line)]
         negatives: list[str] = []
         if candidates:
             checked = await _local(
@@ -427,16 +441,29 @@ async def fetch_to_host(
                     raise
         finally:
             await asyncio.to_thread(bundle.unlink, missing_ok=True)
-        heads = await _local(
-            local,
-            ["-C", str(path), "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"],
-            token="",
-            within=within,
-        )
+        heads = [
+            line
+            async for line in _lines(
+                local.stream(
+                    [
+                        "sh",
+                        "-c",
+                        _UNSET_GIT
+                        + _SAFE_GIT
+                        + ' -C "$1" for-each-ref --format="%(refname) %(objectname)" '
+                        "refs/heads/",
+                        "sh",
+                        str(path),
+                    ],
+                    env=_bare_env(),
+                    within=within,
+                )
+            )
+        ]
         refs = "\n".join(
             f"update refs/remotes/origin/{line.split(' ', 1)[0].removeprefix('refs/heads/')} "
             f"{line.split(' ', 1)[1]}"
-            for line in heads.splitlines()
+            for line in heads
             if " " in line
         )
         if data:
