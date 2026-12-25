@@ -16,7 +16,7 @@ remade: an agent's uncommitted work is never thrown away by asking where it work
 import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Literal, Protocol, runtime_checkable
@@ -30,7 +30,13 @@ from udl.clock import Clock, pause
 from udl.config import data_dir
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
-from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
+from udl.errors import (
+    ConfigError,
+    DoesNotExist,
+    NotAllowed,
+    PluginFailed,
+    ToolUnavailable,
+)
 from udl.hosts import Host, HostName, HostShell, HostTransport
 from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
@@ -48,6 +54,8 @@ from udl.plugins.apps.orch.models import (
 )
 from udl.plugins.apps.orch.reaper import JobLike
 from udl.plugins.apps.orch.records import LinkRecords, RepoRecords, Task, TaskRecords
+from udl.plugins.apps.orch.sshsig import sign_range
+from udl.plugins.integrations.github import signing
 from udl.process import ProcessResult
 
 __all__ = [
@@ -82,6 +90,7 @@ class RepoLike(Protocol):
     name: str
     github: str
     account: str
+    sign_commits: bool | None
     base_branch: str
     gate: list[str]
     checks: dict[str, list[str]]
@@ -153,6 +162,7 @@ async def prepare(
     path = f"{host.work_dir.rstrip('/')}/{task.project}/{task.key}-{repo.name}"
     found = Worktree(host=host.name, path=path, branch=branch, base=base)
     if await _branch_of(shell, path) == branch:
+        await _configure_signing(shell, checkout, path, signs=await _signs(service, repo))
         return await _saved(found, task=task, tasks=tasks)
     if service is not None and await appgit.is_app_repo(service, repo):
         await appgit.fetch_to_host(service, repo, shell, checkout, within=GIT)
@@ -166,7 +176,33 @@ async def prepare(
     await _git(
         shell, ["-C", checkout, "worktree", "add", path, "-b", branch, _off(stacked_on, base)]
     )
+    await _configure_signing(shell, checkout, path, signs=await _signs(service, repo))
     return await _saved(found, task=task, tasks=tasks)
+
+
+async def _signs(service: UDLService | None, repo: RepoLike) -> bool:
+    """Whether udl signs this repo's commits: a service, signing not off, and a key."""
+    if service is None or repo.sign_commits is False:
+        return False
+    try:
+        account = await service.accounts.get(repo.account)
+    except DoesNotExist:
+        return False
+    handle = await service.accounts.handle(account)
+    return await signing.private_half(handle) is not None
+
+
+async def _configure_signing(shell: HostShell, checkout: str, path: str, *, signs: bool) -> None:
+    """Turn the worktree's own commit signing off when udl signs, or take it away when not."""
+    if signs:
+        await _git(shell, ["-C", checkout, "config", "extensions.worktreeConfig", "true"])
+        await _git(shell, ["-C", path, "config", "--worktree", "commit.gpgsign", "false"])
+    else:
+        with suppress(PluginFailed):
+            await shell.run(
+                ["git", "-C", path, "config", "--worktree", "--unset", "commit.gpgsign"],
+                within=GIT_QUIET,
+            )
 
 
 async def session_folder(agent: str, *, host: Host, shell: HostShell) -> str:
@@ -405,14 +441,38 @@ async def check_push(
         )
     if task.stacked_on:
         base = await _rebase_stacked(task, repo=repo, shell=shell, path=path, records=records)
+        await _sign(task, repo, shell, service, path, branch, base)
         sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
         return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha, base=base)
     onto = await _built_on(task, repo=repo, records=records)
     if not await _contains(shell, path, onto):
         await _rebase(shell, path, onto, key=task.key)
-    sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
     base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
+    await _sign(task, repo, shell, service, path, branch, base)
+    sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
     return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha, base=base)
+
+
+async def _sign(
+    task: Task,
+    repo: RepoLike,
+    shell: HostShell,
+    service: UDLService | None,
+    path: str,
+    branch: str,
+    base: str,
+) -> None:
+    """Sign the branch's commits with its account's key, when it has one and signing is on."""
+    if service is None or not await _signs(service, repo):
+        return
+    account = await service.accounts.get(repo.account)
+    handle = await service.accounts.handle(account)
+    key = await signing.private_half(handle)
+    if key is None:
+        return
+    head = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
+    if head != base:
+        await sign_range(shell, path, f"refs/heads/{branch}", base, head, key)
 
 
 async def _rebase_stacked(

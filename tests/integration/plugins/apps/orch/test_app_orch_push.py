@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -16,10 +17,10 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
-from integration.plugins.apps.orch.test_app_push import _git
 from support.clock import FakeClock
 from support.engine import registry, settings
 from support.git_server import GitServer
+from support.git_server import git as _git
 from support.github import FakeGitHub
 from support.integrations import http_to
 from udl.core.service import UDLService
@@ -44,6 +45,7 @@ from udl.plugins.apps.orch.records import (
     Task,
     TaskRecords,
 )
+from udl.plugins.apps.orch.sshsig import verify_commit
 from udl.plugins.apps.orch.workspace import prepare
 from udl.plugins.integrations.base import AccountStatus, ConnectMethod
 from udl.plugins.integrations.github.plugin import GitHubIntegration
@@ -346,7 +348,7 @@ async def test_receive_joins_pieces_cut_in_the_middle_of_a_line(tmp_path: Path) 
     text = base64.b64encode(raw)
     framed = b"size " + str(len(raw)).encode() + b"\n" + text[:8] + b"\n" + text[8:] + b"\nend 0\n"
     into = tmp_path / "out.bundle"
-    total = await appgit._receive(
+    total = await appgit.receive(
         _pieces(framed[:5], framed[5:31], framed[31:80], framed[80:]), into, max_mib=1
     )
     assert total == len(raw)
@@ -358,7 +360,7 @@ async def test_receive_refuses_a_missing_end_line(tmp_path: Path) -> None:
     raw = b"abc"
     text = base64.b64encode(raw)
     with pytest.raises(NotAllowed):
-        await appgit._receive(
+        await appgit.receive(
             _pieces(b"size 3\n" + text + b"\n"), tmp_path / "out.bundle", max_mib=1
         )
 
@@ -367,7 +369,7 @@ async def test_receive_refuses_a_missing_end_line(tmp_path: Path) -> None:
 async def test_receive_refuses_a_wrong_size(tmp_path: Path) -> None:
     text = base64.b64encode(b"abc")
     with pytest.raises(NotAllowed):
-        await appgit._receive(
+        await appgit.receive(
             _pieces(b"size 10\n" + text + b"\nend 0\n"), tmp_path / "out.bundle", max_mib=1
         )
 
@@ -375,7 +377,7 @@ async def test_receive_refuses_a_wrong_size(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_receive_reports_gits_words_on_an_error(tmp_path: Path) -> None:
     with pytest.raises(PluginFailed) as caught:
-        await appgit._receive(
+        await appgit.receive(
             _pieces(b"fatal: not a git repository\nend 128\n"), tmp_path / "out.bundle", max_mib=1
         )
     assert "not a git repository" in (caught.value.hint or "")
@@ -450,7 +452,7 @@ async def test_receive_stops_a_stream_that_never_ends_and_passes_its_limit(tmp_p
             yield b"AAAA\n"
 
     with pytest.raises(NotAllowed):
-        await appgit._receive(endless(), tmp_path / "out.bundle", max_mib=1)
+        await appgit.receive(endless(), tmp_path / "out.bundle", max_mib=1)
 
 
 @pytest.mark.anyio
@@ -521,7 +523,7 @@ def _commit_workflow(path: Path) -> None:
 async def _forget_github_permissions(service: UDLService) -> None:
     integration = await service.integrations.get("github")
     assert isinstance(integration, GitHubIntegration)
-    for tokens in integration._app_tokens.values():
+    for tokens in integration.app_tokens.values():
         tokens.refresh_repo(REPO)
 
 
@@ -627,3 +629,159 @@ async def test_permission_taken_away_after_a_push_still_allows_a_push_without_wo
     await service.call("orch_push", {"key": "F-1.1", "title": "It"})
     bare = server.root / "acme" / "widgets.git"
     assert _git(bare, "rev-parse", f"refs/heads/{found.branch}") == sha
+
+
+async def _with_key(service: UDLService) -> bytes:
+    """Give the repo's account a signing key (as the server's own key does); its private half."""
+    token = current_principal.set(None)
+    try:
+        await service.call("github_make_signing_key", {"account": "github:work"})
+        account = await service.accounts.get("github:work")
+        kept = await service.accounts.kept_secret(account, "signing-key")
+    finally:
+        current_principal.reset(token)
+    assert kept is not None
+    return str(json.loads(kept)["private_key"]).encode()
+
+
+def _raw(repo: Path, sha: str) -> bytes:
+    return subprocess.run(  # noqa: S603
+        ["git", "-C", str(repo), "cat-file", "commit", sha],  # noqa: S607
+        check=True,
+        capture_output=True,
+    ).stdout
+
+
+def _facts(repo: Path, sha: str) -> str:
+    """What signing must leave as it is: the tree, who wrote it and when, and the message."""
+    return _git(repo, "show", "-s", "--format=%T%n%an <%ae> %ad%n%cn <%ce> %cd%n%B", sha)
+
+
+async def _two_commits(service: UDLService) -> tuple[Path, str, list[str]]:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None
+    assert found.worktree
+    _prepare_commit(Path(found.worktree))
+    _, _, first = await _commit_again(service, "one.txt")
+    path, branch, second = await _commit_again(service, "two.txt")
+    return path, branch, [first, second]
+
+
+async def test_a_push_signs_every_commit_of_the_task(
+    service: UDLService, server: GitServer, as_agent: None
+) -> None:
+    private = await _with_key(service)
+    path, branch, mine = await _two_commits(service)
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+
+    bare = server.root / "acme" / "widgets.git"
+    pushed = _git(bare, "rev-list", "--reverse", f"main..refs/heads/{branch}").split()
+    assert len(pushed) == 2
+    assert not set(pushed) & set(mine)
+    assert all(verify_commit(_raw(bare, sha), private) for sha in pushed)
+    assert [_facts(bare, sha) for sha in pushed] == [_facts(path, sha) for sha in mine]
+    assert _git(path, "rev-parse", "HEAD") == pushed[-1]
+    assert _git(path, "status", "--porcelain") == ""
+
+
+async def test_a_second_push_leaves_the_signed_commits_as_they_are(
+    service: UDLService, server: GitServer, as_agent: None
+) -> None:
+    private = await _with_key(service)
+    _, branch, _mine = await _two_commits(service)
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    before = _git(bare, "rev-list", "--reverse", f"main..refs/heads/{branch}").split()
+
+    await _commit_again(service, "three.txt")
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+
+    after = _git(bare, "rev-list", "--reverse", f"main..refs/heads/{branch}").split()
+    assert after[:2] == before
+    assert len(after) == 3
+    assert verify_commit(_raw(bare, after[-1]), private)
+
+
+async def test_without_a_key_the_commits_arrive_as_they_are(
+    service: UDLService, server: GitServer, as_agent: None
+) -> None:
+    _, branch, mine = await _two_commits(service)
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-list", "--reverse", f"main..refs/heads/{branch}").split() == mine
+
+
+async def test_a_repo_that_signs_nothing_gets_the_commits_as_they_are(
+    service: UDLService, server: GitServer, as_agent: None
+) -> None:
+    await _with_key(service)
+    repos = RepoRecords(AppRecords(service.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    await repos.save_repo(repo.model_copy(update={"sign_commits": False}))
+    _, branch, mine = await _two_commits(service)
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-list", "--reverse", f"main..refs/heads/{branch}").split() == mine
+
+
+def _signs(path: Path) -> str:
+    done = subprocess.run(  # noqa: S603
+        ["git", "-C", str(path), "config", "--get", "commit.gpgsign"],  # noqa: S607
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+async def _prepared_again(service: UDLService, tmp_path: Path) -> Path:
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert task is not None
+    assert repo is not None
+    made = await prepare(
+        task,
+        repo=repo,
+        host=Host.local(str(tmp_path / "work")),
+        shell=await service.hosts.shell("local"),
+        service=service,
+    )
+    return Path(made.path)
+
+
+async def test_with_a_key_an_agent_commits_without_the_persons_own(
+    service: UDLService, tmp_path: Path
+) -> None:
+    """(The person's git signs with a program that is locked: only udl's own signature counts.)"""
+    checkout = tmp_path / "checkout"
+    _git(checkout, "config", "commit.gpgsign", "true")
+    _git(checkout, "config", "gpg.format", "ssh")
+    _git(checkout, "config", "gpg.ssh.program", "/bin/false")
+    _git(checkout, "config", "user.signingkey", "/nowhere/key.pub")
+    path = await _prepared_again(service, tmp_path)
+    assert _signs(path) == "true"  # (no key of udl's: nothing is changed)
+
+    await _with_key(service)
+    path = await _prepared_again(service, tmp_path)
+
+    assert _signs(path) == "false"
+    assert _signs(checkout) == "true"  # (the person's own checkout still signs)
+    _git(path, "config", "--worktree", "user.name", "A")
+    _git(path, "config", "--worktree", "user.email", "a@b.test")
+    await _commit_again(service, "one.txt")
+
+    await service.call("github_remove_signing_key", {"account": "github:work"})
+    path = await _prepared_again(service, tmp_path)
+    assert _signs(path) == "true"
+
+
+async def test_a_task_starts_without_a_github_account(service: UDLService, tmp_path: Path) -> None:
+    """(The person pushes such a repo themselves, or over SSH: nothing to sign with, no error.)"""
+    repos = RepoRecords(AppRecords(service.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    await repos.save_repo(repo.model_copy(update={"account": "github:nobody"}))
+
+    assert (await _prepared_again(service, tmp_path)).exists()

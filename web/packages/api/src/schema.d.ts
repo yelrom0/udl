@@ -12253,6 +12253,12 @@ export interface components {
              */
             head_sha: string;
             /**
+             * Head Unverified
+             * @description Why GitHub does not show the commit at its head as verified (None: verified, not said,
+             *     or unsigned).
+             */
+            head_unverified?: string | null;
+            /**
              * Html Url
              * @description Its page on GitHub.
              */
@@ -12407,6 +12413,12 @@ export interface components {
              * @enum {string}
              */
             state: "open" | "closed" | "merged";
+            /**
+             * Unverified
+             * @description Why GitHub does not show its head as verified (empty: verified, not said, or unsigned).
+             * @default
+             */
+            unverified: string;
         };
         /** @enum {string} */
         PullStateFilter: "open" | "closed" | "all";
@@ -12906,6 +12918,11 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
+            /**
+             * Sign Commits
+             * @description Whether udl signs the commits it pushes (None: as soon as its account has a signing key).
+             */
+            sign_commits?: boolean | null;
             /**
              * Tests
              * @description Named test commands an agent may run (63.7): name → command.

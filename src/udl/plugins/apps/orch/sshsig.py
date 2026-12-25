@@ -293,6 +293,10 @@ async def sign_range(
             written = (await ask(["hash-object", "-t", "commit", "-w", "--stdin"], signed)).strip()
             mapping[sha] = written
         new_head = mapping[order[-1]]
+        if (await ask(["rev-parse", f"{new_head}^{{tree}}"])).strip() != (
+            await ask(["rev-parse", f"{head}^{{tree}}"])
+        ).strip():
+            raise PluginFailed("Signing changed a commit's tree")
         try:
             await ask(["update-ref", branch, new_head, head])
         except PluginFailed:
@@ -301,9 +305,5 @@ async def sign_range(
                 raise
             head = now
             continue
-        if (await ask(["rev-parse", f"{new_head}^{{tree}}"])).strip() != (
-            await ask(["rev-parse", f"{head}^{{tree}}"])
-        ).strip():
-            raise PluginFailed("Signing changed a commit's tree")
         return new_head
     raise PluginFailed("The branch kept moving while its commits were being signed")

@@ -13897,6 +13897,18 @@
             "title": "Head Sha",
             "type": "string"
           },
+          "head_unverified": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why GitHub does not show the commit at its head as verified (None: verified, not said,\nor unsigned).",
+            "title": "Head Unverified"
+          },
           "html_url": {
             "description": "Its page on GitHub.",
             "title": "Html Url",
@@ -14115,6 +14127,12 @@
               "merged"
             ],
             "title": "State",
+            "type": "string"
+          },
+          "unverified": {
+            "default": "",
+            "description": "Why GitHub does not show its head as verified (empty: verified, not said, or unsigned).",
+            "title": "Unverified",
             "type": "string"
           }
         },
@@ -15004,6 +15022,18 @@
           "project": {
             "$ref": "#/components/schemas/Name",
             "description": "The project it belongs to."
+          },
+          "sign_commits": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether udl signs the commits it pushes (None: as soon as its account has a signing key).",
+            "title": "Sign Commits"
           },
           "tests": {
             "additionalProperties": {

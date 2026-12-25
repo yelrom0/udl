@@ -200,6 +200,13 @@ udl hosts list                                      # `local` is always there; S
 udl orch runners                                    # which harnesses each host has, and how they are
 ```
 
+For a GitHub account, Settings → Accounts → GitHub → **Signing key** makes a signing key that udl
+keeps in the secret store. It can only sign commits, nothing else. Add its public half on GitHub
+under Settings → SSH and GPG keys → New SSH key, choosing **Signing Key** as the key type (not
+"Authentication Key"); commits then show as **Verified** on GitHub when the committer's address is
+one of that account's. Set `sign_commits` on a repository (`true` or `false`) to choose whether udl
+signs that repository's pushed commits; it is on by default when the account has a key.
+
 An `op://` reference needs a vault udl may read: `[secrets.onepassword] vaults`.
 
 A runner that is not installed or not signed in says so: `udl orch runners install local claude-code`,

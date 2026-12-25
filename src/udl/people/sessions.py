@@ -21,8 +21,9 @@ from uuid import UUID
 from udl.clock import Clock, SystemClock
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import NotAllowed
+from udl.errors import ConfirmationRequired, NotAllowed
 from udl.people.access_changes import notify_access_changed
+from udl.people.principals import Principal, PrincipalKind
 from udl.people.records import PersonSession, User, UserStatus
 
 PERSON_SESSION_IDLE: Final = timedelta(hours=12)
@@ -41,6 +42,23 @@ CONFIRMED_FOR: Final = timedelta(minutes=10)
 def is_confirmed(session: PersonSession, now: datetime) -> bool:
     """Whether `session` has a confirmation recent enough at `now`."""
     return session.confirmed_at is not None and now - session.confirmed_at <= CONFIRMED_FOR
+
+
+async def require_confirmed(db: DBManager | None, who: Principal | None, now: datetime) -> None:
+    """Refuse a signed-in person whose session was not confirmed recently enough at `now`."""
+    if who is None or who.kind is not PrincipalKind.USER:
+        return
+    session = None
+    if db is not None and who.credential is not None:
+        try:
+            session = await db.get_record(PersonSession, UUID(who.credential))
+        except ValueError:
+            session = None
+    if session is None or not is_confirmed(session, now):
+        raise ConfirmationRequired(
+            "Confirm it's you first",
+            hint="Confirm with your password or a passkey.",
+        )
 
 
 def hash_session_token(token: str) -> str:
