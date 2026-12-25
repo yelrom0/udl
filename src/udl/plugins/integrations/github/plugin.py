@@ -20,6 +20,7 @@ an agent is never offered it, and it refuses an MCP or automation caller itself.
 
 # System Imports
 import hashlib
+import ipaddress
 import json
 import re
 import secrets
