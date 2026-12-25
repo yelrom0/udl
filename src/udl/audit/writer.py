@@ -191,12 +191,13 @@ def _audit_via(who: Principal | None, caller: Caller | None) -> AuditVia:
         return AuditVia.SYSTEM
 
 
-async def finished[T](coro: Coroutine[Any, Any, T], *, seconds: float = AUDIT_WRITE_SECONDS) -> T:
+async def finished[T](coro: Coroutine[Any, Any, T], *, seconds: float | None = None) -> T:
     """Run `coro` to the end whatever happens to the caller, within `seconds`; a cancellation
     that arrives meanwhile is raised once it has finished."""
+    limit = AUDIT_WRITE_SECONDS if seconds is None else seconds
 
     async def bounded() -> T:
-        async with asyncio.timeout(seconds):
+        async with asyncio.timeout(limit):
             return await coro
 
     task = asyncio.ensure_future(bounded())

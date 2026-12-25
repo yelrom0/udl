@@ -30,6 +30,7 @@ from pydantic import BaseModel, JsonValue, SecretStr, TypeAdapter
 from udl.audit.models import AuditEntry, AuditEntryView, GetAuditEntryRequest
 from udl.audit.operations import StreamAuditRequest
 from udl.audit.writer import (
+    AUDIT_WRITE_SECONDS,
     AuditState,
     audit_call,
     audit_enabled,
@@ -792,7 +793,7 @@ class UDLService:
                         secret_store=self._lazy_secrets,
                     )
 
-                await finished(write_entry())
+                await finished(write_entry(), seconds=AUDIT_WRITE_SECONDS * 4)
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""

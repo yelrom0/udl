@@ -23,7 +23,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Local Imports
 from udl.audit.jcs import jcs
-from udl.audit.writer import finished
+from udl.audit.writer import AUDIT_WRITE_SECONDS, finished
 from udl.core.contracts import PermissionService
 from udl.core.service import UDLService
 from udl.errors import NotAllowed, UDLError, Unauthorized
@@ -166,6 +166,7 @@ async def guarded_stream[T](
         return True
 
     next_task: asyncio.Task[T] | None = None
+    logging_on = False
     try:
         loop = asyncio.get_running_loop()
         # (Listen before the opening check answers, so an event that arrives meanwhile is kept.)
@@ -216,7 +217,7 @@ async def guarded_stream[T](
                 except Exception as error:  # noqa: BLE001 - a close entry failure must not break closing
                     log.warning("Could not write the audit entry for closing %s: %s", name, error)
 
-        await finished(close_stream())
+        await finished(close_stream(), seconds=AUDIT_WRITE_SECONDS * 4)
 
 
 class _McpAccessEnded(Exception):
@@ -399,7 +400,7 @@ class McpAccessStream:
                         )
 
             try:
-                await finished(close_stream())
+                await finished(close_stream(), seconds=AUDIT_WRITE_SECONDS * 4)
             finally:
                 self.watcher.close()
                 self.restore()

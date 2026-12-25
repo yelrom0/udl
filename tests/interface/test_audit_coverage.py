@@ -757,9 +757,13 @@ async def test_a_cancelled_call_that_changed_something_still_writes_its_entry(
 ) -> None:
     import asyncio
 
+    from collections.abc import Mapping
+
     import anyio
 
     from udl.audit import writer
+    from udl.audit.models import AuditTarget
+    from udl.core.contracts import PermissionService
     from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
 
     harness = Harness(tmp_path, audit={"enabled": True}) if how == "config" else Harness(tmp_path)
@@ -776,10 +780,16 @@ async def test_a_cancelled_call_that_changed_something_still_writes_its_entry(
         release = anyio.Event()
         original = writer.audit_target
 
-        async def hold(*args: object, **kwargs: object) -> object:
+        async def hold(
+            op: Operation,
+            request: BaseModel | Mapping[str, object] | None,
+            *,
+            service: PermissionService | None = None,
+            workspace: str | None = None,
+        ) -> AuditTarget:
             started.set()
             await release.wait()
-            return await original(*args, **kwargs)  # type: ignore[arg-type]
+            return await original(op, request, service=service, workspace=workspace)
 
         monkeypatch.setattr(writer, "audit_target", hold)
         token = current_principal.set(who)
