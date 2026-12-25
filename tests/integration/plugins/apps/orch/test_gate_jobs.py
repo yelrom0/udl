@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import os
 import shutil
+import socket
 import subprocess
 from collections.abc import (
     AsyncGenerator,
@@ -1545,9 +1546,37 @@ async def test_a_passing_gate_gets_a_temporary_folder_of_its_own_and_removes_it(
     await _ended(service, result.job, (GateState.PASSED,))
 
     path = Path(seen.read_text().strip())
-    assert path.is_relative_to(worktree / ".udl" / "tmp")
+    cache = Path(os.environ["XDG_CACHE_HOME"])
+    assert path.is_relative_to(cache / "udl" / "jobs")
     assert result.job.hex[:8] in path.name
     assert not path.exists()  # noqa: ASYNC240
+
+
+async def test_a_jobs_tmpdir_is_outside_the_worktree(
+    service: UDLService, worktree: Path, home: Path
+) -> None:
+    shell = await service.hosts.shell("local")
+    now = datetime.now(UTC)
+    path = await job_tmp.create(
+        shell,
+        job_id=uuid4(),
+        project="udl",
+        task="F-1.1",
+        now=now,
+        same_task_cleanup=False,
+    )
+    assert path is not None
+    found = await shell.run(["git", "rev-parse", "--show-toplevel"], cwd=path, check=False)
+    assert found.returncode != 0
+    assert found.stdout.strip() == ""
+    nested = Path(path) / "pytest-0"
+    nested.mkdir(parents=True)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.bind(str(nested / "socket"))
+    finally:
+        sock.close()
+    assert (nested / "socket").exists()
 
 
 async def test_a_failing_gate_keeps_its_folder_until_the_next_job_of_the_task(
@@ -1712,7 +1741,7 @@ async def test_a_folder_without_a_marker_a_symlink_and_someone_elses_folder_are_
 ) -> None:
     shell = await service.hosts.shell("local")
     now = datetime.now(UTC)
-    root = worktree / ".udl" / "tmp"
+    root = Path(os.environ["XDG_CACHE_HOME"]) / "udl" / "jobs"
     root.mkdir(parents=True, exist_ok=True)
     stray = root / "stray"
     stray.mkdir()

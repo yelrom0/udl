@@ -538,9 +538,9 @@ class GateJobs:
                 try:
                     shell = await self._service.hosts.shell(found.host)
                     if not kept:
-                        path = job_tmp.folder_for(task.worktree, found.id)
+                        path = await job_tmp.folder_for(shell, found.id)
                         await job_tmp.remove(shell, path, found.id)
-                    job_tmp.clean_task(
+                    await job_tmp.clean_task(
                         shell,
                         worktree=task.worktree,
                         now=self._clock.now(),

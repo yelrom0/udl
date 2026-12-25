@@ -42,7 +42,7 @@ from udl.db.models import (
     Strategy,
     StrategySource,
 )
-from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
+from udl.db.records import RECORD_KINDS, Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import UDLError
 from udl.hosts.shell import Host
 from udl.hub.config import HubSettings
@@ -844,9 +844,12 @@ def test_a_record_class_made_in_another_test_changes_nothing() -> None:
         def example(cls) -> TestMadeElsewhere:
             return cls()
 
-    assert TestMadeElsewhere in record_kinds()
-    assert TestMadeElsewhere not in _udl_record_kinds()
-    assert all(type(one) is not TestMadeElsewhere for one in _record_examples())
+    try:
+        assert TestMadeElsewhere in record_kinds()
+        assert TestMadeElsewhere not in _udl_record_kinds()
+        assert all(type(one) is not TestMadeElsewhere for one in _record_examples())
+    finally:
+        RECORD_KINDS.pop("test_made_elsewhere_iso", None)
 
 
 def test_a_new_kind_of_udls_own_without_a_proof_is_still_found() -> None:
@@ -860,8 +863,11 @@ def test_a_new_kind_of_udls_own_without_a_proof_is_still_found() -> None:
         def example(cls) -> TestNewKind:
             return cls()
 
-    TestNewKind.__module__ = "udl.plugins.apps.orch.records"
-    assert TestNewKind in _udl_record_kinds()
+    try:
+        TestNewKind.__module__ = "udl.plugins.apps.orch.records"
+        assert TestNewKind in _udl_record_kinds()
+    finally:
+        RECORD_KINDS.pop("test_new_udl_kind_iso", None)
 
 
 async def test_postgres_connections_with_a_failed_first_transaction_keep_workspaces_apart(
