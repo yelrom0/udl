@@ -1,4 +1,4 @@
-import type { UIContext } from "@udl/ui-sdk";
+import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
 import { asObject, asText, messageOf } from "../json";
 import {
@@ -19,19 +19,12 @@ export interface BoardState extends Board {
 	readonly error: string | null;
 	/** A part of the board that failed, by the part's name: it says so in its own place. */
 	readonly partErrors: Readonly<Partial<Record<BoardPart, string>>>;
+	/** Which parts have arrived: one not yet is a quiet placeholder, not an empty list. */
+	readonly arrived: Readonly<Partial<Record<BoardPart, boolean>>>;
 }
 
 /** The parts the board draws as they come. */
 export type BoardPart = "features" | "tasks" | "agents" | "suggestions" | "merge" | "progress";
-
-/** What the board reads once it knows the project: its five calls, made together. */
-const READS: readonly string[] = [
-	"orch_list_tasks",
-	"orch_list_agents",
-	"orch_suggest",
-	"orch_merge_list",
-	"orch_progress",
-];
 
 /**
  * What moves what the board draws: a pull readied or merged, a link refreshed, and an agent's
@@ -64,6 +57,7 @@ export function boardStore(ctx: UIContext, wanted = ""): Loaded<BoardState> {
 		progress: progressOf(undefined),
 		error: null,
 		partErrors: {},
+		arrived: {},
 	}));
 	let stopped = false;
 	const say = (part: BoardPart, error: unknown): void => {
@@ -71,19 +65,20 @@ export function boardStore(ctx: UIContext, wanted = ""): Loaded<BoardState> {
 			return;
 		}
 		const why = messageOf(error);
-		store.setState((was) => ({
-			error: why,
-			partErrors: { ...was.partErrors, [part]: why },
-		}));
+		store.setState((was) => {
+			const partErrors = { ...was.partErrors, [part]: why };
+			return { partErrors, error: partErrors.features ?? null };
+		});
 	};
-	const got = (part: BoardPart, value: unknown): void => {
+	const got = (part: BoardPart, value: JsonValue): void => {
 		if (stopped) {
 			return;
 		}
-		const one = asObject(value);
 		store.setState((was) => {
 			const partErrors = { ...was.partErrors };
 			delete partErrors[part];
+			const arrived = { ...was.arrived, [part]: true };
+			const error = partErrors.features ?? null;
 			switch (part) {
 				case "features": {
 					const parsed = boardOf(value, undefined, undefined, undefined);
@@ -91,44 +86,39 @@ export function boardStore(ctx: UIContext, wanted = ""): Loaded<BoardState> {
 						project: wanted === "" ? parsed.project : wanted,
 						features: parsed.features,
 						partErrors,
-						error: Object.keys(partErrors).length === 0 ? null : was.error,
+						arrived,
+						error,
 					};
 				}
 				case "tasks":
 					return {
 						tasks: boardOf(undefined, value, undefined, undefined).tasks,
 						partErrors,
-						error: Object.keys(partErrors).length === 0 ? null : was.error,
+						arrived,
+						error,
 					};
 				case "agents":
 					return {
 						agents: boardOf(undefined, undefined, value, undefined).agents,
 						partErrors,
-						error: Object.keys(partErrors).length === 0 ? null : was.error,
+						arrived,
+						error,
 					};
 				case "suggestions":
 					return {
 						suggestions: boardOf(undefined, undefined, undefined, value).suggestions,
 						partErrors,
-						error: Object.keys(partErrors).length === 0 ? null : was.error,
+						arrived,
+						error,
 					};
 				case "merge":
-					return {
-						merge: mergeListOf(value),
-						partErrors,
-						error: Object.keys(partErrors).length === 0 ? null : was.error,
-					};
+					return { merge: mergeListOf(value), partErrors, arrived, error };
 				case "progress":
-					return {
-						progress: progressOf(value),
-						partErrors,
-						error: Object.keys(partErrors).length === 0 ? null : was.error,
-					};
+					return { progress: progressOf(value), partErrors, arrived, error };
 			}
-			void one;
 		});
 	};
-	const part = (name: BoardPart, call: Promise<unknown>): Promise<void> =>
+	const part = (name: BoardPart, call: Promise<JsonValue>): Promise<void> =>
 		call.then(
 			(value) => {
 				got(name, value);
@@ -151,7 +141,7 @@ export function boardStore(ctx: UIContext, wanted = ""): Loaded<BoardState> {
 			]);
 			return;
 		}
-		let features: unknown;
+		let features: JsonValue;
 		try {
 			features = await ctx.call("orch_list_features", { brief: true });
 		} catch (error) {

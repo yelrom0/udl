@@ -14,6 +14,43 @@ interface Entry {
 
 const entries = new Map<string, Entry>();
 let workspace = "default";
+const watching = new WeakSet<UIContext>();
+
+/** What a shell store says when it is one the kept stores are emptied for. */
+interface ShellStore {
+	getState?: () => unknown;
+	subscribe?: (listener: (state: unknown) => void) => () => void;
+}
+
+/** Empty the kept stores when the shell signs out or another person signs in. */
+function watchShell(ctx: UIContext): void {
+	if (watching.has(ctx)) {
+		return;
+	}
+	watching.add(ctx);
+	const stores = ctx.stores as Readonly<Record<string, ShellStore | undefined>>;
+	const session = stores.session;
+	if (session?.subscribe !== undefined) {
+		let was = session.getState?.();
+		session.subscribe((next) => {
+			if (next !== was) {
+				was = next;
+				clearKept();
+			}
+		});
+	}
+	const people = stores.people;
+	if (people?.subscribe !== undefined) {
+		let viewer = (people.getState?.() as { viewer?: string } | undefined)?.viewer;
+		people.subscribe((next) => {
+			const now = (next as { viewer?: string } | undefined)?.viewer;
+			if (now !== viewer) {
+				viewer = now;
+				clearKept();
+			}
+		});
+	}
+}
 
 /** Forget every kept store (signing out, another person, another workspace). */
 export function clearKept(): void {
@@ -48,6 +85,11 @@ export function isKeptOld(key: string): boolean {
 	return entries.get(key)?.old ?? false;
 }
 
+/** What a kept store had last time, or `initial` when there is none. */
+export function peekKept<T>(key: string, initial: T): T {
+	return (entries.get(key)?.state as T | undefined) ?? initial;
+}
+
 /**
  * A store kept while the tab is open: opened again it draws what it had at once, and reads anew
  * behind it. Events while away only mark it old; they never make it read.
@@ -59,6 +101,7 @@ export function openKept<T>(
 	make: () => Loaded<T>,
 	watched: readonly string[] = [],
 ): Loaded<T> {
+	watchShell(ctx);
 	const known = entries.get(key);
 	if (known) {
 		// (Touched: the least recently visited goes first.)

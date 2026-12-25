@@ -6,10 +6,12 @@
 
 import type { JsonObject, JsonValue, Store, Theme, UIContext } from "@udl/ui-sdk";
 import { api } from "../api";
+import { usePeople } from "../people/store";
 import { ask } from "../stores/confirms";
 import { live } from "../stores/live";
 import type { UIPluginInfo } from "../stores/plugins";
 import { plugins, setNavCount } from "../stores/plugins";
+import { session } from "../stores/session";
 import { shownTheme, theme } from "../stores/theme";
 import { toast as say, toasts } from "../stores/toasts";
 import { callOperation } from "./call";
@@ -107,6 +109,8 @@ export function contextOf({ info, navigate }: ContextOptions): UIContext {
 			plugins: storeOf(plugins),
 			toasts: storeOf(toasts),
 			theme: storeOf(theme),
+			session: storeOf(session),
+			people: storeOf(usePeople),
 		},
 		navigate,
 		setNavCount: (route, count) => {
