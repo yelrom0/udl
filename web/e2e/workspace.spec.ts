@@ -237,3 +237,24 @@ test("the workspace menu opens inside the window (45.13)", async ({ page }) => {
 		});
 	}
 });
+
+test("a tap beside the phone menu closes it (45.13)", async ({ page }) => {
+	const { url } = hub();
+	const handle = unique("ws-tap");
+	await acceptPasswordInvite(page, handle, "correct horse battery", {
+		name: "Menu Tapper",
+		hubAdmin: true,
+	});
+	await makeWorkspace(url, "udl");
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.goto(`${url}/ui/w/udl/`);
+	await page.getByRole("button", { name: "Menu" }).click();
+	await expect(page.locator("#nav")).toBeChecked();
+	await expect(page.getByLabel("Workspace: udl")).toBeVisible();
+	await expect
+		.poll(async () => (await page.locator(".drawer-side > div").first().boundingBox())?.x ?? -1)
+		.toBe(0);
+	await page.mouse.click(340, 400);
+	await expect(page.locator("#nav")).not.toBeChecked();
+	await expect(page.locator(".drawer-overlay")).toBeHidden();
+});

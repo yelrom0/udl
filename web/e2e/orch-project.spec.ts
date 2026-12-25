@@ -21,6 +21,17 @@ async function call(page: Page, name: string, body: unknown): Promise<unknown> {
 	return answer.json();
 }
 
+async function cancelTask(page: Page, project: string, key: string): Promise<void> {
+	const answer = await page.request.post("/plugins/orch/move_task", {
+		data: { project, key, to: "cancelled" },
+		headers: { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin },
+	});
+	const said = await answer.text();
+	if (!answer.ok() && !said.includes("already there")) {
+		throw new Error(`could not cancel the task: ${said}`);
+	}
+}
+
 /** Two projects, the second with a feature of its own so a board opened there is distinct. */
 async function seed(page: Page): Promise<void> {
 	await gotoWorkspace(page, "/ui/");
@@ -139,22 +150,26 @@ test("with the chat open, choosing on a task's page keeps its address and the bo
 		feature: "first-feature",
 		title: "A task in udl",
 	});
-	await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
-	await page.getByRole("link", { name: /A task in udl/ }).click();
-	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1$/);
-	await page.getByRole("button", { name: "Chat" }).click();
-	await expect(page.getByRole("complementary", { name: "Chat" })).toBeVisible();
-	// (The chat's key list reads the chosen project but leaves this page's address alone.)
-	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1$/);
-	const before = page.url();
-	await page.getByRole("button", { name: "udl", exact: true }).click();
-	await page.getByRole("option", { name: /The Second Project/ }).click();
-	await expect(page).toHaveURL(before);
-	await expect(page.getByRole("button", { name: SECOND, exact: true })).toBeVisible();
-	await gotoWorkspace(page, "/ui/p/orch/board");
-	await expect(
-		page.locator(".udl-plugin-slot").getByText("Only in the second project"),
-	).toBeVisible();
+	try {
+		await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
+		await page.getByRole("link", { name: /A task in udl/ }).click();
+		await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1$/);
+		await page.getByRole("button", { name: "Chat" }).click();
+		await expect(page.getByRole("complementary", { name: "Chat" })).toBeVisible();
+		// (The chat's key list reads the chosen project but leaves this page's address alone.)
+		await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/tasks\/first-feature\.1$/);
+		const before = page.url();
+		await page.getByRole("button", { name: "udl", exact: true }).click();
+		await page.getByRole("option", { name: /The Second Project/ }).click();
+		await expect(page).toHaveURL(before);
+		await expect(page.getByRole("button", { name: SECOND, exact: true })).toBeVisible();
+		await gotoWorkspace(page, "/ui/p/orch/board");
+		await expect(
+			page.locator(".udl-plugin-slot").getByText("Only in the second project"),
+		).toBeVisible();
+	} finally {
+		await cancelTask(page, "udl", "first-feature.1");
+	}
 });
 
 test("the project menu stays inside the window at every width, with a long workspace name beside it (45.13)", async ({
@@ -196,6 +211,29 @@ test("the project menu stays inside the window at every width, with a long works
 			}
 			const menu = page.getByRole("button", { name: "udl", exact: true });
 			await expect(menu).toBeVisible();
+			if (width < 1024) {
+				const wrap = await page.locator(".drawer-side > div").first().boundingBox();
+				const workspaceButton = await page.getByLabel(`Workspace: ${longWorkspace}`).boundingBox();
+				const projectButton = await menu.boundingBox();
+				expect(wrap).not.toBeNull();
+				expect(workspaceButton).not.toBeNull();
+				expect(projectButton).not.toBeNull();
+				if (wrap !== null && workspaceButton !== null && projectButton !== null) {
+					expect(workspaceButton.x).toBeGreaterThanOrEqual(wrap.x - 0.5);
+					expect(workspaceButton.x + workspaceButton.width).toBeLessThanOrEqual(
+						wrap.x + wrap.width + 0.5,
+					);
+					expect(projectButton.x).toBeGreaterThanOrEqual(wrap.x - 0.5);
+					expect(projectButton.x + projectButton.width).toBeLessThanOrEqual(
+						wrap.x + wrap.width + 0.5,
+					);
+				}
+				expect(
+					await page
+						.getByLabel(`Workspace: ${longWorkspace}`)
+						.evaluate((element) => element.scrollWidth > element.clientWidth),
+				).toBe(true);
+			}
 			await menu.click();
 			await expect(page.getByRole("combobox", { name: "Search projects" })).toBeInViewport({
 				ratio: 1,

@@ -299,7 +299,7 @@ function Layout() {
 				<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
 				<div className="drawer-side z-10">
 					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
-					<div className="flex h-full w-full flex-col">
+					<div className="flex h-full w-56 flex-col bg-base-200">
 						{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
 						{!wide ? (
 							<aside className="udl-header-start w-full border-b border-base-300 p-2">
