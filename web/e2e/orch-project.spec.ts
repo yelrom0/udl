@@ -10,7 +10,7 @@ import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 test.use({ storageState: SIGNED_IN });
 
-const SECOND = "e2e-second";
+const SECOND = "z-e2e-second";
 
 async function call(page: Page, name: string, body: unknown): Promise<unknown> {
 	const answer = await page.request.post(`/plugins/orch/${name}`, {
@@ -57,7 +57,7 @@ test("a project chosen on a page that needs none stays there, and the next board
 	await expect(
 		page.locator(".udl-plugin-slot").getByText("Only in the second project"),
 	).toBeVisible();
-	await expect(page).toHaveURL(/project=e2e-second/);
+	await expect(page).toHaveURL(/project=z-e2e-second/);
 });
 
 test("the board follows the project chosen in the menu, with the search and the keyboard (45.12)", async ({
@@ -73,7 +73,7 @@ test("the board follows the project chosen in the menu, with the search and the 
 	await field.fill("Second");
 	await expect(page.getByRole("option", { name: /The Second Project/ })).toBeVisible();
 	await field.press("Enter");
-	await expect(page).toHaveURL(/project=e2e-second/);
+	await expect(page).toHaveURL(/project=z-e2e-second/);
 	await expect(
 		page.locator(".udl-plugin-slot").getByText("Only in the second project"),
 	).toBeVisible();
