@@ -232,7 +232,9 @@ async def _make_world(directory: Path, *, hypothesis: bool = False) -> World:
     bob_user = (
         await services.hub.list_records(User, RecordQuery(where={"handle": "bob"}, limit=1))
     )[0]
-    session = await PersonSessions(services.hub, clock=hub.clock).sign_in(bob_user)
+    session = await PersonSessions(services.hub, clock=hub.clock).sign_in(
+        bob_user, signed_in_with="password"
+    )
     bob_browser = {
         "Cookie": f"{SESSION_COOKIE}={session}",
         CSRF_HEADER: CSRF_VALUE,
