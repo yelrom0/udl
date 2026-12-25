@@ -157,6 +157,7 @@ CLI_ONLY = {
     "hub init",
     "login",
     "logout",
+    "setup",
 }
 # A job's events, and the events and runs, as they happen (SSE): streams, not operations.
 API_ONLY = {
