@@ -3,7 +3,7 @@
 import contextlib
 
 from udl.audit.models import AuditSwitch
-from udl.audit.writer import AuditState, audit_enabled, audit_switch_change, set_audit_switch
+from udl.audit.writer import AuditState, audit_switch_change, set_audit_switch
 from udl.audit_choices import (
     DETAILS,
     RECORD_KINDS,
@@ -16,6 +16,7 @@ from udl.config import AuditSettings, Settings
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DatabaseError
+from udl.people.operations import SetAuditChoicesRequest
 from udl.people.principals import Principal
 from udl.plugins.secrets.base import SecretStore
 
@@ -35,13 +36,11 @@ async def audit_status(
 ) -> tuple[bool, bool | None, bool | None, AuditChoices, list[str]]:
     """Return (enabled, configured, signed, choices, configured_choices) for the current switch.
     `signed` is None while the log is off, and False when the secret store cannot be used."""
-    from udl.audit.writer import audit_choices as current_choices
-    from udl.audit_choices import configured_choice_names
+    from udl.audit.writer import audit_switch
 
+    enabled, choices = await audit_switch(state, settings.audit)
     configured = settings.audit.enabled
-    enabled = configured if configured is not None else await audit_enabled(state, settings.audit)
     signed = await checkpoints_signed(key_store) if enabled else None
-    choices = await current_choices(state, settings.audit)
     configured_names = configured_choice_names(
         settings.audit.record, settings.audit.details, settings.audit.reads
     )
@@ -66,7 +65,9 @@ async def switch_audit(
             "The audit log's switch is set in the config file",
             hint="Change [audit] enabled in the config file.",
         )
-    currently = await audit_enabled(state, audit)
+    from udl.audit.writer import audit_switch
+
+    currently, current_choices = await audit_switch(state, audit)
     if currently == enabled:
         return False
     if enabled:
@@ -78,6 +79,7 @@ async def switch_audit(
                 who=who,
                 clock=clock,
                 audit=audit,
+                choices=current_choices,
             )
         except Exception as error:
             raise DatabaseError(
@@ -109,6 +111,7 @@ async def switch_audit(
             who=who,
             clock=clock,
             audit=audit,
+            choices=current_choices,
         )
         recorded = True
     except Exception:  # noqa: BLE001 - (a broken log can still be turned off)
@@ -126,11 +129,11 @@ async def switch_audit_choices(
     who: Principal | None,
     clock: Clock,
     audit: AuditSettings,
-    request: object,
+    request: SetAuditChoicesRequest,
     key_store: SecretStore | None = None,
-) -> tuple[AuditChoices, bool]:
-    """Change what the audit log records. Returns the choices in force and whether the change
-    was written as its own entry."""
+) -> tuple[AuditChoices, bool, list[str], list[str]]:
+    """Change what the audit log records. Returns the choices in force, whether the change
+    was written as its own entry, and the names that went on and off."""
     configured = configured_choice_names(audit.record, audit.details, audit.reads)
     requested = [
         name for name in (*RECORD_KINDS, *DETAILS) if getattr(request, name, None) is not None
@@ -143,7 +146,12 @@ async def switch_audit_choices(
         )
     found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
     stored = found[0].choices if found else AuditChoices.standard()
-    preset = getattr(request, "set", None)
+    currently = (
+        audit.enabled
+        if audit.enabled is not None
+        else (found[0].enabled if found else False)
+    )
+    preset = request.set
     if preset == "least":
         new = AuditChoices.least()
     elif preset == "standard":
@@ -154,16 +162,32 @@ async def switch_audit_choices(
         new = stored
     updates = {name: getattr(request, name) for name in requested}
     new = new.model_copy(update=updates)
-    changed = [
-        name for name in (*RECORD_KINDS, *DETAILS) if getattr(new, name) != getattr(stored, name)
+    changed_on = [
+        name
+        for name in (*RECORD_KINDS, *DETAILS)
+        if getattr(new, name) and not getattr(stored, name)
     ]
-    if not changed:
-        return effective_choices(stored, audit.record, audit.details, audit.reads), False
-    currently = await audit_enabled(state, audit)
-    await set_audit_switch(db, currently, choices=new)
+    changed_off = [
+        name
+        for name in (*RECORD_KINDS, *DETAILS)
+        if getattr(stored, name) and not getattr(new, name)
+    ]
+    if not changed_on and not changed_off:
+        return (
+            effective_choices(stored, audit.record, audit.details, audit.reads),
+            False,
+            [],
+            [],
+        )
+    await set_audit_switch(db, choices=new)
     if key_store is not None and currently:
         from udl.audit.keys import ensure_keys
 
         with contextlib.suppress(Exception):  # (a secret store failure must not stop the choice)
             await ensure_keys(db, key_store, clock)
-    return effective_choices(new, audit.record, audit.details, audit.reads), currently
+    return (
+        effective_choices(new, audit.record, audit.details, audit.reads),
+        currently,
+        changed_on,
+        changed_off,
+    )

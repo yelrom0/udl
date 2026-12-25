@@ -603,7 +603,7 @@ def audit_record(
     """Show or change what the audit log records."""
     from udl.audit_choices import DETAILS, RECORD_KINDS
 
-    names = (*RECORD_KINDS, *DETAILS)
+    names = (*RECORD_KINDS, *(name for name in DETAILS if name != "changed"))
     if preset is None and not on and not off:
         _call(ctx, "get_audit_status", {}, as_json)
         return

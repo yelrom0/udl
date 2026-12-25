@@ -32,13 +32,14 @@ Kinds (`[audit.record]`):
 | `sensitive_reads` | transcripts, exports, the log itself, somebody else's sessions | on |
 | `refused` | calls that were refused or failed, of the kinds above | on |
 | `streams` | live views opening and closing | on |
-| `sign_ins` | udl's own entries about signing in, tokens and devices | on |
+| `sign_ins` | MCP clients connecting (`mcp.connected`) | on |
 
 Details (`[audit.details]`): `request` (the request's values), `ai_contents` (what an AI
 asked and was answered, whole), `address`, `program` (the user agent), `credential` (which
-token or session), `links` (the run, chat or agent session it belongs to) and `changed`
-(what it changed). All are on by default. With `ai_contents` off, `asked` and `answered`
-are empty and a stream has no digest.
+token or session) and `links` (the run, chat or agent session it belongs to). All are on
+by default. With `ai_contents` off, `asked` and `answered` are empty and a stream has no
+digest. The entry's `changed` field is kept in the model, but udl does not fill it yet, so
+it has no switch here.
 
 Three sets fill in the choices: **Least** (changes, automations, AI changes, refused,
 sign-ins; no details), **Standard** (the defaults above) and **Everything** (every kind and

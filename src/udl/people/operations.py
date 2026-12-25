@@ -678,3 +678,5 @@ class AuditChoicesChanged(_Frozen):
 
     choices: AuditChoices
     recorded: bool = True
+    changed_on: list[str] = Field(default_factory=list)
+    changed_off: list[str] = Field(default_factory=list)

@@ -351,12 +351,12 @@ class HubOperations:
 
     async def call(self, name: str, request: BaseModel) -> BaseModel:
         """Run the hub operation called `name`, with `request`, checking its hub rule."""
-        from udl.audit.writer import audit_call, audit_enabled, check_audit
+        from udl.audit.writer import audit_call, audit_switch, check_audit
         from udl.people.permissions import required_permission
         from udl.people.principals import current_principal
 
         op = hub_operations()[name]
-        enabled = await audit_enabled(self.services.audit_state, self.settings.audit)
+        enabled, choices = await audit_switch(self.services.audit_state, self.settings.audit)
         if enabled:
             await self.services.start_checkpoint_loop()
         await check_audit(
@@ -488,6 +488,7 @@ class HubOperations:
                     workspace=None,
                     key_store=self.services.base_store(),
                     secret_store=self.services.base_store(),
+                    choices=choices,
                 )
 
     async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
@@ -510,7 +511,7 @@ class HubOperations:
         from udl.audit.switch import switch_audit_choices
         from udl.people.principals import current_principal
 
-        choices, recorded = await switch_audit_choices(
+        choices, recorded, changed_on, changed_off = await switch_audit_choices(
             self.services.hub,
             "hub",
             state=self.services.audit_state,
@@ -520,7 +521,12 @@ class HubOperations:
             request=request,
             key_store=self.services.base_store(),
         )
-        return AuditChoicesChanged(choices=choices, recorded=recorded)
+        return AuditChoicesChanged(
+            choices=choices,
+            recorded=recorded,
+            changed_on=changed_on,
+            changed_off=changed_off,
+        )
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
         from udl.audit.contents import entry_view, may_see_entry_contents

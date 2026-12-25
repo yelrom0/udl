@@ -37,7 +37,7 @@ from udl.audit.redact import (
     redact_string,
 )
 from udl.audit.who import decided_by
-from udl.audit_choices import DETAILS, RECORD_KINDS, AuditChoices
+from udl.audit_choices import AuditChoices
 from udl.clock import Clock
 from udl.config import AuditSettings
 from udl.core.contracts import PermissionService
@@ -71,46 +71,52 @@ class AuditState:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     switch_db: DBManager | None = field(default=None, repr=False, compare=False)
     last_enabled: bool | None = field(default=None, repr=False, compare=False)
+    last_choices: AuditChoices | None = field(default=None, repr=False, compare=False)
     checkpoint_warning: str | None = field(default=None, repr=False, compare=False)
     """The last checkpoint failure already warned about, so it is not warned on every check."""
 
 
-async def audit_enabled(state: AuditState, audit: AuditSettings) -> bool:
-    """Whether the audit log is on: the config file when it says, else the stored switch."""
-    if audit.enabled is not None:
-        state.last_enabled = audit.enabled
-        return audit.enabled
-    db = state.switch_db
-    if db is None:
-        state.last_enabled = False
-        return False
-    try:
-        found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
-    except Exception:
-        if state.last_enabled is not None:
-            return state.last_enabled
-        raise
-    value = found[0].enabled if found else False
-    state.last_enabled = value
-    return value
+async def audit_switch(state: AuditState, audit: AuditSettings) -> tuple[bool, AuditChoices]:
+    """Read the stored switch and choices in one read, applying the config file.
 
-
-async def audit_choices(state: AuditState, audit: AuditSettings) -> AuditChoices:
-    """The choices in force: the stored ones, overridden by what the config file sets."""
-    from udl.audit_choices import AuditChoices, effective_choices
+    When the read fails, the last known switch and choices are used; if none are known the
+    error is raised, as `audit_enabled` always did."""
+    from udl.audit_choices import effective_choices
 
     stored = AuditChoices.standard()
+    value = False
     db = state.switch_db
     if db is not None:
         try:
             found = await db.list_records(
                 AuditSwitch, RecordQuery(where={"key": "global"}, limit=1)
             )
-        except Exception:  # noqa: BLE001 - a failed read falls back to the standard choices
-            found = []
+        except Exception:
+            if state.last_enabled is None or state.last_choices is None:
+                raise
+            return (
+                audit.enabled if audit.enabled is not None else state.last_enabled,
+                state.last_choices,
+            )
         if found:
+            value = found[0].enabled
             stored = found[0].choices
-    return effective_choices(stored, audit.record, audit.details, audit.reads)
+    state.last_enabled = value
+    state.last_choices = stored
+    enabled = audit.enabled if audit.enabled is not None else value
+    return enabled, effective_choices(stored, audit.record, audit.details, audit.reads)
+
+
+async def audit_enabled(state: AuditState, audit: AuditSettings) -> bool:
+    """Whether the audit log is on: the config file when it says, else the stored switch."""
+    enabled, _choices = await audit_switch(state, audit)
+    return enabled
+
+
+async def audit_choices(state: AuditState, audit: AuditSettings) -> AuditChoices:
+    """The choices in force: the stored ones, overridden by what the config file sets."""
+    _enabled, choices = await audit_switch(state, audit)
+    return choices
 
 
 async def _checkpoint_due(db: DBManager, log_name: str, clock: Clock) -> bool:
@@ -471,12 +477,19 @@ async def audit_target(
     return AuditTarget(kind="operation", key=op.name)
 
 
-def _origin(who: Principal | None, secrets: Sequence[str] = ()) -> AuditOrigin:
+def _origin(
+    who: Principal | None,
+    secrets: Sequence[str] = (),
+    *,
+    choices: AuditChoices | None = None,
+) -> AuditOrigin:
     data = current_origin.get()
     interface = _audit_via(who, current_caller.get())
     device = (
         _text(who.credential) or _text(who.name)
-        if who is not None and who.kind is PrincipalKind.DEVICE
+        if who is not None
+        and who.kind is PrincipalKind.DEVICE
+        and (choices is None or choices.credential)
         else None
     )
 
@@ -484,9 +497,21 @@ def _origin(who: Principal | None, secrets: Sequence[str] = ()) -> AuditOrigin:
         return mask_secrets(clean_text(text), secrets) if text is not None else None
 
     return AuditOrigin(
-        address=cleaned(data.address) if data is not None else None,
-        user_agent=cleaned(data.user_agent) if data is not None else None,
-        request_id=cleaned(data.request_id) if data is not None else None,
+        address=(
+            cleaned(data.address)
+            if data is not None and (choices is None or choices.address)
+            else None
+        ),
+        user_agent=(
+            cleaned(data.user_agent)
+            if data is not None and (choices is None or choices.program)
+            else None
+        ),
+        request_id=(
+            cleaned(data.request_id)
+            if data is not None and (choices is None or choices.address)
+            else None
+        ),
         interface=interface,
         device=cleaned(device),
     )
@@ -535,6 +560,7 @@ async def audit_switch_change(
     audit: AuditSettings,
     request: Mapping[str, JsonValue] | None = None,
     target_key: str = "enabled",
+    choices: AuditChoices | None = None,
 ) -> None:
     """Append one switch entry (audit.turned_on, audit.turned_off, audit.choices_changed)."""
     via = _audit_via(who, current_caller.get())
@@ -546,8 +572,12 @@ async def audit_switch_change(
         actor=clean_text(_principal_label(who)),
         on_behalf_of=[clean_text(one) for one in _on_behalf_of(who)],
         via=via,
-        credential=clean_text(who.credential) if who is not None and who.credential else None,
-        origin=_origin(who),
+        credential=(
+            clean_text(who.credential)
+            if who is not None and who.credential and (choices is None or choices.credential)
+            else None
+        ),
+        origin=_origin(who, choices=choices),
         action=action,
         request=dict(request or {}),
         target=AuditTarget(kind="audit", key=target_key),
@@ -569,22 +599,45 @@ async def audit_mcp_connected(
     who: Principal | None,
     client: Mapping[str, object],
     secret_store: SecretStore | None = None,
+    choices: AuditChoices | None = None,
 ) -> None:
-    """Record an MCP client connecting (its `initialize`), with what it called itself."""
+    """Record an MCP client connecting (its `initialize`), following the audit choices."""
     if not enabled:
+        return
+    if choices is None:
+        _on, choices = await audit_switch(state, audit)
+    if not choices.sign_ins:
         return
     secret_values: list[str] = []
     readable = True
-    if secret_store is not None:
-        secret_values, readable = await _secret_values(secret_store)
-    recorded: JsonValue = (
-        redact_object(client, max_field=audit.max_field, secrets=secret_values)
-        if readable
-        else {
-            "left_out": "the secret store could not be read, so the client's words are not recorded"
-        }
+    needs_secrets = (
+        choices.request
+        or choices.ai_contents
+        or choices.address
+        or choices.program
+        or choices.credential
     )
-    answered_raw: JsonValue = {"connected": True}
+    if secret_store is not None and needs_secrets:
+        secret_values, readable = await _secret_values(secret_store)
+    left_out = choices.left_out_details()
+    if not readable:
+        left_out = [*left_out, "request"]
+    recorded: JsonValue = {}
+    if choices.request:
+        recorded = (
+            redact_object(client, max_field=audit.max_field, secrets=secret_values)
+            if readable
+            else {
+                "left_out": (
+                    "the secret store could not be read, so the client's words are not recorded"
+                )
+            }
+        )
+    asked_raw: JsonValue | None = None
+    answered_raw: JsonValue | None = None
+    if choices.ai_contents and readable:
+        asked_raw = redact_object(client, max_field=None, secrets=secret_values)
+        answered_raw = {"connected": True}
     via = _audit_via(who, current_caller.get())
     at = clock.now()
     retention = audit.retention
@@ -594,20 +647,25 @@ async def audit_mcp_connected(
         actor=_principal_label(who),
         on_behalf_of=_on_behalf_of(who),
         via=via,
-        credential=who.credential if who is not None else None,
-        origin=_origin(who, secret_values),
+        credential=(
+            who.credential if who is not None and choices.credential else None
+        ),
+        origin=_origin(who, secret_values, choices=choices),
         action="mcp.connected",
         request=recorded,
         outcome=AuditOutcome.OK,
         by=decided_by(who, via),
-        asked=content_digest(recorded),
-        answered=content_digest(answered_raw),
+        asked=content_digest(asked_raw) if asked_raw is not None else "",
+        answered=content_digest(answered_raw) if answered_raw is not None else "",
+        left_out=left_out,
         keep_until=None if retention is None else at + retention,
     )
     for attempt in range(2):
         try:
-            await store_content(db, log_name, recorded)
-            await store_content(db, log_name, answered_raw)
+            if asked_raw is not None:
+                await store_content(db, log_name, asked_raw)
+            if answered_raw is not None:
+                await store_content(db, log_name, answered_raw)
             await _append_shielded(db, log_name, entry)
             return
         except Exception as audit_error:  # noqa: BLE001 - the answer has already gone
@@ -620,8 +678,10 @@ async def audit_mcp_connected(
                 audit_error,
             )
             state.blocked = str(audit_error)
-            state.pending_contents.append((log_name, recorded))
-            state.pending_contents.append((log_name, answered_raw))
+            if asked_raw is not None:
+                state.pending_contents.append((log_name, asked_raw))
+            if answered_raw is not None:
+                state.pending_contents.append((log_name, answered_raw))
             state.pending.append(entry)
 
 
@@ -687,15 +747,42 @@ async def sync_audit_config(
 
 
 async def set_audit_switch(
-    db: DBManager, enabled: bool, *, choices: AuditChoices | None = None
+    db: DBManager,
+    enabled: bool | None = None,
+    *,
+    choices: AuditChoices | None = None,
 ) -> None:
-    """Store the audit log's switch value, keeping its choices unless given."""
-    found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
-    if choices is None:
-        choices = found[0].choices if found else AuditChoices.standard()
-    await db.upsert_record(
-        AuditSwitch(id=UUID(int=0), key="global", enabled=enabled, choices=choices)
-    )
+    """Change only the given field(s) of the stored switch, in one compare-and-swap write.
+
+    Two services changing the switch and the choices at once therefore both keep their change;
+    neither writes back a stale value of the field it did not mean to change."""
+    for _attempt in range(8):
+        found = await db.list_records(AuditSwitch, RecordQuery(where={"key": "global"}, limit=1))
+        if not found:
+            new = AuditSwitch(
+                id=UUID(int=0),
+                key="global",
+                enabled=enabled if enabled is not None else False,
+                choices=choices if choices is not None else AuditChoices.standard(),
+            )
+            try:
+                await db.upsert_record(new)
+                return
+            except Exception as error:  # noqa: BLE001 - a concurrent first write; try again
+                log.debug("Could not create the audit switch yet: %s", error)
+                continue
+        current = found[0]
+        updated = current.model_copy(
+            update={
+                **({"enabled": enabled} if enabled is not None else {}),
+                **({"choices": choices} if choices is not None else {}),
+            }
+        )
+        if updated == current:
+            return
+        if await db.swap_record(current, updated):
+            return
+    raise DatabaseError("The audit log's switch kept changing while it was being saved")
 
 
 async def check_audit(
@@ -772,6 +859,7 @@ async def audit_call(
     key_store: SecretStore | None = None,
     hub_key: str = "",
     secret_store: SecretStore | None = None,
+    choices: AuditChoices | None = None,
 ) -> None:
     """Write one entry for a call after it happened; keep its result if the write still fails."""
     if not enabled:
@@ -784,7 +872,8 @@ async def audit_call(
         if isinstance(result, AuditChoicesChanged) and not result.recorded:
             return
     by = decided_by(who, _audit_via(who, current_caller.get()))
-    choices = await audit_choices(state, audit)
+    if choices is None:
+        _enabled, choices = await audit_switch(state, audit)
     always = op.name in {"set_audit_enabled", "set_audit_choices"}
     if not always:
         if op.name in {"stream.opened", "stream.closed"}:
@@ -864,27 +953,13 @@ async def audit_call(
         return {}, []
 
     left_out = choices.left_out_details()
-    if (
-        op.name in {"stream.opened", "stream.closed"}
-        and not choices.ai_contents
-        and isinstance(request, BaseModel)
-        and "digest" in type(request).model_fields
-    ):
-        request = request.model_copy(update={"digest": ""})
     entry_action = "audit.choices_changed" if op.name == "set_audit_choices" else op.name
     recorded: JsonValue
     if op.name == "set_audit_choices":
         from udl.people.operations import AuditChoicesChanged
 
         if isinstance(result, AuditChoicesChanged):
-            chosen = result.choices
-            on: list[JsonValue] = [
-                name for name in (*RECORD_KINDS, *DETAILS) if getattr(chosen, name)
-            ]
-            off: list[JsonValue] = [
-                name for name in (*RECORD_KINDS, *DETAILS) if not getattr(chosen, name)
-            ]
-            recorded = {"on": on, "off": off}
+            recorded = {"on": list(result.changed_on), "off": list(result.changed_off)}
         else:
             recorded = {}
     elif choices.request:
@@ -944,11 +1019,7 @@ async def audit_call(
         else:
             answered_value = {"error": type(error).__name__}
         answered_raw = answered_value
-    origin = _origin(who, secret_values) if choices.address or choices.program else AuditOrigin()
-    if not choices.address:
-        origin = origin.model_copy(update={"address": None})
-    if not choices.program:
-        origin = origin.model_copy(update={"user_agent": None})
+    origin = _origin(who, secret_values, choices=choices)
     entry = AuditEntry(
         log=log_name,
         at=at,

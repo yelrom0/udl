@@ -33,11 +33,12 @@ from udl.audit.writer import (
     AUDIT_WRITE_SECONDS,
     AuditState,
     audit_call,
-    audit_enabled,
+    audit_switch,
     check_audit,
     finished,
     sync_audit_config,
 )
+from udl.audit_choices import AuditChoices
 from udl.automations.apps import AppSupervisor
 from udl.automations.bus import EventBus, NewEvent
 from udl.automations.events import DownloadEventData, EventTypeList, EventTypes
@@ -560,7 +561,7 @@ class UDLService:
     async def set_audit_choices(self, request: SetAuditChoicesRequest) -> AuditChoicesChanged:
         from udl.audit.switch import switch_audit_choices
 
-        choices, recorded = await switch_audit_choices(
+        choices, recorded, changed_on, changed_off = await switch_audit_choices(
             self._audit_state.switch_db or self.db,
             self.audit_log,
             state=self._audit_state,
@@ -570,7 +571,12 @@ class UDLService:
             request=request,
             key_store=self.audit_key_store or self._lazy_secrets,
         )
-        return AuditChoicesChanged(choices=choices, recorded=recorded)
+        return AuditChoicesChanged(
+            choices=choices,
+            recorded=recorded,
+            changed_on=changed_on,
+            changed_off=changed_off,
+        )
 
     async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
         from udl.audit.switch import switch_audit
@@ -590,29 +596,30 @@ class UDLService:
             await self._start_checkpoint_loop()
         return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
 
+    async def stream_audit_choices(self) -> AuditChoices | None:
+        """What a stream should gather: None when the log or streams are off, else the choices."""
+        from udl.audit.writer import audit_switch
+
+        enabled, choices = await audit_switch(self._audit_state, self.settings.audit)
+        if not enabled or not choices.streams:
+            return None
+        return choices
+
     async def stream_audit_enabled(self) -> bool:
         """Whether a stream should be audited, asked before anything of it is read or kept."""
-        from udl.audit.writer import audit_choices, audit_enabled
-
-        if not await audit_enabled(self._audit_state, self.settings.audit):
-            return False
-        return (await audit_choices(self._audit_state, self.settings.audit)).streams
+        return await self.stream_audit_choices() is not None
 
     async def audit_stream(self, opened: bool, request: StreamAuditRequest) -> bool:
         """Write the entry for a stream opening or closing, when the audit log is on.
         Returns whether the log is on."""
         from udl.audit.operations import STREAM_CLOSED, STREAM_OPENED
-        from udl.audit.writer import audit_call, audit_choices, audit_enabled
+        from udl.audit.writer import audit_call, audit_switch
 
         state = self._audit_state
         audit = self.settings.audit
-        if not await audit_enabled(state, audit):
+        enabled, choices = await audit_switch(state, audit)
+        if not enabled or not choices.streams:
             return False
-        choices = await audit_choices(state, audit)
-        if not choices.streams:
-            return False
-        if not choices.ai_contents:
-            request = request.model_copy(update={"digest": ""})
         await audit_call(
             state=state,
             db=self.db,
@@ -629,6 +636,7 @@ class UDLService:
             key_store=self.audit_key_store or self._lazy_secrets,
             hub_key=await self._audit_hub_key(),
             secret_store=self._lazy_secrets,
+            choices=choices,
         )
         return True
 
@@ -762,7 +770,7 @@ class UDLService:
         model, or plain data that is validated into one (raising ValidationError). An agent may
         only call what its role allows (27.2), and is refused before its request is read."""
         op = self.operations.get(name)  # (raises DoesNotExist)
-        enabled = await audit_enabled(self._audit_state, self.settings.audit)
+        enabled, choices = await audit_switch(self._audit_state, self.settings.audit)
         if enabled and self._checkpoint_task is None:
             await self._start_checkpoint_loop()
         await check_audit(
@@ -827,6 +835,7 @@ class UDLService:
                         key_store=self.audit_key_store or self._lazy_secrets,
                         hub_key=await self._audit_hub_key(),
                         secret_store=self._lazy_secrets,
+                        choices=choices,
                     )
 
                 await finished(write_entry(), seconds=AUDIT_WRITE_SECONDS * 4)

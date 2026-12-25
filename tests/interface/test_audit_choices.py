@@ -150,7 +150,9 @@ async def test_changing_the_choices_is_its_own_entry_and_the_chain_stays_whole(
         off = entries[-1].request["off"]
         assert isinstance(on, list)
         assert isinstance(off, list)
-        assert "changes" in on
+        assert "changes" not in on
+        assert "changes" not in off
+        assert "ai_reads" in off
         assert "address" in off
         before = len(entries)
         again = await service.call("set_audit_choices", {"set": "least"})

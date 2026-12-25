@@ -4,6 +4,7 @@ import { AuditSettings } from "./AuditSettings";
 
 const STATUS = {
 	enabled: true,
+	configured: null,
 	signed: true,
 	configured_choices: ["address"],
 	choices: {
@@ -26,9 +27,9 @@ const STATUS = {
 	},
 };
 
-function answer(body: unknown): Response {
+function answer(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), {
-		status: 200,
+		status,
 		headers: { "Content-Type": "application/json" },
 	});
 }
@@ -39,7 +40,7 @@ afterEach(() => {
 });
 
 describe("the audit log's settings", () => {
-	it("shows the choices, marks the config file's own, and sends a switch", async () => {
+	it("chooses first, says what will no longer be recorded, and saves on Save", async () => {
 		const bodies: unknown[] = [];
 		vi.stubGlobal(
 			"fetch",
@@ -58,12 +59,44 @@ describe("the audit log's settings", () => {
 		);
 		render(<AuditSettings />);
 		expect(await screen.findByText("Audit log")).toBeTruthy();
-		const reads = await screen.findByLabelText("Reads by a person");
+		const reads = await screen.findByLabelText(/Reads by a person/);
 		expect((reads as HTMLInputElement).checked).toBe(false);
-		expect((screen.getByLabelText("The address it came from") as HTMLInputElement).disabled).toBe(
+		expect((screen.getByLabelText(/The address it came from/) as HTMLInputElement).disabled).toBe(
 			true,
 		);
 		fireEvent.click(reads);
-		await waitFor(() => expect(bodies).toContainEqual({ reads: true }));
+		expect(await screen.findByText("Nothing will stop being recorded.")).toBeTruthy();
+		fireEvent.click(screen.getByLabelText(/Changes by a person/));
+		expect(await screen.findByText(/Will no longer be recorded: changes/)).toBeTruthy();
+		expect(bodies).toEqual([]);
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() =>
+			expect(bodies).toContainEqual({ changes: false, reads: true }),
+		);
+	});
+
+	it("does not show the section to somebody without the permission", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				answer(
+					{ code: "not_allowed", message: "Not allowed", hint: null, tool: null, retry_after: null },
+					403,
+				),
+			),
+		);
+		const { container } = render(<AuditSettings />);
+		await waitFor(() => expect(container.innerHTML).toBe(""));
+	});
+
+	it("locks the main switch when the config file sets it", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => answer({ ...STATUS, configured: true })),
+		);
+		render(<AuditSettings />);
+		const main = (await screen.findByLabelText("Record an audit log")) as HTMLInputElement;
+		expect(main.disabled).toBe(true);
+		expect(screen.getByText(/\[audit\] enabled/)).toBeTruthy();
 	});
 });
