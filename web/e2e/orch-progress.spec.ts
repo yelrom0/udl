@@ -13,6 +13,13 @@ import { SIGNED_IN } from "./helpers";
 
 test.use({ storageState: SIGNED_IN });
 
+test.afterEach(async ({ page }) => {
+	for (const key of opened.get(page) ?? []) {
+		await call(page, "move_task", { project: "udl", key, to: "cancelled" });
+	}
+	opened.delete(page);
+});
+
 /** The page's own element, by its accessible name (`section[aria-label]`), in its shadow root. */
 function named(page: Page, name: string) {
 	return page.locator(`.udl-plugin-slot [aria-label="${name}"]`).first();
@@ -27,6 +34,9 @@ async function call(page: Page, name: string, body: unknown): Promise<unknown> {
 	expect(answer.ok(), `${name}: ${await answer.text()}`).toBe(true);
 	return answer.json();
 }
+
+/** The tasks each page seeded and still open: moved aside after its test so later runs see none. */
+const opened = new WeakMap<Page, string[]>();
 
 /** What this run seeded: its own feature, its merged tasks and the one still open. */
 interface Seeded {
@@ -66,6 +76,7 @@ async function seed(page: Page, run: string): Promise<Seeded> {
 		title: "Still to do",
 		size: "M",
 	});
+	opened.set(page, [...(opened.get(page) ?? []), open]);
 	return { feature, merged, open };
 }
 
