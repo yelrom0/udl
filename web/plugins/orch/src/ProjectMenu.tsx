@@ -79,6 +79,42 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 	}, [ctx, open]);
 
 	useEffect(() => {
+		const onAsk = (event: Event) => {
+			const detail = (event as CustomEvent<{ plugin?: string; to?: string }>).detail;
+			if (detail.plugin !== "orch" || selected === "") {
+				return;
+			}
+			const to = detail.to ?? "";
+			const project = selected;
+			const ask = (name: string, body: Record<string, string>) => {
+				void ctx.call(name, body).catch(() => undefined);
+			};
+			if (to.endsWith("/board")) {
+				for (const name of [
+					"orch_list_features",
+					"orch_list_tasks",
+					"orch_list_agents",
+					"orch_suggest",
+					"orch_merge_list",
+					"orch_progress",
+				]) {
+					ask(name, { project });
+				}
+			} else if (to.endsWith("/progress")) {
+				ask("orch_progress", { project });
+			} else if (to.endsWith("/agents")) {
+				ask("orch_list_agents", {});
+			} else if (to.endsWith("/inbox") || to.endsWith("/merge") || to.endsWith("/actions")) {
+				ask("orch_inbox", { project });
+			}
+		};
+		window.addEventListener("udl:prefetch", onAsk);
+		return () => {
+			window.removeEventListener("udl:prefetch", onAsk);
+		};
+	}, [ctx, selected]);
+
+	useEffect(() => {
 		if (open && active >= 0) {
 			activeRow.current?.scrollIntoView?.({ block: "nearest" });
 		}
