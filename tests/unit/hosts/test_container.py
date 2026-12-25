@@ -219,3 +219,76 @@ async def test_hosts_check_names_podman_rootless_and_dockers_socket(tmp_path: Pa
     assert by_name["podman"].rootless is True
     assert by_name["docker"].found is True
     assert by_name["docker"].socket == "/var/run/docker.sock"
+
+
+def git_in(cwd: Path, *args: str) -> str:
+    import subprocess
+
+    done = subprocess.run(  # noqa: S603
+        ["git", *args],  # noqa: S607
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull},
+    )
+    return done.stdout.strip()
+
+
+async def test_make_copy_checks_out_the_sha_without_running_the_repos_programs(
+    tmp_path: Path,
+) -> None:
+    from udl.hosts.container import make_copy
+    from udl.hosts.shell import Host
+
+    src = tmp_path / "src"
+    src.mkdir()
+    git_in(src, "init", "-q", "-b", "main")
+    (src / "file.txt").write_text("hello\n")
+    (src / ".gitattributes").write_text("*.txt filter=evil\n")
+    (src / "run.sh").write_text("#!/bin/sh\necho hi\n")
+    (src / "run.sh").chmod(0o755)
+    (src / "outside").symlink_to("/etc/passwd")
+    git_in(src, "add", ".")
+    git_in(src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
+    sha = git_in(src, "rev-parse", "HEAD")
+    marker = tmp_path / "smudge-ran"
+    smudge = tmp_path / "smudge.sh"
+    smudge.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
+    smudge.chmod(0o755)
+    git_in(src, "config", "filter.evil.smudge", str(smudge))
+    for hook in ("post-checkout", "pre-commit", "post-commit"):
+        path = src / ".git" / "hooks" / hook
+        path.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        path.chmod(0o755)
+    dest = tmp_path / "job" / "copy"
+    dest.parent.mkdir()
+    shell = LocalShell(Host.local(str(tmp_path)))
+    await make_copy(shell, source=str(src), sha=sha, dest=str(dest))
+    assert not marker.exists()
+    assert (dest / "file.txt").read_text() == "hello\n"
+    assert (dest / "outside").is_symlink()
+    assert git_in(dest, "rev-parse", "HEAD") == sha
+    config = (dest / ".git" / "config").read_text()
+    assert "url" not in config
+    assert "credential" not in config
+    assert not (dest / ".git" / "objects" / "info" / "alternates").exists()
+
+
+async def test_remove_copy_does_not_follow_a_symlink_and_removes_unreadable_folders(
+    tmp_path: Path,
+) -> None:
+    from udl.hosts.container import remove_copy
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me\n")
+    copy = tmp_path / "copy"
+    locked = copy / "locked"
+    locked.mkdir(parents=True)
+    (locked / "file").write_text("x")
+    (locked / "file").chmod(0o000)
+    locked.chmod(0o000)
+    (copy / "link").symlink_to(outside)
+    remove_copy(str(copy))
+    assert not copy.exists()
+    assert outside.read_text() == "keep me\n"

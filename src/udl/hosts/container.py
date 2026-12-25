@@ -5,6 +5,8 @@ both: the engine argv is built here, and the host's shell only starts the engine
 """
 
 # System Imports
+import contextlib
+import os
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -103,6 +105,7 @@ def container_argv(
     labels: Sequence[str],
     workdir: str,
     interactive: bool = False,
+    source_cwd: str | None = None,
 ) -> list[str]:
     """The engine command line that starts `argv` in a container for one guard run."""
     result = [
@@ -139,8 +142,9 @@ def container_argv(
         result += ["-v", spec]
     inside = workdir
     if cwd is not None:
+        base = Path(source_cwd) if source_cwd is not None else Path(copy)
         try:
-            relative = Path(cwd).resolve().relative_to(Path(copy).resolve())
+            relative = Path(cwd).resolve().relative_to(base.resolve())
         except ValueError:
             raise ValueError(f"{cwd!r} is not inside the job's copy {copy!r}") from None
         inside = workdir if relative == Path() else f"{workdir}/{relative.as_posix()}"
@@ -171,6 +175,7 @@ class ContainerShell:
         user: str | None = None,
         labels: Sequence[str] = (),
         workdir: str = "/work",
+        source_cwd: str | None = None,
     ) -> None:
         self.base = base
         self.host: Host = base.host
@@ -187,6 +192,7 @@ class ContainerShell:
         self.user = user
         self.labels = [*labels, f"udl-guard={job_id}"]
         self.workdir = workdir
+        self.source_cwd = source_cwd
 
     def _argv(
         self,
@@ -216,6 +222,7 @@ class ContainerShell:
             labels=self.labels,
             workdir=self.workdir,
             interactive=stdin is not None,
+            source_cwd=self.source_cwd,
         )
 
     async def run(
@@ -303,3 +310,83 @@ class ContainerShell:
     def forward(self, port: int):
         """Forward a loopback port of the host (the container is per command)."""
         return self.base.forward(port)
+
+
+def _git_env() -> dict[str, str]:
+    """Git without any user or system configuration, so no filter or credential can run."""
+    return {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_ATTR_NOSYSTEM": "1",
+    }
+
+
+def _sh_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+async def make_copy(base: HostShell, *, source: str, sha: str, dest: str) -> None:
+    """A clean copy of `sha` from `source` at `dest`: its own `.git`, no remote, no alternates,
+    and nothing of the repo's runs (hooks off, no filter or smudge program)."""
+    env = _git_env()
+    safe = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always"]
+    await base.run(["git", *safe, "init", "-q", dest], env=env)
+    await base.run(
+        [
+            "git",
+            *safe,
+            "-C",
+            dest,
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--quiet",
+            source,
+            sha,
+        ],
+        env=env,
+    )
+    await base.run(["git", *safe, "-C", dest, "checkout", "--detach", "--quiet", sha], env=env)
+    await base.run(["git", "-C", dest, "config", "--local", "core.hooksPath", "/dev/null"], env=env)
+    await base.run(
+        ["sh", "-c", f"rm -f {_sh_quote(dest)}/.git/FETCH_HEAD"],
+        env=env,
+        check=False,
+    )
+
+
+def remove_copy(path: str) -> None:
+    """Throw a copy away without following any symlink, even when a guard made it unreadable."""
+    root = Path(path)
+    if not os.path.lexists(root):
+        return
+    if root.is_symlink():
+        with contextlib.suppress(OSError):
+            root.unlink()
+        return
+    _remove_tree(root)
+
+
+def _remove_tree(folder: Path) -> None:
+    try:
+        entries = list(os.scandir(folder))
+    except PermissionError:
+        with contextlib.suppress(OSError):
+            folder.chmod(0o700)
+        entries = list(os.scandir(folder))
+    for entry in entries:
+        if entry.is_symlink():
+            with contextlib.suppress(OSError):
+                Path(entry.path).unlink()
+        elif entry.is_dir(follow_symlinks=False):
+            _remove_tree(Path(entry.path))
+        else:
+            try:
+                Path(entry.path).unlink()
+            except PermissionError:
+                with contextlib.suppress(OSError):
+                    Path(entry.path).chmod(0o600)
+                with contextlib.suppress(OSError):
+                    Path(entry.path).unlink()
+    with contextlib.suppress(OSError):
+        folder.rmdir()
