@@ -737,7 +737,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         self, account: AccountHandle[GitHubOptions], request: _MakeSigningKey
     ) -> signing.SigningKey:
         """Make a signing key for the account, or replace the one it has."""
-        async with self._account_lock(account):
+        async with account.lock:
             return await signing.make(account, self.clock, replace=request.replace)
 
     @integration_operation(
@@ -749,14 +749,8 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         self, account: AccountHandle[GitHubOptions], request: _NoRequest
     ) -> signing.SigningKey:
         """Remove the account's signing key from udl."""
-        async with self._account_lock(account):
+        async with account.lock:
             return await signing.remove(account)
-
-    def _account_lock(self, account: AccountHandle[GitHubOptions]) -> object:
-        from contextlib import nullcontext
-
-        lock = getattr(account, "lock", None)
-        return lock if lock is not None else nullcontext()
 
     async def check(self, account: AccountHandle[GitHubOptions]) -> AccountHealth:
         """Whether the token still works in each of the account's repositories."""

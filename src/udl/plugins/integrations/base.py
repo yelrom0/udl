@@ -253,10 +253,8 @@ class AccountHandle[A: AccountOptions](ABC):
         again. An integration that finds them refused raises ReauthRequired too."""
 
     @property
-    def lock(self) -> object:
+    def lock(self) -> AbstractAsyncContextManager[None]:
         """A lock held while changing secrets kept beside the account."""
-        from contextlib import nullcontext
-
         return nullcontext()
 
     async def secret_get(self, name: str) -> str | None:

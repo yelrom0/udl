@@ -11,7 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ValidationError
 
 if TYPE_CHECKING:
     from udl.clock import Clock
-    from udl.plugins.integrations.base import AccountHandle
+    from udl.plugins.integrations.base import AccountHandle, AccountOptions
 
 STEPS = [
     "Open GitHub → Settings → SSH and GPG keys",
@@ -52,13 +52,13 @@ class _StoredKey(BaseModel):
 def _load(text: str) -> _StoredKey:
     try:
         return _StoredKey.model_validate(json.loads(text))
-    except (ValueError, ValidationError) as error:
+    except (ValueError, ValidationError):
         from udl.errors import PluginFailed
 
-        raise PluginFailed("The signing key kept for this account cannot be read") from error
+        raise PluginFailed("The signing key kept for this account cannot be read") from None
 
 
-async def read(account: AccountHandle[object]) -> SigningKey:
+async def read(account: AccountHandle[AccountOptions]) -> SigningKey:
     kept = await account.secret_get("signing-key")
     if kept is None:
         return SigningKey(steps=STEPS)
@@ -66,7 +66,7 @@ async def read(account: AccountHandle[object]) -> SigningKey:
     return SigningKey(public_key=stored.public_key, made_at=stored.made_at, steps=STEPS)
 
 
-async def make(account: AccountHandle[object], clock: Clock, *, replace: bool) -> SigningKey:
+async def make(account: AccountHandle[AccountOptions], clock: Clock, *, replace: bool) -> SigningKey:
     from udl.errors import NotAllowed
 
     kept = await account.secret_get("signing-key")
@@ -82,6 +82,6 @@ async def make(account: AccountHandle[object], clock: Clock, *, replace: bool) -
     return SigningKey(public_key=public, made_at=made, steps=STEPS)
 
 
-async def remove(account: AccountHandle[object]) -> SigningKey:
+async def remove(account: AccountHandle[AccountOptions]) -> SigningKey:
     await account.secret_delete("signing-key")
     return SigningKey(steps=STEPS)
