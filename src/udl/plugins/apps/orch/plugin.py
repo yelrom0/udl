@@ -646,7 +646,9 @@ async def _visibility_for(
         db=service.db,
         registry=service.registry,
     )
-    if evaluate(statements, "orch.read", WORKSPACE).allowed:
+    from udl.people.permissions import evaluate_read
+
+    if evaluate_read(statements, WORKSPACE).allowed:
         return _Visibility(True, statements, frozenset())
     if projects is None:
         projects = await stored.ProjectRecords(AppRecords(service.db)).projects()
