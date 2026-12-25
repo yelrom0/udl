@@ -208,6 +208,7 @@ from udl.plugins.apps.orch.models import (
     GetQuestionRequest,
     GetTaskRequest,
     Guard,
+    GuardLast,
     Guards,
     HostHealth,
     HostHealthList,
@@ -3465,21 +3466,44 @@ class Orch(AppPlugin[OrchSettings]):
             raise DoesNotExist(f"There is no repo {repo!r} in {project_name!r}")
         return project_record, repo_record
 
+    async def _guard_last(self, project: str) -> dict[str, GuardLast]:
+        """Each guard's newest result in `project`, in one query over its gate jobs."""
+        found: dict[str, GuardLast] = {}
+        for job in await stored.GateJobRecords(self.records).jobs(project=project):
+            for line in job.guards:
+                if line.name in found:
+                    continue
+                found[line.name] = GuardLast(
+                    state=line.state.value,
+                    when=job.ended_at or line.started_at or job.started_at,
+                    seconds=line.seconds,
+                    task=job.task,
+                )
+        return found
+
     async def list_guards(self, request: ListGuardsRequest) -> Guards:
         """List a project's own guards, or a repo's guards (name -> Guard, or off)."""
         project, repo = await self._guard_place(request.project, request.repo)
+        last = await self._guard_last(project.name)
         if repo is None:
-            return Guards(project=project.name, guards=_guard_values(project.guards))
+            names = set(project.guards)
+            return Guards(
+                project=project.name,
+                guards=_guard_values(project.guards),
+                last={name: one for name, one in last.items() if name in names},
+            )
         defaults: dict[str, Guard] = {}
         problem: str | None = None
         if request.defaults:
             defaults, problem = await self._default_guards_for(repo.checkouts)
+        names = set(repo.guards) | set(project.guards)
         return Guards(
             project=project.name,
             repo=repo.name,
             guards=dict(repo.guards),
             defaults=defaults,
             defaults_problem=problem,
+            last={name: one for name, one in last.items() if name in names},
         )
 
     async def set_guard(self, request: SetGuardRequest) -> Guards:

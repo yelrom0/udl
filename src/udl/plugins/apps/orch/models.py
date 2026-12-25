@@ -2544,6 +2544,19 @@ class DeleteRepoRequest(_Model):
     """The repo's name."""
 
 
+class GuardLast(_Model):
+    """The last result of a guard, read once for the list."""
+
+    state: str
+    """Its state: passed, failed, stopped, left out or not run."""
+    when: AwareDatetime | None = None
+    """When it last ran or ended."""
+    seconds: float | None = None
+    """How long it took."""
+    task: Key | None = None
+    """The task whose push ran it."""
+
+
 class Guards(_Model):
     """A project's or a repo's guards (62.4): name -> Guard, or off on a repo."""
 
@@ -2557,6 +2570,8 @@ class Guards(_Model):
     """The default guards that fit the repo's checkout (when `list_guards` was asked for them)."""
     defaults_problem: str | None = None
     """Why the defaults could not be read, in one line; None when they could."""
+    last: dict[Name, GuardLast] = Field(default_factory=dict)
+    """Each guard's last result, read in one query (no entry: never ran)."""
 
 
 class ListGuardsRequest(_Model):

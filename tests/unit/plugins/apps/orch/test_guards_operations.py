@@ -342,3 +342,56 @@ async def test_auto_merge_and_a_guard_change_at_once_keep_both(
     listed = await service.call("orch_list_guards", {"project": "udl"})
     assert isinstance(listed, Guards)
     assert "format" in listed.guards
+
+
+async def test_list_guards_answers_each_guards_last_result(service: UDLService) -> None:
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from udl.plugins.apps.orch.guard_runs import GuardResult, GuardState
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords
+
+    now = datetime.now(UTC)
+    records = AppRecords(service.db)
+    job = GateJob(
+        id=uuid4(),
+        project="udl",
+        task="F-1.1",
+        agent="a",
+        host="local",
+        purpose=GatePurpose.PUSH,
+        check="gate",
+        sha="a" * 40,
+        origin_sha="b" * 40,
+        base="",
+        state=GateState.FAILED,
+        title="It",
+        body="",
+        queued_at=now,
+        started_at=now,
+        ended_at=now,
+        exit_code=1,
+        output="",
+        guards=[
+            GuardResult(
+                name="gate",
+                title="gate",
+                source="repo",
+                step=1,
+                required=True,
+                state=GuardState.FAILED,
+                exit_code=1,
+                seconds=2.5,
+                ran_on="local",
+            )
+        ],
+    )
+    await GateJobRecords(records).save(job)
+    found = await service.call("orch_list_guards", {"project": "udl", "repo": "udl"})
+    assert isinstance(found, Guards)
+    last = found.last["gate"]
+    assert last.state == "failed"
+    assert last.seconds == 2.5
+    assert last.task == "F-1.1"
+    assert last.when is not None

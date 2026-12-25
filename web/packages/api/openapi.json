@@ -8702,6 +8702,245 @@
         "title": "GroupSummary",
         "type": "object"
       },
+      "Guard": {
+        "additionalProperties": false,
+        "description": "One guard: a command that checks a push or runs on request (62.4).",
+        "properties": {
+          "command": {
+            "description": "Its argv, as udl runs it.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Command",
+            "type": "array"
+          },
+          "enabled": {
+            "default": true,
+            "description": "Whether it is switched on.",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Plain environment values for it; a name or value that looks like a secret is refused.",
+            "title": "Env",
+            "type": "object"
+          },
+          "memory": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its memory limit in bytes (None: the host's gate limit).",
+            "title": "Memory"
+          },
+          "on": {
+            "default": "push",
+            "description": "When it runs: before each push, or only when asked for.",
+            "enum": [
+              "push",
+              "request"
+            ],
+            "title": "On",
+            "type": "string"
+          },
+          "paths": {
+            "description": "Globs of files it runs for; empty: always.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "required": {
+            "default": true,
+            "description": "Whether a failure stops the push.",
+            "title": "Required",
+            "type": "boolean"
+          },
+          "run_in": {
+            "const": "host",
+            "default": "host",
+            "description": "Where it runs: the host (62.5 adds containers).",
+            "title": "Run In",
+            "type": "string"
+          },
+          "step": {
+            "default": 1,
+            "description": "Its step: starts when the step before has passed; guards of one step run side by side.",
+            "exclusiveMinimum": 0.0,
+            "title": "Step",
+            "type": "integer"
+          },
+          "title": {
+            "default": "",
+            "description": "A short title for the guard.",
+            "title": "Title",
+            "type": "string"
+          },
+          "within": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1440.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its time limit in minutes, 1 to 1440 (None: the host's gate limit).",
+            "title": "Within"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "title": "Guard",
+        "type": "object"
+      },
+      "GuardLast": {
+        "additionalProperties": false,
+        "description": "The last result of a guard, read once for the list.",
+        "properties": {
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long it took.",
+            "title": "Seconds"
+          },
+          "state": {
+            "description": "Its state: passed, failed, stopped, left out or not run.",
+            "title": "State",
+            "type": "string"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task whose push ran it.",
+            "title": "Task"
+          },
+          "when": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it last ran or ended.",
+            "title": "When"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "GuardLast",
+        "type": "object"
+      },
+      "Guards": {
+        "additionalProperties": false,
+        "description": "A project's or a repo's guards (62.4): name -> Guard, or off on a repo.",
+        "properties": {
+          "defaults": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Guard"
+            },
+            "description": "The default guards that fit the repo's checkout (when `list_guards` was asked for them).",
+            "propertyNames": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "title": "Defaults",
+            "type": "object"
+          },
+          "defaults_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the defaults could not be read, in one line; None when they could.",
+            "title": "Defaults Problem"
+          },
+          "guards": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Guard"
+                },
+                {
+                  "const": "off",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The guards by name.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "title": "Guards",
+            "type": "object"
+          },
+          "last": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/GuardLast"
+            },
+            "description": "Each guard's last result, read in one query (no entry: never ran).",
+            "propertyNames": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "title": "Last",
+            "type": "object"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project they belong to."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo, when they are its guards; None for the project's own."
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "title": "Guards",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -10578,6 +10817,42 @@
         "title": "ListFeaturesRequest",
         "type": "object"
       },
+      "ListGuardsRequest": {
+        "additionalProperties": false,
+        "description": "List a project's or a repo's guards (62.4).",
+        "properties": {
+          "defaults": {
+            "default": false,
+            "description": "Also answer the default guards that fit the repo's checkout (`Guards.defaults`).",
+            "title": "Defaults",
+            "type": "boolean"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its project's name (None: the only one, while udl has one)."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo whose guards to list (None: the project's own guards)."
+          }
+        },
+        "title": "ListGuardsRequest",
+        "type": "object"
+      },
       "ListMentionableRequest": {
         "description": "Which models this person can ask with `@`.",
         "properties": {
@@ -11766,6 +12041,14 @@
               "type": "string"
             },
             "title": "Followed",
+            "type": "array"
+          },
+          "guard_files": {
+            "description": "The guard files this task's push changed (it changes its own checks).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Guard Files",
             "type": "array"
           },
           "hold": {
@@ -13555,6 +13838,25 @@
             "title": "Description",
             "type": "string"
           },
+          "guard_files": {
+            "description": "Files whose change means a branch changes its own guards.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Guard Files",
+            "type": "array"
+          },
+          "guards": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Guard"
+            },
+            "description": "Guards for all its repos; a repo's guard of the same name replaces it.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "title": "Guards",
+            "type": "object"
+          },
           "merge": {
             "$ref": "#/components/schemas/MergePolicy",
             "default": "human",
@@ -14799,6 +15101,43 @@
         "title": "RegexStep",
         "type": "object"
       },
+      "RemoveGuardRequest": {
+        "additionalProperties": false,
+        "description": "Remove one guard of a project or a repo (62.4).",
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The guard's name."
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its project's name (None: the only one, while udl has one)."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo whose guard to remove (None: the project's own guard)."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "RemoveGuardRequest",
+        "type": "object"
+      },
       "RemoveLinkRequest": {
         "additionalProperties": false,
         "description": "Unlinking something from what it hangs on.",
@@ -14970,30 +15309,6 @@
             "title": "Checkouts",
             "type": "object"
           },
-          "checks": {
-            "additionalProperties": {
-              "items": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "description": "Named checks beside the gate (63.2): name \u2192 argv (e.g. {\"e2e\": [\"make\", \"e2e\"]});\n`gate` is refused: it is the repo's own gate.",
-            "propertyNames": {
-              "$ref": "#/components/schemas/Name"
-            },
-            "title": "Checks",
-            "type": "object"
-          },
-          "gate": {
-            "description": "The argv that is its gate (e.g. [\"make\", \"check\"]), run before a push.",
-            "items": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "title": "Gate",
-            "type": "array"
-          },
           "gate_cleanup": {
             "anyOf": [
               {
@@ -15015,6 +15330,25 @@
             "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$",
             "title": "Github",
             "type": "string"
+          },
+          "guards": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Guard"
+                },
+                {
+                  "const": "off",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Its guards (62.4): name \u2192 Guard, or off; the old `gate` and `checks` are read as guards.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "title": "Guards",
+            "type": "object"
           },
           "name": {
             "$ref": "#/components/schemas/Name",
@@ -18701,6 +19035,57 @@
           }
         },
         "title": "SetGroupRequestBody",
+        "type": "object"
+      },
+      "SetGuardRequest": {
+        "additionalProperties": false,
+        "description": "Set one guard of a project or a repo (62.4), leaving the others as they are.",
+        "properties": {
+          "guard": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Guard"
+              },
+              {
+                "const": "off",
+                "type": "string"
+              }
+            ],
+            "description": "The guard, or `off` to switch a project's guard off on this repo.",
+            "title": "Guard"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The guard's name."
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its project's name (None: the only one, while udl has one)."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo whose guard to set (None: the project's own guard)."
+          }
+        },
+        "required": [
+          "name",
+          "guard"
+        ],
+        "title": "SetGuardRequest",
         "type": "object"
       },
       "SetHostRequest": {
@@ -37343,6 +37728,103 @@
         ]
       }
     },
+    "/plugins/orch/list_guards": {
+      "post": {
+        "description": "List a project's own guards, or a repo's guards (name -> Guard, or off).",
+        "operationId": "orch_list_guards",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListGuardsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Guards"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List a project's own guards, or a repo's guards (name -> Guard, or off).",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/list_mentionable": {
       "post": {
         "description": "The models this person can use here, from the installed harnesses and AI providers:\neach with a short name, where it runs and whether it costs money per use. A name that\ntwo hosts or providers share is told apart by the host (or provider) in it.",
@@ -39064,6 +39546,103 @@
           }
         ],
         "summary": "Mark the task `key`'s pull ready: it moves to `ready` (or stays there, when it is",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/remove_guard": {
+      "post": {
+        "description": "Remove one guard of a project or a repo; removing one that is not there is no error.",
+        "operationId": "orch_remove_guard",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveGuardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Remove one guard of a project or a repo; removing one that is not there is no error.",
         "tags": [
           "orch"
         ]
@@ -41004,6 +41583,103 @@
           }
         ],
         "summary": "Create or edit a feature, by its key: what is not given is kept (and a new one needs",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/set_guard": {
+      "post": {
+        "description": "Set one guard of a project or a repo, leaving all the other guards as they are.",
+        "operationId": "orch_set_guard",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetGuardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Guards"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Set one guard of a project or a repo, leaving all the other guards as they are.",
         "tags": [
           "orch"
         ]
