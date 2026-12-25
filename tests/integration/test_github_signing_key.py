@@ -1,6 +1,8 @@
 """A GitHub account's signing key: made and removed by a person, read by who may see it."""
 
 # System Imports
+import json
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -11,7 +13,9 @@ import pytest
 from support.clock import FakeClock
 from support.github import BASE, TOKEN, FakeGitHub
 from support.interfaces import Harness
+from udl.core.operations import Caller, current_caller
 from udl.core.service import UDLService
+from udl.db.records import RECORD_KINDS, RecordQuery
 from udl.errors import NotAllowed
 from udl.integrations.models import ConnectAccountRequest
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -135,3 +139,93 @@ async def test_an_unreadable_stored_key_is_an_error_without_its_content(
     with pytest.raises(PluginFailed) as caught:
         await service.call("github_signing_key", {"account": "github:one"})
     assert "secret-text" not in str(caught.value)
+
+
+MAKE = "github_make_signing_key"
+REMOVE = "github_remove_signing_key"
+
+
+def _people() -> dict[str, Principal]:
+    return {
+        "a token": Principal(
+            kind=PrincipalKind.USER,
+            name="alice",
+            hub_admin=True,
+            scopes=frozenset({"read", "write", "admin"}),
+        ),
+        "a chat": Principal(kind=PrincipalKind.CHAT, name="user:alice"),
+        "an implementer": Principal(kind=PrincipalKind.AGENT, name="worker", role="implementer"),
+        "a manager": Principal(kind=PrincipalKind.AGENT, name="boss", role="manager"),
+        "a reviewer": Principal(kind=PrincipalKind.AGENT, name="judge", role="reviewer"),
+    }
+
+
+@pytest.mark.parametrize("who", list(_people()))
+async def test_only_a_person_in_the_browser_makes_replaces_and_removes_a_key(
+    service: UDLService, who: str
+) -> None:
+    made = await service.call(MAKE, {"account": "github:one"})  # (the server's own key may)
+    token = current_principal.set(_people()[who])
+    try:
+        for name, body in (
+            (MAKE, {"account": "github:two"}),
+            (MAKE, {"account": "github:one", "replace": True}),
+            (REMOVE, {"account": "github:one"}),
+        ):
+            with pytest.raises(NotAllowed):
+                await service.call(name, body)
+    finally:
+        current_principal.reset(token)
+    assert await service.call("github_signing_key", {"account": "github:one"}) == made
+    two = await service.call("github_signing_key", {"account": "github:two"})
+    assert two.model_dump()["public_key"] is None
+
+
+@pytest.mark.parametrize("caller", [Caller.MCP, Caller.AUTOMATION])
+async def test_mcp_and_automations_make_no_key(service: UDLService, caller: Caller) -> None:
+    token = current_caller.set(caller)
+    try:
+        for name in (MAKE, REMOVE):
+            with pytest.raises(NotAllowed):
+                await service.call(name, {"account": "github:one"})
+    finally:
+        current_caller.reset(token)
+
+
+async def test_the_private_half_is_in_no_record_event_log_error_or_answer(
+    service: UDLService, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    said: list[str] = []
+    private: list[str] = []
+
+    async def keep() -> None:
+        account = await service.accounts.get("github:one")
+        kept = await service.accounts.kept_secret(account, "signing-key")
+        assert kept is not None
+        text = json.loads(kept)["private_key"]
+        private.extend(line for line in text.splitlines() if line and not line.startswith("-----"))
+
+    said.append((await service.call(MAKE, {"account": "github:one"})).model_dump_json())
+    await keep()
+    with pytest.raises(NotAllowed) as caught:
+        await service.call(MAKE, {"account": "github:one"})
+    said.append(repr(caught.value))
+    again = await service.call(MAKE, {"account": "github:one", "replace": True})
+    said.append(again.model_dump_json())
+    await keep()
+    said.append(
+        (await service.call("github_signing_key", {"account": "github:one"})).model_dump_json()
+    )
+    said.append((await service.call(REMOVE, {"account": "github:one"})).model_dump_json())
+    said.append((await service.call(MAKE, {"account": "github:one"})).model_dump_json())
+    await keep()
+    said.append(str(await service.call("disconnect_account", {"account": "github:one"})))
+    for kind in RECORD_KINDS.values():
+        for one in await service.db.list_records(kind, RecordQuery()):
+            said.append(one.model_dump_json())
+    everything = "\n".join([*said, caplog.text])
+
+    assert len(private) >= 9  # (three keys, each of several lines)
+    for line in private:
+        assert line not in everything, line[:12]
