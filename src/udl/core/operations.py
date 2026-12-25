@@ -126,10 +126,15 @@ def ui_field(
     placeholder: str | None = None,
     order: int | None = None,
     advanced: bool = False,
+    methods: Sequence[str] | None = None,
+    filled: bool = False,
 ) -> dict[str, JsonValue]:
     """What a request's field says about how the generated UI shows it, for
     `Field(json_schema_extra=ui_field(…))`: one `x-udl-ui` key in its JSON Schema, holding only
-    what was given. The page (and <SchemaForm>) reads it; nothing in udl acts on it."""
+    what was given. The page (and <SchemaForm>) reads it; nothing in udl acts on it.
+
+    `methods` names the ways of connecting (ConnectMethod values) an account option is shown for;
+    `filled` says udl fills the option itself, so it is on no form."""
     hints: dict[str, JsonValue] = {}
     if widget is not None and widget not in WIDGETS:
         raise PluginError(
@@ -148,6 +153,12 @@ def ui_field(
         hints["order"] = order
     if advanced:
         hints["advanced"] = True
+    if methods is not None:
+        if not methods or not all(methods):
+            raise PluginError("methods must name at least one way of connecting")
+        hints["methods"] = [cast(JsonValue, way) for way in methods]
+    if filled:
+        hints["filled"] = True
     return {"x-udl-ui": hints}
 
 
@@ -241,6 +252,19 @@ def check_ui_hints(model: type[BaseModel]) -> None:
                 f"{model.__qualname__}.{name} is a secret, so it is never shown as a "
                 f"{widget!r} box (a password box is used, whatever the field says)"
             )
+        methods = hints.get("methods")
+        if methods is not None and (
+            not isinstance(methods, list)
+            or not methods
+            or not all(isinstance(way, str) and way for way in methods)
+        ):
+            raise PluginError(
+                f"{model.__qualname__}.{name}: methods must be a non-empty list of ways of "
+                "connecting"
+            )
+        filled = hints.get("filled")
+        if filled is not None and not isinstance(filled, bool):
+            raise PluginError(f"{model.__qualname__}.{name}: filled must be true or false")
 
 
 class UIModel(BaseModel):
