@@ -23,6 +23,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Local Imports
 from udl.audit.jcs import jcs
+from udl.audit.writer import finished
 from udl.core.contracts import PermissionService
 from udl.core.service import UDLService
 from udl.errors import NotAllowed, UDLError, Unauthorized
@@ -189,28 +190,33 @@ async def guarded_stream[T](
                 if not await allowed():
                     return
                 deadline = loop.time() + STREAM_RECHECK_SECONDS
+            yield item
             count += 1
             if logging_on:
                 try:
                     digest.update(jcs(_jsonable(item)))
                 except Exception as error:  # noqa: BLE001 - a digest failure never ends the stream
                     log.warning("Could not digest a stream item for the audit log: %s", error)
-            yield item
             next_task = asyncio.create_task(next_item())
     finally:
         watcher.close()
-        if next_task is not None:
-            next_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
-                await next_task
-        with contextlib.suppress(Exception):
-            await iterator.aclose()
-        try:
-            await _audit_stream(
-                service, False, name, permission, items=count, digest=digest.hexdigest()
-            )
-        except Exception as error:  # noqa: BLE001 - a close entry failure must not break closing
-            log.warning("Could not write the audit entry for closing %s: %s", name, error)
+
+        async def close_stream() -> None:
+            if next_task is not None:
+                next_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                    await next_task
+            with contextlib.suppress(Exception):
+                await iterator.aclose()
+            if logging_on:
+                try:
+                    await _audit_stream(
+                        service, False, name, permission, items=count, digest=digest.hexdigest()
+                    )
+                except Exception as error:  # noqa: BLE001 - a close entry failure must not break closing
+                    log.warning("Could not write the audit entry for closing %s: %s", name, error)
+
+        await finished(close_stream())
 
 
 class _McpAccessEnded(Exception):
@@ -376,16 +382,24 @@ class McpAccessStream:
                         await self._finish_end()
                     return
         finally:
-            if app_task is not None and not app_task.done():
-                app_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await app_task
-            if self.logging_on:
-                try:
-                    await self._audit(False, items=self.items, digest=self.digest.hexdigest())
-                except Exception as error:  # noqa: BLE001 - a close entry failure must not break
-                    log.warning(
-                        "Could not write the audit entry for closing %s: %s", self.audit_name, error
-                    )
-            self.watcher.close()
-            self.restore()
+
+            async def close_stream() -> None:
+                if app_task is not None and not app_task.done():
+                    app_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await app_task
+                if self.logging_on:
+                    try:
+                        await self._audit(False, items=self.items, digest=self.digest.hexdigest())
+                    except Exception as error:  # noqa: BLE001 - a close entry failure must not break
+                        log.warning(
+                            "Could not write the audit entry for closing %s: %s",
+                            self.audit_name,
+                            error,
+                        )
+
+            try:
+                await finished(close_stream())
+            finally:
+                self.watcher.close()
+                self.restore()

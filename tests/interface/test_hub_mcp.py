@@ -309,6 +309,76 @@ async def test_an_audit_entry_is_written_when_the_caller_is_cancelled(
         assert [entry.action for entry in entries] == expected
 
 
+async def test_an_mcp_call_cancelled_by_notification_after_its_change_still_writes_its_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+        services = app.state.workspace_services
+        workspace = (
+            await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "alpha"}, limit=1)
+            )
+        )[0]
+        service = await services.get("alpha")
+        op = service.operations.get("fake_do_thing")
+        original_op = op.method
+        started = anyio.Event()
+        release = anyio.Event()
+        written = anyio.Event()
+        original_append = AuditLog.append
+
+        async def watch(self: AuditLog, entry: Any) -> Any:
+            result = await original_append(self, entry)
+            if getattr(entry, "action", "") == "fake_do_thing":
+                written.set()
+            return result
+
+        monkeypatch.setattr(AuditLog, "append", watch)
+
+        async def wait(_service: UDLService, request: Any) -> Any:
+            result = await original_op(_service, request)
+            started.set()
+            await release.wait()
+            return result
+
+        object.__setattr__(op, "method", wait)
+        path = "/w/alpha/mcp"
+        session = await mcp_session(client, path, {"X-API-Key": KEY})
+
+        async def send() -> None:
+            await call_tool(
+                client,
+                path,
+                session,
+                "fake_do_thing",
+                {"account": "work", "text": "cancelled by notification"},
+            )
+
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(send)
+                await started.wait()
+                note = await client.post(
+                    path,
+                    json={
+                        "jsonrpc": "2.0",
+                        "method": "notifications/cancelled",
+                        "params": {"requestId": 2},
+                    },
+                    headers=session,
+                )
+                assert note.status_code in (200, 202), note.text
+                release.set()
+                await written.wait()
+                tg.cancel_scope.cancel()
+        object.__setattr__(op, "method", original_op)
+        log = AuditLog(service.db, str(workspace.id))
+        entries = await log.entries()
+        assert [entry.action for entry in entries if entry.action == "fake_do_thing"] == [
+            "fake_do_thing"
+        ]
+
+
 async def test_an_api_and_an_mcp_call_carry_the_request_origin_and_id(tmp_path: Path) -> None:
     async with hub_app(tmp_path) as (client, app, _harness, _clock):
         services = app.state.workspace_services

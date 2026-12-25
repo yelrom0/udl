@@ -5,10 +5,10 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 # Package Imports
@@ -191,22 +191,22 @@ def _audit_via(who: Principal | None, caller: Caller | None) -> AuditVia:
         return AuditVia.SYSTEM
 
 
-async def _append_shielded(
-    db: DBManager, log_name: str, entry: AuditEntry, *, hub_key: str = ""
-) -> AuditEntry:
-    """Write one entry in a task of its own so a cancelled caller cannot stop it, within a
-    time limit; a cancellation that arrives meanwhile is raised once the entry is stored."""
+async def finished[T](coro: Coroutine[Any, Any, T], *, seconds: float = AUDIT_WRITE_SECONDS) -> T:
+    """Run `coro` to the end whatever happens to the caller, within `seconds`; a cancellation
+    that arrives meanwhile is raised once it has finished."""
 
-    async def write() -> AuditEntry:
-        async with asyncio.timeout(AUDIT_WRITE_SECONDS):
-            return await AuditLog(db, log_name, hub_key=hub_key).append(entry)
+    async def bounded() -> T:
+        async with asyncio.timeout(seconds):
+            return await coro
 
-    task = asyncio.ensure_future(write())
-    stored: AuditEntry | None = None
+    task = asyncio.ensure_future(bounded())
+    done = False
+    stored: Any = None
     cancelled: asyncio.CancelledError | None = None
     while True:
         try:
             stored = await asyncio.shield(task)
+            done = True
             break
         except asyncio.CancelledError as error:
             cancelled = error
@@ -220,9 +220,17 @@ async def _append_shielded(
         if task.done() and not task.cancelled():
             task.exception()
         raise cancelled
-    if stored is None:
-        raise RuntimeError("the audit write finished without a stored entry")
+    if not done:
+        raise RuntimeError("the task finished without an answer")
     return stored
+
+
+async def _append_shielded(
+    db: DBManager, log_name: str, entry: AuditEntry, *, hub_key: str = ""
+) -> AuditEntry:
+    """Write one entry in a task of its own so a cancelled caller cannot stop it, within a
+    time limit; a cancellation that arrives meanwhile is raised once the entry is stored."""
+    return await finished(AuditLog(db, log_name, hub_key=hub_key).append(entry))
 
 
 _KIND_BY_OP: dict[str, str] = {

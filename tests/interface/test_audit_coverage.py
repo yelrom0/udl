@@ -732,3 +732,343 @@ async def test_an_mcp_stream_whose_access_ends_writes_what_was_sent_until_then(
     assert closed.request["items"] == 1
     assert closed.request["digest"] == streams.stream_digest(["one"])
     await service.close()
+
+
+async def _turn_audit_on(service: UDLService) -> None:
+    from udl.people.operations import SetAuditEnabledRequest
+    from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
+
+    token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name=OWNER.name))
+    try:
+        await service.set_audit_enabled(SetAuditEnabledRequest(enabled=True))
+    finally:
+        current_principal.reset(token)
+
+
+@pytest.mark.parametrize("how", ["config", "switch"])
+@pytest.mark.parametrize("who_kind", ["person", "agent"])
+@pytest.mark.parametrize("cancel", ["scope", "task"])
+async def test_a_cancelled_call_that_changed_something_still_writes_its_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+    who_kind: str,
+    cancel: str,
+) -> None:
+    import asyncio
+
+    import anyio
+
+    from udl.audit import writer
+    from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True}) if how == "config" else Harness(tmp_path)
+    service = harness.service()
+    await service.start()
+    try:
+        if how == "switch":
+            await _turn_audit_on(service)
+        if who_kind == "person":
+            who = Principal(kind=PrincipalKind.OWNER, name=OWNER.name)
+        else:
+            who = Principal(kind=PrincipalKind.AGENT, name="bot", credential="tok")
+        started = anyio.Event()
+        release = anyio.Event()
+        original = writer.audit_target
+
+        async def hold(*args: object, **kwargs: object) -> object:
+            started.set()
+            await release.wait()
+            return await original(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(writer, "audit_target", hold)
+        token = current_principal.set(who)
+        try:
+
+            async def run_call() -> None:
+                await service.call("emit_event", {"type": "custom.cancelled", "data": {}})
+
+            if cancel == "task":
+                task = asyncio.create_task(run_call())
+                await started.wait()
+                task.cancel()
+                release.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                with anyio.fail_after(10):
+                    async with anyio.create_task_group() as tg:
+
+                        async def call() -> None:
+                            try:
+                                await run_call()
+                            except BaseException:
+                                raise
+
+                        tg.start_soon(call)
+                        await started.wait()
+                        tg.cancel_scope.cancel()
+                        release.set()
+        finally:
+            current_principal.reset(token)
+        entries = await _entries(service)
+        assert [one.action for one in entries if one.action == "emit_event"] == ["emit_event"]
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("how", ["config", "switch"])
+@pytest.mark.parametrize("end", ["cancel_scope", "task_cancel", "revoked"])
+async def test_a_stream_still_writes_its_closing_entry_when_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, end: str
+) -> None:
+    import asyncio
+    from collections.abc import AsyncGenerator
+    from types import SimpleNamespace
+    from typing import Any
+
+    import anyio
+
+    from udl.errors import NotAllowed
+    from udl.interfaces import streams
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True}) if how == "config" else Harness(tmp_path)
+    service = harness.service()
+    await service.start()
+    try:
+        if how == "switch":
+            await _turn_audit_on(service)
+        who = Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+        revoked = False
+
+        async def authenticate(_request: object) -> None:
+            current_principal.set(who)
+
+        async def require(_service: object, _permission: str, _resource: str) -> None:
+            if revoked:
+                raise NotAllowed("credential revoked")
+
+        monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+        monkeypatch.setattr(streams, "require_permission", require)
+        request: Any = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+        release = anyio.Event()
+
+        async def source() -> AsyncGenerator[str]:
+            yield "one"
+            await release.wait()
+
+        token = current_principal.set(who)
+        try:
+            stream = streams.guarded_stream(request, service, "events.read", source())
+            first = await anext(stream)
+            assert first == "one"
+            if end == "revoked":
+                revoked = True
+                from udl.people.access_changes import notify_access_changed
+
+                notify_access_changed(credential="tok")
+                with pytest.raises(StopAsyncIteration):
+                    await anext(stream)
+            elif end == "task_cancel":
+                import contextlib
+
+                async def consume() -> None:
+                    with contextlib.suppress(StopAsyncIteration):
+                        await anext(stream)
+
+                task = asyncio.create_task(consume())
+                await asyncio.sleep(0)
+                task.cancel()
+                release.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                import contextlib
+
+                import anyio.lowlevel
+
+                async def consume_scope() -> None:
+                    with anyio.fail_after(10):
+                        async with anyio.create_task_group() as tg:
+
+                            async def take() -> None:
+                                with contextlib.suppress(StopAsyncIteration):
+                                    await anext(stream)
+
+                            tg.start_soon(take)
+                            await anyio.lowlevel.checkpoint()
+                            tg.cancel_scope.cancel()
+                            release.set()
+
+                await consume_scope()
+        finally:
+            current_principal.reset(token)
+        entries = await AuditLog(service.db, service.audit_log).entries()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+        assert stream_entries[1].request["items"] == 1
+    finally:
+        await service.close()
+
+
+async def test_a_stream_turned_on_while_open_writes_no_closing_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import AsyncGenerator
+    from types import SimpleNamespace
+    from typing import Any
+
+    from udl.interfaces import streams
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path)
+    service = harness.service()
+    await service.start()
+    try:
+
+        async def authenticate(_request: object) -> None:
+            current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+
+        async def require(_service: object, _permission: str, _resource: str) -> None:
+            return None
+
+        monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+        monkeypatch.setattr(streams, "require_permission", require)
+        request: Any = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+
+        async def source() -> AsyncGenerator[str]:
+            yield "one"
+            yield "two"
+
+        token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            stream = streams.guarded_stream(request, service, "events.read", source())
+            assert await anext(stream) == "one"
+            await _turn_audit_on(service)
+            rest = [one async for one in stream]
+            assert rest == ["two"]
+        finally:
+            current_principal.reset(token)
+        entries = await AuditLog(service.db, service.audit_log).entries()
+        assert [one.action for one in entries] == ["audit.turned_on"]
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("how", ["config", "switch"])
+@pytest.mark.parametrize("end", ["cancel_scope", "task_cancel", "revoked"])
+async def test_an_mcp_stream_still_writes_its_closing_entry_when_cancelled(
+    tmp_path: Path, how: str, end: str
+) -> None:
+    import asyncio
+    from typing import Any
+
+    import anyio
+    from starlette.types import Message, Receive, Scope, Send
+
+    from udl.errors import Unauthorized
+    from udl.interfaces.streams import McpAccessStream
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True}) if how == "config" else Harness(tmp_path)
+    service = harness.service()
+    await service.start()
+    try:
+        if how == "switch":
+            await _turn_audit_on(service)
+        started = asyncio.Event()
+        trigger = asyncio.Event()
+        written = asyncio.Event()
+
+        async def inner(_scope: Scope, _receive: Receive, send: Send) -> None:
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"one", "more_body": True})
+            started.set()
+            await trigger.wait()
+            await send({"type": "http.response.body", "body": b"two", "more_body": True})
+
+        calls = 0
+
+        async def recheck(_watcher: Any) -> Principal | Unauthorized | NotAllowed:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+            return Unauthorized("This credential is no longer valid")
+
+        async def refuse(_error: Unauthorized | NotAllowed) -> None:
+            return None
+
+        async def receive() -> Message:
+            await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Message) -> None:
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                written.set()
+
+        async def service_for() -> UDLService:
+            return service
+
+        scope: Scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/mcp",
+            "raw_path": b"/mcp",
+            "query_string": b"",
+            "headers": [],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 8765),
+        }
+        who = Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+        token = current_principal.set(who)
+        try:
+            stream = McpAccessStream(
+                inner,
+                scope,
+                receive,
+                "GET",
+                send,
+                recheck,
+                refuse,
+                lambda: None,
+                service_for=service_for,
+            )
+            if end == "revoked":
+                serving = asyncio.create_task(stream.run())
+                await asyncio.wait_for(started.wait(), 2)
+                stream.watcher.changed = True
+                trigger.set()
+                await asyncio.wait_for(serving, 2)
+            elif end == "task_cancel":
+                serving = asyncio.create_task(stream.run())
+                await asyncio.wait_for(started.wait(), 2)
+                serving.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await serving
+            else:
+
+                async def scope_run() -> None:
+                    with anyio.fail_after(10):
+                        async with anyio.create_task_group() as tg:
+
+                            async def take() -> None:
+                                await stream.run()
+
+                            tg.start_soon(take)
+                            await asyncio.wait_for(started.wait(), 2)
+                            tg.cancel_scope.cancel()
+
+                await scope_run()
+        finally:
+            current_principal.reset(token)
+        entries = await AuditLog(service.db, service.audit_log).entries()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+        assert stream_entries[1].request["items"] == 1
+    finally:
+        await service.close()

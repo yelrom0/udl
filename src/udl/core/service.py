@@ -29,7 +29,14 @@ from pydantic import BaseModel, JsonValue, SecretStr, TypeAdapter
 # Local Imports
 from udl.audit.models import AuditEntry, AuditEntryView, GetAuditEntryRequest
 from udl.audit.operations import StreamAuditRequest
-from udl.audit.writer import AuditState, audit_call, audit_enabled, check_audit, sync_audit_config
+from udl.audit.writer import (
+    AuditState,
+    audit_call,
+    audit_enabled,
+    check_audit,
+    finished,
+    sync_audit_config,
+)
 from udl.automations.apps import AppSupervisor
 from udl.automations.bus import EventBus, NewEvent
 from udl.automations.events import DownloadEventData, EventTypeList, EventTypes
@@ -764,24 +771,28 @@ class UDLService:
             raise
         finally:
             if enabled:
-                await audit_call(
-                    state=self._audit_state,
-                    db=self.db,
-                    log_name=self.audit_log,
-                    audit=self.settings.audit,
-                    enabled=True,
-                    clock=self.clock,
-                    op=op,
-                    who=who,
-                    request=request,
-                    result=result,
-                    error=outcome_error,
-                    service=self,
-                    workspace=self.workspace or "default",
-                    key_store=self.audit_key_store or self._lazy_secrets,
-                    hub_key=await self._audit_hub_key(),
-                    secret_store=self._lazy_secrets,
-                )
+
+                async def write_entry() -> None:
+                    await audit_call(
+                        state=self._audit_state,
+                        db=self.db,
+                        log_name=self.audit_log,
+                        audit=self.settings.audit,
+                        enabled=True,
+                        clock=self.clock,
+                        op=op,
+                        who=who,
+                        request=request,
+                        result=result,
+                        error=outcome_error,
+                        service=self,
+                        workspace=self.workspace or "default",
+                        key_store=self.audit_key_store or self._lazy_secrets,
+                        hub_key=await self._audit_hub_key(),
+                        secret_store=self._lazy_secrets,
+                    )
+
+                await finished(write_entry())
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""
