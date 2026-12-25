@@ -53,13 +53,9 @@ from udl.plugins.apps.orch.models import (
     render_branch,
 )
 from udl.plugins.apps.orch.reaper import JobLike
-<<<<<<< HEAD
-from udl.plugins.apps.orch.records import LinkRecords, Task, TaskRecords
+from udl.plugins.apps.orch.records import LinkRecords, RepoRecords, Task, TaskRecords
 from udl.plugins.apps.orch.sshsig import sign_range
 from udl.plugins.integrations.github import signing
-=======
-from udl.plugins.apps.orch.records import LinkRecords, RepoRecords, Task, TaskRecords
->>>>>>> feat/62.1-github-app
 from udl.process import ProcessResult
 
 __all__ = [
