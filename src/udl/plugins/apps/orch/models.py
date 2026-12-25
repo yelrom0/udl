@@ -570,6 +570,8 @@ class Project(_Model):
     `orch_set_auto_merge`)."""
     merger: str | None = None
     """The agent that merges them: a reviewer or a manager of this project (28.7)."""
+    stack: bool = False
+    """Whether a task may start on top of one that is not merged yet (63.4)."""
 
 
 class ProjectChanged(BaseModel):
@@ -786,6 +788,10 @@ class Task(_Model):
     """The branch it is done on (its repo's branch pattern), once it has one."""
     worktree: str | None = None
     """The worktree it is done in, once the dispatcher has made one."""
+    stacked_on: str | None = None
+    """The task below this one, by key, when its branch is built on that task (63.4)."""
+    base_sha: str | None = None
+    """The commit this task's branch was made off, when it is stacked on another task (63.4)."""
     updated_by: str = ""
     """Who last moved it (a role, or an agent's name)."""
     size: Size | None = None
@@ -1942,8 +1948,8 @@ class Inbox(_Model):
     merge, what is being asked, and what only a person can do — with what every agent is doing
     beside them (28.4). It reads: nothing changes."""
 
-    project: Name
-    """The project it is of."""
+    project: Name | None = None
+    """The project it is of, or None when the caller may read none (an empty inbox)."""
     who: Literal["me", "all"]
     """Whose inbox this is: `me` or `all` (the default the server used)."""
     merge: MergeList
@@ -2117,6 +2123,17 @@ class SetProjectRequest(_Model):
     refused — `orch_set_auto_merge` is its only writer."""
     merger: str | None = None
     """The agent that merges them (28.7): kept as it is, and a change is refused."""
+    stack: bool | None = Field(
+        default=None,
+        json_schema_extra=ui_field(
+            label="Stack tasks",
+            help=(
+                "Start a task on top of one that isn't merged yet. Each task above is rebased "
+                "when the one below moves or merges."
+            ),
+        ),
+    )
+    """Whether a task may start on top of one that is not merged yet (63.4)."""
 
 
 class SetAutoMergeRequest(_Model):

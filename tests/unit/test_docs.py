@@ -336,7 +336,9 @@ def test_every_command_shown_is_one_udl_has() -> None:
 
 
 ROLE_ROW: Final = re.compile(
-    r"^\|\s*`(?P<role>owner|admin|member|guest)`\s*\|\s*(?P<what>[^|]*?)\s*\|$", re.M
+    r"^\|\s*`(?P<role>owner|admin|member|guest|agent-[a-z-]+|automation-basic)`\s*\|"
+    r"\s*(?P<what>[^|]*?)\s*\|$",
+    re.M,
 )
 """One row of the people guide's built-in role table: the role, and what it may do."""
 
@@ -513,3 +515,32 @@ def test_no_hint_installs_udl_from_pypi() -> None:
         if named.search(path.read_text(encoding="utf-8"))
     ]
     assert found == []
+
+
+INLINE = re.compile(r"`([^`\n]+)`")
+
+
+def test_every_inline_udl_command_in_the_orchestrator_guide_is_one_udl_has() -> None:
+    """(63.6: a command in running text is checked as one in a code block is.)"""
+    commands = _commands()
+    problems: list[str] = []
+    text = ORCHESTRATOR.read_text(encoding="utf-8")
+    for found in INLINE.finditer(text):
+        code = found.group(1).strip()
+        if not code.startswith("udl "):
+            continue
+        try:
+            tokens = shlex.split(COMMENT.sub("", code))[1:]
+        except ValueError as error:
+            problems.append(f"`{code}`: cannot read: {error}")
+            continue
+        tokens = _before_redirection(tokens)
+        path = _named(tokens, commands)
+        command = commands[path] if path else None
+        if isinstance(command, TyperCommand):
+            problem = _refused(command, tokens[len(path) :])
+            if problem is not None:
+                problems.append(f"`{code}`: {problem}")
+        elif not (path and all(_a_value(token) for token in tokens[len(path) :])):
+            problems.append(f"`{code}` is not a command udl has")
+    assert not problems, "\n".join(problems)

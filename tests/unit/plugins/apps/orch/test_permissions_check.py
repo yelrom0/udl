@@ -25,10 +25,11 @@ from udl.errors import NotAllowed
 from udl.hosts.models import HostList
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
+from udl.people.permissions import BUILT_IN_ROLES
+from udl.people.policy import Statement
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import Membership, ProjectRole, Role
+from udl.people.records import Membership, ProjectRole, Role, User, UserStatus
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.agents import AgentRole
 from udl.plugins.apps.orch.models import MergePolicy, Tasks
 from udl.plugins.apps.orch.models import Task as TaskShape
 from udl.plugins.apps.orch.records import (
@@ -41,7 +42,6 @@ from udl.plugins.apps.orch.records import (
     Task,
     TaskRecords,
 )
-from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS
 
 
 def hub_settings() -> HubSettings:
@@ -165,10 +165,22 @@ async def test_a_project_decision_setting_can_take_merge_from_a_maintainer(
         current_principal.reset(token)
 
 
+async def _active_user(hub: DBManager, handle: str) -> None:
+    await hub.upsert_record(
+        User(
+            handle=handle,
+            display_name=handle.title(),
+            email=f"{handle}@example.com",
+            status=UserStatus.ACTIVE,
+        )
+    )
+
+
 async def test_an_agent_acting_for_a_person_is_checked_as_that_person_each_call(
     hub_service: tuple[UDLService, DBManager],
 ) -> None:
     service, hub = hub_service
+    await _active_user(hub, "bob")
     await hub.upsert_record(Membership(user="bob", workspace="acme", role=Role.MEMBER))
     agent = Principal(
         kind=PrincipalKind.AGENT,
@@ -186,7 +198,7 @@ async def test_an_agent_acting_for_a_person_is_checked_as_that_person_each_call(
             Membership, RecordQuery(where={"user": "bob", "workspace": "acme"})
         )
         await hub.upsert_record(found[0].model_copy(update={"role": Role.GUEST}))
-        with pytest.raises(NotAllowed, match=r"orch\.read"):
+        with pytest.raises(NotAllowed, match=r"owner may not use orch\.read"):
             await service.call("orch_list_tasks", {"project": "udl"})
 
         members = await AppRecords(service.db).list(ProjectMember, RecordQuery())
@@ -199,6 +211,7 @@ async def test_an_agent_is_refused_after_its_owner_is_made_a_guest(
     hub_service: tuple[UDLService, DBManager],
 ) -> None:
     service, hub = hub_service
+    await _active_user(hub, "bob")
     await hub.upsert_record(Membership(user="bob", workspace="acme", role=Role.MEMBER))
     agent = Principal(
         kind=PrincipalKind.AGENT,
@@ -214,7 +227,7 @@ async def test_an_agent_is_refused_after_its_owner_is_made_a_guest(
             Membership, RecordQuery(where={"user": "bob", "workspace": "acme"})
         )
         await hub.upsert_record(found[0].model_copy(update={"role": Role.GUEST}))
-        with pytest.raises(NotAllowed, match=r"orch\.read"):
+        with pytest.raises(NotAllowed, match=r"owner may not use orch\.read"):
             await service.call("orch_list_tasks", {"project": "udl"})
     finally:
         current_principal.reset(token)
@@ -260,7 +273,12 @@ async def test_an_agent_acting_for_a_member_cannot_run_local_operations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service, hub = hub_service
-    monkeypatch.setitem(ROLE_OPERATIONS, AgentRole.REVIEWER, frozenset({"list_hosts"}))
+    monkeypatch.setitem(
+        BUILT_IN_ROLES,
+        "agent-reviewer",
+        (Statement(effect="allow", permissions=("hosts.read",)),),
+    )
+    await _active_user(hub, "bob")
     await hub.upsert_record(Membership(user="bob", workspace="acme", role=Role.MEMBER))
     agent = Principal(
         kind=PrincipalKind.AGENT,

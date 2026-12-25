@@ -21,11 +21,17 @@ holds them as records, with the same fields, so a stored agent is the same shape
 """
 
 # System Imports
+from __future__ import annotations
+
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from udl.core.service import UDLService
 
 # Package Imports
 from pydantic import (
@@ -50,6 +56,7 @@ from udl.plugins.apps.orch.models import (
     AgentRole,
     AgentStatus,
     HostName,
+    Key,
     ModelOutageShape,
     QueueEntry,
     Title,
@@ -66,6 +73,19 @@ from udl.plugins.runners.base import (
     Usage,
 )
 
+
+class AgentAccess(Protocol):
+    """What an agent's powers are read from (its stored record or its shape)."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def role(self) -> object: ...
+
+    def access_roles(self) -> tuple[str, ...]: ...
+
+
 __all__ = [
     "Agent",
     "AgentInfo",
@@ -80,6 +100,7 @@ __all__ = [
     "GetSessionRequest",
     "ListAgentsRequest",
     "ManagerPowers",
+    "OpenTask",
     "PauseAgentRequest",
     "ResumeAgentRequest",
     "Said",
@@ -154,6 +175,53 @@ class ManagerPowers(BaseModel):
     """Create and split tasks within the features its reports work on."""
 
 
+def powers_for_statements(statements: Iterable[object]) -> ManagerPowers:
+    """The manager powers `statements` give, read by the one permission engine (57.4)."""
+    from udl.people.permissions import evaluate_for
+    from udl.people.policy import WORKSPACE, Statement
+
+    given = [statement for statement in statements if isinstance(statement, Statement)]
+    return ManagerPowers(
+        assign=evaluate_for(given, "orch.assigns", None, WORKSPACE).allowed,
+        answer=evaluate_for(given, "orch.answers", None, WORKSPACE).allowed,
+        review=evaluate_for(given, "orch.review", None, WORKSPACE).allowed,
+        plan=evaluate_for(given, "orch.plan", None, WORKSPACE).allowed,
+    )
+
+
+def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
+    """The manager powers the built-in access `roles` give, read by the one permission engine
+    (57.4): each power is on when its named permission is allowed on the workspace."""
+    from udl.people.permissions import workspace_statements
+
+    return powers_for_statements(
+        [statement for name in roles for statement in workspace_statements(name)]
+    )
+
+
+async def powers_of(service: UDLService, agent: AgentAccess) -> ManagerPowers:
+    """An agent's manager powers, read from the same statements its calls are checked with:
+    the built-in access roles and the workspace's own roles and bindings."""
+    from udl.core.service import operation_workspace
+    from udl.people.grants import statements_for
+    from udl.people.principals import Principal, PrincipalKind
+
+    who = Principal(
+        kind=PrincipalKind.AGENT,
+        name=agent.name,
+        role=str(agent.role),
+        roles=agent.access_roles(),
+    )
+    statements = await statements_for(
+        who,
+        operation_workspace(service),
+        hub=service.hub_db,
+        db=service.db,
+        registry=service.registry,
+    )
+    return powers_for_statements(statements)
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
@@ -203,6 +271,9 @@ class Agent(_Model):
     """The host it runs on (udl.hosts; local is where udl runs)."""
     role: AgentRole = AgentRole.IMPLEMENTER
     """What it does: implements, manages, or reviews."""
+    access: list[str] | None = None
+    """The built-in or custom access roles it holds (57.4). None: the old shape, read from
+    `role` and `manages`; an empty list gives nothing."""
     manager: Name | None = None
     """The agent it reports to (None: the humans), whose role must be manager."""
     manages: ManagerPowers = Field(default_factory=ManagerPowers)
@@ -233,6 +304,24 @@ class Agent(_Model):
         if value <= timedelta(0):
             raise ValueError(f"{info.field_name} must be greater than zero")
         return value
+
+    def access_roles(self) -> tuple[str, ...]:
+        """The access roles it holds (57.4): its `access` list, or the built-in roles its old
+        `role` and `manages` give it. An unknown or empty role gives nothing, never a default."""
+        if self.access is not None:
+            return tuple(self.access)
+        from udl.people.permissions import agent_access_roles
+
+        powers = tuple(
+            power
+            for power in ("assign", "answer", "review", "plan")
+            if getattr(self.manages, power)
+        )
+        return agent_access_roles(str(self.role), powers)
+
+    def powers(self) -> ManagerPowers:
+        """The manager powers its access roles give (57.4), agreeing with `manages`."""
+        return powers_for_access(self.access_roles())
 
     def status(
         self,
@@ -361,6 +450,29 @@ class SessionInfo(_Model):
     """How many events its transcript has."""
 
 
+class OpenTask(_Model):
+    """One task an agent has open (63.5): what it is doing, or what it waits for and since when."""
+
+    project: str = ""
+    """The project it is in."""
+    key: Key
+    """Its key within the project."""
+    title: Title
+    """What it is, in a line."""
+    state: Literal["working", "waiting", "set_aside"]
+    """What the agent is doing with it: working on it, waiting for something, or set aside."""
+    waits_for: Literal["tests", "ci", "bot", "manager", "answer", "limit"] | None = None
+    """What it waits for, when it waits."""
+    since: AwareDatetime | None = None
+    """When that began."""
+    job: UUID | None = None
+    """The gate or test job it waits for, when it waits on one."""
+    pull: str | None = None
+    """The pull request it is on, when it has one."""
+    stacked_on: Key | None = None
+    """The task its branch is built on, when it is stacked (63.4)."""
+
+
 class AgentInfo(_Model):
     """An agent as an operation answers it: what it is, what it is doing, its session, its queue
     and the agents that report to it."""
@@ -374,6 +486,10 @@ class AgentInfo(_Model):
     its transcript — `orch_get_session` reads that)."""
     queue: list[QueueEntry] = Field(default_factory=list[QueueEntry])
     """Its tasks, in the order it will work them."""
+    open: list[OpenTask] = Field(default_factory=list[OpenTask])
+    """Its open (`in_progress`) tasks, in queue order (63.5)."""
+    limit: int = 3
+    """How many tasks it may have open at once (`max_open_tasks`)."""
     reports: list[Name] = Field(default_factory=list[Name])
     """The agents that report to it."""
     usage: str = ""
@@ -408,6 +524,9 @@ class Agents(_Model):
 
     items: list[AgentInfo] = Field(default_factory=list[AgentInfo])
     """The agents, by name."""
+    note: str = Field(default="", exclude=True)
+    """A hint for the CLI, never part of the API's answer: when more than two gate jobs wait,
+    it says so and points at `gates_per_host` (63.6)."""
 
 
 class GetAgentRequest(_Model):
@@ -451,6 +570,9 @@ class SetAgentRequest(_Model):
     """The host it runs on."""
     role: AgentRole | None = None
     """What it does: implements, manages, or reviews."""
+    access: list[str] | None = None
+    """The built-in or custom access roles it holds (57.4). Left out: kept (for a new agent,
+    the roles its `role` and `manages` give it); an empty list gives nothing."""
     manager: str | None = None
     """The agent it reports to, or `""` for the humans."""
     manages: ManagerPowers | None = None

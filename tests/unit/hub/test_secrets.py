@@ -455,7 +455,7 @@ async def test_a_workspace_onepassword_vaults_can_be_explicitly_disabled(tmp_pat
 
 
 def test_lazy_store_opens_only_when_used_and_reports_the_real_name() -> None:
-    from udl.hub.services import _LazyStore  # pyright: ignore[reportPrivateUsage]
+    from udl.plugins.secrets.base import LazySecretStore
 
     base, config = memory()
     opened: list[bool] = []
@@ -464,8 +464,8 @@ def test_lazy_store_opens_only_when_used_and_reports_the_real_name() -> None:
         opened.append(True)
         return base
 
-    store = _LazyStore(factory, config)
-    assert "__getattr__" not in _LazyStore.__dict__
+    store = LazySecretStore(factory, config)
+    assert "__getattr__" not in LazySecretStore.__dict__
     assert opened == []
     assert store.name == base.name
     assert opened == [True]

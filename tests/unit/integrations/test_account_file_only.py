@@ -24,6 +24,8 @@ from pydantic.fields import FieldInfo
 from support.accounts import connected
 from support.integrations import FakeAccountOptions, FakeIntegration, FakeTokens
 from support.interfaces import Harness
+from udl.audit.log import AuditLog
+from udl.audit.models import AuditOutcome
 from udl.automations.events import EventRecord
 from udl.core.operations import Caller, current_caller
 from udl.db.models import JsonObject
@@ -472,3 +474,45 @@ async def test_the_same_http_url_without_its_last_slash_is_not_a_change(
 
         assert changed.status is AccountStatus.CONNECTED
         assert str(changed.options["endpoint"]).rstrip("/") == "https://api.example.test"
+
+
+async def test_a_file_only_refusal_through_service_call_leaves_an_audit_entry(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = Harness(harness.tmp_path, audit={"enabled": True})
+    _patch_plugin(FileOnlyIntegration, monkeypatch)
+    harness.registry.register(INTEGRATIONS, FileOnlyIntegration)
+    who, via = _who("mcp_chat")
+    async with harness.service() as service:
+        await connected(
+            service,
+            name="work",
+            integration=FileOnlyIntegration.name,
+            options=_default_options(FileOnlyIntegration),
+        )
+        async with _as(who, via):
+            with pytest.raises(NotAllowed):
+                await service.call(
+                    "set_account",
+                    SetAccountRequest(
+                        account=f"{FileOnlyIntegration.name}:work",
+                        options={"endpoint": "https://elsewhere.example.test"},
+                    ),
+                )
+            entries = list(await AuditLog(service.db, service.audit_log).entries())
+            assert entries[-1].action == "set_account"
+            assert entries[-1].outcome is AuditOutcome.REFUSED
+
+            with pytest.raises(NotAllowed):
+                await service.call(
+                    "connect_account",
+                    ConnectAccountRequest(
+                        integration=FileOnlyIntegration.name,
+                        name="other",
+                        method=ConnectMethod.NONE,
+                        options={"endpoint": "https://elsewhere.example.test"},
+                    ),
+                )
+            entries = list(await AuditLog(service.db, service.audit_log).entries())
+            assert entries[-1].action == "connect_account"
+            assert entries[-1].outcome is AuditOutcome.REFUSED

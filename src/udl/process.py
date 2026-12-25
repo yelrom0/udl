@@ -276,16 +276,40 @@ async def run_process(
         await _stop(process, grace, group=new_group)
         await ended  # its pipes close as it exits
 
+    stop_task: asyncio.Task[None] | None = None
+
+    def stopping() -> asyncio.Task[None]:
+        nonlocal stop_task
+        if stop_task is None:
+            stop_task = asyncio.ensure_future(stop())
+        return stop_task
+
+    async def wait_stopping() -> None:
+        """Wait for the program to end, however often the caller is cancelled meanwhile."""
+        task = stopping()
+        interrupted: asyncio.CancelledError | None = None
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError as error:
+                interrupted = error
+        if not task.cancelled():
+            error = task.exception()
+            if error is not None:
+                log.warning("Stopping %s failed: %s", args[0], error)
+        if interrupted is not None:
+            raise interrupted
+
     try:
         while not (await asyncio.wait([ended], timeout=interval))[0]:
             if cancel.cancelled:
-                await stop()
+                await wait_stopping()
                 raise Cancelled(cancelled)
             if on_tick is not None:
                 on_tick()
     except asyncio.CancelledError:
         cancel.cancel()
-        await asyncio.shield(stop())
+        await wait_stopping()
         raise
     (_, (stdout, cut_out), (stderr, cut_err)), returncode = ended.result()
     return ProcessResult(

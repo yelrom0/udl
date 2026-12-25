@@ -962,7 +962,7 @@ describe("an agent's contents (29.14)", () => {
 		await settle();
 		const nav = screen.getByRole("navigation", { name: "Contents" });
 		const hrefs = Array.from(nav.querySelectorAll("a")).map((one) => one.getAttribute("href"));
-		expect(hrefs).toEqual(["#queue", "#session", "#usage", "#brief", "#powers"]);
+		expect(hrefs).toEqual(["#queue", "#open", "#session", "#usage", "#brief", "#powers"]);
 		for (const href of hrefs) {
 			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
 		}
@@ -976,7 +976,7 @@ describe("an agent's contents (29.14)", () => {
 		await settle();
 		const nav = screen.getByRole("navigation", { name: "Contents" });
 		const hrefs = Array.from(nav.querySelectorAll("a")).map((one) => one.getAttribute("href"));
-		expect(hrefs).toEqual(["#queue", "#session", "#brief", "#powers"]);
+		expect(hrefs).toEqual(["#queue", "#open", "#session", "#brief", "#powers"]);
 		for (const href of hrefs) {
 			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
 		}

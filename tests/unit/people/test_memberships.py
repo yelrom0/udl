@@ -47,6 +47,17 @@ async def noop_removed(user: str, workspace: str) -> None:
     """A no-op hook for the membership tests."""
 
 
+async def add_active_users(hub: object, *handles: str) -> None:
+    """Give each handle an active account (owners without an active account do not count)."""
+    from udl.db.manager import DBManager
+
+    assert isinstance(hub, DBManager)
+    for handle in handles:
+        await hub.upsert_record(
+            User(handle=handle, email=f"{handle}@example.com", status=UserStatus.ACTIVE)
+        )
+
+
 async def test_a_workspace_keeps_its_last_owner_when_demoting_or_removing_them(
     registry: PluginRegistry,
 ) -> None:
@@ -69,6 +80,7 @@ async def test_another_owner_lets_the_first_be_demoted_and_removed(
 ) -> None:
     async with hub_manager(hub_settings(), registry) as hub:
         memberships = Memberships(hub, on_removed=noop_removed)
+        await add_active_users(hub, "alice", "bob")
         await memberships.set("alice", "acme", Role.OWNER)
         await memberships.set("bob", "acme", Role.OWNER)
 
@@ -134,6 +146,7 @@ async def test_two_changes_at_once_leave_one_owner(
 ) -> None:
     async with hub_manager(settings_for(plugin, tmp_path), registry) as hub:
         memberships = Memberships(hub, on_removed=noop_removed)
+        await add_active_users(hub, "ann", "bob")
         await memberships.set("ann", "acme", Role.OWNER)
         await memberships.set("bob", "acme", Role.OWNER)
         one = Memberships(hub, on_removed=noop_removed)
@@ -162,6 +175,7 @@ async def test_a_demotion_is_undone_when_another_writer_demotes_the_other_owner(
 ) -> None:
     async with hub_manager(hub_settings(), registry) as hub:
         memberships = Memberships(hub, on_removed=noop_removed)
+        await add_active_users(hub, "ann", "bob")
         ann = await memberships.set("ann", "acme", Role.OWNER)
         bob = await memberships.set("bob", "acme", Role.OWNER)
         original_upsert = hub.upsert_record
@@ -194,6 +208,7 @@ async def test_a_removal_is_undone_when_another_writer_demotes_the_other_owner(
 ) -> None:
     async with hub_manager(hub_settings(), registry) as hub:
         memberships = Memberships(hub, on_removed=noop_removed)
+        await add_active_users(hub, "ann", "bob")
         ann = await memberships.set("ann", "acme", Role.OWNER)
         bob = await memberships.set("bob", "acme", Role.OWNER)
         original_delete = hub.delete_record

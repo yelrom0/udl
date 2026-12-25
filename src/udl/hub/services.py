@@ -20,7 +20,7 @@ import contextlib
 import logging
 import re
 import traceback
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import TracebackType
@@ -28,9 +28,8 @@ from typing import Final, Self
 from uuid import UUID
 
 # Package Imports
-from pydantic import SecretStr
-
 # Local Imports
+from udl.audit.writer import AuditState
 from udl.automations.runtime import (
     LEASE,
     AutomationRuntime,
@@ -41,7 +40,7 @@ from udl.automations.runtime import (
 from udl.automations.schedules import Schedule
 from udl.automations.subscriptions import Subscription
 from udl.clock import Clock, SystemClock, pause
-from udl.config import DBSettings, OnePasswordSettings, SecretsSettings, Settings
+from udl.config import DBSettings, OnePasswordSettings, Settings
 from udl.core.service import ServiceFactory, UDLService
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
@@ -52,7 +51,7 @@ from udl.hub.secrets import NamespacedStore
 from udl.people.notices import prune_access_notices
 from udl.plugins.apps.base import AppPlugin, AppRecords
 from udl.plugins.registry import APPS, PluginRegistry
-from udl.plugins.secrets.base import SecretRef, SecretStore, open_secret_store
+from udl.plugins.secrets.base import LazySecretStore, SecretRef, SecretStore, open_secret_store
 from udl.plugins.secrets.resolvers import ResolvingStore, resolving_store
 
 log = logging.getLogger(__name__)
@@ -103,46 +102,6 @@ class _CleanTraceback(logging.Filter):
 log.addFilter(_CleanTraceback())
 
 
-class _LazyStore(SecretStore):
-    """A workspace's secret store, made the first time it is used (so building a workspace
-    service does not open the keyring or need the secret plugins until a secret is asked for)."""
-
-    def __init__(self, factory: Callable[[], SecretStore], settings: SecretsSettings) -> None:
-        super().__init__(settings)
-        self._factory = factory
-        self._store: SecretStore | None = None
-
-    def _get(self) -> SecretStore:
-        if self._store is None:
-            self._store = self._factory()
-        return self._store
-
-    @property
-    def name(self) -> str:  # pyright: ignore[reportIncompatibleVariableOverride] - (lazy)
-        return self._get().name
-
-    def unavailable(self) -> str | None:
-        return self._get().unavailable()
-
-    async def resolved(self, value: SecretStr, *, fresh: bool = False) -> SecretStr:
-        return await self._get().resolved(value, fresh=fresh)
-
-    async def get(self, ref: SecretRef) -> SecretStr | None:
-        return await self._get().get(ref)
-
-    async def set(self, ref: SecretRef, value: SecretStr) -> None:
-        await self._get().set(ref, value)
-
-    async def delete(self, ref: SecretRef) -> bool:
-        return await self._get().delete(ref)
-
-    async def delete_prefix(self, prefix: SecretRef) -> int:
-        return await self._get().delete_prefix(prefix)
-
-    async def list(self) -> list[SecretRef]:
-        return await self._get().list()
-
-
 class WorkspaceServices:
     """The services of a hub's workspaces, each built once on first use and cached."""
 
@@ -186,6 +145,10 @@ class WorkspaceServices:
         the same name by another process makes a cached service stale)."""
         self._locks: dict[str, asyncio.Lock] = {}
         self._connected = False
+        self.audit_state = AuditState()
+        self.audit_state.switch_db = self._hub
+        self._checkpoint_stop = asyncio.Event()
+        self._checkpoint_task: asyncio.Task[None] | None = None
 
     def _lock_for(self, name: str) -> asyncio.Lock:
         lock = self._locks.get(name)
@@ -216,7 +179,42 @@ class WorkspaceServices:
     async def _connect(self) -> None:
         if not self._connected:
             await self._hub.connect()
+            from udl.audit.writer import sync_audit_config
+
+            await sync_audit_config(
+                self._hub,
+                "hub",
+                clock=self.clock,
+                audit=self.settings.audit,
+                state=self.audit_state,
+                key_store=self._base_store(),
+                keys_db=self._hub,
+            )
+            await self.start_checkpoint_loop()
             self._connected = True
+
+    async def start_checkpoint_loop(self) -> None:
+        """Start the hub log's hourly checkpoint task, when the audit log is on (so nothing
+        runs while the log is off)."""
+        from udl.audit.writer import checkpoint_loop
+
+        if self._checkpoint_task is not None:
+            return
+        if not self.audit_state.last_enabled:
+            return
+        self._checkpoint_stop.clear()
+        self._checkpoint_task = asyncio.create_task(
+            checkpoint_loop(
+                self._hub,
+                "hub",
+                self._base_store(),
+                self.clock,
+                self._checkpoint_stop,
+                state=self.audit_state,
+                audit=self.settings.audit,
+                keys_db=self._hub,
+            )
+        )
 
     async def workspaces(self) -> list[Workspace]:
         """Every workspace of the hub, by name."""
@@ -313,9 +311,16 @@ class WorkspaceServices:
             )
         return self.settings.model_copy(update=updates)
 
+    def base_store(self) -> SecretStore:
+        """The hub's own secret store, where the audit signing key is kept."""
+        return self._base_store()
+
     def _base_store(self) -> SecretStore:
         if self._secrets is None:
-            self._secrets = open_secret_store(self.settings.secrets, self.registry)
+            self._secrets = LazySecretStore(
+                lambda: open_secret_store(self.settings.secrets, self.registry),
+                self.settings.secrets,
+            )
         return self._secrets
 
     def _open_workspace_store(
@@ -325,9 +330,9 @@ class WorkspaceServices:
         return resolving_store(namespaced, config.secrets, self.registry, clock=self.clock)
 
     def _store_for(self, name: str, config: Settings, *, node_db: bool = False) -> SecretStore:
-        if self._secrets is not None:
+        if self._secrets is not None and not isinstance(self._secrets, LazySecretStore):
             return self._open_workspace_store(name, config, node_db=node_db)
-        return _LazyStore(
+        return LazySecretStore(
             lambda: self._open_workspace_store(name, config, node_db=node_db),
             self.settings.secrets,
         )
@@ -344,13 +349,20 @@ class WorkspaceServices:
                 clock=self.clock,
                 secrets=self._store_for(workspace.name, config, node_db=workspace.node_db),
                 workspace=workspace.name,
+                workspace_id=str(workspace.id),
                 workspace_lock=not workspace.node_db,
                 hub_db=self._hub,
+                audit_key_store=self._base_store(),
+                audit_keys_db=self._hub,
             )
         else:
             service = self._make_service(config)
             service.workspace = workspace.name
+            service.workspace_id = str(workspace.id)
             service.hub_db = self._hub
+            service.audit_state.switch_db = self._hub
+            service.audit_key_store = self._base_store()
+            service.audit_keys_db = self._hub
             if not workspace.node_db:
                 service.use_workspace_lock(workspace.name)
         if self.callback_url is not None:
@@ -405,6 +417,26 @@ class WorkspaceServices:
     async def delete_workspace_secrets(self, name: str) -> int:
         """Forget every secret under the workspace's `ws/<name>/` namespace."""
         return await self._base_store().delete_prefix(SecretRef.of("ws", name))
+
+    async def publish_group_changed(
+        self, workspace: str, group: str, added: list[str], removed: list[str]
+    ) -> None:
+        """Publish `people.group.changed` for a group of `workspace` on the workspace's bus
+        (using a temporary service when none is cached; never starting one)."""
+        from udl.people.groups import publish_group_changed
+
+        cached = self._services.get(workspace)
+        if cached is not None:
+            await publish_group_changed(cached.bus, workspace, group, added, removed)
+            return
+        try:
+            found = await self._workspace(workspace)
+            async with self.temporary(found) as temporary:
+                await publish_group_changed(temporary.bus, workspace, group, added, removed)
+        except Exception:
+            log.warning(
+                "Could not publish people.group.changed for workspace %r", workspace, exc_info=True
+            )
 
     async def forget_person(self, workspace: str, user: str) -> None:
         """Tell every app to forget `user` in `workspace` (32.7): when they leave the workspace
@@ -465,7 +497,22 @@ class WorkspaceServices:
                 await service.close()
 
     async def close_all(self) -> None:
-        """Close every workspace's service."""
+        """Close every workspace's service. Whatever the hub's checkpoint loop ends with (it
+        may have been cancelled), every workspace is closed; a cancel of `close_all` itself
+        still closes them all and is then passed on."""
+        self._checkpoint_stop.set()
+        task = self._checkpoint_task
+        self._checkpoint_task = None
+        try:
+            if task is not None:
+                # (`asyncio.wait` never raises what the task ended with, a cancel it was given
+                # included; a cancel of close_all itself comes out of it, and the finally still
+                # closes every workspace before it is passed on.)
+                await asyncio.wait({task})
+        finally:
+            await self._close_workspaces()
+
+    async def _close_workspaces(self) -> None:
         for name in sorted(set(self._services) | set(self._locks)):
             async with self._lock_for(name):
                 service = self._services.pop(name, None)

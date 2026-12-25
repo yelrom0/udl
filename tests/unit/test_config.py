@@ -367,6 +367,41 @@ def test_the_documented_automations_config_loads() -> None:
     assert settings.web.ui_plugin_dirs == [Path.home() / ".config/udl/ui-plugins"]
 
 
+def test_the_audit_table_has_its_defaults() -> None:
+    settings = Settings()
+
+    assert settings.audit.reads is False
+    assert settings.audit.max_field == 4096
+    assert settings.audit.retention == timedelta(days=5 * 365)
+
+
+def test_the_audit_table_loads_from_the_config_file() -> None:
+    write_config(
+        """
+[audit]
+reads = true
+max_field = 128
+retention = "5y"
+"""
+    )
+
+    audit = Settings.load().audit
+
+    assert audit.reads is True
+    assert audit.max_field == 128
+    assert audit.retention == timedelta(days=5 * 365)
+
+
+def test_the_audit_retention_can_be_never() -> None:
+    settings = Settings.model_validate({"audit": {"retention": None}})
+    assert settings.audit.retention is None
+
+
+def test_an_audit_max_field_must_be_positive() -> None:
+    with pytest.raises(ValidationError, match="max_field"):
+        Settings.model_validate({"audit": {"max_field": 0}})
+
+
 def test_the_new_tables_have_defaults(isolated_user_dirs: Path) -> None:
     settings = Settings()
 

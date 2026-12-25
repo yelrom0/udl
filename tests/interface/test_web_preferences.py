@@ -377,6 +377,7 @@ async def test_every_plain_route_without_a_token_declaration_is_named(tmp_path: 
             "GET /.well-known/oauth-authorization-server",
             "GET /.well-known/oauth-protected-resource",
             "GET /.well-known/oauth-protected-resource/{rest:path}",
+            "GET /.well-known/udl-audit-keys.json",
             "GET /accounts/callback",
             "GET /api-docs/{path:path}",
             "GET /auth/account",
