@@ -6,7 +6,7 @@
 import { react } from "@udl/ui-sdk/react";
 import { generatedNav } from "../generated/nav";
 import type { GeneratedUI } from "../generated/spec";
-import { MembersView } from "../people/MembersView";
+import { MembersRowActions } from "../people/MembersRowActions";
 import { SignInLocksView } from "../people/SignInLocks";
 import { plugins, type UIPluginInfo } from "../stores/plugins";
 import { OWN_NAV, UDL } from "./own";
@@ -171,12 +171,12 @@ export function registerOwn(registry: Registry): void {
 		});
 	}
 	for (const name of ["list_users", "get_user"]) {
-		if (registry.point("resultViews").at(name).length === 0) {
-			registry.point("resultViews").add(name, {
+		if (registry.point("rowActions").at(name).length === 0) {
+			registry.point("rowActions").add(name, {
 				plugin: UDL,
 				key: name,
 				entry: name,
-				mount: react(MembersView),
+				mount: react(MembersRowActions),
 			});
 		}
 	}

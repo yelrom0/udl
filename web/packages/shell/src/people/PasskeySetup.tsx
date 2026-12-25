@@ -11,7 +11,8 @@
 
 import { useState } from "react";
 import { api } from "../api";
-import { saidBy } from "../generated/run";
+import { runOperation, saidBy } from "../generated/run";
+import { ConfirmationCancelled } from "../stores/confirmation";
 import { registerPasskeyOptions, verifyPasskeyRegistration } from "./api";
 import { usePeople } from "./store";
 import { createPasskey, passkeysSupported } from "./webauthn";
@@ -64,7 +65,9 @@ export function PasskeySetup({ handle }: { readonly handle: string }) {
 			await verifyPasskeyRegistration(handle, result.credential, name.trim());
 			setNotice(`A security key is set up for ${handle}.`);
 		} catch (error) {
-			setProblem(saidBy(error));
+			if (!(error instanceof ConfirmationCancelled)) {
+				setProblem(saidBy(error));
+			}
 		} finally {
 			setBusy(false);
 		}
@@ -75,14 +78,16 @@ export function PasskeySetup({ handle }: { readonly handle: string }) {
 		setNotice(null);
 		setBusy(true);
 		try {
-			const answer = (await api.callNamed("reset_sign_in", { user: handle })) as {
+			const answer = (await runOperation(api, "reset_sign_in", { user: handle })) as {
 				readonly link?: unknown;
 			};
 			if (typeof answer.link === "string") {
 				setResetLink(answer.link);
 			}
 		} catch (error) {
-			setProblem(saidBy(error));
+			if (!(error instanceof ConfirmationCancelled)) {
+				setProblem(saidBy(error));
+			}
 		} finally {
 			setBusy(false);
 		}
@@ -123,9 +128,12 @@ export function PasskeySetup({ handle }: { readonly handle: string }) {
 							disabled={busy}
 							onClick={() => void reset()}
 						>
-							Send a reset link
+							Make a reset link
 						</button>
 					</div>
+					<p className="text-xs opacity-70">
+						Opening a reset link ends all their sessions and removes their old ways to sign in.
+					</p>
 					{notice !== null && <output className="block text-sm">{notice}</output>}
 					{problem !== null && (
 						<div role="alert" className="alert alert-error">

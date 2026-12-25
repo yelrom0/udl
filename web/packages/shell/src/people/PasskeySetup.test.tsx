@@ -72,9 +72,12 @@ describe("setting up a security key for somebody", () => {
 
 	it("offers a reset link when the person is not in the same place", async () => {
 		render(<PasskeySetup handle="bob" />);
-		fireEvent.click(screen.getByRole("button", { name: "Send a reset link" }));
+		expect(
+			screen.getByText(/Opening a reset link ends all their sessions and removes their old ways/),
+		).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Make a reset link" }));
 		await waitFor(() =>
-			expect(api.callNamed).toHaveBeenCalledWith("reset_sign_in", { user: "bob" }),
+			expect(api.callNamed).toHaveBeenCalledWith("reset_sign_in", undefined, { user: "bob" }),
 		);
 		expect(await screen.findByText("https://udl.example.com/ui/reset#secret")).toBeTruthy();
 	});

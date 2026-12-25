@@ -92,15 +92,29 @@ describe("creating a passkey", () => {
 		statics();
 		const create = vi.fn(async (_options: unknown) => null);
 		stubCredentials({ create, get: vi.fn() });
-		await createPasskey({ challenge: "x" }, { securityKey: true });
+		await createPasskey(
+			{
+				challenge: "x",
+				authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
+			},
+			{ securityKey: true },
+		);
 		const sent = create.mock.calls[0]?.[0] as {
 			readonly publicKey: {
 				readonly hints?: readonly string[];
-				readonly authenticatorAttachment?: string;
+				readonly authenticatorSelection?: {
+					readonly authenticatorAttachment?: string;
+					readonly userVerification?: string;
+					readonly residentKey?: string;
+				};
 			};
 		};
 		expect(sent.publicKey.hints).toEqual(["security-key"]);
-		expect(sent.publicKey.authenticatorAttachment).toBe("cross-platform");
+		expect(sent.publicKey.authenticatorSelection).toEqual({
+			authenticatorAttachment: "cross-platform",
+			userVerification: "required",
+			residentKey: "preferred",
+		});
 	});
 
 	it("says this device already has a passkey when creation says InvalidStateError", async () => {

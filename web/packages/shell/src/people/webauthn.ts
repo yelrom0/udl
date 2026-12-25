@@ -50,9 +50,10 @@ export async function createPasskey(
 	if (typeof statics.parseCreationOptionsFromJSON !== "function") {
 		return { kind: "unsupported" };
 	}
-	type CreationWithHints = PublicKeyCredentialCreationOptions & {
+	type Selection = AuthenticatorSelectionCriteria & { authenticatorAttachment?: string };
+	type CreationWithHints = Omit<PublicKeyCredentialCreationOptions, "authenticatorSelection"> & {
 		hints?: readonly string[];
-		authenticatorAttachment?: string;
+		authenticatorSelection?: Selection;
 	};
 	let parsed: CreationWithHints;
 	try {
@@ -66,7 +67,10 @@ export async function createPasskey(
 		parsed = {
 			...parsed,
 			hints: ["security-key"],
-			authenticatorAttachment: "cross-platform",
+			authenticatorSelection: {
+				...parsed.authenticatorSelection,
+				authenticatorAttachment: "cross-platform",
+			},
 		};
 	}
 	try {

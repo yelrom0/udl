@@ -2447,6 +2447,25 @@ async def test_the_server_owner_sets_up_a_key_and_the_notice_names_the_owner(
     )
 
 
+async def test_a_disabled_or_removed_person_cannot_get_a_security_key(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, hub, harness, _clock, _app):
+        disabled = await add_user(hub, harness, handle="bob", hub_admin=False)
+        await hub.upsert_record(disabled.model_copy(update={"status": UserStatus.DISABLED}))
+        removed = await add_user(hub, harness, handle="carol", hub_admin=False)
+        await hub.delete_record(User, removed.id)
+        for who, expected in (("bob", 403), ("carol", 401)):
+            options = await client.post(
+                "/auth/passkeys/register/options", json={"user": who}, headers=HEADERS
+            )
+            assert options.status_code == expected, options.text
+            verified = await client.post(
+                "/auth/passkeys/register/verify",
+                json={"user": who, "credential": {}, "name": "Key"},
+                headers=HEADERS,
+            )
+            assert verified.status_code == expected, verified.text
+
+
 async def test_a_personal_token_cannot_set_up_a_security_key(tmp_path: Path) -> None:
     async with hub_client(tmp_path) as (client, hub, harness, clock, _app):
         await add_user(hub, harness, handle="bob", hub_admin=False)
