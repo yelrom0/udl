@@ -3,6 +3,7 @@
 # System Imports
 import asyncio
 import contextlib
+from collections.abc import Sequence
 
 # Package Imports
 import pytest
@@ -320,3 +321,27 @@ async def test_a_run_cancelled_twice_still_waits_for_its_guards() -> None:
     with contextlib.suppress(asyncio.CancelledError):
         await task
     assert ended == ["a"]
+
+
+async def test_after_step_problem_stops_the_next_step_and_names_the_reason() -> None:
+    one = plan([placed("lint", step=1), placed("test", step=2)], [])
+    started: list[str] = []
+    changes: list[list[GuardResult]] = []
+
+    async def run_one(chosen: PlacedGuard) -> GuardResult:
+        started.append(chosen.name)
+        return result_of(chosen, GuardState.PASSED)
+
+    async def on_change(results: list[GuardResult]) -> None:
+        changes.append(list(results))
+
+    async def after_step(step: object, results: Sequence[GuardResult]) -> str | None:
+        del step, results
+        return "a file changed"
+
+    out = await run_plan(one, run_one, on_change, after_step=after_step)
+    assert started == ["lint"]
+    assert out[0].state is GuardState.PASSED
+    assert out[1].state is GuardState.NOT_RUN
+    assert out[1].why == "changed the worktree: a file changed"
+    assert changes[-1][1].state is GuardState.NOT_RUN

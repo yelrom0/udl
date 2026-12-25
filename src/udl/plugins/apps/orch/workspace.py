@@ -1219,6 +1219,11 @@ async def _stopped_gate(
     return _said(said, await _cleanup(shell, cleanup, path))
 
 
+async def cleanup_worktree(shell: HostShell, cleanup: Sequence[str], path: str) -> str:
+    """Run the repo's clean-up once in the worktree and answer the end of what it said."""
+    return await _cleanup(shell, cleanup, path)
+
+
 async def _cleanup(shell: HostShell, cleanup: Sequence[str], path: str) -> str:
     """Run the repo's cleanup argv in the worktree, and answer the end of what it said (a
     cleanup that fails is said, not raised: the gate's stop is what the agent is told)."""

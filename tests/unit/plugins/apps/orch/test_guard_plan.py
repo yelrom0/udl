@@ -15,6 +15,7 @@ from udl.plugins.apps.orch.guard_plan import (
     changed_files,
     guards_of,
     plan,
+    wait_time,
 )
 from udl.plugins.apps.orch.models import Guard, Project, Repo
 from udl.process import ProcessResult
@@ -176,3 +177,10 @@ async def test_the_base_is_never_read_as_an_option() -> None:
     argv = shell.calls[0]
     assert argv.index("--end-of-options") < argv.index("--output=x...HEAD")
     assert argv[-1] == "--"
+
+
+def test_wait_time_adds_each_steps_longest_guard_and_the_margin() -> None:
+    margin = timedelta(minutes=10)
+    steps = [(1, 60), (1, 5), (2, None), (3, 20)]
+    # step 1: 60, step 2: default 30, step 3: 20; plus 10 margin = 120
+    assert wait_time(steps, 30, margin) == timedelta(minutes=120)

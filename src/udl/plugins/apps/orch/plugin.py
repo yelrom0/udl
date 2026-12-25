@@ -66,9 +66,9 @@ from udl.plugins.apps.base import (
 from udl.plugins.apps.orch import actions as acted
 from udl.plugins.apps.orch import agents as agents_shape
 from udl.plugins.apps.orch import gate_jobs as gates_jobs
+from udl.plugins.apps.orch import guard_plan, mentions, name_rewrite, names, transitions
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
-from udl.plugins.apps.orch import mentions, name_rewrite, names, transitions
 from udl.plugins.apps.orch import merge as merged
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
@@ -6419,10 +6419,16 @@ class Orch(AppPlugin[OrchSettings]):
         if not request.wait:
             ahead = await gates.ahead(job)
             return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
-        ended = await gates.wait(
-            job.id,
-            within=timedelta(minutes=self.settings.gate_minutes) + space.GATE_MARGIN,
+        project_record = await stored.ProjectRecords(self.records).project(task.project)
+        if project_record is None:
+            project_record = stored.Project(name=task.project, title=task.project)
+        planned = guard_plan.plan(guard_plan.guards_of(project_record, repo), [])
+        wait_for = guard_plan.wait_time(
+            [(one.guard.step, one.guard.within) for step in planned.steps for one in step.guards],
+            self.settings.gate_minutes,
+            space.GATE_MARGIN,
         )
+        ended = await gates.wait(job.id, within=wait_for)
         if ended is None:
             raise NotAllowed(
                 f"The gate job {job.id} is gone",
@@ -6462,15 +6468,20 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="An agent runs checks only on its own task.",
             )
         repo = await self._repo_of(task)
+        project_record = await stored.ProjectRecords(self.records).project(task.project)
+        if project_record is None:
+            project_record = stored.Project(name=task.project, title=task.project)
+        all_guards = guard_plan.guards_of(project_record, repo)
         check_name = request.check
         named = {
-            name: guard
-            for name, guard in repo.guards.items()
-            if isinstance(guard, Guard) and guard.on == "request" and guard.enabled
+            one.name: one.guard
+            for one in all_guards
+            if one.guard.on == "request" and one.guard.enabled
         }
         if check_name == "gate":
-            gate_guard = repo.guards.get("gate")
-            if not isinstance(gate_guard, Guard) or not gate_guard.enabled:
+            gate_placed = next((one for one in all_guards if one.name == "gate"), None)
+            gate_guard = gate_placed.guard if gate_placed is not None else None
+            if gate_guard is None or not gate_guard.enabled:
                 raise NotAllowed(
                     f"{repo.name!r} has no gate to run",
                     hint="Add a guard named `gate` in the repo's settings, or run a named check.",
@@ -6552,10 +6563,28 @@ class Orch(AppPlugin[OrchSettings]):
         if not request.wait:
             ahead = await gates.ahead(job)
             return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
-        ended = await gates.wait(
-            job.id,
-            within=timedelta(minutes=self.settings.gate_minutes) + space.GATE_MARGIN,
+        project_record = await stored.ProjectRecords(self.records).project(task.project)
+        if project_record is None:
+            project_record = stored.Project(name=task.project, title=task.project)
+        chosen_guard = next(
+            (
+                one.guard
+                for one in guard_plan.guards_of(project_record, repo)
+                if one.name == check_name and one.guard.enabled
+            ),
+            None,
         )
+        wait_for = guard_plan.wait_time(
+            [
+                (
+                    chosen_guard.step if chosen_guard else 1,
+                    chosen_guard.within if chosen_guard else None,
+                )
+            ],
+            self.settings.gate_minutes,
+            space.GATE_MARGIN,
+        )
+        ended = await gates.wait(job.id, within=wait_for)
         if ended is None:
             raise NotAllowed(
                 f"The gate job {job.id} is gone",
@@ -6673,7 +6702,7 @@ class Orch(AppPlugin[OrchSettings]):
             return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
         ended = await gates.wait(
             job.id,
-            within=timedelta(minutes=command.minutes) + space.GATE_MARGIN,
+            within=guard_plan.wait_time([(1, command.minutes)], command.minutes, space.GATE_MARGIN),
         )
         if ended is None:
             raise NotAllowed(f"The test job {job.id} is gone")

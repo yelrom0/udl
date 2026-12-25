@@ -22,6 +22,7 @@ __all__ = [
     "guards_of",
     "matches",
     "plan",
+    "wait_time",
 ]
 
 GuardSource = Literal["project", "repo"]
@@ -90,6 +91,17 @@ def guards_of(project: _ProjectGuards, repo: _RepoGuards) -> list[PlacedGuard]:
         else:
             placed[name] = PlacedGuard(name=name, guard=value, source="repo")
     return [one for one in placed.values() if one.guard.enabled]
+
+
+def wait_time(
+    steps: Iterable[tuple[int, int | None]], default_minutes: int, margin: timedelta
+) -> timedelta:
+    """How long a whole plan may take: each step's longest limit (its own or the default), plus
+    the margin."""
+    longest: dict[int, int] = {}
+    for step, within in steps:
+        longest[step] = max(longest.get(step, 0), within or default_minutes)
+    return timedelta(minutes=sum(longest.values())) + margin
 
 
 def matches(paths: Sequence[str], changed: Sequence[str]) -> bool:

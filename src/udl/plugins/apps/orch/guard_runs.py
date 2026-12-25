@@ -14,7 +14,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 # Local Imports
-from udl.plugins.apps.orch.guard_plan import GuardPlan, GuardSource, PlacedGuard
+from udl.plugins.apps.orch.guard_plan import GuardPlan, GuardSource, PlacedGuard, Step
 from udl.plugins.apps.orch.models import Guard
 
 __all__ = ["GuardResult", "GuardState", "guard_fingerprint", "run_plan"]
@@ -66,9 +66,16 @@ class GuardResult(BaseModel):
 
 RunOne = Callable[[PlacedGuard], Awaitable[GuardResult]]
 OnChange = Callable[[list[GuardResult]], Awaitable[None]]
+AfterStep = Callable[[Step, Sequence[GuardResult]], Awaitable[str | None]]
 
 
-async def run_plan(a_plan: GuardPlan, run_one: RunOne, on_change: OnChange) -> list[GuardResult]:
+async def run_plan(
+    a_plan: GuardPlan,
+    run_one: RunOne,
+    on_change: OnChange,
+    *,
+    after_step: AfterStep | None = None,
+) -> list[GuardResult]:
     """Run `a_plan`'s steps in order, guards of one step side by side, reporting every state
     change through `on_change`; return one result for each guard of the plan and each left out,
     in their order."""
@@ -157,9 +164,24 @@ async def run_plan(a_plan: GuardPlan, run_one: RunOne, on_change: OnChange) -> l
     try:
         await notify()
         failed: str | None = None
-        for entries in steps:
+        for number, entries in enumerate(steps):
             if failed is None:
                 failed = await run_step(entries)
+            if failed is None and after_step is not None:
+                step = a_plan.steps[number]
+                step_results = [results[index] for index, _ in entries]
+                problem = await after_step(step, step_results)
+                if problem is not None:
+                    for index, result in enumerate(results):
+                        if result.state in _UNFINISHED:
+                            results[index] = result.model_copy(
+                                update={
+                                    "state": GuardState.NOT_RUN,
+                                    "why": f"changed the worktree: {problem}",
+                                }
+                            )
+                    await notify()
+                    return results
             for index, _ in entries:
                 state = _UNFINISHED.get(results[index].state)
                 if failed is not None and state is not None:
