@@ -154,6 +154,9 @@ class GeneratedPlugin(_Frozen):
     needs: Literal["read", "admin"] = "read"
     """Whether a person needs the area's `<area>.read` permission (the default) or its
     `<area>.admin` permission to see this page."""
+    section: Literal["main", "settings"] = "main"
+    """Where the page sits in the drawer: the main menu (the default) or the Settings list
+    (45.7). The four hub pages are settings pages."""
 
 
 class GeneratedUI(_Frozen):
@@ -288,6 +291,7 @@ def _hub_pages(hub_ops: Mapping[str, Operation]) -> list[GeneratedPlugin]:
                 operations=operations,
                 area=area,
                 needs=needs,
+                section="settings",
             )
         )
     return pages

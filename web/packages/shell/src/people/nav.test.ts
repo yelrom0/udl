@@ -5,12 +5,23 @@ import { routeTree } from "../routeTree.gen";
 import type { UIPluginInfo } from "../stores/plugins";
 import {
 	ACCOUNT_PAGE,
+	firstSettingsPage,
+	hiddenOf,
+	isSettingsPath,
 	landingPath,
+	type MenuEntry,
+	mainPages,
 	mayReadArea,
 	mayReadPlugin,
+	menuEntries,
+	menuOf,
 	pageArea,
 	pageRule,
 	pluginArea,
+	settingsCurrentTitle,
+	settingsGroups,
+	settingsPages,
+	settingsTitle,
 	visiblePages,
 } from "./nav";
 
@@ -249,5 +260,293 @@ describe("a page that needs the area's admin permission (32.10)", () => {
 			area: "hub-invitations",
 			needs: "read",
 		});
+	});
+});
+
+describe("the menu and its hidden entries (45.8)", () => {
+	const MENU: readonly MenuEntry[] = [
+		{ plugin: UDL, title: "Dashboard", to: "/", area: "downloads" },
+		{ plugin: UDL, title: "Chains", to: "/chains", area: "downloads", count: 2 },
+		{ plugin: UDL, title: "Events", to: "/events", area: "events", count: 3 },
+		{ plugin: UDL, title: "Settings", to: "/accounts", area: "settings", settingsEntry: true },
+	];
+
+	it("shows today's entries in order when nothing is hidden", () => {
+		const view = menuOf(MENU, []);
+		expect(view.shown).toEqual(MENU);
+		expect(view.more).toEqual([]);
+		expect(view.count).toBe(0);
+		expect(view.open).toBe(false);
+	});
+
+	it("puts some hidden entries under More, in today's order, and adds up their counts", () => {
+		const view = menuOf(MENU, ["/chains", "/events"], "/downloads");
+		expect(view.shown.map((page) => page.title)).toEqual(["Dashboard", "Settings"]);
+		expect(view.more.map((page) => page.title)).toEqual(["Chains", "Events"]);
+		expect(view.count).toBe(5);
+		expect(view.open).toBe(false);
+	});
+
+	it("can hide every entry and opens More while the page is one of them", () => {
+		const all = MENU.map((page) => (page.settingsEntry === true ? "settings" : page.to));
+		const view = menuOf(MENU, all, "/chains");
+		expect(view.shown).toEqual([]);
+		expect(view.more).toEqual(MENU);
+		expect(view.open).toBe(true);
+		expect(menuOf(MENU, all, "/chains/one").open).toBe(true);
+		expect(menuOf(MENU, all, "/nowhere").open).toBe(false);
+	});
+
+	it("keeps a hidden Settings entry by its own name, wherever the first settings page is, and opens More on any settings page", () => {
+		const hidden = ["settings"];
+		const view = menuOf(MENU, hidden, "/downloads", false);
+		expect(view.shown.map((page) => page.title)).toEqual(["Dashboard", "Chains", "Events"]);
+		expect(view.more.map((page) => page.title)).toEqual(["Settings"]);
+		expect(view.open).toBe(false);
+		const onSettings = menuOf(MENU, hidden, "/plugins", true);
+		expect(onSettings.more.map((page) => page.title)).toEqual(["Settings"]);
+		expect(onSettings.open).toBe(true);
+		const moved = MENU.map((page) =>
+			page.settingsEntry === true ? { ...page, to: "/plugins" } : page,
+		);
+		const changed = menuOf(moved, hidden, "/plugins", true);
+		expect(changed.more.map((page) => page.title)).toEqual(["Settings"]);
+		expect(changed.open).toBe(true);
+	});
+
+	it("ignores an unknown hidden address and shows a new page", () => {
+		const view = menuOf(MENU, ["/gone", "/chains"], "/");
+		expect(view.shown.map((page) => page.title)).toEqual(["Dashboard", "Events", "Settings"]);
+		expect(view.more.map((page) => page.title)).toEqual(["Chains"]);
+		const added = [...MENU, { plugin: UDL, title: "New", to: "/new", area: null }];
+		expect(menuOf(added, ["/chains"], "/").shown.map((page) => page.title)).toContain("New");
+	});
+
+	it("adds a Settings entry at the end of the menu and reads only string hidden addresses", () => {
+		const pages = visiblePages([...ownNav()], [], false, false);
+		const entries = menuEntries(pages);
+		expect(entries.map((page) => page.title).slice(-2)).toEqual(["AI", "Settings"]);
+		expect(entries.at(-1)?.settingsEntry).toBe(true);
+		expect(hiddenOf({ hidden: ["/chains", 3, null] })).toEqual(["/chains"]);
+		expect(hiddenOf({})).toEqual([]);
+		expect(hiddenOf(null)).toEqual([]);
+	});
+});
+
+describe("the page you start on (45.9)", () => {
+	const START_PAGES: readonly NavEntry[] = [
+		{ plugin: UDL, title: "Dashboard", to: "/", area: "downloads" },
+		{ plugin: UDL, title: "Downloads", to: "/downloads", area: "downloads" },
+		{ plugin: UDL, title: "Chains", to: "/chains", area: "downloads" },
+		{ plugin: UDL, title: "Events", to: "/events", area: "events" },
+		{ plugin: UDL, title: "Settings", to: "/settings", area: "settings", section: "settings" },
+	];
+
+	it("lands on a chosen page the person may open, including a settings page or Account", () => {
+		expect(landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: "/chains" })).toBe(
+			"/chains",
+		);
+		expect(
+			landingPath(START_PAGES, [], ["downloads", "settings"], false, true, [], { to: "/settings" }),
+		).toBe("/settings");
+		expect(landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: "/account" })).toBe(
+			"/account",
+		);
+	});
+
+	it("falls back to today's rule when the chosen page is no longer allowed, gone, or another site", () => {
+		expect(landingPath(START_PAGES, [], ["events"], false, true, [], { to: "/chains" })).toBe(
+			"/events",
+		);
+		expect(landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: "/gone" })).toBe("/");
+		expect(
+			landingPath(START_PAGES, [], ["downloads"], false, true, [], {
+				to: "https://evil.example/ui/x",
+			}),
+		).toBe("/");
+		expect(
+			landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: "//evil.example/x" }),
+		).toBe("/");
+		expect(landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: 3 })).toBe("/");
+	});
+
+	it("treats Automatic as today's rule", () => {
+		expect(landingPath(START_PAGES, [], ["downloads"], false, true, [], null)).toBe("/");
+		expect(landingPath(START_PAGES, [], ["events"], false, true, [], null)).toBe("/events");
+	});
+
+	it("lets next beat the chosen page", () => {
+		expect(
+			landingPath(START_PAGES, [], ["downloads"], false, true, [], { to: "/chains" }, "/authorize"),
+		).toBe("/authorize");
+	});
+
+	it("gives the owner a chosen page, else the dashboard", () => {
+		expect(landingPath(START_PAGES, [], [], false, false, [], { to: "/chains" })).toBe("/chains");
+		expect(landingPath(START_PAGES, [], [], false, false, [], null)).toBe("/");
+		expect(landingPath(START_PAGES, [], [], false, false, [], { to: "https://evil.example" })).toBe(
+			"/",
+		);
+	});
+});
+
+describe("the Settings list (45.7)", () => {
+	const HUB_SETTINGS: readonly NavEntry[] = [
+		{
+			plugin: { name: "hub-members", version: "", baseUrl: "/ui/" },
+			title: "Members",
+			to: "/p/hub-members/",
+			area: "people",
+			section: "settings",
+		},
+		{
+			plugin: { name: "hub-invitations", version: "", baseUrl: "/ui/" },
+			title: "Invitations",
+			to: "/p/hub-invitations/",
+			area: "people",
+			needs: "admin",
+			section: "settings",
+		},
+		{
+			plugin: { name: "hub-tokens", version: "", baseUrl: "/ui/" },
+			title: "Tokens",
+			to: "/p/hub-tokens/",
+			area: null,
+			section: "settings",
+		},
+		{
+			plugin: { name: "hub-admin", version: "", baseUrl: "/ui/" },
+			title: "Hub",
+			to: "/p/hub-admin/",
+			area: "hub",
+			needs: "admin",
+			section: "settings",
+		},
+	];
+	const PAGES = [...ownNav(), ...HUB_SETTINGS];
+
+	const ALL_READS = [
+		"downloads",
+		"events",
+		"automations",
+		"ai",
+		"accounts",
+		"plugins",
+		"databases",
+		"settings",
+		"people",
+	];
+	const roles = {
+		guest: { reads: [], hubAdmin: false, person: true, manages: [] },
+		member: { reads: ALL_READS, hubAdmin: false, person: true, manages: [] },
+		admin: { reads: ALL_READS, hubAdmin: false, person: true, manages: ["people"] },
+		"hub admin": { reads: [], hubAdmin: true, person: true, manages: [] },
+		owner: { reads: [], hubAdmin: false, person: false, manages: [] },
+	} as const;
+
+	function shown(role: (typeof roles)[keyof typeof roles]): readonly NavEntry[] {
+		return visiblePages(PAGES, role.reads, role.hubAdmin, role.person, role.manages);
+	}
+
+	it("puts the four own settings pages and the four hub pages under Settings, and nothing else", () => {
+		const all = visiblePages(PAGES, [], true, true, []);
+		expect(settingsPages(all).map((page) => page.to)).toEqual([
+			"/accounts",
+			"/plugins",
+			"/databases",
+			"/settings",
+			"/p/hub-members/",
+			"/p/hub-invitations/",
+			"/p/hub-tokens/",
+			"/p/hub-admin/",
+			"/account",
+		]);
+		expect(mainPages(all).map((page) => page.title)).toEqual([
+			"Dashboard",
+			"Downloads",
+			"Sites",
+			"Chains",
+			"Events",
+			"Subscriptions",
+			"Actions",
+			"Runs",
+			"Schedules",
+			"AI",
+		]);
+	});
+
+	it("groups the pages, leaves empty groups out, and calls the old Settings page General", () => {
+		const all = shown(roles.admin);
+		const groups = settingsGroups(all);
+		expect(groups.map((group) => group.title)).toEqual(["You", "People", "Connections", "udl"]);
+		expect(groups.map((group) => group.pages.map(settingsTitle))).toEqual([
+			["Account", "Tokens"],
+			["Members", "Invitations"],
+			["Accounts", "Plugins"],
+			["Databases", "General"],
+		]);
+		expect(settingsGroups(shown(roles.guest)).map((group) => group.title)).toEqual(["You"]);
+	});
+
+	it("shows each role only its allowed settings pages, and reaches every one from Settings", () => {
+		const ownSettings = ["/accounts", "/plugins", "/databases", "/settings"];
+		const expected: Record<keyof typeof roles, string[]> = {
+			guest: ["/account", "/p/hub-tokens/"],
+			member: ["/account", "/p/hub-tokens/", "/p/hub-members/", ...ownSettings],
+			admin: [
+				"/account",
+				"/p/hub-tokens/",
+				"/p/hub-members/",
+				"/p/hub-invitations/",
+				...ownSettings,
+			],
+			"hub admin": [
+				"/account",
+				"/p/hub-tokens/",
+				"/p/hub-members/",
+				"/p/hub-invitations/",
+				...ownSettings,
+				"/p/hub-admin/",
+			],
+			owner: [
+				"/p/hub-tokens/",
+				"/p/hub-members/",
+				"/p/hub-invitations/",
+				...ownSettings,
+				"/p/hub-admin/",
+			],
+		};
+		for (const [name, role] of Object.entries(roles)) {
+			const pages = shown(role);
+			const inSettings = settingsGroups(pages).flatMap((group) =>
+				group.pages.map((page) => page.to),
+			);
+			expect(new Set(inSettings), name).toEqual(new Set(expected[name as keyof typeof roles]));
+			expect(inSettings.length, name).toBe(expected[name as keyof typeof roles].length);
+			const first = firstSettingsPage(pages);
+			expect(first, name).toBeDefined();
+			expect(inSettings, name).toContain(first?.to);
+			expect(inSettings[0], name).toBe(first?.to);
+		}
+	});
+
+	it("is active on every settings page and on none of the main pages", () => {
+		const pages = shown(roles.admin);
+		for (const page of settingsPages(pages)) {
+			expect(isSettingsPath(page.to, pages), page.to).toBe(true);
+		}
+		for (const page of mainPages(pages)) {
+			expect(isSettingsPath(page.to, pages), page.to).toBe(false);
+		}
+		expect(isSettingsPath("/p/hub-members/invite", pages)).toBe(true);
+		expect(isSettingsPath("/nowhere", pages)).toBe(false);
+	});
+
+	it("says where one is on a phone, and calls the old Settings page General", () => {
+		const pages = shown(roles.admin);
+		expect(settingsCurrentTitle("/p/hub-members/", pages)).toBe("Settings: Members");
+		expect(settingsCurrentTitle("/p/hub-members/invite", pages)).toBe("Settings: Members");
+		expect(settingsCurrentTitle("/settings", pages)).toBe("Settings: General");
+		expect(settingsCurrentTitle("/nowhere", pages)).toBe("Settings");
 	});
 });

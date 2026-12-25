@@ -64,7 +64,8 @@ All of it optional; what a plugin does not say stays as udl answered it.
 }
 ```
 
-- `nav`: its drawer entry's title and icon, or `false` for no entry at all.
+- `nav`: its drawer entry's title and icon, or `false` for no entry at all; `section: "settings"`
+  puts a page that is only settings in the Settings list instead of the main menu.
 - `tabs`: which of `operations`, `settings`, `accounts`, `events` stay, in this order.
 - `hide`, `groups`, `order`, `labels`: operation names, or a `*` prefix (`gmail_send_*`).
 - `show`: operations to keep even so — what a `hide` matches and the page should have anyway. A plugin

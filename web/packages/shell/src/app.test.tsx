@@ -1,7 +1,7 @@
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetPeopleForTests } from "./people/store";
+import { resetPeopleForTests, usePeople } from "./people/store";
 import { onNavigate, routerNavigation } from "./plugins/navigation";
 import { OWN_NAV, registerGenerated, registerPlugins, shellRegistry } from "./plugins/shell";
 import { BASE } from "./router";
@@ -131,6 +131,15 @@ afterEach(() => {
 	delete document.documentElement.dataset.theme;
 });
 
+/** The Settings list a page shows (one of the two layouts is visible at a time; jsdom keeps both). */
+function settingsNav(): HTMLElement {
+	const [nav] = screen.getAllByRole("navigation", { name: "Settings" });
+	if (nav === undefined) {
+		throw new Error("no Settings navigation");
+	}
+	return nav;
+}
+
 describe("the shell", () => {
 	it("reaches every page of the nav", async () => {
 		udl();
@@ -149,11 +158,93 @@ describe("the shell", () => {
 		draw("/ui/downloads");
 
 		await screen.findByRole("heading", { name: "Downloads" });
-		for (const item of OWN_NAV) {
+		for (const item of OWN_NAV.filter((entry) => entry.section !== "settings")) {
 			expect(screen.getAllByRole("link", { name: item.title }).length).toBeGreaterThan(0);
+		}
+		expect(screen.getAllByRole("link", { name: "Settings" }).length).toBeGreaterThan(0);
+		for (const title of ["Accounts", "Plugins", "Databases"]) {
+			expect(screen.queryByRole("link", { name: title })).toBeNull();
 		}
 		expect(screen.getByRole("combobox", { name: "Theme" })).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+	});
+
+	it("puts settings pages under Settings, with one Settings entry in the main menu (45.7)", async () => {
+		udl();
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+
+		fireEvent.click(screen.getAllByRole("link", { name: "Settings" })[0] as HTMLElement);
+
+		// (The key's first settings page is Accounts: it has no Account page.)
+		await screen.findByRole("heading", { level: 1, name: "Accounts" });
+		expect(screen.queryByRole("link", { name: "Dashboard" })).not.toBeNull();
+		const settings = settingsNav();
+		const links = within(settings)
+			.getAllByRole("link")
+			.map((link) => link.textContent);
+		expect(links).toEqual(["Accounts", "Plugins", "Databases", "General"]);
+		expect(
+			within(settings)
+				.getAllByRole("heading", { level: 2 })
+				.map((heading) => heading.textContent),
+		).toEqual(["Connections", "udl"]);
+		expect(within(settings).getByRole("link", { name: "Accounts" }).className).toContain(
+			"menu-active",
+		);
+
+		// (Each page in the list is reachable, and the Settings entry stays active.)
+		const pages = [
+			{ link: "Plugins", heading: "Plugins" },
+			{ link: "Databases", heading: "Databases" },
+			{ link: "General", heading: "Settings" },
+		];
+		for (const page of pages) {
+			fireEvent.click(within(settings).getByRole("link", { name: page.link }));
+			await screen.findByRole("heading", { level: 1, name: page.heading });
+			expect(
+				within(settingsNav()).getByRole("link", {
+					name: page.link,
+				}).className,
+			).toContain("menu-active");
+			expect(screen.getAllByRole("link", { name: "Settings" })[0]?.className).toContain(
+				"menu-active",
+			);
+		}
+	});
+
+	it("draws an old settings address inside Settings (45.7)", async () => {
+		udl();
+		draw("/ui/plugins");
+
+		await screen.findByRole("heading", { level: 1, name: "Plugins" });
+		const settings = settingsNav();
+		expect(within(settings).getByRole("link", { name: "Plugins" }).className).toContain(
+			"menu-active",
+		);
+	});
+
+	it("sends a guest's Settings entry to their Account page (45.7)", async () => {
+		udl();
+		usePeople.setState({
+			available: true,
+			viewer: "person",
+			reads: [],
+			manages: [],
+			hubAdmin: false,
+		});
+		draw("/ui/downloads");
+
+		expect(screen.queryByRole("link", { name: "Dashboard" })).toBeNull();
+		const settingsLink = await screen.findByRole("link", { name: "Settings" });
+		fireEvent.click(settingsLink);
+		await screen.findByRole("heading", { level: 1, name: "Account" });
+		const settings = settingsNav();
+		expect(
+			within(settings)
+				.getAllByRole("link")
+				.map((link) => link.textContent),
+		).toEqual(["Account"]);
 	});
 
 	it("draws a live count on a nav entry (29.7's follow-up)", async () => {
@@ -180,6 +271,43 @@ describe("the shell", () => {
 			setNavCount("orch", "questions", null);
 		});
 		expect(screen.queryByTestId("nav-count")).toBeNull();
+	});
+
+	it("goes back and shows an alert when hiding a menu entry cannot be saved (45.8)", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+				if (input === "/session") {
+					return Promise.resolve(new Response(null, { status: 204 }));
+				}
+				const path = pathOf(input);
+				if (path === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
+				}
+				if (path === "/session/preferences") {
+					return Promise.resolve(answer(200, {}));
+				}
+				if (path.startsWith("/session/preferences/") && init?.method === "PUT") {
+					return Promise.resolve(answer(500, { message: "Preferences are away" }));
+				}
+				return Promise.resolve(answer(200, path === "/downloads" ? { downloads: [] } : EMPTY));
+			}),
+		);
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit menu" }));
+		fireEvent.click(screen.getByRole("button", { name: "Chains in the menu" }));
+		expect(
+			screen.getByRole("button", { name: "Chains in the menu" }).getAttribute("aria-pressed"),
+		).toBe("false");
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain("Preferences are away");
+		await waitFor(() =>
+			expect(
+				screen.getByRole("button", { name: "Chains in the menu" }).getAttribute("aria-pressed"),
+			).toBe("true"),
+		);
 	});
 
 	it("goes to the login page when udl asks for its key", async () => {
@@ -227,6 +355,39 @@ describe("the shell", () => {
 		expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeTruthy();
 		expect(bodies).toEqual([JSON.stringify({ pairing: "code-123" })]);
 		expect(window.location.hash).toBe("");
+	});
+
+	it("pairs this browser and lands on the chosen start page", async () => {
+		window.history.replaceState({}, "", "/ui/pair#code-start");
+		let paired = false;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL) => {
+				if (input === "/session") {
+					paired = true;
+					return Promise.resolve(new Response(null, { status: 204 }));
+				}
+				const path = pathOf(input);
+				if (path === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
+				}
+				if (path === "/session/preferences") {
+					return Promise.resolve(answer(200, { start_page: { to: "/downloads" } }));
+				}
+				if (!paired) {
+					return Promise.resolve(
+						answer(401, { code: "unauthorized", message: "This udl server needs its API key" }),
+					);
+				}
+				return Promise.resolve(answer(200, path === "/downloads" ? { downloads: [] } : EMPTY));
+			}),
+		);
+		draw("/ui/pair");
+
+		await waitFor(() => {
+			expect(session.getState().state).toBe("signed-in");
+		});
+		expect(await screen.findByRole("heading", { level: 1, name: "Downloads" })).toBeTruthy();
 	});
 
 	it("says a pairing code was spent, expired or unknown", async () => {
@@ -289,6 +450,37 @@ describe("the shell", () => {
 		await waitFor(() => {
 			expect(session.getState().state).toBe("signed-in");
 		});
+	});
+
+	it("signs in with the key and lands on the chosen start page", async () => {
+		let signedIn = false;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: RequestInfo | URL) => {
+				if (input === "/session") {
+					signedIn = true;
+					return Promise.resolve(new Response(null, { status: 204 }));
+				}
+				const path = pathOf(input);
+				if (path === "/auth/methods") {
+					return Promise.resolve(answer(200, { people: false, oauth: false }));
+				}
+				if (path === "/session/preferences") {
+					return Promise.resolve(answer(200, { start_page: { to: "/downloads" } }));
+				}
+				if (path === "/sites" && !signedIn) {
+					return Promise.resolve(answer(401, { message: "Sign in required" }));
+				}
+				return Promise.resolve(answer(200, path === "/downloads" ? { downloads: [] } : EMPTY));
+			}),
+		);
+		draw("/ui/login");
+		fireEvent.click(await screen.findByRole("button", { name: "Use the API key instead" }));
+		const key = await screen.findByLabelText("API key");
+		fireEvent.change(key, { target: { value: "s3cret" } });
+		fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+		expect(await screen.findByRole("heading", { level: 1, name: "Downloads" })).toBeTruthy();
 	});
 
 	it("goes to the login page when the session is lost mid-visit", async () => {

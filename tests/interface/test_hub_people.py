@@ -1492,6 +1492,15 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
             "people",
             "read",
         )
+        assert [
+            one["section"]
+            for one in (
+                members,
+                plugins["hub-invitations"],
+                plugins["hub-tokens"],
+                plugins["hub-admin"],
+            )
+        ] == ["settings"] * 4
         assert [op["name"] for op in members["operations"]] == [
             "list_users",
             "set_membership",

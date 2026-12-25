@@ -14,10 +14,14 @@ const PAGES = [
 	{ label: "Runs", heading: "Runs" },
 	{ label: "Schedules", heading: "Schedules" },
 	{ label: "AI", heading: "AI" },
+	{ label: "Settings", heading: "Accounts" },
+];
+
+const SETTINGS_PAGES = [
 	{ label: "Accounts", heading: "Accounts" },
 	{ label: "Plugins", heading: "Plugins" },
 	{ label: "Databases", heading: "Databases" },
-	{ label: "Settings", heading: "Settings" },
+	{ label: "General", heading: "Settings" },
 ];
 
 test("every page of the nav is reachable", async ({ page }) => {
@@ -25,6 +29,12 @@ test("every page of the nav is reachable", async ({ page }) => {
 
 	for (const { label, heading } of PAGES) {
 		await page.getByRole("link", { name: label, exact: true }).first().click();
+		await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
+	}
+
+	const settings = page.getByRole("navigation", { name: "Settings" });
+	for (const { label, heading } of SETTINGS_PAGES) {
+		await settings.getByRole("link", { name: label, exact: true }).click();
 		await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
 	}
 });
