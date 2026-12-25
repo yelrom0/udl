@@ -521,7 +521,7 @@ def _commit_workflow(path: Path) -> None:
 async def _forget_github_permissions(service: UDLService) -> None:
     integration = await service.integrations.get("github")
     assert isinstance(integration, GitHubIntegration)
-    for tokens in integration._app_tokens.values():
+    for tokens in integration.app_tokens.values():
         tokens.refresh_repo(REPO)
 
 
