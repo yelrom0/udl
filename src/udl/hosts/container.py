@@ -429,6 +429,13 @@ class ContainerShell:
             code = 137
         if capped and check:
             raise OverCap(f"The program passed its memory cap of {size_words(self.memory or 0)}")
+        started_text = (started.stderr or "") + (started.stdout or "")
+        if (
+            check
+            and code == 127
+            and ("executable file not found" in started_text or "not found" in started_text)
+        ):
+            raise ToolUnavailable(f"{argv[0]} is not installed in the container")
         if check and code != 0:
             lines = [one for one in (started.stderr or started.stdout).strip().splitlines() if one]
             detail = f": {lines[-1]}" if lines else ""
