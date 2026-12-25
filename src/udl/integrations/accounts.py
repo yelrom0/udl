@@ -46,13 +46,19 @@ from uuid import UUID
 
 # Package Imports
 import pydantic_core
-from pydantic import BaseModel, SecretStr, ValidationError
+from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
+from pydantic.fields import FieldInfo
 
 # Local Imports
 from udl.automations.bus import NewEvent
 from udl.automations.events import AccountEventData, EventRecord
 from udl.automations.subscriptions import Subscription
-from udl.core.operations import valid_name
+from udl.core.operations import (
+    Caller,
+    current_caller,
+    over_mcp_or_automation,
+    valid_name,
+)
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import (
@@ -80,6 +86,12 @@ from udl.integrations.oauth import (
     Tokens,
 )
 from udl.integrations.watchers import watcher_statuses
+from udl.people.principals import (
+    Principal,
+    PrincipalKind,
+    browser_caller,
+    current_principal,
+)
 from udl.plugins.integrations.base import (
     ACCOUNT_NAME_PATTERN,
     Account,
@@ -94,6 +106,7 @@ from udl.plugins.integrations.base import (
 )
 from udl.plugins.registry import INTEGRATIONS
 from udl.plugins.secrets.base import SecretRef, SecretStore
+from udl.plugins.settings import is_file_only
 
 if TYPE_CHECKING:
     from udl.core.service import UDLService
@@ -236,6 +249,14 @@ class _Handle[A: AccountOptions](AccountHandle[A]):
 
     async def credentials(self) -> Credentials:
         return await self._manager.credentials(self.account, self._integration)
+
+
+def _read_kept[M: BaseModel](model: type[M], text: str) -> M | None:
+    """The kept login read as `model`, or None when it cannot be read."""
+    try:
+        return model.model_validate_json(text)
+    except ValidationError:
+        return None
 
 
 class AccountManager:
@@ -421,9 +442,13 @@ class AccountManager:
                     ),
                 )
             if current.method is ConnectMethod.TOKENS:
-                tokens = token_model(integration).model_validate_json(kept.get_secret_value())
+                tokens = _read_kept(token_model(integration), kept.get_secret_value())
+                if tokens is None:
+                    await self._unreadable(current)
                 return await _resolved(tokens, store)
-            tokens = Tokens.model_validate_json(kept.get_secret_value())
+            tokens = _read_kept(Tokens, kept.get_secret_value())
+            if tokens is None:
+                await self._unreadable(current)
             if not tokens.expiring(self._service.clock.now()):
                 return tokens
             provider = integration.oauth_request(frozenset(current.access)).provider
@@ -452,13 +477,37 @@ class AccountManager:
         plugin = self._service.integrations.plugin(account.integration)
         merged = {**account.options, **request.options}
         given: JsonObject = {name: value for name, value in merged.items() if value is not None}
-        update: dict[str, Any] = {"options": _options(plugin, account.name, given)}
+        options = _options(plugin, account.name, given)
+        changed_file_only = _changed_file_only(plugin, account.options, options)
+        if changed_file_only and not _may_change_file_only(current_principal.get()):
+            _refuse_file_only(plugin, changed_file_only)
+        update: dict[str, Any] = {"options": options}
         if request.enabled is not None:
             update["enabled"] = request.enabled
         changed = account.model_copy(update=update)
+        error: ReauthRequired | None = None
+        newly_marked = False
+        if (
+            changed_file_only
+            and account.secret_ref is not None
+            and account.method is not ConnectMethod.NONE
+            and account.status is not AccountStatus.NEEDS_REAUTH
+        ):
+            error = ReauthRequired(
+                f"{account.ref} has to be connected again: an option that decides where it "
+                "connects changed",
+                hint=_again(account),
+            )
+            changed = changed.model_copy(
+                update={"status": AccountStatus.NEEDS_REAUTH, "last_error": error.to_info()}
+            )
+            newly_marked = True
         stored = await self._save_existing(changed)
         if stored is None:
             raise DoesNotExist(f"No {account.integration} account called {account.name!r}")
+        if newly_marked and error is not None:
+            log.warning("%s needs connecting again: %s", account.ref, error.message)
+            await self.tell("udl.account.needs_reauth", stored, error)
         return stored
 
     async def check(self, ref: str) -> AccountHealth:
@@ -517,8 +566,8 @@ class AccountManager:
             return None
         if account.method is ConnectMethod.TOKENS:
             plugin = self._service.integrations.plugin(account.integration)
-            return token_model(plugin).model_validate_json(kept.get_secret_value())
-        return Tokens.model_validate_json(kept.get_secret_value())
+            return _read_kept(token_model(plugin), kept.get_secret_value())
+        return _read_kept(Tokens, kept.get_secret_value())
 
     # -- connecting ----------------------------------------------------------------------------
 
@@ -551,6 +600,19 @@ class AccountManager:
             )
         kept = existing.options if existing is not None else {}
         options = _options(plugin, request.name, request.options or kept)
+        who = current_principal.get()
+        if not _may_connect_file_only(who):
+            requested = sorted(
+                field for field in _file_only_fields(plugin) if field in request.options
+            )
+            changed = (
+                _changed_file_only(plugin, existing.options, options)
+                if existing is not None
+                else []
+            )
+            refused = sorted(set(requested) | set(changed))
+            if refused:
+                _refuse_file_only(plugin, refused, connecting=True)
         account = existing or Account(integration=plugin.name, name=request.name, method=method)
         if method is ConnectMethod.OAUTH:
             return await self._authorize(
@@ -812,6 +874,13 @@ class AccountManager:
             ):
                 await self._mark(current, error)
 
+    async def _unreadable(self, current: Account) -> NoReturn:
+        """Mark `current` as needing a new sign-in because what udl kept cannot be read."""
+        await self._refused(
+            current,
+            ReauthRequired(f"udl can't read what it kept for {current.ref}", hint=_again(current)),
+        )
+
     async def _refused(self, account: Account, error: ReauthRequired) -> NoReturn:
         marked = await self._mark(account, error)
         if marked is None:
@@ -885,6 +954,102 @@ def _retrieved(task: asyncio.Task[Completed]) -> None:
     """(What a listener's task failed with is said by finished(), if anyone asks, else here.)"""
     if not task.cancelled() and (error := task.exception()) is not None:
         log.debug("Connecting an account failed: %s", error)
+
+
+def _file_only_fields(plugin: type[Integration[Any, Any]]) -> list[str]:
+    """The account options of `plugin` that are marked FileOnly."""
+    return sorted(
+        name for name, field in plugin.account_model.model_fields.items() if is_file_only(field)
+    )
+
+
+_MISSING: Final = object()
+
+
+def _default_of(field: FieldInfo, adapter: TypeAdapter[object] | None) -> object:
+    """The default of an account option, or `_MISSING` when it is required.
+    (The model's own default: a model with a required field cannot be built without it.)"""
+    if field.is_required():
+        return _MISSING
+    default = field.get_default(call_default_factory=True)
+    if adapter is None:
+        return default
+    return adapter.dump_python(default, mode="json")
+
+
+def _in_option_form(adapter: TypeAdapter[object] | None, value: object) -> object:
+    """`value` in its option's own form (validated with its type, dumped as JSON), or `value` as
+    it is when it cannot be read that way (a stored value that is not valid still compares)."""
+    if value is _MISSING or adapter is None:
+        return value
+    try:
+        return adapter.dump_python(adapter.validate_python(value), mode="json")
+    except ValidationError, ValueError, TypeError:
+        return value
+
+
+def _changed_file_only(
+    plugin: type[Integration[Any, Any]], before: JsonObject, after: JsonObject
+) -> list[str]:
+    """The FileOnly account options of `plugin` whose values differ between `before` and
+    `after`, compared in each option's own form (an invalid stored value compares as it is)."""
+    fields = _file_only_fields(plugin)
+    if not fields:
+        return []
+    changed: list[str] = []
+    for name in fields:
+        field = plugin.account_model.model_fields[name]
+        adapter: TypeAdapter[object] | None = (
+            TypeAdapter(field.annotation) if field.annotation is not None else None
+        )
+        default = _default_of(field, adapter)
+        old = _in_option_form(adapter, before.get(name, default))
+        new = _in_option_form(adapter, after.get(name, default))
+        if old != new:
+            changed.append(name)
+    return changed
+
+
+def _caller_via(who: Principal | None) -> Caller | None:
+    """Which interface `who` came through, or the caller of the running operation when `who`
+    carries none."""
+    if who is not None and who.via is not None:
+        return who.via
+    return current_caller.get()
+
+
+def _over_mcp_or_automation(who: Principal | None) -> bool:
+    """Whether `who` is calling over MCP or by an automation: neither may do what only a person
+    may do (change a FileOnly account option, or call a person-only operation)."""
+    return over_mcp_or_automation(_caller_via(who))
+
+
+def _may_change_file_only(who: Principal | None) -> bool:
+    """Whether `who` may change a FileOnly account option already set: the server's own key,
+    except through MCP or an automation."""
+    return (who is None or who.kind is PrincipalKind.OWNER) and not _over_mcp_or_automation(who)
+
+
+def _may_connect_file_only(who: Principal | None) -> bool:
+    """Whether `who` may give a FileOnly account option when connecting: the server's own key or
+    a signed-in person in the browser, except through MCP or an automation."""
+    return browser_caller(who) and not _over_mcp_or_automation(who)
+
+
+def _refuse_file_only(
+    plugin: type[Integration[Any, Any]], names: list[str], *, connecting: bool = False
+) -> NoReturn:
+    """Refuse changing `names` of `plugin`'s FileOnly account options, saying who may set them."""
+    rule = (
+        "is set by the server's own key or a signed-in person in the browser"
+        if connecting
+        else "is set by the server's own key only"
+    )
+    raise NotAllowed(
+        f"{', '.join(names)} of the {plugin.name} integration {rule}",
+        hint="Set it with the server's own key (on its machine): it widens what udl reaches, so "
+        "no API client or AI may change it.",
+    )
 
 
 def _options(plugin: type[Integration[Any, Any]], name: str, given: JsonObject) -> JsonObject:
