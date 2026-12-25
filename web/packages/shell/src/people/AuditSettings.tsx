@@ -133,14 +133,23 @@ export function AuditSettings() {
 	const configured = new Set<string>(configuredNames);
 	const currentChoices: Choices = status?.choices ?? ({} as Choices);
 
-	const save = useCallback(async () => {
-		if (status === null || draft === null || status.choices === undefined) return;
+	if (denied) return null;
+	if (status === null || draft === null) {
+		return (
+			<section id="audit-log" className="my-8 flex flex-col gap-4">
+				<h2 className="text-xl font-bold">Audit log</h2>
+				<p className="opacity-70">{said ?? "Reading the audit log's settings…"}</p>
+			</section>
+		);
+	}
+
+	const save = async () => {
 		setBusy(true);
 		try {
 			const body: ChoicesRequest = {};
 			let choicesChanged = false;
 			for (const name of CHOICE_NAMES) {
-				if (draft[name] !== status.choices[name]) {
+				if (draft[name] !== currentChoices[name]) {
 					body[name] = draft[name];
 					choicesChanged = true;
 				}
@@ -157,33 +166,19 @@ export function AuditSettings() {
 		} finally {
 			setBusy(false);
 		}
-	}, [draft, draftEnabled, load, status]);
+	};
 
-	const applyPreset = useCallback(
-		(preset: string) => {
-			if (status === null || draft === null) return;
-			const chosen = status.sets?.[preset];
-			if (chosen === undefined) return;
-			const next: Choices = { ...chosen };
-			for (const name of configuredNames) {
-				if ((CHOICE_NAMES as readonly string[]).includes(name)) {
-					next[name as ChoiceName] = currentChoices[name as ChoiceName];
-				}
+	const applyPreset = (preset: string) => {
+		const chosen = status.sets?.[preset];
+		if (chosen === undefined) return;
+		const next: Choices = { ...chosen };
+		for (const name of configuredNames) {
+			if ((CHOICE_NAMES as readonly string[]).includes(name)) {
+				next[name as ChoiceName] = currentChoices[name as ChoiceName];
 			}
-			setDraft(next);
-		},
-		[configuredNames, currentChoices, draft, status],
-	);
-
-	if (denied) return null;
-	if (status === null || draft === null) {
-		return (
-			<section id="audit-log" className="my-8 flex flex-col gap-4">
-				<h2 className="text-xl font-bold">Audit log</h2>
-				<p className="opacity-70">{said ?? "Reading the audit log's settings…"}</p>
-			</section>
-		);
-	}
+		}
+		setDraft(next);
+	};
 
 	const dirty =
 		draftEnabled !== status.enabled ||
