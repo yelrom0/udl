@@ -358,7 +358,7 @@ async def test_a_gate_stopped_at_its_memory_cap_pushes_nothing_and_says_so(
     """(The card's done-when: a gate stopped by its cap pushes nothing, and says `memory`.)"""
     shell = a_gate(
         await service.hosts.shell("local"),
-        gate=ProcessResult(returncode=137, stdout="", stderr="", limits="enforced"),
+        gate=ProcessResult(returncode=137, stdout="", stderr="", limits="enforced", oom=True),
     )
 
     with pytest.raises(NotAllowed, match="the gate passed its memory cap of 4 GiB") as refused:

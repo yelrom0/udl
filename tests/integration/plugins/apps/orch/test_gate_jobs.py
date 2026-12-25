@@ -2396,6 +2396,8 @@ async def test_found_tests_real_unit_ends_only_udl_started(
 ) -> None:
     from udl.plugins.apps.orch import reaper as reaper_module
 
+    if shutil.which("systemd-run") is None:
+        pytest.skip("no user systemd here")
     env = {
         **os.environ,
         "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
@@ -2462,6 +2464,8 @@ async def test_found_tests_real_unit_leaves_other_programs_harness_and_outside_a
 ) -> None:
     from udl.plugins.apps.orch import reaper as reaper_module
 
+    if shutil.which("systemd-run") is None:
+        pytest.skip("no user systemd here")
     env = {
         **os.environ,
         "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",

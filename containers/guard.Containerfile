@@ -8,7 +8,7 @@ FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9c
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git make build-essential ca-certificates \
-       libstdc++6 curl wget libnotify-bin \
+       libstdc++6 curl wget libnotify-bin openssh-client openssh-server procps \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -u 1000 -m -s /bin/sh udl \
