@@ -2046,6 +2046,71 @@
         "pattern": "^[A-Za-z_:][\\w:.-]*$",
         "type": "string"
       },
+      "AuditAcceptedKey": {
+        "description": "A public key this hub accepted for one imported log, with when it signed and who\naccepted it.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "log": {
+            "minLength": 1,
+            "title": "Log",
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "log",
+          "key",
+          "since",
+          "at",
+          "by"
+        ],
+        "title": "AuditAcceptedKey",
+        "type": "object"
+      },
       "AuditEnabledChanged": {
         "additionalProperties": false,
         "description": "The audit log's new state, and whether the change was recorded in it.",
@@ -2376,6 +2441,14 @@
         "additionalProperties": false,
         "description": "Whether the audit log is on, whether the config file decides it, and whether its\ncheckpoints can be signed.",
         "properties": {
+          "accepted": {
+            "description": "Public keys accepted for imported logs, with the log, when and by whom.",
+            "items": {
+              "$ref": "#/components/schemas/AuditAcceptedKey"
+            },
+            "title": "Accepted",
+            "type": "array"
+          },
           "configured": {
             "anyOf": [
               {

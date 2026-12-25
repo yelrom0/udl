@@ -2437,6 +2437,9 @@ async def test_export_and_import_verify_and_move_a_workspace_audit_log(tmp_path:
         report = await verify_database(target.db, log_name, keys_db=services.hub)
         assert report.ok
         assert report.foreign_key is None
+        from udl.audit.keys import AuditAcceptedKey
+
+        assert await services.hub.list_records(AuditAcceptedKey, RecordQuery()) == []
 
         for label, statement in (
             ("entry", "UPDATE record_audit_entry SET data = json_set(data, '$.action', 'x')"),
@@ -2520,6 +2523,135 @@ async def test_export_and_import_refuse_a_log_whose_checkpoints_were_deleted(
             Workspace, RecordQuery(where={"name": "badcheckpoints"})
         )
         assert not found
+
+
+async def test_import_refuses_a_stranger_key_for_this_hub_s_own_logs(tmp_path: Path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from udl.audit.keys import AuditAcceptedKey, ensure_keys, public_key_text
+    from udl.hub.operations import _sqlite
+    from udl.people.operations import SetAuditEnabledRequest
+
+    main = Hub(tmp_path / "main")
+    await main.seed()
+    async with await main.services() as services:
+        main_a = (
+            await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        )[0]
+        ops = HubOperations(services)
+        other = Hub(tmp_path / "other")
+        await other.seed()
+        async with await other.services() as other_services:
+            other_ops = HubOperations(other_services)
+            await other_ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+            other_a = (
+                await other_services.hub.list_records(
+                    Workspace, RecordQuery(where={"name": "a"}, limit=1)
+                )
+            )[0]
+            await ensure_keys(other_services.hub, other_services.base_store(), other.clock)
+            other_service = await other_services.get("a")
+            await AuditLog(other_service.db, str(other_a.id)).append(
+                AuditEntry(
+                    log=str(other_a.id),
+                    actor="user:owner",
+                    via=AuditVia.API,
+                    action="set_config",
+                    outcome=AuditOutcome.OK,
+                    by=DecidedBy.RULE,
+                )
+            )
+            export = tmp_path / "other-a.db"
+            await other_ops.export_workspace(ExportWorkspaceRequest(name="a", file=export))
+
+            foreign = Ed25519PrivateKey.generate()
+            foreign_text = public_key_text(foreign.public_key())
+            hub_bad = tmp_path / "hub-log.db"
+            hub_bad.write_bytes(export.read_bytes())
+            plugin = _sqlite(other_services, "tamper", hub_bad)
+            await plugin.connect()
+            try:
+                await AuditLog(plugin, "hub", hub_key=foreign_text).append(
+                    AuditEntry(
+                        log="hub",
+                        actor="user:owner",
+                        via=AuditVia.API,
+                        action="get_config",
+                        outcome=AuditOutcome.OK,
+                        by=DecidedBy.RULE,
+                    )
+                )
+            finally:
+                await plugin.close()
+            with pytest.raises(NotAllowed, match="hub"):
+                await ops.import_workspace(ImportWorkspaceRequest(file=hub_bad, name="badhub"))
+            assert not await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "badhub"})
+            )
+
+            await other_services.hub.upsert_record(Workspace(id=main_a.id, name="z"))
+            z_service = await other_services.get("z")
+            await AuditLog(z_service.db, str(main_a.id)).append(
+                AuditEntry(
+                    log=str(main_a.id),
+                    actor="user:owner",
+                    via=AuditVia.API,
+                    action="set_config",
+                    outcome=AuditOutcome.OK,
+                    by=DecidedBy.RULE,
+                )
+            )
+            clash = tmp_path / "workspace-clash.db"
+            await other_ops.export_workspace(ExportWorkspaceRequest(name="z", file=clash))
+            with pytest.raises(NotAllowed, match=str(main_a.id)):
+                await ops.import_workspace(ImportWorkspaceRequest(file=clash, name="badclash"))
+            assert not await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "badclash"})
+            )
+            assert await services.hub.list_records(AuditAcceptedKey, RecordQuery()) == []
+            assert other_a.id != main_a.id
+
+
+async def test_an_import_before_the_first_checkpoint_keeps_both_keys(tmp_path: Path) -> None:
+    from udl.audit.keys import AuditAcceptedKey, AuditSigningKeys, ensure_keys
+    from udl.people.operations import SetAuditEnabledRequest
+
+    other = Hub(tmp_path / "other")
+    await other.seed()
+    async with await other.services() as other_services:
+        other_ops = HubOperations(other_services)
+        await other_ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+        other_a = (
+            await other_services.hub.list_records(
+                Workspace, RecordQuery(where={"name": "a"}, limit=1)
+            )
+        )[0]
+        await ensure_keys(other_services.hub, other_services.base_store(), other.clock)
+        other_service = await other_services.get("a")
+        await AuditLog(other_service.db, str(other_a.id)).append(
+            AuditEntry(
+                log=str(other_a.id),
+                actor="user:owner",
+                via=AuditVia.API,
+                action="set_config",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.RULE,
+            )
+        )
+        export = tmp_path / "other-a.db"
+        await other_ops.export_workspace(ExportWorkspaceRequest(name="a", file=export))
+
+        main = Hub(tmp_path / "main")
+        await main.seed()
+        async with await main.services() as main_services:
+            main_ops = HubOperations(main_services)
+            await main_ops.import_workspace(ImportWorkspaceRequest(file=export, name="copy"))
+            accepted = await main_services.hub.list_records(AuditAcceptedKey, RecordQuery())
+            assert accepted
+            keys = await ensure_keys(main_services.hub, main_services.base_store(), main.clock)
+            assert keys.current
+            assert await main_services.hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
+            assert await main_services.hub.list_records(AuditAcceptedKey, RecordQuery()) == accepted
 
 
 async def test_export_and_import_verify_and_move_a_workspace_audit_log_on_postgres(
@@ -2620,15 +2752,18 @@ async def test_export_and_import_keep_a_rotated_keys_list_and_verify_on_another_
             other_target = await other_services.get("copy")
             imported = await verify_database(other_target.db, log_name, keys_db=other_services.hub)
             assert imported.ok
-            from udl.audit.keys import AuditSigningKeys
+            from udl.audit.keys import AuditAcceptedKey
 
-            other_record = (
-                await other_services.hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
-            )[0]
-            await other_services.hub.upsert_record(other_record.model_copy(update={"accepted": []}))
+            accepted_records = await other_services.hub.list_records(
+                AuditAcceptedKey, RecordQuery()
+            )
+            assert accepted_records
+            for one in accepted_records:
+                await other_services.hub.delete_record(AuditAcceptedKey, one.id)
             without = await verify_database(other_target.db, log_name, keys_db=other_services.hub)
             assert not without.ok
-            await other_services.hub.upsert_record(other_record)
+            for one in accepted_records:
+                await other_services.hub.upsert_record(one)
             assert (await verify_database(other_target.db, log_name, keys_db=other_services.hub)).ok
             again = tmp_path / "again.db"
             await other_ops.export_workspace(ExportWorkspaceRequest(name="copy", file=again))

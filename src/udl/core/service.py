@@ -557,7 +557,18 @@ class UDLService:
             key_store=self.audit_key_store or self._lazy_secrets,
             keys_db=self.audit_keys_db or self.db,
         )
-        return AuditStatus(enabled=enabled, configured=configured, signed=signed, warning=warning)
+        from udl.audit.keys import AuditAcceptedKey
+
+        accepted = await (self.audit_keys_db or self.db).list_records(
+            AuditAcceptedKey, RecordQuery()
+        )
+        return AuditStatus(
+            enabled=enabled,
+            configured=configured,
+            signed=signed,
+            warning=warning,
+            accepted=accepted,
+        )
 
     async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
         from udl.audit.switch import switch_audit

@@ -264,8 +264,10 @@ class AuditVerification(BaseModel):
     """The genesis key when it is not one of this hub's keys."""
 
 
-def _checkpoint_verifies(candidates: list[AuditPublicKey], checkpoint: AuditCheckpoint) -> bool:
-    """Whether any candidate key verifies `checkpoint`; an unreadable key is not valid."""
+def _checkpoint_verifies(
+    candidates: list[AuditPublicKey], checkpoint: AuditCheckpoint
+) -> AuditPublicKey | None:
+    """The candidate key that verifies `checkpoint`, or None; an unreadable key is not valid."""
     from udl.audit.keys import public_key_from_text
 
     for key in candidates:
@@ -275,8 +277,8 @@ def _checkpoint_verifies(candidates: list[AuditPublicKey], checkpoint: AuditChec
         except Exception:  # noqa: BLE001 - a key that cannot be read is not valid
             public = None
         if public is not None and verify_checkpoint(public, checkpoint):
-            return True
-    return False
+            return key
+    return None
 
 
 def _key_is_valid_at(key: AuditPublicKey, at: datetime) -> bool:
@@ -297,7 +299,7 @@ async def verify_database(
     By itself the check trusts this hub's own keys and the keys it has accepted for this log.
     `own_keys=True` is for checking an export file before it is imported: the file's own key
     list (and its genesis key) are trusted for that one check."""
-    from udl.audit.keys import AuditSigningKeys
+    from udl.audit.keys import AuditAcceptedKey, AuditSigningKeys
     from udl.audit.log import AuditLog
 
     log_object = AuditLog(db, log)
@@ -314,7 +316,7 @@ async def verify_database(
     )
     keys_found = await (keys_db or db).list_records(AuditSigningKeys, RecordQuery(limit=1))
     own_keys_list = keys_found[0].keys if keys_found else []
-    accepted = [one for one in keys_found[0].accepted if one.log == log] if keys_found else []
+    accepted = await (keys_db or db).list_records(AuditAcceptedKey, RecordQuery(where={"log": log}))
     log_keys_found = await db.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
     log_keys = log_keys_found[0].keys if log_keys_found else []
     genesis_key = genesis_found[0].hub_key if genesis_found else ""
@@ -342,9 +344,10 @@ async def verify_database(
                 f"Audit checkpoint at entry {checkpoint.seq} does not match the log"
             )
         valid = [key for key in candidates if _key_is_valid_at(key, checkpoint.at)]
-        if _checkpoint_verifies(valid, checkpoint):
-            if any(one.key not in own_texts for one in valid):
-                foreign = foreign or valid[0].key
+        fitted = _checkpoint_verifies(valid, checkpoint)
+        if fitted is not None:
+            if fitted.key not in own_texts:
+                foreign = foreign or fitted.key
             continue
         findings.append(
             f"the checkpoint at entry {checkpoint.seq} is signed with a key this hub does not know"

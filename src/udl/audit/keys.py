@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
+from pydantic import AwareDatetime, Field, SecretStr
 
 # Local Imports
 from udl.audit.chain import AuditPublicKey
@@ -26,31 +26,45 @@ from udl.plugins.secrets.base import SecretRef, SecretStore
 SIGNING_KEY_REF = SecretRef("hub/audit/signing-key")
 
 
-class AuditAcceptedKey(BaseModel):
+class AuditAcceptedKey(Record):
     """A public key this hub accepted for one imported log, with when it signed and who
     accepted it."""
 
-    model_config = ConfigDict(frozen=True)
+    kind = "audit_accepted_key"
+    scope = RecordScope.HUB
+    sync = SyncRule.NEVER
+    indexed = ("log", "key")
+    unique = (("log", "key"),)
 
-    log: str
-    key: str
+    log: str = Field(min_length=1)
+    key: str = Field(min_length=1)
     since: AwareDatetime
     until: AwareDatetime | None = None
     at: AwareDatetime
     by: str
 
+    @classmethod
+    def example(cls) -> Self:
+        from datetime import UTC, datetime
+
+        return cls(
+            log="hub",
+            key="example",
+            since=datetime(2026, 1, 1, tzinfo=UTC),
+            at=datetime(2026, 1, 1, tzinfo=UTC),
+            by="owner",
+        )
+
 
 class AuditSigningKeys(Record):
-    """The hub's audit keys: the public key it uses now, every earlier one, and the keys it
-    accepted for imported logs."""
+    """The hub's audit keys: the public key it uses now and every earlier one."""
 
     kind = "audit_signing_keys"
     scope = RecordScope.HUB
     sync = SyncRule.NEVER
 
-    current: str = ""
+    current: str = Field(min_length=1)
     keys: list[AuditPublicKey] = Field(default_factory=list[AuditPublicKey])
-    accepted: list[AuditAcceptedKey] = Field(default_factory=list[AuditAcceptedKey])
     warning: str = ""
 
     @classmethod

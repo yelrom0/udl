@@ -32,7 +32,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
-from udl.audit.chain import AuditLogKeys
+from udl.audit.chain import AuditLogKeys, AuditPublicKey
 from udl.audit.log import move_log
 
 # Local Imports
@@ -509,7 +509,16 @@ class HubOperations:
             key_store=self.services.base_store(),
             keys_db=self.services.hub,
         )
-        return AuditStatus(enabled=enabled, configured=configured, signed=signed, warning=warning)
+        from udl.audit.keys import AuditAcceptedKey
+
+        accepted = await self.services.hub.list_records(AuditAcceptedKey, RecordQuery())
+        return AuditStatus(
+            enabled=enabled,
+            configured=configured,
+            signed=signed,
+            warning=warning,
+            accepted=accepted,
+        )
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
         from udl.audit.contents import entry_view, may_see_entry_contents
@@ -1688,6 +1697,7 @@ class HubOperations:
                     target = service.db.database(service.db.primary)
                     await source.connect()
                     logs = await _verified_logs(source, own_keys=True)
+                    await _check_imported_keys_allowed(self.hub, source, logs)
                     await _copy_workspace(source, target)
                     for log in logs:
                         await move_log(source, target, log)
@@ -1991,6 +2001,45 @@ async def _verified_logs(
     return logs
 
 
+async def _source_log_keys(source: DBManager | DatabasePlugin, log: str) -> list[AuditPublicKey]:
+    """The public keys that signed one log in an export file."""
+    from udl.audit.chain import AuditGenesis, AuditLogKeys, AuditPublicKey
+    from udl.db.records import RecordQuery
+
+    found = await source.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
+    keys: list[AuditPublicKey] = list(found[0].keys) if found else []
+    if not keys:
+        genesis = await source.list_records(AuditGenesis, RecordQuery(where={"log": log}, limit=1))
+        if genesis and genesis[0].hub_key:
+            keys = [AuditPublicKey(key=genesis[0].hub_key, since=genesis[0].started_at)]
+    return keys
+
+
+async def _check_imported_keys_allowed(
+    hub: DBManager | DatabasePlugin,
+    source: DBManager | DatabasePlugin,
+    logs: list[str],
+) -> None:
+    """Refuse an import that brings a stranger's key for a log this hub owns."""
+    from udl.audit.keys import AuditSigningKeys
+    from udl.db.records import RecordQuery
+
+    own_found = await hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    own_texts: set[str] = {one.key for one in own_found[0].keys} if own_found else set()
+    workspaces = await hub.list_records(Workspace, RecordQuery())
+    own_logs = {"hub", *(workspace.name for workspace in workspaces)}
+    own_logs.update(str(workspace.id) for workspace in workspaces)
+    for log in logs:
+        for key in await _source_log_keys(source, log):
+            if key.key in own_texts:
+                continue
+            if log in own_logs:
+                raise NotAllowed(
+                    f"The import carries a key for this hub's own log {log!r}",
+                    hint="Import only a workspace exported from another hub.",
+                )
+
+
 async def _accept_imported_keys(
     hub: DBManager | DatabasePlugin,
     source: DBManager | DatabasePlugin,
@@ -2001,23 +2050,19 @@ async def _accept_imported_keys(
 ) -> None:
     """Record the public keys of imported logs as accepted by this hub, so a later verify
     trusts them for those logs and no others."""
-    from udl.audit.chain import AuditGenesis, AuditLogKeys, AuditPublicKey
     from udl.audit.keys import AuditAcceptedKey, AuditSigningKeys
     from udl.db.records import RecordQuery
 
-    accepted: list[AuditAcceptedKey] = []
+    own_found = await hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    own_texts: set[str] = {one.key for one in own_found[0].keys} if own_found else set()
+    existing = await hub.list_records(AuditAcceptedKey, RecordQuery())
+    known = {(one.log, one.key) for one in existing}
     now = clock.now()
     for log in logs:
-        found = await source.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
-        keys: list[AuditPublicKey] = list(found[0].keys) if found else []
-        if not keys:
-            genesis = await source.list_records(
-                AuditGenesis, RecordQuery(where={"log": log}, limit=1)
-            )
-            if genesis and genesis[0].hub_key:
-                keys = [AuditPublicKey(key=genesis[0].hub_key, since=genesis[0].started_at)]
-        for key in keys:
-            accepted.append(
+        for key in await _source_log_keys(source, log):
+            if key.key in own_texts or (log, key.key) in known:
+                continue
+            await hub.upsert_record(
                 AuditAcceptedKey(
                     log=log,
                     key=key.key,
@@ -2027,16 +2072,7 @@ async def _accept_imported_keys(
                     by=by,
                 )
             )
-    if not accepted:
-        return
-    existing = await hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
-    record = existing[0] if existing else AuditSigningKeys(id=UUID(int=0))
-    known = {(one.log, one.key) for one in record.accepted}
-    additions = [one for one in accepted if (one.log, one.key) not in known]
-    if additions:
-        await hub.upsert_record(
-            record.model_copy(update={"accepted": [*record.accepted, *additions]})
-        )
+            known.add((log, key.key))
 
 
 async def _log_keys_to_write(

@@ -5336,6 +5336,46 @@ export interface components {
         };
         AttrName: string;
         /**
+         * AuditAcceptedKey
+         * @description A public key this hub accepted for one imported log, with when it signed and who
+         *     accepted it.
+         */
+        AuditAcceptedKey: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By */
+            by: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at?: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id?: string;
+            /** Key */
+            key: string;
+            /** Log */
+            log: string;
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /** Until */
+            until?: string | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at?: string;
+        };
+        /**
          * AuditEnabledChanged
          * @description The audit log's new state, and whether the change was recorded in it.
          */
@@ -5442,6 +5482,11 @@ export interface components {
          *     checkpoints can be signed.
          */
         AuditStatus: {
+            /**
+             * Accepted
+             * @description Public keys accepted for imported logs, with the log, when and by whom.
+             */
+            accepted?: components["schemas"]["AuditAcceptedKey"][];
             /** Configured */
             configured?: boolean | null;
             /** Enabled */

@@ -65,6 +65,9 @@ by field names and error places and types only, never by value.
   import's own check of an export file trusts the public keys carried in that file; the
   import then records them as accepted for that log, with their times and who imported it.
   Exports carry those public keys beside the log, so a rotated key still verifies.
+- `get_audit_status` lists the accepted keys with their log, key, when they signed and who
+  imported them. Compare a newly accepted key with the other hub's published keys at
+  `/.well-known/udl-audit-keys.json` before trusting an import.
 - If the signing key in the secret store is missing or different from the published one,
   the old key gets its `until`, the store's key becomes `current`, a warning is logged and
   shown by `get_audit_status`.

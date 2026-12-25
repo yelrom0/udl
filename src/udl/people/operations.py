@@ -16,6 +16,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 # Local Imports
+from udl.audit.keys import AuditAcceptedKey
 from udl.auth.addresses import locked_address
 from udl.core.operations import ui_field
 from udl.hub.records import WorkspaceName
@@ -633,6 +634,8 @@ class AuditStatus(_Frozen):
     store cannot be used, so no checkpoints are written."""
     warning: str | None = None
     """What is wrong with the signing key, when the store's key is not the published one."""
+    accepted: list[AuditAcceptedKey] = Field(default_factory=list[AuditAcceptedKey])
+    """Public keys accepted for imported logs, with the log, when and by whom."""
 
 
 class SetAuditEnabledRequest(_Frozen):

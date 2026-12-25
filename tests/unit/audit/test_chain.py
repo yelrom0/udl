@@ -432,3 +432,53 @@ async def test_verify_refuses_a_log_signed_with_a_key_written_into_it(
         assert not report.ok
         assert report.foreign_key is not None
         assert (await verify_database(db, "hub", own_keys=True)).ok
+
+
+async def test_foreign_key_names_the_accepted_key_when_our_own_key_was_valid_too(
+    tmp_path: Path,
+) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import AuditPublicKey, verify_database, write_checkpoint
+    from udl.audit.keys import (
+        AuditAcceptedKey,
+        ensure_keys,
+        load_signing_key,
+        public_key_text,
+    )
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig, SecretsSettings
+    from udl.db.manager import DBManager
+    from udl.plugins.secrets.memory import MemorySecretStore
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    clock = FakeClock()
+    db = DBManager(
+        settings(tmp_path / "keys", connections=[connection]).db, registry(), clock=clock
+    )
+    log_db = DBManager(
+        settings(tmp_path / "log", connections=[connection]).db, registry(), clock=clock
+    )
+    store = MemorySecretStore(SecretsSettings())
+    other = Ed25519PrivateKey.generate()
+    other_text = public_key_text(other.public_key())
+    async with db, log_db:
+        await load_signing_key(store)
+        await ensure_keys(db, store, clock)
+        await AuditLog(log_db, "hub", hub_key="").append(_entry(0))
+        await write_checkpoint(log_db, "hub", other, clock)
+        await db.upsert_record(
+            AuditAcceptedKey(
+                log="hub",
+                key=other_text,
+                since=clock.now(),
+                at=clock.now(),
+                by="owner",
+            )
+        )
+        report = await verify_database(log_db, "hub", keys_db=db)
+        assert report.ok
+        assert report.foreign_key == other_text
+        assert AuditPublicKey(key=other_text, since=clock.now())
