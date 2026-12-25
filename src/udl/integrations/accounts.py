@@ -43,12 +43,12 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final, NoReturn, Self, cast
+from typing import TYPE_CHECKING, Any, Final, NoReturn, Self
 from uuid import UUID
 
 # Package Imports
 import pydantic_core
-from pydantic import BaseModel, JsonValue, SecretStr, ValidationError
+from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
 
 # Local Imports
 from udl.automations.bus import NewEvent
@@ -501,7 +501,7 @@ class AccountManager:
         """Set some of an account's options (null takes one away), or whether udl uses it."""
         account = await self.get(request.account)
         plugin = self._service.integrations.plugin(account.integration)
-        _check_options_for_method(plugin, account.method, request.options)
+        _check_filled_options(plugin, request.options)
         refused = [name for name in request.options if name in plugin.fixed_options]
         if account.method is ConnectMethod.APP and refused:
             raise NotAllowed(
@@ -1078,17 +1078,29 @@ def _retrieved(task: asyncio.Task[Completed]) -> None:
         log.debug("Connecting an account failed: %s", error)
 
 
+_JSON_OBJECT: Final = TypeAdapter(JsonObject)
+
+
 def _option_hints(plugin: type[Integration[Any, Any]], name: str) -> JsonObject:
     """What `plugin`'s account option `name` says about how the form shows it."""
     field = plugin.account_model.model_fields.get(name)
     extra = None if field is None else field.json_schema_extra
     if not isinstance(extra, dict):
         return {}
-    known = cast(dict[str, JsonValue], extra)
-    hints = known.get("x-udl-ui")
+    hints = _JSON_OBJECT.validate_python(extra).get("x-udl-ui")
     if not isinstance(hints, dict):
         return {}
-    return cast(JsonObject, hints)
+    return _JSON_OBJECT.validate_python(hints)
+
+
+def _check_filled_options(plugin: type[Integration[Any, Any]], given: Mapping[str, object]) -> None:
+    """Refuse account options udl fills itself, which nobody gives. Raises ConfigError."""
+    filled = sorted(name for name in given if _option_hints(plugin, name).get("filled") is True)
+    if filled:
+        raise ConfigError(
+            f"These {plugin.name} options are set by udl itself: {', '.join(filled)}",
+            hint="Leave them out.",
+        )
 
 
 def _check_options_for_method(
@@ -1096,12 +1108,7 @@ def _check_options_for_method(
 ) -> None:
     """Refuse account options that cannot be given for `method`: options udl fills itself, and
     options that are shown only for another way of connecting. Raises ConfigError."""
-    filled = sorted(name for name in given if _option_hints(plugin, name).get("filled") is True)
-    if filled:
-        raise ConfigError(
-            f"These {plugin.name} options are set by udl itself: {', '.join(filled)}",
-            hint="Leave them out.",
-        )
+    _check_filled_options(plugin, given)
     not_for: list[str] = []
     for name in given:
         ways = _option_hints(plugin, name).get("methods")
@@ -1110,10 +1117,13 @@ def _check_options_for_method(
         ):
             not_for.append(name)
     if not_for:
+        hint = "Connect the other way, or leave them out."
+        if str(method) == "app" and "repos" in not_for:
+            hint = "Repositories are chosen once the app is installed (Choose the repos)."
         raise ConfigError(
             f"These {plugin.name} options are not for connecting with {method}: "
             f"{', '.join(sorted(not_for))}",
-            hint="Connect the other way, or leave them out.",
+            hint=hint,
         )
 
 

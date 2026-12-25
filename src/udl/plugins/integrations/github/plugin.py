@@ -139,6 +139,7 @@ class GitHubOptions(AccountOptions):
             widget="lines",
             placeholder="acme/widgets",
             help="The repositories it works in, owner/name, one per line.",
+            methods=("tokens",),
         ),
     )
     """The repositories it works in (owner/name, e.g. acme/widgets): its operations and its

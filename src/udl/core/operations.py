@@ -154,9 +154,11 @@ def ui_field(
     if advanced:
         hints["advanced"] = True
     if methods is not None:
-        if not methods or not all(methods):
+        ways: list[JsonValue] = []
+        ways.extend(methods)
+        if not ways or not all(isinstance(way, str) and way for way in ways):
             raise PluginError("methods must name at least one way of connecting")
-        hints["methods"] = [cast(JsonValue, way) for way in methods]
+        hints["methods"] = ways
     if filled:
         hints["filled"] = True
     return {"x-udl-ui": hints}
