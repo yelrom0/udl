@@ -2318,8 +2318,34 @@ class Orch(AppPlugin[OrchSettings]):
         if found is not None:
             await self._may_control_agent(found)
         given = request.model_dump(exclude={"name", "manager", "owner"}, exclude_none=True)
+        from udl.people.permissions import agent_access_roles
+        from udl.plugins.apps.orch.agents import powers_for_access
+
+        effective_role = request.role or (
+            found.role if found is not None else AgentRole.IMPLEMENTER
+        )
+        effective_manages = (
+            request.manages
+            if request.manages is not None
+            else (found.manages if found is not None else ManagerPowers())
+        )
         if request.access is not None:
-            given["access"] = list(request.access)
+            access = list(request.access)
+            given["access"] = access
+            given["manages"] = powers_for_access(access)
+        elif request.manages is not None or (request.role is not None and found is not None):
+            access = list(
+                agent_access_roles(
+                    str(effective_role),
+                    tuple(
+                        power
+                        for power in ("assign", "answer", "review", "plan")
+                        if getattr(effective_manages, power)
+                    ),
+                )
+            )
+            given["access"] = access
+            given["manages"] = powers_for_access(access)
         owner_given = request.owner is not None
         new_owner: str | None = None
         if owner_given:
@@ -2365,19 +2391,18 @@ class Orch(AppPlugin[OrchSettings]):
             elif maker is not None:
                 given["owner"] = maker
             if "access" not in given:
-                from udl.people.permissions import agent_access_roles
-
-                powers = request.manages or ManagerPowers()
-                given["access"] = list(
+                access = list(
                     agent_access_roles(
-                        str(request.role or AgentRole.IMPLEMENTER),
+                        str(effective_role),
                         tuple(
                             power
                             for power in ("assign", "answer", "review", "plan")
-                            if getattr(powers, power)
+                            if getattr(effective_manages, power)
                         ),
                     )
                 )
+                given["access"] = access
+                given["manages"] = powers_for_access(access)
             found = stored.Agent(name=request.name, **given)
         else:
             if owner_given and new_owner != found.owner:
@@ -3262,7 +3287,7 @@ class Orch(AppPlugin[OrchSettings]):
         if caller is None or caller.kind is not principals.PrincipalKind.AGENT:
             return
         agent = await stored.AgentRecords(self.records).agent(caller.name)
-        if agent is None or agent.role is not AgentRole.MANAGER or not agent.manages.plan:
+        if agent is None or agent.role is not AgentRole.MANAGER or not agent.powers().plan:
             raise NotAllowed(
                 f"{caller.name!r} does not size {task.key!r}: it takes the `plan` power",
                 hint="A manager's `plan` power is what sizes work; a person may size anything.",
@@ -5123,7 +5148,7 @@ class Orch(AppPlugin[OrchSettings]):
         agents = stored.AgentRecords(self.records)
         above = managers_of(await agents.agents(), task.assignee)
         for one in above:
-            if not one.manages.review:
+            if not one.powers().review:
                 continue
             found = await stored.ReviewRecords(self.records).for_head(project, task.key, head)
             # (Only this manager's review is its OK: one saved under another name — a report's
@@ -5143,7 +5168,7 @@ class Orch(AppPlugin[OrchSettings]):
         if who is None or not who.is_agent:
             return
         found = await stored.AgentRecords(self.records).agent(who.name)
-        if found is None or not found.manages.plan:
+        if found is None or not found.powers().plan:
             return
         below = await bosses.subtree(stored.AgentRecords(self.records), who.name)
         tasks = await stored.TaskRecords(self.records).tasks(project)
@@ -5180,7 +5205,7 @@ class Orch(AppPlugin[OrchSettings]):
             raise NotAllowed("a review is an agent's: a person merges, and does not need one")
         agents = stored.AgentRecords(self.records)
         found = await agents.agent(who.name)
-        if found is None or not found.manages.review:
+        if found is None or not found.powers().review:
             raise NotAllowed(
                 f"{who.name} has no review power",
                 hint="A manager reviews its reports' work when its `manages.review` is on (27.8).",

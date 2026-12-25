@@ -795,6 +795,12 @@ class Agent(Record):
         )
         return agent_access_roles(str(self.role), powers)
 
+    def powers(self) -> ManagerPowers:
+        """The manager powers its access roles give (57.4), agreeing with `manages`."""
+        from udl.plugins.apps.orch.agents import powers_for_access
+
+        return powers_for_access(self.access_roles())
+
     last_news: str = ""
     """What a manager was last told about its reports (27.8): the same news again is no turn."""
     last_merge_news: str = ""

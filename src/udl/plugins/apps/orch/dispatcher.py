@@ -790,7 +790,7 @@ class Dispatcher:
         finished — the manager reads its inbox again when there is more in it.
 
         False when the agent is not a manager with powers, or nothing needs it."""
-        if not managers.switched_on(agent.manages):
+        if not managers.switched_on(agent.powers()):
             return False
         reports = [
             one.name
@@ -986,7 +986,7 @@ class Dispatcher:
         """What `agent`'s reports need, as the lines its turn is told (27.8): a report with
         nothing to do (`assign`), a question asked of it (`answer`), and a report's pull that is
         ready and not reviewed for its head (`review`)."""
-        powers = agent.manages
+        powers = agent.powers()
         tasks = stored.TaskRecords(self._records)
         sessions = stored.SessionRecords(self._records)
         questions = stored.QuestionRecords(self._records)

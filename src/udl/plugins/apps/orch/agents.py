@@ -21,6 +21,7 @@ holds them as records, with the same fields, so a stored agent is the same shape
 """
 
 # System Imports
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -154,6 +155,21 @@ class ManagerPowers(BaseModel):
     """Create and split tasks within the features its reports work on."""
 
 
+def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
+    """The manager powers `roles` give, read by the one permission engine (57.4): each power
+    is on when its named permission is allowed on the workspace."""
+    from udl.people.permissions import evaluate_for, workspace_statements
+    from udl.people.policy import WORKSPACE
+
+    statements = [statement for name in roles for statement in workspace_statements(name)]
+    return ManagerPowers(
+        assign=evaluate_for(statements, "orch.assigns", None, WORKSPACE).allowed,
+        answer=evaluate_for(statements, "orch.answers", None, WORKSPACE).allowed,
+        review=evaluate_for(statements, "orch.review", None, WORKSPACE).allowed,
+        plan=evaluate_for(statements, "orch.plan", None, WORKSPACE).allowed,
+    )
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
@@ -250,6 +266,10 @@ class Agent(_Model):
             if getattr(self.manages, power)
         )
         return agent_access_roles(str(self.role), powers)
+
+    def powers(self) -> ManagerPowers:
+        """The manager powers its access roles give (57.4), agreeing with `manages`."""
+        return powers_for_access(self.access_roles())
 
     def status(
         self,

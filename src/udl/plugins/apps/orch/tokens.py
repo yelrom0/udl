@@ -132,26 +132,6 @@ def _builtin_operations() -> dict[str, Operation | None]:
     return {name: found.get(name) for name in found.names()}
 
 
-def _agent_statements_of(
-    principal: Principal, powers: ManagerPowers | None
-) -> tuple[Statement, ...] | None:
-    """The statements of `principal`'s access roles (57.4), or None when it has no role."""
-    from udl.people.permissions import workspace_statements
-
-    names: tuple[str, ...]
-    if principal.roles is not None:
-        names = principal.roles
-    else:
-        role = AgentRole(principal.role) if principal.role in tuple(AgentRole) else None
-        if role is None:
-            return None
-        names = agent_roles(role, powers)
-    statements: list[Statement] = []
-    for name in names:
-        statements.extend(workspace_statements(name))
-    return tuple(statements)
-
-
 def _op_allows(statements: tuple[Statement, ...] | None, name: str, admin: bool) -> bool:
     from udl.people.permissions import evaluate_for, required_permission
     from udl.people.policy import WORKSPACE
@@ -201,14 +181,20 @@ def allowed(
 def refused(
     principal: Principal, name: str, *, admin: bool, powers: ManagerPowers | None = None
 ) -> None:
-    """Raise NotAllowed when `principal` (an agent) may not call `name`."""
-    statements = _agent_statements_of(principal, powers)
-    if _op_allows(statements, name, admin):
+    """Raise NotAllowed when `principal` (an agent) may not call `name` (kept for the
+    operations' own calls and the 27.2/27.8 tests; the service checks the same roles through
+    the one permission engine)."""
+    role = AgentRole(principal.role) if principal.role in tuple(AgentRole) else None
+    if role is not None and allowed(role, name, admin=admin, powers=powers):
         return
-    raise NotAllowed(
-        f"agent `{principal.name}` may not call {name}",
-        hint="An agent's access roles decide which operations it may call.",
-    )
+    named = principal.role or "agent"
+    hint = "An agent's role decides which operations it may call (udl's role table, 27.2)."
+    if role is AgentRole.MANAGER:
+        hint = (
+            "A manager's role and its powers decide which operations it may call (udl's role "
+            "table, 27.2, and 27.8's powers)."
+        )
+    raise NotAllowed(f"{name} is not one of the operations a {named} agent may call", hint=hint)
 
 
 async def refused_for(service: UDLService, principal: Principal, name: str, *, admin: bool) -> None:

@@ -600,10 +600,6 @@ def _role_bound(method: OperationMethod, name: str, hints: OperationHints) -> Op
         who = current_principal.get()
         if who is not None:
             refuse_scopes(who, name, hints)
-            if who.is_agent:
-                from udl.plugins.apps.orch.tokens import refused
-
-                refused(who, name, admin=hints.admin)
         return await method(service, request, **extra)
 
     setattr(refuse, "_udl_role_bound", True)  # noqa: B010  (a marker, so it is not wrapped twice)
