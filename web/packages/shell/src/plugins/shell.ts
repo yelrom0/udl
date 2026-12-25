@@ -6,7 +6,9 @@
 import { react } from "@udl/ui-sdk/react";
 import { generatedNav } from "../generated/nav";
 import type { GeneratedUI } from "../generated/spec";
+import { MembersRowActions } from "../people/MembersRowActions";
 import { SignInLocksView } from "../people/SignInLocks";
+import { usePeople } from "../people/store";
 import { plugins, type UIPluginInfo } from "../stores/plugins";
 import { OWN_NAV, UDL } from "./own";
 import { type Point, Registry } from "./registry";
@@ -168,5 +170,19 @@ export function registerOwn(registry: Registry): void {
 			entry: "list_sign_in_locks",
 			mount: react(SignInLocksView),
 		});
+	}
+	for (const name of ["list_users", "get_user"]) {
+		if (registry.point("rowActions").at(name).length === 0) {
+			registry.point("rowActions").add(name, {
+				plugin: UDL,
+				key: name,
+				entry: name,
+				mount: react(MembersRowActions),
+				visible: ({ row }) =>
+					usePeople.getState().hubAdmin &&
+					row.status === "active" &&
+					typeof row.handle === "string",
+			});
+		}
 	}
 }
