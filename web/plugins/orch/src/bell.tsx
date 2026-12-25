@@ -51,6 +51,7 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 				type="button"
 				className="btn btn-sm btn-ghost"
 				aria-label={label}
+				title={label}
 				aria-expanded={open}
 				onClick={() => setOpen(!open)}
 			>
