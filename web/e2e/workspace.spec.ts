@@ -63,6 +63,9 @@ test("choosing a workspace in the header opens the same page there", async ({ pa
 		await expect(inPhoneMenu).toBeVisible();
 		const box = await inPhoneMenu.boundingBox();
 		expect(box?.y ?? 999).toBeLessThan(140);
+
+		await page.goto(`${url}/ui/`);
+		await expect(page).toHaveURL(/\/ui\/w\/udl\/?$/);
 	} finally {
 		const answer = await fetch(`${url}/plugins/orch/move_task`, {
 			method: "POST",

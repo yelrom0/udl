@@ -27,7 +27,7 @@ export function agentSessionPath(agent: string, session: string): string {
 /** The page's address for a path under `/ui`, keeping the workspace in the page's address. */
 export function workspaceHref(path: string): string {
 	const workspace = workspaceFromLocation();
-	if (workspace === null || workspace === "default") {
+	if (workspace === null) {
 		return path;
 	}
 	return path.replace(/^\/ui(?=\/)/, `/ui/w/${encodeURIComponent(workspace)}`);

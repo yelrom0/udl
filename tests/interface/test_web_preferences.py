@@ -677,3 +677,11 @@ async def test_the_workspace_in_the_address_is_ignored_on_every_other_route() ->
         }
         await app(scope, inner, inner)  # type: ignore[arg-type]
         assert seen[-1] == expected
+
+    # A request without a workspace goes to `default`, never to the person's last used one.
+    await app(
+        {"type": "http", "method": "GET", "path": "/other", "query_string": b"", "headers": []},  # type: ignore[arg-type]
+        inner,
+        inner,
+    )
+    assert seen[-1] == "default"

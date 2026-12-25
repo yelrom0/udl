@@ -10,8 +10,10 @@ import { basePath, currentWorkspace, workspacePath } from "../workspace";
 
 export function WorkspaceMenu({
 	navigate = (url: string) => window.location.assign(url),
+	className = "",
 }: {
 	readonly navigate?: (url: string) => void;
+	readonly className?: string;
 }): React.ReactElement | null {
 	const [names, setNames] = useState<string[] | null>(null);
 	const [open, setOpen] = useState(false);
@@ -91,7 +93,7 @@ export function WorkspaceMenu({
 	};
 
 	return (
-		<div ref={container} className="dropdown dropdown-end relative">
+		<div ref={container} className={`dropdown dropdown-end relative ${className}`}>
 			<button
 				type="button"
 				className="btn btn-ghost btn-sm max-w-28 truncate sm:max-w-40"

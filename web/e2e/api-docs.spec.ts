@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 for (const { path, marker } of [
 	{ path: "/docs", marker: ".opblock" },
@@ -19,7 +20,7 @@ for (const { path, marker } of [
 			return route.abort();
 		});
 
-		await page.goto(path);
+		await gotoWorkspace(page, path);
 		await expect(page.locator(marker).first()).toBeVisible();
 		expect(external).toEqual([]);
 		expect(errors).toEqual([]);

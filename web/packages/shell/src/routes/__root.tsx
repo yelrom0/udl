@@ -296,11 +296,7 @@ function Layout() {
 				<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
 				<div className="drawer-side z-10">
 					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
-					{!wide && (
-						<div className="border-b border-base-300 p-2">
-							<WorkspaceMenu />
-						</div>
-					)}
+					{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
 					<Menu
 						pages={shownPages}
 						path={path}

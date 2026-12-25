@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { expect, type Page, type Playwright } from "@playwright/test";
+import { expect, type Page, type Playwright, type Response } from "@playwright/test";
 
 /** The API key `tests/support/e2e.py` gives the server (its `API_KEY`). */
 export const API_KEY = "e2e-key";
@@ -17,6 +17,40 @@ export async function signIn(page: Page): Promise<void> {
 	await page.getByLabel("API key").fill(API_KEY);
 	await page.getByRole("button", { name: "Sign in" }).click();
 	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+}
+
+/** The workspace-free addresses: sign-in, invitation, reset, pairing, authorize and device. */
+const WORKSPACE_FREE = ["/login", "/invite", "/reset", "/pair", "/authorize", "/device"];
+
+/** A page's address in `workspace`, so the shell does not have to redirect a plain `/ui/...`
+ * address first. Workspace-free paths and addresses already under `/ui/w/<name>/` are left as
+ * they are; an absolute URL keeps its origin. */
+export function workspaceUrl(path: string, workspace = "default"): string {
+	const absolute = /^https?:\/\//.test(path);
+	const parsed = absolute ? new URL(path) : null;
+	const pathname = parsed?.pathname ?? path;
+	const rest = pathname.startsWith("/ui") ? pathname.slice(3) || "/" : pathname;
+	const free = WORKSPACE_FREE.some((one) => rest === one || rest.startsWith(`${one}/`));
+	const next =
+		rest === "/ui" || !pathname.startsWith("/ui")
+			? pathname
+			: /^\/ui\/w\//.test(pathname) || free
+				? pathname
+				: `/ui/w/${encodeURIComponent(workspace)}${rest.startsWith("/") ? rest : `/${rest}`}`;
+	if (parsed !== null) {
+		parsed.pathname = next;
+		return parsed.href;
+	}
+	return `${next}${path.slice(pathname.length)}`;
+}
+
+/** Open a page directly in its workspace (the workspace is in the address, no redirect). */
+export async function gotoWorkspace(
+	page: Page,
+	path: string,
+	workspace = "default",
+): Promise<Response | null> {
+	return page.goto(workspaceUrl(path, workspace));
 }
 
 /** What the inbox answers that the nav's and the bell's tests count. */

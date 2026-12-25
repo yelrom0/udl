@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 /**
  * 45.7: all settings pages live under Settings, with a second list beside them (above on a phone).
@@ -65,12 +66,12 @@ test("Settings gathers every settings page, reachable by keyboard, wide and on a
 	page,
 }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 
 	await tabTo(page, "Settings");
 	await page.keyboard.press("Enter");
-	await expect(page).toHaveURL(/\/ui\/accounts\/?$/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/accounts\/?$/);
 	await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
 
 	// (At a wide width the Settings list is beside the page, not a closed phone list.)
@@ -87,13 +88,13 @@ test("Settings gathers every settings page, reachable by keyboard, wide and on a
 	await goThroughSettingsByKeyboard(page, false);
 
 	await page.setViewportSize({ width: 390, height: 844 });
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 	await tabTo(page, "Menu");
 	await page.keyboard.press("Enter");
 	await tabTo(page, "Settings");
 	await page.keyboard.press("Enter");
-	await expect(page).toHaveURL(/\/ui\/accounts\/?$/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/accounts\/?$/);
 	const phoneHeading = page.getByRole("heading", { level: 1, name: "Accounts" });
 	await expect(phoneHeading).toBeVisible();
 
@@ -115,7 +116,7 @@ test("Settings gathers every settings page, reachable by keyboard, wide and on a
 });
 
 test("an old settings address opens inside Settings", async ({ page }) => {
-	await page.goto("/ui/plugins");
+	await gotoWorkspace(page, "/ui/plugins");
 	await expect(page.getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible();
 
 	const settings = page.getByRole("navigation", { name: "Settings" });

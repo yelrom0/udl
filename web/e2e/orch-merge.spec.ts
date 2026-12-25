@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 /**
  * 29.8's proof, in a real browser: what is ready to merge is listed with its checks and the
@@ -113,7 +114,7 @@ test("a ready pull merges, and the task stacked on it is told to rebase (29.8)",
 	page,
 }) => {
 	test.setTimeout(120_000);
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await seeded(page, "e2e");
 
 	// (The watcher's first look at a repository is its baseline, so what was already there is not
@@ -181,7 +182,7 @@ test("a ready pull merges, and the task stacked on it is told to rebase (29.8)",
 		return;
 	}
 
-	await page.goto("/ui/p/orch/merge");
+	await gotoWorkspace(page, "/ui/p/orch/merge");
 	const row = page
 		.getByRole("listitem")
 		.filter({ hasText: `#${PULL}` })
