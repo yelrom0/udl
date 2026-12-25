@@ -2900,7 +2900,7 @@
           },
           "output": {
             "default": "",
-            "description": "What the check printed (its output's title and summary), to explain a failure.",
+            "description": "What the check printed (its output's title and summary) and its annotations.",
             "title": "Output",
             "type": "string"
           },
