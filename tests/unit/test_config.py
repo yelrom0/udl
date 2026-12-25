@@ -402,6 +402,11 @@ def test_an_audit_max_field_must_be_positive() -> None:
         Settings.model_validate({"audit": {"max_field": 0}})
 
 
+def test_changed_is_refused_as_an_audit_detail() -> None:
+    with pytest.raises(ValidationError, match="changed"):
+        Settings.model_validate({"audit": {"details": {"changed": False}}})
+
+
 def test_the_new_tables_have_defaults(isolated_user_dirs: Path) -> None:
     settings = Settings()
 
