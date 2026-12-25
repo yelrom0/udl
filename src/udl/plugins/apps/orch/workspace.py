@@ -507,7 +507,6 @@ async def run_gate(
         temp_created = True
         tmp_dir = await job_tmp.create(
             shell,
-            worktree=task.worktree,
             job_id=temp_job_id,
             project=task.project,
             task=task.key,

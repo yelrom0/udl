@@ -1701,7 +1701,6 @@ async def test_a_job_that_outlives_a_restart_loses_its_folder_or_keeps_it_when_f
     await records.save(first)
     first_path = await job_tmp.create(
         shell,
-        worktree=str(worktree),
         job_id=first.id,
         project="udl",
         task="F-1.1",
@@ -1720,7 +1719,6 @@ async def test_a_job_that_outlives_a_restart_loses_its_folder_or_keeps_it_when_f
     await records.save(found.model_copy(update={"state": GateState.RUNNING, "attempts": 2}))
     second_path = await job_tmp.create(
         shell,
-        worktree=str(worktree),
         job_id=first.id,
         project="udl",
         task="F-1.1",
@@ -1764,7 +1762,6 @@ async def test_a_folder_without_a_marker_a_symlink_and_someone_elses_folder_are_
     with pytest.raises(NotAllowed):
         await job_tmp.create(
             shell,
-            worktree=str(worktree),
             job_id=link_id,
             project="udl",
             task="F-1.1",
@@ -1778,7 +1775,6 @@ async def test_a_folder_without_a_marker_a_symlink_and_someone_elses_folder_are_
     fresh_id = uuid4()
     fresh = await job_tmp.create(
         shell,
-        worktree=str(worktree),
         job_id=fresh_id,
         project="udl",
         task="F-1.1",
@@ -2373,7 +2369,6 @@ async def test_found_tests_real_unit_leaves_other_programs_harness_and_outside_a
         title="It 2",
         repo="udl",
         assignee="other",
-        worktree=str(worktree),
         branch="feat/other",
     )
     await tasks.save_task(other_task)

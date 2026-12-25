@@ -542,7 +542,6 @@ class GateJobs:
                         await job_tmp.remove(shell, path, found.id)
                     await job_tmp.clean_task(
                         shell,
-                        worktree=task.worktree,
                         now=self._clock.now(),
                         project=found.project,
                         task=found.task,
@@ -725,7 +724,6 @@ class GateJobs:
         keep = {one.id for one in await self._jobs.unfinished()}
         path = await job_tmp.create(
             shell,
-            worktree=task.worktree,
             job_id=running.id,
             project=running.project,
             task=running.task,
