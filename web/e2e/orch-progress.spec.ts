@@ -299,30 +299,28 @@ test("the chosen day's numbers sit on their lines, in the past, today and the fo
 	page,
 }, testInfo) => {
 	await seed(page, `${testInfo.project.name}-lines`);
-	// (More open work, so the scope line is well above the merged line and the forecast runs on.)
-	for (let index = 0; index < 8; index += 1) {
-		await call(page, "set_task", {
-			project: "udl",
-			key: `e2e-${testInfo.project.name}-lines.${index + 4}`,
-			feature: `e2e-${testInfo.project.name}-lines`,
-			title: `Open ${index}`,
-			size: "XL",
-		});
-	}
 	await page.route("**/plugins/orch/progress", async (route) => {
 		const response = await route.fetch();
 		const answer = (await response.json()) as {
 			series: { day: string; points: number }[];
+			points?: number;
+			merged?: number;
 			forecast: { unsized?: number };
 		};
 		const today = new Date(`${answer.series.at(-1)?.day ?? ""}T00:00:00Z`);
-		const scope = answer.series.at(-1)?.points ?? 0;
+		// (More open work, so the scope line is well above the merged line and the forecast runs on.)
+		const scope = Math.max(
+			answer.series.at(-1)?.points ?? 0,
+			answer.points ?? 0,
+			(answer.merged ?? 0) + 400,
+		);
 		const at = (days: number) =>
 			new Date(today.getTime() + days * 86_400_000).toISOString().replace(".000Z", "Z");
 		await route.fulfill({
 			response,
 			json: {
 				...answer,
+				points: scope,
 				// (A history whose scope was already there, so the two lines are apart in the past.)
 				series: answer.series.map((one) => ({ ...one, points: scope })),
 				forecast: {

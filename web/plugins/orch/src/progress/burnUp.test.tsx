@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { Forecast, SeriesPoint } from "../model";
 import { BurnUp, type BurnUpProps, dayAt, niceStep, numbersAt, plot } from "./burnUp";
@@ -398,6 +399,34 @@ describe("the burn-up's forecast days and its day owner (45.5)", () => {
 		fireEvent.pointerMove(svg, { clientX: drawn.x(new Date("2026-11-14")) });
 		fireEvent.pointerLeave(svg, { pointerType: "mouse" });
 		expect(screen.getByLabelText("The burn-up's readout").textContent).toContain("15 Nov");
+	});
+
+	it("keeps a day chosen in a shadow root when a pointer goes down inside the chart", () => {
+		const host = document.createElement("div");
+		document.body.append(host);
+		const shadow = host.attachShadow({ mode: "open" });
+		const mount = document.createElement("div");
+		shadow.append(mount);
+		const root = createRoot(mount);
+		try {
+			act(() => {
+				root.render(<Controlled forecast={FORECAST} series={SERIES} today={TODAY} />);
+			});
+			const svg = shadow.querySelector('[aria-label="The burn-up\'s lines"]');
+			if (svg === null) throw new Error("the chart is in the shadow root");
+			sized(svg);
+			const drawn = plot(SERIES, FORECAST, TODAY);
+			if (drawn === null) throw new Error("the fixture has days");
+			const readout = (): string =>
+				shadow.querySelector('[aria-label="The burn-up\'s readout"]')?.textContent ?? "";
+			fireEvent.pointerMove(svg, { clientX: drawn.x(new Date("2026-11-14")) });
+			expect(readout()).toContain("14 Nov");
+			fireEvent.pointerDown(svg, { clientX: drawn.x(new Date("2026-11-14")) });
+			expect(readout()).toContain("14 Nov");
+		} finally {
+			act(() => root.unmount());
+			host.remove();
+		}
 	});
 
 	it("announces the readout only after it rests, while what is seen changes at once", () => {

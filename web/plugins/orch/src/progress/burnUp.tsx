@@ -445,7 +445,7 @@ function BurnUpChart({
 	useEffect(() => {
 		const outside = (event: PointerEvent): void => {
 			const figure = figureRef.current;
-			if (figure !== null && event.target instanceof Node && figure.contains(event.target)) {
+			if (figure !== null && event.composedPath().includes(figure)) {
 				return;
 			}
 			onDay?.(null);
