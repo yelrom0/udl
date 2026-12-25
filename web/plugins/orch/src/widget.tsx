@@ -1,13 +1,15 @@
 import type { WidgetProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useInbox } from "./hooks";
+import { useSelectedProject } from "./stores/project";
 
 /**
  * The dashboard's orch widget (29.2): the inbox's counts, so the shell's dashboard says what
  * waits on a person without opening the plugin's page. 29.3 gives it the inbox's own cards.
  */
 export const Widget: Component<WidgetProps> = ({ ctx }) => {
-	const { inbox, error } = useInbox(ctx);
+	const selected = useSelectedProject();
+	const { inbox, error } = useInbox(ctx, undefined, selected);
 	return (
 		<div className="udl-card card-body gap-2 p-4">
 			<h2 className="card-title text-base">Orchestrator</h2>

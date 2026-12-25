@@ -10,7 +10,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "../crumbs";
-import { useInbox } from "../hooks";
+import { useInbox, usePageProject } from "../hooks";
 import { Page, Said } from "../page";
 import { Actions } from "./actions";
 import { Merge } from "./merge";
@@ -30,14 +30,17 @@ const ACTIONS = "What only a person can do: now, then after, then later.";
  * list, the project, and the to-action list in one answer — and re-reads on the same live
  * events, so a merge lands without a reload.
  */
-export const MergePageView: Component<RouteProps> = ({ ctx }) => {
-	const { inbox, error, refresh } = useInbox(ctx);
+export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
+	const page = usePageProject(ctx, "merge", search);
+	const ready = page.loaded && page.error === null;
+	const { inbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
+	const shownError = page.error ?? error;
 
-	if (error !== null) {
+	if (shownError !== null) {
 		return (
 			<Page ctx={ctx} crumbs={pageCrumbs("Ready to merge")} title="Ready to merge">
 				<p className="text-error" role="alert">
-					{error}
+					{shownError}
 				</p>
 			</Page>
 		);
@@ -65,14 +68,17 @@ export const MergePageView: Component<RouteProps> = ({ ctx }) => {
  * To action (29.8): the same answer's action list, each with its result box and Done. It is the
  * inbox's list at full width rather than the strip the inbox shows.
  */
-export const ActionsPageView: Component<RouteProps> = ({ ctx }) => {
-	const { inbox, error, refresh } = useInbox(ctx);
+export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
+	const page = usePageProject(ctx, "actions", search);
+	const ready = page.loaded && page.error === null;
+	const { inbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
+	const shownError = page.error ?? error;
 
-	if (error !== null) {
+	if (shownError !== null) {
 		return (
 			<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
 				<p className="text-error" role="alert">
-					{error}
+					{shownError}
 				</p>
 			</Page>
 		);

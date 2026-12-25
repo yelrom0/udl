@@ -102,9 +102,26 @@ function useLoaded<T>(
 	return { ...state, refresh };
 }
 
+/** A store that does nothing yet, while a page waits for its project. */
+function idleLoaded<T>(initial: T): Loaded<T> {
+	return {
+		store: createStore<T>(() => initial),
+		refresh: async () => {},
+		stop: () => {},
+	};
+}
+
 /** The inbox (28.4), as a page or the widget reads it: the default `who` when none is given. */
-export function useInbox(ctx: UIContext, who?: "me" | "all"): Refreshable<InboxState> {
-	const make = useCallback((context: UIContext) => inboxStore(context, who), [who]);
+export function useInbox(
+	ctx: UIContext,
+	who?: "me" | "all",
+	project = "",
+	ready = true,
+): Refreshable<InboxState> {
+	const make = useCallback(
+		(context: UIContext) => (ready ? inboxStore(context, who, project) : idleLoaded(NO_INBOX)),
+		[who, project, ready],
+	);
 	return useLoaded(ctx, make, NO_INBOX);
 }
 
@@ -143,20 +160,39 @@ export function useTask(ctx: UIContext, key: string): Refreshable<TaskState> {
 const NO_SEARCH: SearchState = { project: "", query: "", tasks: null, error: null };
 
 /** What a search finds (29.15): one read per query, again when a task changes. */
-export function useSearch(ctx: UIContext, query: string): Refreshable<SearchState> {
-	const make = useCallback((inner: UIContext) => searchStore(inner, query), [query]);
+export function useSearch(
+	ctx: UIContext,
+	query: string,
+	project = "",
+	ready = true,
+): Refreshable<SearchState> {
+	const make = useCallback(
+		(inner: UIContext) => (ready ? searchStore(inner, query, project) : idleLoaded(NO_SEARCH)),
+		[query, project, ready],
+	);
 	return useLoaded(ctx, make, NO_SEARCH);
 }
 
 /** Every question, as the Q&A page reads them (29.7). */
-export function useQuestions(ctx: UIContext): Refreshable<QuestionsState> {
-	return useLoaded(ctx, questionsStore, NO_QUESTIONS);
+export function useQuestions(
+	ctx: UIContext,
+	project = "",
+	ready = true,
+): Refreshable<QuestionsState> {
+	const make = useCallback(
+		(inner: UIContext) => (ready ? questionsStore(inner, project) : idleLoaded(NO_QUESTIONS)),
+		[project, ready],
+	);
+	return useLoaded(ctx, make, NO_QUESTIONS);
 }
 
 /** The board's four lists (29.4). */
-export function useBoard(ctx: UIContext, project = ""): Refreshable<BoardState> {
+export function useBoard(ctx: UIContext, project = "", ready = true): Refreshable<BoardState> {
 	// (A stable maker: the store is remade when the project does, not on every draw.)
-	const make = useCallback((one: UIContext) => boardStore(one, project), [project]);
+	const make = useCallback(
+		(one: UIContext) => (ready ? boardStore(one, project) : idleLoaded(NO_BOARD)),
+		[project, ready],
+	);
 	return useLoaded(ctx, make, NO_BOARD);
 }
 
@@ -331,10 +367,11 @@ async function keysOf(
 	name: string,
 	collection: string,
 	field: string,
+	project: string,
 ): Promise<string[]> {
 	try {
 		// (Each list operation answers its own collection: `tasks`, `features`, `questions`.)
-		const answer = asObject(await ctx.call(name, {}));
+		const answer = asObject(await ctx.call(name, project === "" ? {} : { project }));
 		return asArray(answer[collection])
 			.map((item) => asText(asObject(item)[field]))
 			.filter((key) => key !== "");
@@ -350,14 +387,15 @@ async function keysOf(
  * are what a person names.
  */
 export function useKeys(ctx: UIContext): readonly string[] {
+	const selected = useSelectedProject();
 	const [keys, setKeys] = useState<readonly string[]>(NO_KEYS);
 	useEffect(() => {
 		let stopped = false;
 		const read = async (): Promise<void> => {
 			const found = [
-				...(await keysOf(ctx, "orch_list_tasks", "tasks", "key")),
-				...(await keysOf(ctx, "orch_list_features", "features", "key")),
-				...(await keysOf(ctx, "orch_list_questions", "questions", "key")),
+				...(await keysOf(ctx, "orch_list_tasks", "tasks", "key", selected)),
+				...(await keysOf(ctx, "orch_list_features", "features", "key", selected)),
+				...(await keysOf(ctx, "orch_list_questions", "questions", "key", selected)),
 			];
 			if (!stopped) {
 				setKeys([...new Set(found)]);
@@ -367,7 +405,7 @@ export function useKeys(ctx: UIContext): readonly string[] {
 		return () => {
 			stopped = true;
 		};
-	}, [ctx]);
+	}, [ctx, selected]);
 	return keys;
 }
 

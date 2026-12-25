@@ -36,7 +36,7 @@ function found(over: JsonObject = {}): JsonObject {
 }
 
 /** The props the page is drawn with. */
-const props = { ctx: null as never, questionKey: "Q-8" };
+const props = { ctx: null as never, questionKey: "Q-8", search: {} };
 
 /** A page on a fake context, drawn and read. */
 async function draw(

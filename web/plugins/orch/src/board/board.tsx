@@ -1,7 +1,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "../crumbs";
-import { useBoard } from "../hooks";
+import { useBoard, usePageProject } from "../hooks";
 import { Page, Said } from "../page";
 import { Contents, entryOf } from "../sections";
 
@@ -36,21 +36,24 @@ function matches(
  * someone can send.
  */
 export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
+	const page = usePageProject(ctx, "board", search);
+	const ready = page.loaded && page.error === null;
 	const { project, features, tasks, agents, suggestions, merge, progress, error, refresh } =
-		useBoard(ctx, search.project ?? "");
+		useBoard(ctx, page.project, ready);
 	const { state, text } = { state: search.state ?? "", text: search.text ?? "" };
 	const shown = tasks.filter((task) => matches(task, state, text));
 	// (A suggestion is a task too, so the same filters apply: it is one nothing has started.)
 	const suggested = suggestions.filter((one) =>
 		matches({ state: "open", title: one.title }, state, text),
 	);
-	const reading = project === "" && error === null;
+	const shownError = page.error ?? error;
+	const reading = shownError === null && (!page.loaded || project === "");
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Board")} title="Board">
-			{error !== null && <p className="text-error">{error}</p>}
+			{shownError !== null && <p className="text-error">{shownError}</p>}
 			{reading && <Said>Reading the board…</Said>}
-			{!reading && error === null && <Contents entries={ENTRIES} page="board" />}
-			{!reading && error === null && (
+			{!reading && shownError === null && <Contents entries={ENTRIES} page="board" />}
+			{!reading && shownError === null && (
 				<>
 					<Filters navigate={ctx.navigate} search={search} />
 					<div className="grid gap-4 lg:grid-cols-3">

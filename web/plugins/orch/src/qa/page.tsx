@@ -1,6 +1,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useState } from "react";
 import { questionCrumbs } from "../crumbs";
+import { usePageProject } from "../hooks";
 import { messageOf } from "../json";
 import { type QuestionThread, questionThreadOf } from "../model";
 import { Page, Said } from "../page";
@@ -13,32 +14,43 @@ import { QuestionThreadView } from "./thread";
 export function QuestionPageView({
 	ctx,
 	questionKey,
+	search,
 }: {
 	readonly ctx: UIContext;
 	readonly questionKey: string;
+	readonly search: Readonly<Record<string, string>>;
 }) {
+	const page = usePageProject(ctx, "questions/$key", search);
+	const ready = page.loaded && page.error === null;
 	const [found, setFound] = useState<QuestionThread | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
 	const read = useCallback(async (): Promise<void> => {
+		if (!ready) {
+			return;
+		}
 		try {
-			const value = await ctx.call("orch_get_question", { key: questionKey });
+			const value = await ctx.call("orch_get_question", {
+				key: questionKey,
+				project: page.project,
+			});
 			setFound(questionThreadOf(value));
 			setError(null);
 		} catch (failure) {
 			setError(messageOf(failure));
 		}
-	}, [ctx, questionKey]);
+	}, [ctx, questionKey, page.project, ready]);
 
 	useEffect(() => {
 		void read();
 	}, [read]);
 
-	if (error !== null) {
+	const shownError = page.error ?? error;
+	if (shownError !== null) {
 		return (
 			<Page ctx={ctx} crumbs={questionCrumbs(questionKey, null)} title="Q&A">
 				<p className="text-error" role="alert">
-					{error}
+					{shownError}
 				</p>
 			</Page>
 		);
