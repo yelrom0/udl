@@ -1,4 +1,5 @@
 import { renderHook, waitFor } from "@testing-library/react";
+import { UdlError } from "@udl/api";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { useBoard } from "./hooks";
@@ -123,7 +124,7 @@ describe("pages kept while the tab is open", () => {
 		expect(second.result.current.tasks.map((one) => one.key)).toEqual(["29.2"]);
 		second.unmount();
 
-		const refused = Object.assign(new Error("any words"), { status: 403 });
+		const refused = new UdlError({ code: "not_allowed", message: "any words" }, 403);
 		fake.ctx.call = async () => {
 			throw refused;
 		};
@@ -132,6 +133,52 @@ describe("pages kept while the tab is open", () => {
 		expect(third.result.current.tasks).toEqual([]);
 		expect(third.result.current.features).toEqual([]);
 		third.unmount();
+	});
+
+	it("one refused part says so in its place and keeps the rest, in both orders", async () => {
+		for (const holdMerge of [true, false]) {
+			const fake = fakeCtx((name) => {
+				if (name === "orch_merge_list") {
+					throw new UdlError({ code: "not_allowed", message: "no merge list" }, 403);
+				}
+				return ANSWERS[name] as never;
+			});
+			if (holdMerge) {
+				// (Let merge refuse first by delaying the others.)
+				const real = fake.ctx.call;
+				fake.ctx.call = async (name, request) => {
+					if (name !== "orch_merge_list") {
+						await settle();
+					}
+					return real(name, request);
+				};
+			}
+			const view = renderHook(() => useBoard(fake.ctx, "udl"));
+			await waitFor(() => expect(view.result.current.arrived.merge).toBe(true));
+			await waitFor(() => expect(view.result.current.tasks).toHaveLength(1));
+			expect(view.result.current.tasks.map((one) => one.key)).toEqual(["29.2"]);
+			expect(view.result.current.features).toHaveLength(1);
+			expect(view.result.current.partErrors.merge).toBe("no merge list");
+			view.unmount();
+		}
+	});
+
+	it("access given back while the page is open makes the board kept again", async () => {
+		let refuse = true;
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_features" && refuse) {
+				throw new UdlError({ code: "not_allowed", message: "no" }, 403);
+			}
+			return ANSWERS[name] as never;
+		});
+		const view = renderHook(() => useBoard(fake.ctx, "udl"));
+		await waitFor(() => expect(view.result.current.error).toBe("no"));
+		expect(view.result.current.refused).toBe(true);
+		refuse = false;
+		await view.result.current.refresh();
+		await waitFor(() => expect(view.result.current.features).toHaveLength(1));
+		expect(view.result.current.refused).toBe(false);
+		view.unmount();
 	});
 
 	it("a workspace change leaves the last workspace's pages behind", async () => {

@@ -18,6 +18,8 @@ import { coalesced, on } from "./once";
 export interface BoardState extends Board {
 	readonly error: string | null;
 	readonly refused: boolean;
+	/** Which parts udl refused (not a network failure): a whole-board refusal for features/tasks. */
+	readonly refusedParts?: readonly BoardPart[];
 	/** A part of the board that failed, by the part's name: it says so in its own place. */
 	readonly partErrors: Readonly<Partial<Record<BoardPart, string>>>;
 	/** Which parts have arrived: one not yet is a quiet placeholder, not an empty list. */
@@ -74,24 +76,47 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 		store.setState((was) => {
 			const partErrors = { ...was.partErrors, [part]: why };
 			if (refused) {
+				const refusedParts = [...new Set([...(was.refusedParts ?? []), part])];
+				const whole = part === "features" || part === "tasks";
+				if (whole) {
+					return {
+						project: "",
+						features: [],
+						tasks: [],
+						agents: [],
+						suggestions: [],
+						merge: mergeListOf(undefined),
+						progress: progressOf(undefined),
+						partErrors,
+						error: why,
+						arrived: { ...was.arrived, [part]: true },
+						refused: true,
+						refusedParts,
+					};
+				}
+				const empty: Partial<BoardState> =
+					part === "agents"
+						? { agents: [] }
+						: part === "suggestions"
+							? { suggestions: [] }
+							: part === "merge"
+								? { merge: mergeListOf(undefined) }
+								: { progress: progressOf(undefined) };
 				return {
-					project: "",
-					features: [],
-					tasks: [],
-					agents: [],
-					suggestions: [],
-					merge: mergeListOf(undefined),
-					progress: progressOf(undefined),
+					...empty,
 					partErrors,
-					error: why,
-					arrived: { ...was.arrived, features: true },
-					refused: true,
+					arrived: { ...was.arrived, [part]: true },
+					error: was.error,
+					refused: was.refused,
+					refusedParts,
 				};
 			}
 			return {
 				partErrors,
-				error: refused ? why : (partErrors.features ?? null),
-				refused: refused || was.refused,
+				arrived: { ...was.arrived, [part]: true },
+				error: partErrors.features ?? null,
+				refused: was.refused,
+				refusedParts: was.refusedParts ?? [],
 			};
 		});
 	};
@@ -104,6 +129,9 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 			delete partErrors[part];
 			const arrived = { ...was.arrived, [part]: true };
 			const error = partErrors.features ?? null;
+			const refusedParts = (was.refusedParts ?? []).filter((one) => one !== part);
+			const refused = refusedParts.some((one) => one === "features" || one === "tasks");
+			const keep = { refused, refusedParts };
 			switch (part) {
 				case "features": {
 					const parsed = boardOf(value, undefined, undefined, undefined);
@@ -113,6 +141,7 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 						partErrors,
 						arrived,
 						error,
+						...keep,
 					};
 				}
 				case "tasks":
@@ -121,6 +150,7 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 						partErrors,
 						arrived,
 						error,
+						...keep,
 					};
 				case "agents":
 					return {
@@ -128,6 +158,7 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 						partErrors,
 						arrived,
 						error,
+						...keep,
 					};
 				case "suggestions":
 					return {
@@ -135,11 +166,12 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 						partErrors,
 						arrived,
 						error,
+						...keep,
 					};
 				case "merge":
-					return { merge: mergeListOf(value), partErrors, arrived, error };
+					return { merge: mergeListOf(value), partErrors, arrived, error, ...keep };
 				case "progress":
-					return { progress: progressOf(value), partErrors, arrived, error };
+					return { progress: progressOf(value), partErrors, arrived, error, ...keep };
 			}
 		});
 	};

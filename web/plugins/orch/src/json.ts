@@ -1,3 +1,4 @@
+import { type ErrorCode, UdlError } from "@udl/api";
 import type { JsonObject, JsonValue } from "@udl/ui-sdk";
 
 /** Whether `value` is a JSON object (not an array, not null). */
@@ -50,21 +51,22 @@ export function messageOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+/** The codes udl refuses a read with (not a network failure or a server error). */
+const REFUSAL_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
+	"not_allowed",
+	"does_not_exist",
+	"not_found",
+	"unauthorized",
+]);
+
 /** Whether an error is udl refusing what the person may see (403/404, not a network failure). */
 export function isRefusal(error: unknown): boolean {
-	if (typeof error !== "object" || error === null) {
-		return false;
+	if (error instanceof UdlError) {
+		return error.status === 403 || error.status === 404 || REFUSAL_CODES.has(error.info.code);
 	}
-	const status = (error as { status?: unknown }).status;
-	if (status === 403 || status === 404) {
-		return true;
+	if (typeof error === "object" && error !== null) {
+		const status = (error as { status?: unknown }).status;
+		return status === 403 || status === 404;
 	}
-	const code = (error as { info?: { code?: unknown } }).info?.code;
-	return (
-		code === "not_allowed" ||
-		code === "does_not_exist" ||
-		code === "forbidden" ||
-		code === "not_found" ||
-		code === "unauthorized"
-	);
+	return false;
 }

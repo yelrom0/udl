@@ -1,4 +1,5 @@
 export type {
+	ErrorCode,
 	ErrorInfo,
 	PathParams,
 	RequestBody,
