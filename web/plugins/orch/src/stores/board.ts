@@ -17,7 +17,12 @@ import { coalesced, on } from "./once";
 /** What the board store holds: a project's features, tasks, agents and suggestions. */
 export interface BoardState extends Board {
 	readonly error: string | null;
+	/** A part of the board that failed, by the part's name: it says so in its own place. */
+	readonly partErrors: Readonly<Partial<Record<BoardPart, string>>>;
 }
+
+/** The parts the board draws as they come. */
+export type BoardPart = "features" | "tasks" | "agents" | "suggestions" | "merge" | "progress";
 
 /** What the board reads once it knows the project: its five calls, made together. */
 const READS: readonly string[] = [
@@ -58,36 +63,111 @@ export function boardStore(ctx: UIContext, wanted = ""): Loaded<BoardState> {
 		merge: mergeListOf(undefined),
 		progress: progressOf(undefined),
 		error: null,
+		partErrors: {},
 	}));
 	let stopped = false;
-	const reads = coalesced(
-		async () => {
-			// (The project's features come first: every other read is asked for that project, so
-			// a board of every project would draw one's tasks in another's columns.)
-			// (The board is a project's: a crumb that names one opens that one.)
-			const features = await ctx.call(
-				"orch_list_features",
-				wanted === "" ? { brief: true } : { project: wanted, brief: true },
-			);
-			const project = asText(asObject(features).project);
-			const [tasks, agents, suggestions, merge, progress] = await Promise.all(
-				READS.map((name) =>
-					ctx.call(name, name === "orch_list_tasks" ? { project, brief: true } : { project }),
-				),
-			);
-			if (!stopped) {
-				store.setState({
-					...boardOf(features, tasks, agents, suggestions, merge, progress),
-					error: null,
-				});
+	const say = (part: BoardPart, error: unknown): void => {
+		if (stopped) {
+			return;
+		}
+		const why = messageOf(error);
+		store.setState((was) => ({
+			error: why,
+			partErrors: { ...was.partErrors, [part]: why },
+		}));
+	};
+	const got = (part: BoardPart, value: unknown): void => {
+		if (stopped) {
+			return;
+		}
+		const one = asObject(value);
+		store.setState((was) => {
+			const partErrors = { ...was.partErrors };
+			delete partErrors[part];
+			switch (part) {
+				case "features": {
+					const parsed = boardOf(value, undefined, undefined, undefined);
+					return {
+						project: wanted === "" ? parsed.project : wanted,
+						features: parsed.features,
+						partErrors,
+						error: Object.keys(partErrors).length === 0 ? null : was.error,
+					};
+				}
+				case "tasks":
+					return {
+						tasks: boardOf(undefined, value, undefined, undefined).tasks,
+						partErrors,
+						error: Object.keys(partErrors).length === 0 ? null : was.error,
+					};
+				case "agents":
+					return {
+						agents: boardOf(undefined, undefined, value, undefined).agents,
+						partErrors,
+						error: Object.keys(partErrors).length === 0 ? null : was.error,
+					};
+				case "suggestions":
+					return {
+						suggestions: boardOf(undefined, undefined, undefined, value).suggestions,
+						partErrors,
+						error: Object.keys(partErrors).length === 0 ? null : was.error,
+					};
+				case "merge":
+					return {
+						merge: mergeListOf(value),
+						partErrors,
+						error: Object.keys(partErrors).length === 0 ? null : was.error,
+					};
+				case "progress":
+					return {
+						progress: progressOf(value),
+						partErrors,
+						error: Object.keys(partErrors).length === 0 ? null : was.error,
+					};
 			}
-		},
-		(error) => {
-			if (!stopped) {
-				store.setState({ error: messageOf(error) });
-			}
-		},
-	);
+			void one;
+		});
+	};
+	const part = (name: BoardPart, call: Promise<unknown>): Promise<void> =>
+		call.then(
+			(value) => {
+				got(name, value);
+			},
+			(error: unknown) => {
+				say(name, error);
+			},
+		);
+	const reads = coalesced(async () => {
+		// (With the project known, everything is asked together. Without it, the features name
+		// the project first: every other read is asked for that project.)
+		if (wanted !== "") {
+			await Promise.all([
+				part("features", ctx.call("orch_list_features", { project: wanted, brief: true })),
+				part("tasks", ctx.call("orch_list_tasks", { project: wanted, brief: true })),
+				part("agents", ctx.call("orch_list_agents", { project: wanted })),
+				part("suggestions", ctx.call("orch_suggest", { project: wanted })),
+				part("merge", ctx.call("orch_merge_list", { project: wanted })),
+				part("progress", ctx.call("orch_progress", { project: wanted })),
+			]);
+			return;
+		}
+		let features: unknown;
+		try {
+			features = await ctx.call("orch_list_features", { brief: true });
+		} catch (error) {
+			say("features", error);
+			return;
+		}
+		got("features", features);
+		const project = asText(asObject(features).project);
+		await Promise.all([
+			part("tasks", ctx.call("orch_list_tasks", { project, brief: true })),
+			part("agents", ctx.call("orch_list_agents", { project })),
+			part("suggestions", ctx.call("orch_suggest", { project })),
+			part("merge", ctx.call("orch_merge_list", { project })),
+			part("progress", ctx.call("orch_progress", { project })),
+		]);
+	});
 	const unsubscribes = on(ctx, WATCHED, () => {
 		void reads.ask();
 	});

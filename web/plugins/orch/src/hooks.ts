@@ -73,6 +73,7 @@ const NO_BOARD: BoardState = {
 	merge: mergeListOf(undefined),
 	progress: progressOf(undefined),
 	error: null,
+	partErrors: {},
 };
 
 /**
