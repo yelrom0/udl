@@ -769,7 +769,7 @@ async def _prepare_volume(
         engine,
         name=name,
         image=image,
-        argv=["sh", "-c", f"chown {uid}:{gid or uid} {CACHE_TARGET}"],
+        argv=["sh", "-c", f"chown -R {uid}:{gid or uid} {CACHE_TARGET}"],
         cwd=None,
         copy=None,
         mounts=[Mount(volume, CACHE_TARGET, kind="volume")],

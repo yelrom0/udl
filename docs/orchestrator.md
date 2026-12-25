@@ -35,7 +35,7 @@ not run, and the push ends failed with that guard's exit code and the end of its
 is not required does not stop a push. A guard can be limited by time and memory; it is stopped at its
 limit. `paths` are git-style globs (`**`, `*`, a folder ending in `/`): a push guard whose paths match
 no changed file is left out and says so. On request a single guard can be run with `orch_run_checks`
-(`udl orch guards run --key 12.1 --check e2e`).
+(`udl orch guards run 12.1 e2e`).
 
 A new repo starts with the defaults that fit its checkout (a Makefile, uv, pnpm, yarn or npm); see
 and change them under Settings → Guards or with `udl orch guards`. A repo that already exists keeps
@@ -107,6 +107,43 @@ and names it; it never falls back to the other. Containers are created, started,
 exit code and `OOMKilled`, and removed in a shielded `finally`, so a stop or restart leaves no
 container behind. `udl` removes stale containers on hosts where a container guard has run, only
 its own, and never a running job's.
+
+
+### A guard with its own image and services
+
+A container guard can build its own image from a `containerfile` in the repo (a path such as
+`containers/guard.Containerfile`; either `containerfile` or `image`, never both). The build reads
+the Containerfile from the job's commit out of the clean copy. It gets a folder of its own holding
+only the files its `COPY` and `ADD` lines name, is cached by the hash of the Containerfile, those
+files and its base images' digests, runs once per hash (others wait), has its own 20-minute limit,
+and a stop ends it. Built images carry `udl-image` and `udl-owner` labels and are removed after 14
+days without use; one without our label is never removed.
+
+udl refuses a Containerfile that uses `# syntax=`, `# escape=`, `# check=` or a JSON first line;
+heredocs or `ONBUILD`; `RUN` with any `--…` option, including `--mount=type=cache|secret|ssh`,
+`--network=host` and `--security=insecure`; a `COPY`/`ADD` source outside the repo (also through a
+symlink), or a pattern like `COPY . .` (name the files); or a base image without a digest. Only
+`FROM`, `RUN`, `COPY`, `ADD`, `ENV`, `ARG`, `WORKDIR`, `USER`, `LABEL`, `SHELL`, `EXPOSE`, `CMD`,
+`ENTRYPOINT`, `STOPSIGNAL`, `HEALTHCHECK` and `VOLUME` are allowed; `FROM scratch` and earlier
+stages are fine.
+
+A guard can also ask for helper services (`services`): each has an image by digest, plain `env`
+values (a name or value that looks like a secret is refused), a `port`, a `ready` command, and a
+memory cap (1 GiB when nothing is said). A service runs on the job's own network, with no
+published port, the same hardening as the guard as far as the image allows (only the named extra
+rights a known database image needs), and is gone with the job. When the guard's network is `none`,
+the job's network is internal. The guard gets `UDL_SERVICE_<NAME>_HOST` and
+`UDL_SERVICE_<NAME>_PORT` for each service. Service names match `[a-z][a-z0-9-]{0,30}`.
+
+A complete example: a PostgreSQL-backed test guard with its own image:
+
+```sh
+udl orch guards set --project app --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"run_in":"container","containerfile":"containers/guard.Containerfile","within":20,"memory":4294967296,"services":{"postgres":{"image":"postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5","env":{"POSTGRES_HOST_AUTH_METHOD":"trust"},"port":5432,"ready":["pg_isready","-h","127.0.0.1"],"memory":536870912}}}'
+```
+
+The Guard page shows whether a newer image is out only when you ask with **Check for a newer
+image**; it asks the registry without pulling (`docker buildx imagetools inspect` or `podman
+manifest inspect`) and shows "a newer one is out", "up to date", or the problem.
 
 ## The parts
 
