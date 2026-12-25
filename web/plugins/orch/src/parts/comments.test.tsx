@@ -1,7 +1,42 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Mentionable, Note } from "../model";
+import { fakeCtx } from "../testing/fake";
 import { Comments, type MentionSource, mentionablesOf } from "./comments";
+
+function chatAnswer() {
+	return (name: string, request: Record<string, unknown>) => {
+		if (name === "orch_list_mentionable") {
+			return {
+				models: [
+					{
+						name: "sonnet",
+						runner: "claude-code",
+						provider: null,
+						host: "local",
+						model: "claude-sonnet",
+						costs_money: false,
+					},
+				],
+				keys: [],
+			};
+		}
+		if (name === "orch_chat_list") return { items: [] };
+		if (name === "orch_chat_start") return { id: "c-1", state: "idle", events: [] };
+		if (name === "orch_chat_send") return { id: "c-1", state: "idle", events: [] };
+		if (name === "orch_chat_get") {
+			return {
+				id: "c-1",
+				state: "idle",
+				events: [
+					{ kind: "said", text: String(request.text ?? "q") },
+					{ kind: "text_delta", text: "Use @sonnet here" },
+				],
+			};
+		}
+		return {};
+	};
+}
 
 const NOTES = [
 	{
@@ -85,6 +120,180 @@ describe("<Comments>", () => {
 		expect(within(keys).getByRole("button", { name: "@26.1" })).toBeTruthy();
 	});
 
+	it("opens the comment chat, inserts an answer at the cursor and adds its mention", async () => {
+		const fake = fakeCtx(chatAnswer());
+		render(
+			<Comments ctx={fake.ctx} notes={[]} onAdd={async () => {}} item="task:63" project="udl" />,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Hello world", selectionStart: 5 } });
+		fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+		const question = await screen.findByRole("textbox", { name: "Question" });
+		await waitFor(() => {
+			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+		});
+		fireEvent.change(question, { target: { value: "Help" } });
+		fireEvent.click(screen.getByRole("button", { name: "Send" }));
+		const answer = await screen.findByRole("region", { name: "Answer" });
+		fireEvent.click(within(answer).getByRole("button", { name: "Insert" }));
+		expect(box).toHaveProperty("value", "HelloUse @sonnet here world");
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+		});
+	});
+
+	it("asks about selected text and replaces then undoes the draft", async () => {
+		const fake = fakeCtx(chatAnswer());
+		render(
+			<Comments
+				ctx={fake.ctx}
+				notes={[]}
+				onAdd={async () => {}}
+				item="task:64"
+				project="udl"
+				source={sourceOf()}
+			/>,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 7 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
+		const spy = vi
+			.spyOn(window, "getSelection")
+			.mockReturnValue({ toString: () => "selected text" } as unknown as Selection);
+		fireEvent.mouseUp(document);
+		spy.mockRestore();
+		const ask = await screen.findByRole("button", { name: "Ask about this" });
+		fireEvent.click(ask);
+		expect(await screen.findByText("Quoted: selected text")).toBeTruthy();
+		const question = await screen.findByRole("textbox", { name: "Question" });
+		await waitFor(() => {
+			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+		});
+		fireEvent.change(question, { target: { value: "Help" } });
+		fireEvent.click(screen.getByRole("button", { name: "Send" }));
+		const answer = await screen.findByRole("region", { name: "Answer" });
+		fireEvent.click(within(answer).getByRole("button", { name: "Replace my draft" }));
+		fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+		expect(box).toHaveProperty("value", "Use @sonnet here");
+		fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+		expect(box).toHaveProperty("value", "Ask @sonnet ");
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+	});
+
+	it("opens the comment chat on a page with no project and survives a failing model list", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_mentionable") throw new Error("models failed");
+			if (name === "orch_chat_list") return { items: [] };
+			if (name === "orch_chat_start") return { id: "c-1", state: "idle", events: [] };
+			if (name === "orch_chat_send") return { id: "c-1", state: "idle", events: [] };
+			if (name === "orch_chat_get") {
+				return {
+					id: "c-1",
+					state: "idle",
+					events: [{ kind: "text_delta", text: "No mention here" }],
+				};
+			}
+			return {};
+		});
+		render(<Comments ctx={fake.ctx} notes={[]} onAdd={async () => {}} page="page" />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Before", selectionStart: 0 } });
+		fireEvent.keyDown(box, { key: "j", metaKey: true });
+		expect(await screen.findByRole("region", { name: "Comment chat" })).toBeTruthy();
+		const answer = await (async () => {
+			const question = await screen.findByRole("textbox", { name: "Question" });
+			fireEvent.change(question, { target: { value: "Help" } });
+			return question;
+		})();
+		expect(answer).toBeTruthy();
+	});
+
+	it("reads odd drafts, invalid dates and mentions at the edges, and ignores Ctrl+J without a context", async () => {
+		localStorage.setItem(
+			"udl-comments-draft:task:66",
+			JSON.stringify({ text: 3, kind: "bogus", reply_to: 4, mentions: [1] }),
+		);
+		const notes = [
+			{
+				id: "n-bad",
+				at: "not-a-date",
+				author: "a",
+				note_kind: "progress",
+				text: "Old",
+				mentions: [{ kind: "model", model: "sonnet" }],
+			},
+		];
+		const { rerender } = render(
+			<Comments ctx={undefined} notes={notes} onAdd={async () => {}} item="task:66" />,
+		);
+		expect(screen.getByText("not-a-date")).toBeTruthy();
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "");
+		fireEvent.keyDown(screen.getByRole("textbox", { name: "Comment" }), {
+			key: "J",
+			ctrlKey: true,
+		});
+		expect(screen.queryByRole("region", { name: "Comment chat" })).toBeNull();
+		const fake = fakeCtx(chatAnswer());
+		rerender(
+			<Comments
+				ctx={fake.ctx}
+				notes={notes}
+				onAdd={async () => {}}
+				item="task:66"
+				source={sourceOf()}
+			/>,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@so", selectionStart: 3 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
+		fireEvent.change(box, { target: { value: "@sonnet ", selectionStart: 8 } });
+		fireEvent.change(box, { target: { value: "@so", selectionStart: 3 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
+		// The mention is already there and already picked.
+		expect(box).toHaveProperty("value", "@sonnet ");
+	});
+
+	it("picks a model before a space, inserts a mention-free answer and opens a chat for a page", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_chat_list") return { items: [] };
+			if (name === "orch_chat_start") return { id: "c-1", state: "idle", events: [] };
+			if (name === "orch_chat_send") return { id: "c-1", state: "idle", events: [] };
+			if (name === "orch_chat_get") {
+				return {
+					id: "c-1",
+					state: "idle",
+					events: [{ kind: "text_delta", text: "Plain answer" }],
+				};
+			}
+			return {};
+		});
+		render(
+			<Comments ctx={fake.ctx} notes={[]} onAdd={async () => {}} page="page" source={sourceOf()} />,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Ask @so tail", selectionStart: 7 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
+		expect(box).toHaveProperty("value", "Ask @sonnet tail");
+		fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+		const question = await screen.findByRole("textbox", { name: "Question" });
+		await waitFor(() => {
+			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+		});
+		fireEvent.change(question, { target: { value: "Help" } });
+		fireEvent.click(screen.getByRole("button", { name: "Send" }));
+		const answer = await screen.findByRole("region", { name: "Answer" });
+		fireEvent.click(within(answer).getByRole("button", { name: "Insert" }));
+		expect(box).toHaveProperty("value", "Ask @sonnet Plain answertail");
+	});
+
+	it("opens the comment chat with Ctrl+J inside the box", async () => {
+		const fake = fakeCtx(chatAnswer());
+		render(<Comments ctx={fake.ctx} notes={[]} onAdd={async () => {}} item="task:65" />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.keyDown(box, { key: "j", ctrlKey: true });
+		expect(await screen.findByRole("region", { name: "Comment chat" })).toBeTruthy();
+	});
+
 	it("turns a picked model into a chip and sends only what was picked", async () => {
 		const add = vi.fn(async () => {});
 		render(<Comments notes={[]} onAdd={add} item="task:4" source={sourceOf()} />);
@@ -104,7 +313,7 @@ describe("<Comments>", () => {
 
 	it("deleting a chip takes the mention away, and undo brings it back", async () => {
 		const add = vi.fn(async () => {});
-		render(<Comments notes={[]} onAdd={add} item="task:5" source={sourceOf()} />);
+		render(<Comments notes={[]} onAdd={add} item="task:63" source={sourceOf()} />);
 		const box = screen.getByRole("textbox", { name: "Comment" });
 		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 7 } });
 		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));

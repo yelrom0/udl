@@ -85,7 +85,9 @@ function Row({
 				</button>
 			</form>
 			<Comments
+				ctx={ctx}
 				item={`action:${project}:${action.key}`}
+				project={project}
 				notes={action.notes}
 				onAdd={async (note) => {
 					await ctx.call("orch_add_note", {

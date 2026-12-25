@@ -6,6 +6,7 @@ import { asArray, asObject, asText, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import type { Mentionable, MentionRun, Note } from "../model";
 import { Section } from "../sections";
+import { CommentChat } from "./commentChat";
 
 const KINDS: readonly string[] = ["progress", "decision", "finding", "review"];
 
@@ -37,6 +38,10 @@ export interface CommentsProps {
 	readonly onStopMention?: ((run: string) => Promise<void>) | undefined;
 	/** Try a failed or stopped mention again (66.2). */
 	readonly onRetryMention?: ((run: string) => Promise<void>) | undefined;
+	/** The page's context: when given, the box has its own chat (66.3). */
+	readonly ctx?: UIContext | undefined;
+	/** The project the item belongs to (for the chat's model list). */
+	readonly project?: string | undefined;
 }
 
 /** The answer of `orch_list_mentionable`, read as models for the picker. */
@@ -212,6 +217,8 @@ export function Comments({
 	item,
 	onStopMention,
 	onRetryMention,
+	ctx,
+	project,
 }: CommentsProps) {
 	const [initial] = useState(() => loadDraft(item));
 	const [kind, setKind] = useState(initial?.kind ?? "progress");
@@ -230,11 +237,21 @@ export function Comments({
 	const [busy, setBusy] = useState(false);
 	const [busyRun, setBusyRun] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [chatOpen, setChatOpen] = useState(false);
+	const [quote, setQuote] = useState("");
+	const [selected, setSelected] = useState("");
+	const [replaceUndo, setReplaceUndo] = useState<{
+		readonly text: string;
+		readonly picked: readonly Mentionable[];
+		readonly replyTo: string | null;
+	} | null>(null);
 	const box = useRef<HTMLTextAreaElement>(null);
 	const currentItem = useRef(item);
 	currentItem.current = item;
 	const currentText = useRef(text);
 	currentText.current = text;
+	const currentCaret = useRef(caret);
+	currentCaret.current = caret;
 	const open = useRef(true);
 	useEffect(
 		() => () => {
@@ -258,8 +275,25 @@ export function Comments({
 		setPicked(draft?.mentions ?? []);
 		setRemoved(null);
 		setError(null);
+		setChatOpen(false);
+		setQuote("");
+		setSelected("");
+		setReplaceUndo(null);
 		setLoadedItem(item);
 	}, [item, loadedItem]);
+
+	useEffect(() => {
+		if (ctx === undefined) return;
+		const onUp = (): void => {
+			const chosenText =
+				typeof window === "undefined" ? "" : (window.getSelection()?.toString().trim() ?? "");
+			setSelected(chosenText);
+		};
+		document.addEventListener("mouseup", onUp);
+		return () => {
+			document.removeEventListener("mouseup", onUp);
+		};
+	}, [ctx]);
 
 	useEffect(() => {
 		if (loadedItem !== item || typeof localStorage === "undefined") return;
@@ -387,6 +421,57 @@ export function Comments({
 		setCaret(restored.length);
 		setPicking(false);
 		setRemoved(null);
+	};
+
+	const chatSource = useCallback(async (): Promise<MentionSource> => {
+		if (source !== undefined) return source();
+		if (ctx !== undefined && project !== undefined) {
+			const listed = await ctx.call("orch_list_mentionable", { project });
+			return { models: mentionablesOf(listed), keys: [] };
+		}
+		return { models: [], keys: [] };
+	}, [ctx, project, source]);
+
+	const addMentionsFrom = async (next: string): Promise<void> => {
+		let models: readonly Mentionable[] = [];
+		try {
+			models = (await chatSource()).models;
+		} catch {
+			models = [];
+		}
+		const found = models.filter((one) => hasMention(next, one.name));
+		if (found.length > 0) {
+			setPicked((old) => [...old, ...found.filter((one) => !old.some((m) => m.name === one.name))]);
+		}
+	};
+
+	const insertChatText = (answer: string): void => {
+		const at = Math.max(0, Math.min(currentCaret.current, currentText.current.length));
+		const next = `${currentText.current.slice(0, at)}${answer}${currentText.current.slice(at)}`;
+		setText(next);
+		const after = at + answer.length;
+		setCaret(after);
+		setPicking(false);
+		back(after);
+		void addMentionsFrom(answer);
+	};
+
+	const replaceChatText = (answer: string): void => {
+		setReplaceUndo({ text: currentText.current, picked, replyTo });
+		setText(answer);
+		setCaret(answer.length);
+		setPicking(false);
+		setRemoved(null);
+		void addMentionsFrom(answer);
+	};
+
+	const undoReplace = (): void => {
+		if (replaceUndo === null) return;
+		setText(replaceUndo.text);
+		setPicked(replaceUndo.picked);
+		setReplyTo(replaceUndo.replyTo);
+		setCaret(replaceUndo.text.length);
+		setReplaceUndo(null);
 	};
 
 	const add = async (): Promise<void> => {
@@ -628,6 +713,13 @@ export function Comments({
 							}}
 							onKeyDown={(event) => {
 								if (event.key === "Escape") setPicking(false);
+								if (event.key.toLowerCase() === "j" && (event.ctrlKey || event.metaKey)) {
+									event.preventDefault();
+									if (ctx !== undefined) {
+										setQuote("");
+										setChatOpen(true);
+									}
+								}
 							}}
 							onSelect={(event) => {
 								setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
@@ -691,14 +783,60 @@ export function Comments({
 						shownKeys.length === 0 && (
 							<p className="text-xs opacity-70">Nothing matches @{asking.token}.</p>
 						)}
-					<button
-						className="btn btn-xs btn-outline self-start"
-						disabled={busy || text.trim() === ""}
-						onClick={() => void add()}
-						type="button"
-					>
-						Add comment
-					</button>
+					<div className="flex flex-wrap items-center gap-1">
+						<button
+							className="btn btn-xs btn-outline"
+							disabled={busy || text.trim() === ""}
+							onClick={() => void add()}
+							type="button"
+						>
+							Add comment
+						</button>
+						{ctx !== undefined && (
+							<button
+								className="btn btn-xs btn-ghost"
+								onClick={() => {
+									setQuote("");
+									setChatOpen(true);
+								}}
+								title="Chat about this comment (Ctrl+J)"
+								type="button"
+							>
+								Chat
+							</button>
+						)}
+						{replaceUndo !== null && (
+							<button className="btn btn-ghost btn-xs" onClick={undoReplace} type="button">
+								Undo
+							</button>
+						)}
+					</div>
+					{selected !== "" && ctx !== undefined && (
+						<button
+							className="btn btn-xs btn-primary fixed bottom-4 right-4 z-50"
+							onClick={() => {
+								setQuote(selected);
+								setSelected("");
+								setChatOpen(true);
+							}}
+							type="button"
+						>
+							Ask about this
+						</button>
+					)}
+					{chatOpen && ctx !== undefined && (
+						<CommentChat
+							ctx={ctx}
+							draft={text}
+							item={item ?? page ?? "page"}
+							note={replyTo}
+							onClose={() => setChatOpen(false)}
+							onInsert={insertChatText}
+							onReplace={replaceChatText}
+							quote={quote}
+							source={chatSource}
+						/>
+					)}
 				</div>
 			)}
 		</Section>

@@ -90,10 +90,12 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 							tasks={info.tasks}
 						/>
 						<Comments
+							ctx={ctx}
 							id="notes"
 							page={page}
 							notes={info.notes}
 							item={`feature:${project}:${key}`}
+							project={project}
 							onAdd={async (note) => {
 								await ctx.call("orch_add_note", {
 									owner_kind: "feature",

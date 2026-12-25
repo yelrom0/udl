@@ -78,10 +78,12 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								title="Spec"
 							/>
 							<Comments
+								ctx={ctx}
 								id="notes"
 								page={page}
 								notes={info.notes}
 								item={`task:${project}:${key}`}
+								project={project}
 								onAdd={async (note) => {
 									await ctx.call("orch_add_note", {
 										owner_kind: "task",

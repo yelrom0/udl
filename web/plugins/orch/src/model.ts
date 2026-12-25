@@ -472,6 +472,13 @@ export interface ChatPermission {
 	readonly asked_at: string;
 }
 
+/** What a comment chat belongs to (66.3): the item, the note and a quoted line. */
+export interface ChatAbout {
+	readonly item: string;
+	readonly note: string | null;
+	readonly quote: string;
+}
+
 /** A person's chat with their own harness (27.11), as `orch_chat_get` answers it. */
 export interface Chat {
 	readonly id: string;
@@ -479,6 +486,10 @@ export interface Chat {
 	readonly owner: string;
 	/** The harness it is in (`claude-code`). */
 	readonly runner: string;
+	/** The AI provider it uses instead of a harness (empty for a harness). */
+	readonly provider: string;
+	/** What the chat belongs to (null: no item). */
+	readonly about: ChatAbout | null;
 	/** The model it was asked for (empty: the harness's own default). */
 	readonly model: string;
 	readonly permission_mode: string;
@@ -1636,12 +1647,24 @@ function permissionOf(value: JsonValue | undefined): ChatPermission | null {
 }
 
 /** A chat, as `orch_chat_get` (or `orch_chat_start`) answers it. */
+function chatAboutOf(value: JsonValue | undefined): ChatAbout | null {
+	if (value === undefined || value === null) return null;
+	const one = asObject(value);
+	return {
+		item: asText(one.item),
+		note: typeof one.note === "string" && one.note !== "" ? one.note : null,
+		quote: asText(one.quote),
+	};
+}
+
 export function chatOf(value: JsonValue | undefined): Chat {
 	const one = asObject(value);
 	return {
 		id: asText(one.id),
 		owner: asText(one.owner),
 		runner: asText(one.runner),
+		provider: asText(one.provider),
+		about: chatAboutOf(one.about),
 		model: asText(one.model),
 		permission_mode: asText(one.permission_mode, "manual"),
 		host: asText(one.host, "local"),

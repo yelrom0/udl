@@ -28,10 +28,18 @@ export interface ChatState {
 
 /** What starts a chat: the person's harness, their folder, their model, and where. */
 export interface StartChat {
-	readonly runner: string;
+	readonly runner?: string;
+	readonly provider?: string;
 	readonly host: string;
 	readonly directory: string;
 	readonly model: string;
+	readonly text?: string;
+	readonly draft?: string;
+	readonly about?: {
+		readonly item: string;
+		readonly note?: string | null;
+		readonly quote?: string;
+	};
 }
 
 /** A chat's store, and what a page does with it. */
@@ -45,7 +53,7 @@ export interface ChatStore extends Loaded<ChatState> {
 	/** Start a chat, show it, and remember it. */
 	start(request: StartChat): Promise<void>;
 	/** Say `text` to the chat (a turn: the panel reads what it answers as it comes). */
-	send(text: string): Promise<void>;
+	send(text: string, draft?: string): Promise<void>;
 	/** Answer what the chat's harness asked. */
 	answer(request: string, decision: Decision, message?: string): Promise<void>;
 	/** End the chat (its harness's session ends, and it takes no more turns). */
@@ -224,10 +232,14 @@ export function chatStore(ctx: UIContext): ChatStore {
 	const start = async (request: StartChat): Promise<void> => {
 		try {
 			const value = await ctx.call("orch_chat_start", {
-				runner: request.runner,
+				...(request.runner === undefined ? {} : { runner: request.runner }),
+				...(request.provider === undefined ? {} : { provider: request.provider }),
 				host: request.host,
 				directory: request.directory,
 				model: request.model,
+				...(request.text === undefined ? {} : { text: request.text }),
+				...(request.draft === undefined ? {} : { draft: request.draft }),
+				...(request.about === undefined ? {} : { about: request.about }),
 			});
 			const made = chatOf(value);
 			drafting = false;
@@ -253,12 +265,17 @@ export function chatStore(ctx: UIContext): ChatStore {
 		await reads.ask();
 	};
 
-	const send = async (text: string): Promise<void> => {
+	const send = async (text: string, draft?: string): Promise<void> => {
 		if (showing === null) {
 			return;
 		}
 		// (The panel reads what the turn says as it streams, so it does not wait for the turn.)
-		await write("orch_chat_send", { chat: showing, text, wait: false });
+		await write("orch_chat_send", {
+			chat: showing,
+			text,
+			wait: false,
+			...(draft === undefined ? {} : { draft }),
+		});
 	};
 
 	const answer = async (request: string, decision: Decision, message = ""): Promise<void> => {

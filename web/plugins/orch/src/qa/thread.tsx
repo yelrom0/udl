@@ -247,9 +247,11 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 			)}
 
 			<Comments
+				ctx={ctx}
 				id="notes"
 				item={`question:${project}:${question.key}`}
 				notes={notes}
+				project={project}
 				onAdd={async (note) => {
 					await ctx.call("orch_add_note", {
 						owner_kind: "question",
