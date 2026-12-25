@@ -130,7 +130,12 @@ def watch_access_changes(principal: Principal | None) -> AccessWatcher:
 def notify_access_changed(
     *, user_id: UUID | None = None, credential: str | None = None, handle: str | None = None
 ) -> None:
-    """Tell waiting streams that an access change has been stored."""
+    """Tell waiting streams that an access change has been stored.
+
+    `handle` must be a kind-prefixed handle (`user:<name>`, `agent:<name>`, `group:<name>`,
+    `role:<name>`): a bare name matches nobody and is refused here."""
+    if handle is not None and ":" not in handle:
+        raise ValueError(f"an access change's handle must be kind-prefixed, not {handle!r}")
     change = AccessChanged(user_id=user_id, credential=credential, handle=handle)
     with _lock:
         watchers = list(_watchers)

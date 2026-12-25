@@ -735,6 +735,54 @@ async def test_an_open_stream_ends_when_its_reader_leaves_the_group_that_gave_it
         await end_stream(task, stream)
 
 
+async def test_a_stream_ends_when_the_groups_binding_that_gave_it_access_is_removed(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, app):
+        await add_user(hub, "alice", role=Role.GUEST)
+        token = await token_for(hub, "alice", scopes=("read",))
+        admin = {"X-API-Key": KEY, "X-UDL-Workspace": "default"}
+        made = await client.put(
+            "/roles/reader",
+            json={
+                "statements": [
+                    {"effect": "allow", "permissions": ["events.read"], "resources": ["workspace"]}
+                ]
+            },
+            headers=admin,
+        )
+        assert made.status_code == 200, made.text
+        assert (await client.put("/groups/readers", json={}, headers=admin)).status_code == 200
+        assert (
+            await client.post(
+                "/bindings",
+                json={"subject": "group:readers", "role": "reader", "resource": "workspace"},
+                headers=admin,
+            )
+        ).status_code == 200
+        joined = await client.post(
+            "/groups/readers/members", json={"member": "user:alice"}, headers=admin
+        )
+        assert joined.status_code == 200, joined.text
+        task, stream = await open_stream(app, "/events/stream", token)
+        await asyncio.wait_for(stream.started.wait(), 2)
+        removed = await client.request(
+            "DELETE",
+            "/bindings",
+            params={"subject": "group:readers", "role": "reader", "resource": "workspace"},
+            headers=admin,
+        )
+        assert removed.status_code == 200, removed.text
+        await end_stream(task, stream)
+
+
+def test_notify_access_changed_refuses_a_bare_handle() -> None:
+    from udl.people.access_changes import notify_access_changed
+
+    with pytest.raises(ValueError, match="kind-prefixed"):
+        notify_access_changed(handle="alice")
+
+
 @pytest.mark.parametrize(
     ("principal", "handle"),
     [
