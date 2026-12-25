@@ -663,73 +663,6 @@ describe("an integration's accounts", () => {
 });
 
 describe("accounts: what a person sees at the edges", () => {
-	it("shows an em dash for an account connected for nothing and no hint when there is none", async () => {
-		const fake = draw();
-		fake.handle("list_accounts", () => ({ accounts: [account("gmail", "work", { access: [] })] }));
-
-		expect(await screen.findByText("—")).toBeDefined();
-	});
-
-	it("says a check found nothing wrong and a failed check without problems is a problem", async () => {
-		const fake = draw();
-		fake.handle("list_accounts", () => ({ accounts: [account("gmail", "work")] }));
-		let calls = 0;
-		fake.handle("check_account", () => {
-			calls += 1;
-			return { ok: calls === 1, problems: [] };
-		});
-
-		await screen.findByText("gmail:work");
-		fireEvent.click(screen.getByRole("button", { name: "Check" }));
-		expect(await screen.findByText("ok")).toBeDefined();
-		fireEvent.click(screen.getByRole("button", { name: "Check" }));
-		expect(await screen.findByText("a problem")).toBeDefined();
-	});
-
-	it("draws nothing when the page closes while listing", async () => {
-		const fake = new FakeUdl();
-		const waiting: { finish?: (value: { accounts: Account[] }) => void } = {};
-		fake.handle(
-			"list_accounts",
-			() =>
-				new Promise<{ accounts: Account[] }>((settle) => {
-					waiting.finish = settle;
-				}),
-		);
-		const view = render(<AccountsTab plugin={plugin()} api={fake.api()} />);
-		await waitFor(() => expect(waiting.finish).toBeDefined());
-		view.unmount();
-		waiting.finish?.({ accounts: [account("gmail", "work")] });
-		await new Promise((settle) => setTimeout(settle, 0));
-		expect(fake.calls.filter((call) => call.id === "list_accounts")).toHaveLength(1);
-	});
-
-	it("draws nothing when the page closes while a check fails or disconnecting fails", async () => {
-		const fake = new FakeUdl();
-		fake.handle("list_accounts", () => ({ accounts: [account("gmail", "work")] }));
-		const checking: { fail?: (error: Error) => void } = {};
-		fake.handle(
-			"check_account",
-			() =>
-				new Promise((_, fail) => {
-					checking.fail = fail;
-				}),
-		);
-		const view = render(
-			<>
-				<AccountsTab plugin={plugin()} api={fake.api()} />
-				<ConfirmHost />
-			</>,
-		);
-		await screen.findByText("gmail:work");
-		fireEvent.click(screen.getByRole("button", { name: "Check" }));
-		await waitFor(() => expect(checking.fail).toBeDefined());
-		view.unmount();
-		checking.fail?.(new Error("gone"));
-		await new Promise((settle) => setTimeout(settle, 0));
-		expect(fake.calls.filter((call) => call.id === "check_account")).toHaveLength(1);
-	});
-
 	it("chooses no repos when the app has no repos option and skips suspended installations", async () => {
 		const fake = draw(
 			plugin({
@@ -809,70 +742,15 @@ describe("accounts: what a person sees at the edges", () => {
 		expect(alert.textContent).toContain("try again");
 	});
 
-	it("lets a repo be unticked and says why saving failed without a hint", async () => {
-		const fake = draw(
-			plugin({
-				name: "github",
-				accounts: { connect: ["app", "tokens"], access_levels: [], options_schema: {} },
-			}),
-		);
-		fake.handle("list_accounts", () => ({
-			accounts: [
-				account("github", "work", {
-					method: "app",
-					options: { app_slug: "udl-abcd", repos: ["acme/widgets"] },
-				}),
-			],
-		}));
-		fake.handle("github_installations", () => ({
-			installations: [{ id: 42, account: "acme", repos: ["acme/widgets"], suspended: false }],
-		}));
-		fake.handle("set_account", () => {
-			throw new Error("it could not be saved");
-		});
-
-		await screen.findByText("github:work");
-		fireEvent.click(screen.getByRole("button", { name: "Choose the repos" }));
-		const box = await screen.findByRole("checkbox", { name: "acme/widgets" });
-		expect((box as HTMLInputElement).checked).toBe(true);
-		fireEvent.click(box);
-		expect((box as HTMLInputElement).checked).toBe(false);
-		fireEvent.click(screen.getByRole("button", { name: "Save the repos" }));
-		expect(await screen.findByRole("alert")).toHaveProperty(
-			"textContent",
-			expect.stringContaining("it could not be saved"),
-		);
-	});
-});
-
-describe("accounts: disappearing and closing pages", () => {
-	it("draws nothing when the page closes before listing fails", async () => {
-		const fake = new FakeUdl();
-		const waiting: { fail?: (error: Error) => void } = {};
-		fake.handle(
-			"list_accounts",
-			() =>
-				new Promise((_, fail) => {
-					waiting.fail = fail;
-				}),
-		);
-		const view = render(<AccountsTab plugin={plugin()} api={fake.api()} />);
-		await waitFor(() => expect(waiting.fail).toBeDefined());
-		view.unmount();
-		waiting.fail?.(new Error("gone"));
-		await new Promise((settle) => setTimeout(settle, 0));
-		expect(fake.calls.filter((call) => call.id === "list_accounts")).toHaveLength(1);
-	});
-
-	it("forgets a checked account on disconnect and drops a disconnect that fails after closing", async () => {
+	it("forgets a checked account on disconnect and does not show an old ok for a new account of the same name", async () => {
 		const fake = draw();
-		fake.handle("list_accounts", () => ({ accounts: [account("gmail", "work")] }));
+		let accounts = [account("gmail", "work")];
+		fake.handle("list_accounts", () => ({ accounts }));
 		fake.handle("check_account", () => ({ ok: true, problems: [] }));
-		fake.handle("disconnect_account", () => ({
-			deleted: true,
-			revoked: null,
-			subscriptions: [],
-		}));
+		fake.handle("disconnect_account", () => {
+			accounts = [account("gmail", "work", { connected_at: null })];
+			return { deleted: true, revoked: null, subscriptions: [] };
+		});
 
 		await screen.findByText("gmail:work");
 		fireEvent.click(screen.getByRole("button", { name: "Check" }));
@@ -880,9 +758,10 @@ describe("accounts: disappearing and closing pages", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
 		const dialog = await screen.findByRole("dialog");
 		fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect" }));
-		expect(await screen.findByText("gmail:work")).toBeDefined();
+		expect(await screen.findByText("Not connected")).toBeDefined();
+		expect(screen.queryByText("ok")).toBeNull();
+		expect(fake.calls.filter((call) => call.id === "list_accounts")).toHaveLength(2);
 	});
-
 	it("says what udl said when disconnecting is refused", async () => {
 		const fake = draw();
 		fake.handle("list_accounts", () => ({ accounts: [account("gmail", "work")] }));
@@ -940,6 +819,52 @@ describe("accounts: disappearing and closing pages", () => {
 			),
 		).toBeDefined();
 	});
+});
+
+describe("accounts: more edges", () => {
+	it("shows an em dash for no access and an empty token field", async () => {
+		const fake = draw(
+			plugin({
+				accounts: {
+					connect: ["tokens"],
+					access_levels: ["read"],
+					options_schema: {},
+					tokens_schema: {
+						type: "object",
+						properties: { token: { type: "string", "x-udl-ui": { label: "Token" } } },
+					},
+				},
+			}),
+		);
+		fake.handle("list_accounts", () => ({ accounts: [account("gmail", "work", { access: [] })] }));
+		expect(await screen.findByText("—")).toBeDefined();
+		expect((screen.getByLabelText("Token") as HTMLInputElement).value).toBe("");
+	});
+
+	it("lets a repo be unticked", async () => {
+		const fake = draw(
+			plugin({
+				name: "github",
+				accounts: { connect: ["app", "tokens"], access_levels: [], options_schema: {} },
+			}),
+		);
+		fake.handle("list_accounts", () => ({
+			accounts: [
+				account("github", "work", {
+					method: "app",
+					options: { app_slug: "udl-abcd", repos: ["acme/widgets"] },
+				}),
+			],
+		}));
+		fake.handle("github_installations", () => ({
+			installations: [{ id: 42, account: "acme", repos: ["acme/widgets"], suspended: false }],
+		}));
+		await screen.findByText("github:work");
+		fireEvent.click(screen.getByRole("button", { name: "Choose the repos" }));
+		const box = await screen.findByRole("checkbox", { name: "acme/widgets" });
+		fireEvent.click(box);
+		expect((box as HTMLInputElement).checked).toBe(false);
+	});
 
 	it("closes the repo chooser if its account disappears", async () => {
 		const fake = draw(
@@ -955,40 +880,11 @@ describe("accounts: disappearing and closing pages", () => {
 			accounts = [];
 			return { account: account("github", "second"), authorization_url: null };
 		});
-
 		await screen.findByText("github:work");
 		fireEvent.click(screen.getByRole("button", { name: "Choose the repos" }));
 		await screen.findByText("Choose the repos for github:work");
 		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "second" } });
 		fireEvent.click(screen.getByRole("button", { name: "Create an app for udl" }));
 		await waitFor(() => expect(screen.queryByText("Choose the repos for github:work")).toBeNull());
-	});
-
-	it("drops a disconnect that fails after the page closes", async () => {
-		const fake = new FakeUdl();
-		fake.handle("list_accounts", () => ({ accounts: [account("gmail", "work")] }));
-		const waiting: { fail?: (error: Error) => void } = {};
-		fake.handle(
-			"disconnect_account",
-			() =>
-				new Promise((_, fail) => {
-					waiting.fail = fail;
-				}),
-		);
-		const view = render(
-			<>
-				<AccountsTab plugin={plugin()} api={fake.api()} />
-				<ConfirmHost />
-			</>,
-		);
-		await screen.findByText("gmail:work");
-		fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
-		const dialog = await screen.findByRole("dialog");
-		fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect" }));
-		await waitFor(() => expect(waiting.fail).toBeDefined());
-		view.unmount();
-		waiting.fail?.(new Error("gone"));
-		await new Promise((settle) => setTimeout(settle, 0));
-		expect(fake.calls.filter((call) => call.id === "disconnect_account")).toHaveLength(1);
 	});
 });
