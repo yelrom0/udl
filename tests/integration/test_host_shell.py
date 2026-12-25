@@ -49,11 +49,12 @@ SECRET = "s3cret-Value_42"  # noqa: S105 - (a test's)
 
 
 @pytest.fixture
-def home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A home of the test's own, with ssh's config and keys in it: ssh reads nothing of the
     real user's (tests/conftest.py already points XDG_CONFIG_HOME there; ~/.ssh is read from
     HOME, so point that too)."""
-    root = tmp_path_factory.mktemp("home")
+    root = tmp_path / "ssh-home"
+    root.mkdir()
     monkeypatch.setenv("HOME", str(root))
     return root
 

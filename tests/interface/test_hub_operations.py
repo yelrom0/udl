@@ -1867,17 +1867,24 @@ async def test_export_manifest_race_raises_already_exists_and_keeps_the_other_ma
     manifest = file.with_name(file.name + ".manifest.json")
     real_open = os.open
 
-    def racing_open(path: Any, flags: int, mode: int = 0o777) -> int:
-        fd = real_open(path, flags, mode)
-        if Path(path) == file:
+    def racing_open(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        fd = real_open(path, flags, mode, dir_fd=dir_fd)
+        if Path(os.fsdecode(path)) == file:
             manifest.write_text("other export")
         return fd
 
-    monkeypatch.setattr(os, "open", racing_open)
-    async with await hub.services() as services:
-        ops = HubOperations(services)
-        with pytest.raises(AlreadyExists):
-            await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", racing_open)
+        async with await hub.services() as services:
+            ops = HubOperations(services)
+            with pytest.raises(AlreadyExists):
+                await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
     assert not file.exists()
     assert manifest.read_text() == "other export"
 
