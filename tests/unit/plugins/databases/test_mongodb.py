@@ -408,7 +408,6 @@ async def test_a_unique_rule_old_documents_break_after_filling_is_a_database_err
         finally:
             await db.close()
     finally:
-        await db.close()
         RECORD_KINDS.pop("test_unique_old_fill", None)
 
     message = str(caught.value)
