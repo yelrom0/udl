@@ -12,6 +12,7 @@ import { Permission } from "../chat/permission";
 import { codeOf, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import { type Chat, chatOf, chatsOf } from "../model";
+import { scopedKey } from "../workspace";
 import type { MentionSource } from "./comments";
 
 const MODEL_KEY = "udl-comments-model";
@@ -33,7 +34,7 @@ function keepModel(name: string): void {
 }
 
 function chatKey(item: string): string {
-	return `udl-comments-chat:${item}`;
+	return scopedKey(`udl-comments-chat:${item}`);
 }
 
 function keptChat(item: string): string {

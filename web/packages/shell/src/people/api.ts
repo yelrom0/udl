@@ -5,6 +5,7 @@
  */
 
 import { askConfirmation, ConfirmationCancelled } from "../stores/confirmation";
+import { workspaceFetch } from "../workspace";
 
 export class PeopleError extends Error {
 	readonly status: number;
@@ -237,7 +238,7 @@ async function request(
 	}
 	let answer: Response;
 	try {
-		answer = await fetch(path, {
+		answer = await workspaceFetch(path, {
 			method,
 			credentials: "same-origin",
 			headers,

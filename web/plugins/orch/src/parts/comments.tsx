@@ -6,6 +6,7 @@ import { asArray, asObject, asText, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import type { Mentionable, MentionRun, Note } from "../model";
 import { Section } from "../sections";
+import { scopedKey } from "../workspace";
 import { CommentChat } from "./commentChat";
 
 const KINDS: readonly string[] = ["progress", "decision", "finding", "review"];
@@ -82,7 +83,7 @@ function atOf(at: string): string {
 }
 
 function draftKey(item: string | undefined): string {
-	return `udl-comments-draft:${item ?? "page"}`;
+	return scopedKey(`udl-comments-draft:${item ?? "page"}`);
 }
 
 function joinDraft(first: string, second: string): { text: string; added: number } {
@@ -258,12 +259,12 @@ export function Comments({
 	const currentCaret = useRef(caret);
 	currentCaret.current = caret;
 	const open = useRef(true);
-	useEffect(
-		() => () => {
+	useEffect(() => {
+		open.current = true;
+		return () => {
 			open.current = false;
-		},
-		[],
-	);
+		};
+	}, []);
 	const cancelBack = (): void => {
 		if (backFrame.current !== null) {
 			cancelAnimationFrame(backFrame.current);

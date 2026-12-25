@@ -5,6 +5,7 @@
  */
 
 import { createUdlClient } from "@udl/api";
+import { workspaceFetch } from "./workspace";
 
 /** What to do when udl answers a request with a 401: the page's session is gone (`stores/session`
  * says which page to show; `api` itself knows nothing of it, so the two do not import each
@@ -21,7 +22,7 @@ export const api = createUdlClient({
 	// (`fetch` as it is when a request is made, not when this module was read: a test's own
 	// `fetch` replaces it, and so would a service worker's.)
 	fetch: async (input, init) => {
-		const answer = await globalThis.fetch(input, init);
+		const answer = await workspaceFetch(input, init);
 		if (answer.status === 401) {
 			unauthorized();
 		}

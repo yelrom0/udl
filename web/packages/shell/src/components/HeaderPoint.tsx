@@ -12,6 +12,8 @@ import type { Contribution, Registry } from "../plugins/registry";
 import { shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
 import { usePlugins } from "../stores/plugins";
+import { basePath } from "../workspace";
+import { Icon } from "./Icon";
 
 /** Every header contribution the page has, from the registry (the shell's own, or a test's). */
 function fillingsOf(registry: Registry): readonly Contribution<HeaderProps>[] {
@@ -43,8 +45,13 @@ export function HeaderPoint({
 	return (
 		<div className="udl-header-slot">
 			{isPerson && unseenNotices > 0 ? (
-				<a href="/ui/account" className="btn btn-ghost btn-sm gap-1">
-					<span>Changes</span>
+				<a
+					href={`${basePath()}/account`}
+					className="btn btn-ghost btn-sm gap-1 px-2"
+					aria-label={`Changes, ${unseenNotices} unseen`}
+					title={`Changes, ${unseenNotices} unseen`}
+				>
+					<Icon name="activity" className="size-4" />
 					<span className="badge badge-warning badge-sm" aria-hidden="true">
 						{unseenNotices}
 					</span>

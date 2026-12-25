@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 29.5's proof, in a real browser: a feature's page and a task's page draw what udl holds of
@@ -36,7 +36,7 @@ interface Seeded {
 
 /** A feature with a spec, two tasks, a note and a pull, and a note on the first task. */
 async function seed(page: Page, run: string): Promise<Seeded> {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	const feature = `e2e-${run}`;
 	const first = `${feature}.1`;
 	const second = `${feature}.2`;
@@ -91,7 +91,7 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 }, testInfo) => {
 	const { feature, first, second } = await seed(page, testInfo.project.name);
 
-	await page.goto(`/ui/p/orch/features/${feature}`);
+	await gotoWorkspace(page, `/ui/p/orch/features/${feature}`);
 
 	// (Its own heading, its title, and its spec as markdown.)
 	await expect
@@ -115,7 +115,7 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 	// (29.13: the task's key and its title are one link, so its title can be clicked too.)
 	await expect(tasks.getByRole("link", { name: `${first} The first thing` })).toHaveAttribute(
 		"href",
-		`/ui/p/orch/tasks/${first}`,
+		`/ui/w/default/p/orch/tasks/${first}`,
 	);
 	await expect(tasks.getByRole("link", { name: second })).toBeVisible();
 	// (Its own note, and what points at it.)
@@ -193,7 +193,7 @@ test("a task's page moves it, and says so when it comes back (29.5)", async ({
 }, testInfo) => {
 	const { first } = await seed(page, testInfo.project.name);
 
-	await page.goto(`/ui/p/orch/tasks/${first}`);
+	await gotoWorkspace(page, `/ui/w/default/p/orch/tasks/${first}`);
 	await expect(named(page, "State").getByRole("combobox", { name: "Move to" })).toBeVisible();
 
 	await named(page, "State").getByRole("combobox", { name: "Move to" }).selectOption("blocked");

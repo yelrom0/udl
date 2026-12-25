@@ -1,5 +1,6 @@
 import { KeyLink } from "../keyLink";
 import type { Question } from "../model";
+import { workspaceHref } from "../workspace";
 import { Card } from "./cards";
 
 /** What a question's card is given: the question, and what answering it does. */
@@ -13,7 +14,7 @@ export interface QuestionProps {
 
 /** Where a question's own thread is. */
 export function threadOf(key: string): string {
-	return `/ui/p/orch/questions/${encodeURIComponent(key)}`;
+	return workspaceHref(`/ui/p/orch/questions/${encodeURIComponent(key)}`);
 }
 
 /** What a question is, in its own line: its key, and whether it blocks. */
@@ -124,7 +125,7 @@ export function Questions({
 	return (
 		<Card
 			aside={
-				<a className="link text-sm" href="/ui/p/orch/questions">
+				<a className="link text-sm" href={workspaceHref("/ui/p/orch/questions")}>
 					View all
 				</a>
 			}

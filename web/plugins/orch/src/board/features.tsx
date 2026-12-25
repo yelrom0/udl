@@ -5,11 +5,12 @@ import type { Agent, Feature, MergeList, Progress, Task } from "../model";
 import { Section } from "../sections";
 import { SizeChip } from "../sizeChip";
 import { TagChips } from "../tagChip";
+import { workspaceHref } from "../workspace";
 import { carry, carrying, drop } from "./drops";
 
 /** Where a task's own page is (`29.5` draws it). */
 function pageOf(key: string): string {
-	return `/ui/p/orch/tasks/${encodeURIComponent(key)}`;
+	return workspaceHref(`/ui/p/orch/tasks/${encodeURIComponent(key)}`);
 }
 
 /** The pull a task's card shows while it is open: its URL, from the merge list (Q-8). */
@@ -140,7 +141,7 @@ function FeatureBlock({
 					<h2 className="text-base font-semibold">
 						<a
 							className="link link-hover"
-							href={`/ui/p/orch/features/${encodeURIComponent(feature.key)}`}
+							href={workspaceHref(`/ui/p/orch/features/${encodeURIComponent(feature.key)}`)}
 						>
 							<span className="font-mono">{feature.key}</span> {feature.title}
 						</a>

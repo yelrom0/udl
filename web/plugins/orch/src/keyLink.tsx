@@ -1,3 +1,4 @@
+import { workspaceHref } from "./workspace";
 /** What `<KeyLink>` is given: what kind of key it is, and the key. */
 export interface KeyLinkProps {
 	/** What the key names: a task, a feature or a question (the pages the plugin draws). */
@@ -25,7 +26,10 @@ export function KeyLink({ kind, label, title }: KeyLinkProps) {
 	// (Its title as text, when the page knows one; a key alone is the key alone, as it was.)
 	const titled = title !== undefined && title !== "" ? title : null;
 	return (
-		<a className="link link-hover" href={`/ui/p/orch/${PAGES[kind]}/${encodeURIComponent(label)}`}>
+		<a
+			className="link link-hover"
+			href={workspaceHref(`/ui/p/orch/${PAGES[kind]}/${encodeURIComponent(label)}`)}
+		>
 			<span className="font-mono">{label}</span>
 			{titled !== null ? ` ${titled}` : null}
 		</a>

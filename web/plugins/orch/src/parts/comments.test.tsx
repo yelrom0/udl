@@ -97,6 +97,24 @@ describe("<Comments>", () => {
 		expect(add).toHaveBeenCalledWith({ note_kind: "progress", text: "Thanks", reply_to: "n1" });
 	});
 
+	it("keeps each workspace's drafts apart, and a workspace draft is not the default one", () => {
+		localStorage.clear();
+		window.history.replaceState({}, "", "/ui/w/udl/p/orch/tasks/1");
+		const add = vi.fn(async () => {});
+		const inWorkspace = render(<Comments notes={[]} onAdd={add} item="task:1" />);
+		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
+			target: { value: "In udl" },
+		});
+		expect(localStorage.getItem("udl-comments-draft:task:1:udl")).not.toBeNull();
+		expect(localStorage.getItem("udl-comments-draft:task:1")).toBeNull();
+		inWorkspace.unmount();
+
+		window.history.replaceState({}, "", "/ui/w/default/p/orch/tasks/1");
+		render(<Comments notes={[]} onAdd={add} item="task:1" />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty("value", "");
+		window.history.replaceState({}, "", "/");
+	});
+
 	it("keeps a draft per item until sent", async () => {
 		const add = vi.fn(async () => {});
 		const first = render(<Comments notes={[]} onAdd={add} item="task:1" />);

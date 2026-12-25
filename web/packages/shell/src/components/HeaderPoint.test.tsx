@@ -130,6 +130,8 @@ describe("the header point", () => {
 
 		const link = await screen.findByRole("link", { name: /Changes/ });
 		expect(link.getAttribute("href")).toBe("/ui/account");
+		expect(link.getAttribute("aria-label")).toBe("Changes, 2 unseen");
+		expect(link.getAttribute("title")).toBe("Changes, 2 unseen");
 		expect(link.textContent).toContain("2 unseen");
 		expect(link.querySelector(".badge")?.textContent).toBe("2");
 		expect(calls).toContain("/hub/notices");

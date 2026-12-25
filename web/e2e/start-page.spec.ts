@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { acceptPasswordInvite, hub, SIGNED_OUT, signOut, unique } from "./helpers";
+import { acceptPasswordInvite, gotoWorkspace, hub, SIGNED_OUT, signOut, unique } from "./helpers";
 
 /**
  * 45.9: each person chooses the page they start on after signing in, and it follows them to a
@@ -17,7 +17,7 @@ async function signInPerson(
 	code: string,
 	heading: string,
 ): Promise<void> {
-	await page.goto(`${url}/ui/login`);
+	await gotoWorkspace(page, `${url}/ui/login`);
 	await page.getByLabel("Handle or email").fill(handle);
 	await page.getByLabel("Password").fill(password);
 	await page.getByLabel("Code or recovery code").fill(code);

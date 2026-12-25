@@ -623,6 +623,27 @@ describe("<CommentChat>", () => {
 		expect(question).toHaveProperty("value", "Keep me");
 	});
 
+	it("keeps each workspace's comment chat apart, and a workspace chat is not the default one", async () => {
+		window.history.replaceState({}, "", "/ui/w/udl/p/orch/tasks/1");
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [] };
+			if (name === "orch_chat_start") return chat({ id: "c-9" });
+			return chat({ id: "c-9" });
+		});
+		const quick = await screen.findByRole("region", { name: "Quick starts" });
+		await waitFor(() => {
+			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+		});
+		fireEvent.click(within(quick).getByRole("button", { name: "Explain the above" }));
+		fireEvent.click(screen.getByRole("button", { name: "Send" }));
+		await waitFor(() => {
+			expect(localStorage.getItem("udl-comments-chat:task:udl:1:udl")).toBe("c-9");
+		});
+		expect(localStorage.getItem("udl-comments-chat:task:udl:1")).toBeNull();
+		expect(fake.calls.some((one) => one.name === "orch_chat_start")).toBe(true);
+		window.history.replaceState({}, "", "/");
+	});
+
 	it("forgets a chat only when udl says there is no such chat", async () => {
 		localStorage.setItem("udl-comments-chat:task:udl:1", "c-1");
 		const { fake } = props((name) => {

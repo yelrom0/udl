@@ -11,6 +11,7 @@ import { useState } from "react";
 import { useInbox } from "./hooks";
 import { KeyLink } from "./keyLink";
 import type { Inbox } from "./model";
+import { workspaceHref } from "./workspace";
 
 /** What waits on a person, as the bell counts and lists it. */
 interface Waiting {
@@ -55,6 +56,7 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 				type="button"
 				className="btn btn-sm btn-ghost"
 				aria-label={label}
+				title={label}
 				aria-expanded={open}
 				onClick={() => setOpen(!open)}
 			>
@@ -121,7 +123,7 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 						</li>
 					)}
 					<li>
-						<a href="/ui/p/orch/inbox">The inbox</a>
+						<a href={workspaceHref("/ui/p/orch/inbox")}>The inbox</a>
 					</li>
 				</ul>
 			)}
