@@ -37,7 +37,7 @@ function matches(
  */
 export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 	const page = usePageProject(ctx, "board", search, true);
-	const ready = page.loaded && page.error === null;
+	const ready = page.loaded && page.error === null && !page.none;
 	const { project, features, tasks, agents, suggestions, merge, progress, error, refresh } =
 		useBoard(ctx, page.project, ready);
 	const { state, text } = { state: search.state ?? "", text: search.text ?? "" };
@@ -46,8 +46,8 @@ export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 	const suggested = suggestions.filter((one) =>
 		matches({ state: "open", title: one.title }, state, text),
 	);
-	const shownError = page.error ?? error;
-	const reading = shownError === null && (!page.loaded || project === "");
+	const shownError = page.none ? null : (page.error ?? error);
+	const reading = shownError === null && !page.none && (!page.loaded || project === "");
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Board")} title="Board">
 			{shownError !== null && <p className="text-error">{shownError}</p>}

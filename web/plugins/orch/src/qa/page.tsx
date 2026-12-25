@@ -27,6 +27,10 @@ export function QuestionPageView({
 	const [error, setError] = useState<string | null>(null);
 	const liveProject = useRef(page.project);
 	liveProject.current = page.project;
+	const openedWith = useRef<string | null>(null);
+	if (ready && openedWith.current === null) {
+		openedWith.current = page.project;
+	}
 
 	const read = useCallback(async (): Promise<void> => {
 		if (!ready) {
@@ -44,14 +48,19 @@ export function QuestionPageView({
 			}
 		} catch (failure) {
 			if (liveProject.current === asked) {
-				if (asked !== "" && search.project === asked) {
+				const said = messageOf(failure);
+				if (
+					asked !== "" &&
+					asked !== openedWith.current &&
+					said.includes("There is no question called")
+				) {
 					ctx.navigate?.(`/p/orch/questions${projectQuery(asked)}`);
 					return;
 				}
-				setError(messageOf(failure));
+				setError(said);
 			}
 		}
-	}, [ctx, questionKey, page.project, ready, search.project]);
+	}, [ctx, questionKey, page.project, ready]);
 
 	useEffect(() => {
 		setFound(null);

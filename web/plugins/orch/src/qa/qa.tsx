@@ -19,8 +19,14 @@ const WHAT = "What agents are asking, and what was decided: the blocking ones fi
  */
 export const QaPage: Component<RouteProps> = ({ ctx, search }) => {
 	const page = usePageProject(ctx, "questions", search, true);
-	const ready = page.loaded && page.error === null;
-	const { project, questions, error, refresh } = useQuestions(ctx, page.project, ready);
+	const ready = page.loaded && page.error === null && !page.none;
+	const {
+		project,
+		questions: readQuestions,
+		error,
+		refresh,
+	} = useQuestions(ctx, page.project, ready);
+	const questions = page.none ? [] : readQuestions;
 	// (29.3's handler, shared with the inbox: one place decides what answering does. The project
 	// is the page's, else the store's own, from `orch_list_questions`' answer.)
 	const { answering, refused, answer } = useAnswer(
@@ -28,7 +34,7 @@ export const QaPage: Component<RouteProps> = ({ ctx, search }) => {
 		page.project !== "" ? page.project : project,
 		refresh,
 	);
-	const shownError = page.error ?? error;
+	const shownError = page.none ? null : (page.error ?? error);
 
 	if (shownError !== null) {
 		return (

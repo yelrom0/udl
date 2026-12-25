@@ -168,14 +168,16 @@ describe("usePageProject (45.12)", () => {
 		expect(window.location.search).toBe("");
 	});
 
-	it("says when there is no project at all, and when the list could not be read", async () => {
+	it("says there is no project with none, and when the list could not be read with an error", async () => {
 		const empty = fakeCtx(() => ({ projects: [] }));
 		const none = renderHook(() => usePageProject(empty.ctx, "board", {}));
 		await waitFor(() => {
 			expect(none.result.current.loaded).toBe(true);
 		});
 		expect(none.result.current.project).toBe("");
-		expect(none.result.current.error).toBe("There is no project to work in yet.");
+		expect(none.result.current.none).toBe(true);
+		expect(none.result.current.error).toBeNull();
+		none.unmount();
 
 		const failing = fakeCtx(() => {
 			throw new Error("the database is closed");
@@ -186,6 +188,7 @@ describe("usePageProject (45.12)", () => {
 		});
 		expect(failed.result.current.error).toContain("the database is closed");
 		expect(failed.result.current.project).toBe("");
+		expect(failed.result.current.none).toBe(false);
 	});
 
 	it("reads nothing for a task's, a feature's or an agent's page", () => {
@@ -265,5 +268,86 @@ describe("usePageProject (45.12)", () => {
 		await settle();
 		expect(result.current.project).toBe("two");
 		expect(result.current.projects.map((one) => one.name)).toEqual(["two"]);
+	});
+
+	it("reads the list again when a project changes, and keeps the old one until the answer", async () => {
+		let calls = 0;
+		let answer: ((value: JsonValue) => void) | undefined;
+		const fake = fakeCtx(() => {
+			calls += 1;
+			if (calls === 1) {
+				return TWO;
+			}
+			return new Promise<JsonValue>((resolve) => {
+				answer = resolve;
+			});
+		});
+		const { result } = renderHook(() => usePageProject(fake.ctx, "board", {}));
+		await waitFor(() => {
+			expect(result.current.projects.map((one) => one.name)).toEqual(["alpha", "zebra"]);
+		});
+		act(() => {
+			fake.emit("orch.project.changed", {});
+		});
+		await waitFor(() => {
+			expect(calls).toBe(2);
+		});
+		expect(result.current.projects.map((one) => one.name)).toEqual(["alpha", "zebra"]);
+		act(() => {
+			answer?.({ projects: [{ name: "beta", title: "Beta" }] });
+		});
+		await waitFor(() => {
+			expect(result.current.projects.map((one) => one.name)).toEqual(["beta"]);
+		});
+	});
+
+	it("forgets the old workspace's list after a workspace change", async () => {
+		let calls = 0;
+		const fake = fakeCtx(() => {
+			calls += 1;
+			return calls === 1
+				? { projects: [{ name: "acme-project", title: "Acme" }] }
+				: { projects: [{ name: "beta-project", title: "Beta" }] };
+		});
+		window.history.replaceState(null, "", "/ui/w/acme/p/orch/board");
+		const { result, rerender } = renderHook(
+			({ workspace }: { workspace: string }) => {
+				window.history.replaceState(null, "", `/ui/w/${workspace}/p/orch/board`);
+				return usePageProject(fake.ctx, "board", {});
+			},
+			{ initialProps: { workspace: "acme" } },
+		);
+		await waitFor(() => {
+			expect(result.current.projects.map((one) => one.name)).toEqual(["acme-project"]);
+		});
+		rerender({ workspace: "beta" });
+		await waitFor(() => {
+			expect(result.current.projects.map((one) => one.name)).toEqual(["beta-project"]);
+		});
+		expect(result.current.projects.map((one) => one.name)).not.toContain("acme-project");
+	});
+
+	it("keeps a choice in memory for this tab when the browser store refuses", () => {
+		const original = Object.getOwnPropertyDescriptor(window, "localStorage");
+		const refusing = {
+			getItem: () => {
+				throw new Error("refused");
+			},
+			setItem: () => {
+				throw new Error("refused");
+			},
+			removeItem: () => {
+				throw new Error("refused");
+			},
+		};
+		Object.defineProperty(window, "localStorage", { configurable: true, value: refusing });
+		try {
+			chooseProject("zebra");
+			expect(selectedProject()).toBe("zebra");
+			chooseProject("");
+			expect(selectedProject()).toBe("");
+		} finally {
+			Object.defineProperty(window, "localStorage", original as PropertyDescriptor);
+		}
 	});
 });
