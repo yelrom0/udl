@@ -10941,6 +10941,12 @@ export interface components {
              */
             head_sha: string;
             /**
+             * Head Unverified
+             * @description Why GitHub does not show the commit at its head as verified (None: verified, not said,
+             *     or unsigned).
+             */
+            head_unverified?: string | null;
+            /**
              * Html Url
              * @description Its page on GitHub.
              */
@@ -11095,6 +11101,12 @@ export interface components {
              * @enum {string}
              */
             state: "open" | "closed" | "merged";
+            /**
+             * Unverified
+             * @description Why GitHub does not show its head as verified (empty: verified, not said, or unsigned).
+             * @default
+             */
+            unverified: string;
         };
         /** @enum {string} */
         PullStateFilter: "open" | "closed" | "all";

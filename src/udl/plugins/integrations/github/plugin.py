@@ -372,6 +372,32 @@ def _committed_at(commit: GhCommit | None) -> AwareDatetime | None:
     return commit.commit.committer.date
 
 
+_UNVERIFIED_ADDRESS: Final = (
+    "The committer's address isn't a confirmed address of the GitHub account that has the key."
+)
+
+
+def _head_unverified(commit: GhCommit | None) -> str | None:
+    """Why GitHub does not show `commit` as verified, in words a person can act on; None when
+    it is verified, when GitHub said nothing, or when the reason is `unsigned`."""
+    if commit is None:
+        return None
+    verification = commit.commit.verification
+    if verification is None or verification.verified:
+        return None
+    reason = verification.reason
+    if reason == "unsigned":
+        return None
+    if reason == "unknown_key":
+        return (
+            "GitHub doesn't know the signing key: add its public half to the account "
+            "(Accounts → this account → Signing key)."
+        )
+    if reason in {"no_user", "unverified_email", "bad_email"}:
+        return _UNVERIFIED_ADDRESS
+    return f"GitHub doesn't show the commit as verified (`{reason}`)."
+
+
 class ReviewCommentInfo(CommentInfo):
     """A comment on a line of a pull request's diff."""
 
@@ -398,6 +424,9 @@ class PullDetail(PullInfo):
     head_committed_at: AwareDatetime | None = None
     """When the commit at its head was committed (None: GitHub did not say). A review bot's
     first comment counts only if it was written after this (27.6)."""
+    head_unverified: str | None = None
+    """Why GitHub does not show the commit at its head as verified (None: verified, not said,
+    or unsigned)."""
     checks: list[CheckInfo] = Field(default_factory=list[CheckInfo])
     """Its checks."""
     comments: list[CommentInfo] = Field(default_factory=list[CommentInfo])
@@ -1005,6 +1034,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             mergeable=pull.mergeable,
             mergeable_state=pull.mergeable_state,
             head_committed_at=_committed_at(committed),
+            head_unverified=_head_unverified(committed),
             checks=[
                 CheckInfo.of(
                     run,
