@@ -394,7 +394,10 @@ class ClaudeCode(AgentRunner[ClaudeCodeOptions]):
             log.debug("claude said a line udl cannot read: %r", line[:200])
             return []
         if only_udl_tools and said.type == "system" and said.subtype == "init":
-            bad = [tool for tool in (said.tools or []) if not tool.startswith("mcp__udl__")]
+            if said.tools is None:
+                why = "Claude Code did not list its tools, so only udl's cannot be checked"
+                return [RunnerFailed(message=why), TurnEnded(reason=TurnReason.ERROR, text=why)]
+            bad = [tool for tool in said.tools if not tool.startswith("mcp__udl__")]
             if bad:
                 why = "Claude Code kept tools other than udl's: " + ", ".join(bad)
                 return [RunnerFailed(message=why), TurnEnded(reason=TurnReason.ERROR, text=why)]
