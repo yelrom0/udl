@@ -120,12 +120,16 @@ class Panel(_Frozen):
 
 
 class HeaderItem(_Frozen):
-    """Something the shell draws in the navbar, beside the theme switch (29.16)."""
+    """Something the shell draws in the navbar (29.16): beside the workspace, or beside the theme
+    switch."""
 
     id: str = Field(min_length=1)
     """Which of the plugin's header contributions it is (its entry's `header` key)."""
     title: str = Field(min_length=1)
     """What it is announced by."""
+    place: Literal["start", "end"] = "end"
+    """`start` stands beside the workspace (at the top of a phone's menu); `end` is beside the
+    theme switch, as before."""
 
 
 TABS: Final = ("operations", "settings", "accounts", "events")

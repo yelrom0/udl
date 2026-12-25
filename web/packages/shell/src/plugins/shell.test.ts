@@ -27,6 +27,10 @@ const GMAIL: UIPluginInfo = {
 		actionEditors: ["gmail.send"],
 		widgets: [{ slot: "dashboard", id: "unread" }],
 		panels: [{ id: "chat", title: "Chat", icon: "message-square", shortcut: "Ctrl+J" }],
+		header: [
+			{ id: "project", title: "Project", place: "start" },
+			{ id: "bell", title: "Bell" },
+		],
 	},
 	plugin: "gmail",
 };
@@ -98,6 +102,15 @@ describe("registering a plugin", () => {
 		expect(panel?.title).toBe("Chat");
 		expect(panel?.icon).toBe("message-square");
 		expect(panel?.shortcut).toBe("Ctrl+J");
+	});
+
+	it("puts a header contribution at the place its manifest names, end by default", () => {
+		registerPlugin(GMAIL);
+
+		const start = shellRegistry.point("header").at("gmail/project")[0];
+		const end = shellRegistry.point("header").at("gmail/bell")[0];
+		expect(start?.place).toBe("start");
+		expect(end?.place).toBe("end");
 	});
 
 	it("puts a widget under its slot, with the id its bundle has it by", () => {

@@ -107,6 +107,7 @@ function Draw<P extends Point>({
 			return;
 		}
 		let live = true;
+		let observer: MutationObserver | null = null;
 		void (async () => {
 			try {
 				const info: UIPluginInfo | undefined = plugins
@@ -132,6 +133,13 @@ function Draw<P extends Point>({
 						navigate,
 					}),
 				);
+				// (An empty contribution takes no room: a header menu with one project draws nothing.)
+				const syncEmpty = () => {
+					element.hidden = place.target.childNodes.length === 0;
+				};
+				syncEmpty();
+				observer = new MutationObserver(syncEmpty);
+				observer.observe(place.target, { childList: true, subtree: true });
 			} catch (error) {
 				if (!live) {
 					return;
@@ -143,6 +151,7 @@ function Draw<P extends Point>({
 		})();
 		return () => {
 			live = false;
+			observer?.disconnect();
 			try {
 				mounted.current?.unmount();
 			} catch (error) {

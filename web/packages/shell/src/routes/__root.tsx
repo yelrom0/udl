@@ -275,46 +275,58 @@ function Layout() {
 					</Link>
 					{wide && <WorkspaceMenu />}
 				</div>
-				<div className="flex h-full min-w-0 flex-1 items-center justify-end gap-1 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
-					<span
-						data-testid="live-dot"
-						className="inline-flex items-center gap-1"
-						title={connection}
-					>
+				<div className="flex h-full min-w-0 flex-1 items-center gap-0.5 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
+					{wide ? <HeaderPoint place="start" /> : null}
+					<div className="ml-auto flex h-full min-w-0 items-center gap-0.5 sm:gap-2">
 						<span
-							className={`inline-block size-2 rounded-full ${connection === "live" ? "bg-success" : "bg-base-content/30"}`}
-							aria-hidden="true"
-						/>
-						<span className={connection === "live" ? "sr-only" : undefined}>{connection}</span>
-					</span>
-					<HeaderPoint />
-					<PanelButtons />
-					{wide ? <ThemeAndSignOut onSignOut={signOutNow} /> : null}
+							data-testid="live-dot"
+							className="inline-flex items-center gap-1"
+							title={connection}
+						>
+							<span
+								className={`inline-block size-2 rounded-full ${connection === "live" ? "bg-success" : "bg-base-content/30"}`}
+								aria-hidden="true"
+							/>
+							<span className={connection === "live" ? "sr-only" : undefined}>{connection}</span>
+						</span>
+						<HeaderPoint />
+						<PanelButtons />
+						{wide ? <ThemeAndSignOut onSignOut={signOutNow} /> : null}
+					</div>
 				</div>
 			</header>
 			<div className="drawer min-h-0 flex-1 lg:drawer-open">
 				<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
 				<div className="drawer-side z-10">
 					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
-					{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
-					<Menu
-						pages={shownPages}
-						path={path}
-						settingsActive={onSettings}
-						onNavigate={() => {
-							// (On a phone the nav covers the page: choosing a page closes it.)
-							if (nav.current !== null) {
-								nav.current.checked = false;
-							}
-						}}
-						footer={
-							wide ? undefined : (
-								<div className="flex items-center justify-between gap-2 border-t border-base-300 p-2">
-									<ThemeAndSignOut onSignOut={signOutNow} />
-								</div>
-							)
-						}
-					/>
+					<div className="flex h-full w-56 flex-col bg-base-200">
+						{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
+						{!wide ? (
+							<aside className="udl-header-start w-full border-b border-base-300 p-2">
+								<HeaderPoint place="start" />
+							</aside>
+						) : null}
+						<div className="min-h-0 flex-1">
+							<Menu
+								pages={shownPages}
+								path={path}
+								settingsActive={onSettings}
+								onNavigate={() => {
+									// (On a phone the nav covers the page: choosing a page closes it.)
+									if (nav.current !== null) {
+										nav.current.checked = false;
+									}
+								}}
+								footer={
+									wide ? undefined : (
+										<div className="flex items-center justify-between gap-2 border-t border-base-300 p-2">
+											<ThemeAndSignOut onSignOut={signOutNow} />
+										</div>
+									)
+								}
+							/>
+						</div>
+					</div>
 				</div>
 				<div className="drawer-content flex min-h-0 flex-col">
 					{preferenceError === null ? null : (

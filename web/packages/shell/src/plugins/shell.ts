@@ -80,7 +80,8 @@ export function registerPlugin(info: UIPluginInfo): void {
 				: { shortcut: panel.shortcut }),
 		});
 	}
-	// (29.16: what the navbar draws beside the theme switch, by the contribution's key.)
+	// (29.16: what the navbar draws beside the workspace or the theme switch, by the
+	// contribution's key.)
 	for (const item of contributes.header ?? []) {
 		shellRegistry.point("header").add(`${info.name}/${item.id}`, {
 			plugin: identity,
@@ -88,6 +89,7 @@ export function registerPlugin(info: UIPluginInfo): void {
 			id: item.id,
 			entry: item.id,
 			title: item.title,
+			place: item.place ?? "end",
 		});
 	}
 	// (24.7: what it replaces in the page udl generates, by the operation's name or a prefix.)
