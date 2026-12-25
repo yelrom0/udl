@@ -26,7 +26,7 @@ from support.github import BASE, LOGIN, TOKEN, FakeGitHub, check_run_body
 from support.integrations import MemoryState, RecordingSink, StubHandle
 from udl.errors import ConfigError, NotAllowed, ReauthRequired
 from udl.plugins.integrations.base import Account, AccountStatus, ConnectMethod
-from udl.plugins.integrations.github.models import GhCheckRun
+from udl.plugins.integrations.github.models import GhCheckRun, GhCommit
 from udl.plugins.integrations.github.plugin import (
     CommentRequest,
     GetPullRequest,
@@ -222,6 +222,63 @@ async def test_a_pull_is_read_with_when_its_head_was_committed(
     found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
 
     assert found.head_committed_at == committed
+
+
+@pytest.mark.parametrize(
+    ("reason", "words"),
+    [
+        (
+            "unknown_key",
+            "GitHub doesn't know the signing key: add its public half to the account "
+            "(Accounts → this account → Signing key).",
+        ),
+        (
+            "no_user",
+            "The committer's address isn't a confirmed address of the GitHub account that has "
+            "the key.",
+        ),
+        (
+            "unverified_email",
+            "The committer's address isn't a confirmed address of the GitHub account that has "
+            "the key.",
+        ),
+        (
+            "bad_email",
+            "The committer's address isn't a confirmed address of the GitHub account that has "
+            "the key.",
+        ),
+        ("gpgverify_error", "GitHub doesn't show the commit as verified (`gpgverify_error`)."),
+    ],
+)
+async def test_a_pull_says_why_its_head_is_not_verified(
+    github: GitHubIntegration, fake: FakeGitHub, reason: str, words: str
+) -> None:
+    fake.verifications["acme/widgets@abc1234"] = GhCommit.Verification(
+        verified=False, reason=reason
+    )
+
+    found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
+
+    assert found.head_unverified == words
+
+
+async def test_a_verified_unsigned_or_unstated_head_has_no_unverified_words(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
+    assert found.head_unverified is None
+
+    fake.verifications["acme/widgets@abc1234"] = GhCommit.Verification(
+        verified=True, reason="valid"
+    )
+    found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
+    assert found.head_unverified is None
+
+    fake.verifications["acme/widgets@abc1234"] = GhCommit.Verification(
+        verified=False, reason="unsigned"
+    )
+    found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
+    assert found.head_unverified is None
 
 
 async def test_a_pull_is_read_with_when_its_checks_started(

@@ -728,6 +728,8 @@ class PullState(_Model):
     """How its checks are: pass, fail, pending or none."""
     review: PullReviewWord = "none"
     """How its review is: approved, changes, pending or none."""
+    unverified: str = ""
+    """Why GitHub does not show its head as verified (empty: verified, not said, or unsigned)."""
 
 
 class Link(_Model):

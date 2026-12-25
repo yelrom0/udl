@@ -247,6 +247,7 @@ class _PullDetail(BaseModel):
     state: str = "open"
     head_sha: str = ""
     checks: list[_Check] = Field(default_factory=list[_Check])
+    head_unverified: str | None = None
 
 
 def _check_word(checks: list[_Check]) -> PullChecksWord:
@@ -273,6 +274,7 @@ def _pull_state(detail: object) -> PullState:
         head_sha=raw.head_sha,
         checks=_check_word(raw.checks),
         review="none",
+        unverified=raw.head_unverified or "",
     )
 
 

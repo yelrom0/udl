@@ -40,6 +40,7 @@ from udl.http import HttpClientFactory
 from udl.plugins.integrations.github.models import (
     GhCheckRun,
     GhComment,
+    GhCommit,
     GhPull,
     GhRepo,
     GhReviewComment,
@@ -228,6 +229,10 @@ class FakeGitHub:
     """The check runs of each commit, by "owner/name@sha"."""
     commits: dict[str, datetime] = field(default_factory=dict[str, datetime])
     """When each commit was committed, by "owner/name@sha" (empty: a minute before now)."""
+    verifications: dict[str, GhCommit.Verification] = field(
+        default_factory=dict[str, GhCommit.Verification]
+    )
+    """GitHub's verification of each commit, by "owner/name@sha" (absent: GitHub said nothing)."""
     merged: list[str] = field(default_factory=list[str])
     """The pulls that were merged ("owner/name#number")."""
     reruns: list[str] = field(default_factory=list[str])
@@ -758,11 +763,11 @@ class FakeGitHub:
         if sha not in {pull.head.sha for pull in self.pulls.get(repo, [])}:
             return self._answer(request, 404, {"message": "Not Found"})
         committed = self.commits.get(f"{repo}@{sha}", datetime.now(UTC) - timedelta(minutes=1))
-        return self._answer(
-            request,
-            200,
-            {"sha": sha, "commit": {"committer": {"date": committed.isoformat()}}},
-        )
+        details: JsonObject = {"committer": {"date": committed.isoformat()}}
+        verification = self.verifications.get(f"{repo}@{sha}")
+        if verification is not None:
+            details["verification"] = _json(verification)
+        return self._answer(request, 200, {"sha": sha, "commit": details})
 
     async def _check_runs(self, request: Request) -> Response:
         repo = self._name(request)
@@ -949,7 +954,15 @@ class FakeGitHub:
         ]
 
 
-def _json(model: GhPull | GhComment | GhReviewComment | GhCheckRun | GhRepo | GhUser) -> JsonObject:
+def _json(
+    model: GhPull
+    | GhComment
+    | GhReviewComment
+    | GhCheckRun
+    | GhRepo
+    | GhUser
+    | GhCommit.Verification,
+) -> JsonObject:
     """A model as GitHub sends it (the wire format udl's models read)."""
     body: JsonObject = model.model_dump(mode="json")
     return body

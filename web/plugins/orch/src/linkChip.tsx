@@ -151,6 +151,16 @@ export function LinkChip({ kind, url, title, state }: LinkChipProps) {
 					{review}
 				</span>
 			)}
+			{kind === "pull" && state?.unverified !== undefined && state.unverified !== "" && (
+				<span
+					className="badge badge-warning badge-xs"
+					role="img"
+					aria-label={`Not verified: ${state.unverified}`}
+					title={state.unverified}
+				>
+					Not verified
+				</span>
+			)}
 			{!own && (
 				<span aria-hidden="true" className="opacity-60">
 					↗

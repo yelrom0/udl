@@ -93,6 +93,14 @@ class GhCommit(GhModel):
     commit: GhCommit.Details
     """What it is: who wrote and committed it, and when."""
 
+    class Verification(GhModel):
+        """Whether GitHub verified a commit's signature, and why not."""
+
+        verified: bool = False
+        """Whether GitHub verified it."""
+        reason: str = ""
+        """GitHub's reason when it did not."""
+
     class Details(GhModel):
         """A commit's own details."""
 
@@ -100,6 +108,8 @@ class GhCommit(GhModel):
         """Who committed it, and when (None: GitHub did not say)."""
         author: GhCommit.When | None = None
         """Who wrote it, and when."""
+        verification: GhCommit.Verification | None = None
+        """GitHub's verification of its signature (None: GitHub did not say)."""
 
     class When(GhModel):
         """A person and a time."""
