@@ -7,6 +7,7 @@
 
 import type { JsonObject, UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
+import { subscribePick } from "../chatLink";
 import { asObject, messageOf } from "../json";
 import { type Chat, chatOf, chatsOf } from "../model";
 import type { Loaded } from "./inbox";
@@ -209,6 +210,7 @@ export function chatStore(ctx: UIContext): ChatStore {
 			void reads.ask();
 		}),
 	);
+	stopWatching.push(subscribePick((chat) => void pick(chat)));
 
 	const read = async (): Promise<void> => {
 		await reads.ask();

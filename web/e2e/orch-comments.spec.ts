@@ -197,7 +197,7 @@ test("the chat drafts a comment that is then sent (66.3)", async ({ page }, test
 	await expect(box).toBeVisible();
 	await expect(box).toHaveValue("");
 	// (Open the chat under the box and ask with the offered model.)
-	await page.locator('.udl-plugin-slot button:text-is("Chat")').click();
+	await page.locator('.udl-plugin-slot button:text-is("Chat about this")').click();
 	const question = page.locator('.udl-plugin-slot textarea[aria-label="Question"]');
 	await expect(question).toBeVisible();
 	const model = page.locator('.udl-plugin-slot select[aria-label="Model"]');
@@ -223,4 +223,100 @@ test("the chat drafts a comment that is then sent (66.3)", async ({ page }, test
 		() => document.documentElement.scrollWidth <= window.innerWidth,
 	);
 	expect(phoneFits).toBe(true);
+});
+
+/** The chat's side panel, and one of its own labelled parts. */
+function panel(page: Page) {
+	return page.locator('[data-panel="orch/chat"]');
+}
+
+function inside(page: Page, name: string) {
+	return page.getByLabel(name).first();
+}
+
+test("a comment chat moves to the side panel, a window, and back to the box with its draft (66.4)", async ({
+	page,
+	context,
+}, testInfo) => {
+	const name = testInfo.project.name;
+	const feature = `e2e-comment-chat-pop-${name}`;
+	const key = `${feature}.1`;
+	await page.goto("/ui/");
+	await call(page, "set_project", { name: "udl", title: "udl" });
+	await call(page, "set_feature", { project: "udl", key: feature, title: "Comment chat pop-out" });
+	await call(page, "set_task", {
+		project: "udl",
+		key,
+		feature,
+		title: "A task whose chat pops out",
+	});
+	opened.set(page, [...(opened.get(page) ?? []), key]);
+
+	const first = "This task is done when the comment is sent.";
+	await script([
+		{ when: "What should this comment say?", steps: [{ say: first }] },
+		{ when: "In the window?", steps: [{ say: "Window answer." }] },
+		{ when: "Draft goes with it", steps: [{ say: "I saw the draft." }] },
+	]);
+	await call(page, "host_health", {});
+
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.goto(`/ui/p/orch/tasks/${key}`);
+	const box = page.locator('.udl-plugin-slot textarea[aria-label="Comment"]');
+	await expect(box).toBeVisible();
+	await page.locator('.udl-plugin-slot button:text-is("Chat about this")').click();
+	const question = page.locator('.udl-plugin-slot textarea[aria-label="Question"]');
+	await expect(question).toBeVisible();
+	const model = page.locator('.udl-plugin-slot select[aria-label="Model"]');
+	await expect(model.locator("option", { hasText: "scripted" })).toHaveCount(1);
+	await model.selectOption("scripted");
+	await question.fill("What should this comment say?");
+	await question.press("Enter");
+	await expect(page.locator('.udl-plugin-slot [aria-label="Answer"]')).toContainText(first);
+
+	// (The same chat in the side panel; the box only says where it is.)
+	await page.locator(".udl-plugin-slot button", { hasText: "Open in side panel" }).click();
+	await expect(panel(page)).toBeVisible();
+	await expect(inside(page, "Transcript")).toContainText(first);
+	await expect(page.locator('.udl-plugin-slot [role="status"]')).toContainText(
+		"This chat is open in the side panel.",
+	);
+
+	// (Popped out into a window of its own, where it still answers.)
+	const popped = context.waitForEvent("page");
+	await inside(page, "Pop the chat out").click();
+	const other = await popped;
+	await other.waitForLoadState();
+	await expect(inside(other, "Transcript")).toContainText(first, { timeout: 30_000 });
+	const windowMessage = inside(other, "Message");
+	await expect(windowMessage).toBeVisible({ timeout: 30_000 });
+	await windowMessage.fill("In the window?");
+	await windowMessage.press("Enter");
+	await expect(inside(other, "Transcript")).toContainText("Window answer.", { timeout: 30_000 });
+
+	// (Return to the comment box, with the conversation and the box's text going out with it.)
+	await other.getByRole("button", { name: "Return to comment box" }).click();
+	await expect(panel(page)).toBeHidden();
+	const boxQuestion = page.locator('.udl-plugin-slot textarea[aria-label="Question"]');
+	await expect(boxQuestion).toBeVisible({ timeout: 30_000 });
+	await expect(page.locator('.udl-plugin-slot [aria-label="Answer"]')).toContainText(
+		"Window answer.",
+	);
+	await box.fill("Draft goes with it");
+	await boxQuestion.fill("Use my draft");
+	await boxQuestion.press("Enter");
+	await expect(page.locator('.udl-plugin-slot [aria-label="Answer"]')).toContainText(
+		"I saw the draft.",
+	);
+
+	// (On a phone the panel is a full-height sheet, and there is no window to pop out into.)
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.locator(".udl-plugin-slot button", { hasText: "Open in side panel" }).click();
+	await expect(panel(page)).toBeVisible();
+	const sheet = await panel(page).boundingBox();
+	expect(sheet?.width).toBe(360);
+	expect(sheet?.height).toBe(800);
+	await expect(inside(page, "Pop the chat out")).toBeHidden();
+	await expect(page.locator('.udl-plugin-slot button:text-is("Pop out")')).toBeHidden();
+	await page.screenshot({ path: `test-results/orch-comments-phone-${name}.png`, fullPage: false });
 });

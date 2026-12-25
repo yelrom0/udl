@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { JsonObject, JsonValue } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setPlace } from "../chatLink";
 import { fakeCtx } from "../testing/fake";
 import { CommentChat } from "./commentChat";
 import type { MentionSource } from "./comments";
@@ -684,5 +685,121 @@ describe("<CommentChat>", () => {
 		expect(afterOne).toBeGreaterThan(before);
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(reads).toBeGreaterThan(afterOne);
+	});
+});
+
+describe("the comment chat's places (66.4)", () => {
+	it("opens the side panel and shows only that the chat is there, and pops out to a window", async () => {
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [] };
+			if (name === "orch_chat_start") return chat({ state: "idle", events: [] });
+			return chat();
+		});
+		await waitFor(() => {
+			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
+		});
+		fireEvent.change(screen.getByRole("textbox", { name: "Question" }), {
+			target: { value: "Hi" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Send" }));
+		const panel = await screen.findByRole("button", { name: "Open in side panel" });
+		fireEvent.click(panel);
+		expect(fake.openedPanels).toContain("orch/chat");
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("panel");
+		expect(screen.getByText("This chat is open in the side panel.")).toBeTruthy();
+		expect(screen.queryByRole("region", { name: "Comment chat transcript" })).toBeNull();
+	});
+
+	it("reports a blocked pop-out window without moving the chat", async () => {
+		const open = vi.spyOn(window, "open").mockReturnValue(null);
+		const { fake } = props((name) => {
+			if (name === "orch_chat_list") return { items: [chat()] };
+			return chat();
+		});
+		await screen.findByRole("button", { name: "Pop out" });
+		fireEvent.click(screen.getByRole("button", { name: "Pop out" }));
+		expect(open).toHaveBeenCalled();
+		expect(fake.toasts.some((one) => one.kind === "warning")).toBe(true);
+		expect(localStorage.getItem("udl-chat-place:c-1")).not.toBe("window");
+		open.mockRestore();
+	});
+});
+
+describe("the comment chat's window line (66.4)", () => {
+	it("says the chat is in its own window and brings it back to the box", async () => {
+		setPlace("c-1", "window");
+		props((name) => (name === "orch_chat_list" ? { items: [chat()] } : chat()));
+		await screen.findByText("This chat is open in its own window.");
+		fireEvent.click(screen.getByRole("button", { name: "Bring it back" }));
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("box");
+		expect(JSON.parse(localStorage.getItem("udl-chat-return") ?? "{}")).toMatchObject({
+			chat: "c-1",
+		});
+	});
+});
+
+describe("the comment chat moving while an answer streams (66.4)", () => {
+	it("keeps the answer when moved to the panel and back", async () => {
+		setPlace("c-1", "box");
+		let events: JsonObject[] = [
+			{ kind: "said", text: "question" },
+			{ kind: "text_delta", text: "Hel" },
+		];
+		const { fake } = props((name) => {
+			const state = "running";
+			if (name === "orch_chat_list") return { items: [chat({ state, events })] };
+			return chat({ state, events });
+		});
+		await waitFor(() => {
+			expect(screen.getByRole("region", { name: "Comment chat transcript" }).textContent).toContain(
+				"Hel",
+			);
+		});
+		act(() => setPlace("c-1", "panel"));
+		await screen.findByText("This chat is open in the side panel.");
+		expect(screen.queryByRole("region", { name: "Comment chat transcript" })).toBeNull();
+		events = [
+			{ kind: "said", text: "question" },
+			{ kind: "text_delta", text: "Hello" },
+		];
+		act(() => {
+			fake.emit("orch.chat.event", { chat: "c-1" });
+		});
+		act(() => setPlace("c-1", "box"));
+		await waitFor(() => {
+			const text =
+				screen.getByRole("region", { name: "Comment chat transcript" }).textContent ?? "";
+			expect(text).toContain("Hello");
+			expect(text.split("Hello").length - 1).toBe(1);
+		});
+	});
+
+	it("keeps the answer when moved from the panel to the box while it streams", async () => {
+		setPlace("c-1", "panel");
+		let events: JsonObject[] = [
+			{ kind: "said", text: "question" },
+			{ kind: "text_delta", text: "Hel" },
+		];
+		const { fake } = props((name) => {
+			const state = "running";
+			if (name === "orch_chat_list") return { items: [chat({ state, events })] };
+			return chat({ state, events });
+		});
+		await screen.findByText("This chat is open in the side panel.");
+		expect(screen.queryByRole("region", { name: "Comment chat transcript" })).toBeNull();
+		events = [
+			{ kind: "said", text: "question" },
+			{ kind: "text_delta", text: "Hello" },
+		];
+		act(() => {
+			fake.emit("orch.chat.event", { chat: "c-1" });
+		});
+		act(() => setPlace("c-1", "box"));
+		await waitFor(() => {
+			const text =
+				screen.getByRole("region", { name: "Comment chat transcript" }).textContent ?? "";
+			expect(text).toContain("Hello");
+			expect(text.split("Hello").length - 1).toBe(1);
+		});
 	});
 });

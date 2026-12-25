@@ -1,8 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { draftKey, putInComment } from "../chatLink";
 import type { Mentionable, Note } from "../model";
 import { fakeCtx } from "../testing/fake";
 import { Comments, type MentionSource, mentionablesOf } from "./comments";
+
+afterEach(() => {
+	localStorage.clear();
+});
 
 function chatAnswer() {
 	return (name: string, request: Record<string, unknown>) => {
@@ -128,7 +133,7 @@ describe("<Comments>", () => {
 		);
 		const box = screen.getByRole("textbox", { name: "Comment" });
 		fireEvent.change(box, { target: { value: "Hello world", selectionStart: 5 } });
-		fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+		fireEvent.click(screen.getByRole("button", { name: "Chat about this" }));
 		const question = await screen.findByRole("textbox", { name: "Question" });
 		await waitFor(() => {
 			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
@@ -321,7 +326,7 @@ describe("<Comments>", () => {
 		fireEvent.change(box, { target: { value: "Ask @so tail", selectionStart: 7 } });
 		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
 		expect(box).toHaveProperty("value", "Ask @sonnet tail");
-		fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+		fireEvent.click(screen.getByRole("button", { name: "Chat about this" }));
 		const question = await screen.findByRole("textbox", { name: "Question" });
 		await waitFor(() => {
 			expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "sonnet");
@@ -1337,5 +1342,66 @@ describe("<Comments>", () => {
 		const buttons = within(group).getAllByRole("button", { name: "Try again" });
 		fireEvent.click(buttons[0] as HTMLElement);
 		await waitFor(() => expect(retry).toHaveBeenCalledWith("r1"));
+	});
+});
+
+describe("putting a chat's answer in the comment (66.4)", () => {
+	it("fills the open comment box and its mentions when the chat puts text in", async () => {
+		localStorage.clear();
+		render(<Comments notes={[]} onAdd={async () => {}} item="task:udl:9" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		act(() => {
+			putInComment("task:udl:9", "From the chat @sonnet");
+		});
+		await waitFor(() => {
+			expect(box).toHaveProperty("value", "From the chat @sonnet");
+		});
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+	});
+});
+
+describe("a comment draft from the chat window (66.4)", () => {
+	it("is there when the page opens later", async () => {
+		localStorage.clear();
+		putInComment("task:udl:9", "Kept while the page was closed");
+		render(<Comments notes={[]} onAdd={async () => {}} item="task:udl:9" source={sourceOf()} />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty(
+			"value",
+			"Kept while the page was closed",
+		);
+	});
+
+	it("follows a draft written in another tab", async () => {
+		localStorage.clear();
+		render(<Comments notes={[]} onAdd={async () => {}} item="task:udl:9" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		const draft = {
+			text: "From the other tab",
+			kind: "progress",
+			reply_to: null,
+			mentions: [],
+		};
+		localStorage.setItem(draftKey("task:udl:9"), JSON.stringify(draft));
+		act(() => {
+			window.dispatchEvent(
+				new StorageEvent("storage", {
+					key: draftKey("task:udl:9"),
+					newValue: JSON.stringify(draft),
+				}),
+			);
+		});
+		await waitFor(() => {
+			expect(box).toHaveProperty("value", "From the other tab");
+		});
+	});
+
+	it("keeps the draft for an item deleted meanwhile without crashing", async () => {
+		localStorage.clear();
+		putInComment("task:udl:9", "For an item that is gone");
+		render(<Comments notes={[]} onAdd={async () => {}} item="task:udl:9" source={sourceOf()} />);
+		expect(screen.getByRole("textbox", { name: "Comment" })).toHaveProperty(
+			"value",
+			"For an item that is gone",
+		);
 	});
 });

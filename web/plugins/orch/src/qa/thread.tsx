@@ -1,5 +1,6 @@
 import type { UIContext } from "@udl/ui-sdk";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { setCurrentAbout } from "../chatLink";
 import { Card } from "../inbox/cards";
 import { messageOf } from "../json";
 import { KeyLink } from "../keyLink";
@@ -34,6 +35,10 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 	const [closing, setClosing] = useState(false);
 
 	const open = question.state === "open";
+	useEffect(() => {
+		setCurrentAbout(`question:${project}:${question.key}`);
+		return () => setCurrentAbout(null);
+	}, [project, question.key]);
 	const busy = answering.has(question.key);
 
 	/** A write of the page's: whether it worked, and a refusal is said, not swallowed. */

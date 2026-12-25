@@ -280,6 +280,21 @@ async def test_each_turn_is_given_the_item_thread_and_draft_as_data(service: UDL
     assert await NoteRecords(records).for_owner(OwnerKind.TASK, task.id) == [note]
 
 
+async def test_a_chat_about_an_item_deleted_meanwhile_still_answers_without_it(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    chat = await started(service, about={"item": "task:udl:26.1"})
+    await TaskRecords(records).delete_task("udl", "26.1")
+    await service.call("orch_chat_send", {"chat": chat.id, "text": "Still there?"})
+    done = await settled(service, chat)
+    assert done.state is SessionState.IDLE
+    assert len(PROMPTS) == 1
+    assert "Still there?" in PROMPTS[0]
+    assert "The plan's 26.1 card." not in PROMPTS[0]
+    assert "Projects and repos" not in PROMPTS[0]
+
+
 async def test_a_provider_model_chats_through_the_same_chats_interface(
     service: UDLService,
 ) -> None:
@@ -447,3 +462,58 @@ async def test_reaching_the_tool_round_limit_is_visible_in_the_transcript() -> N
     texts = [event.text for event in events if isinstance(event, TextDelta)]
     assert any("could not answer" in text for text in texts)
     assert isinstance(events[-1], TurnEnded)
+
+
+async def test_a_chat_can_be_attached_to_an_item_and_detached_again(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "26.1")
+    assert task is not None
+    chat = await started(service)
+    assert chat.about is None
+    token = as_owner()
+    try:
+        attached: object = await service.call(
+            "orch_chat_about",
+            {"chat": chat.id, "item": "task:udl:26.1", "quote": "the line"},
+        )
+    finally:
+        current_principal.reset(token)
+    assert isinstance(attached, ChatInfo)
+    assert attached.about is not None
+    assert attached.about.item == "task:udl:26.1"
+    assert attached.about.quote == "the line"
+    read: object = await service.call("orch_chat_get", {"chat": chat.id})
+    assert isinstance(read, ChatInfo)
+    assert read.about == attached.about
+    token = as_owner()
+    try:
+        cleared: object = await service.call("orch_chat_about", {"chat": chat.id, "item": ""})
+    finally:
+        current_principal.reset(token)
+    assert isinstance(cleared, ChatInfo)
+    assert cleared.about is None
+
+
+async def test_attaching_a_chat_to_an_unreadable_item_is_refused(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.errors import NotAllowed
+    from udl.plugins.apps.orch import reading
+
+    chat = await started(service)
+
+    async def cannot(_service: object, _who: object, _project: str) -> bool:
+        return False
+
+    monkeypatch.setattr(reading, "readable", cannot)
+    token = as_owner()
+    try:
+        with pytest.raises(NotAllowed):
+            await service.call(
+                "orch_chat_about", {"chat": chat.id, "item": "task:udl:26.1"}
+            )
+    finally:
+        current_principal.reset(token)
+    read: object = await service.call("orch_chat_get", {"chat": chat.id})
+    assert isinstance(read, ChatInfo)
+    assert read.about is None

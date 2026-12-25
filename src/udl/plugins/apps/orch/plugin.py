@@ -98,6 +98,7 @@ from udl.plugins.apps.orch.agents import (
 )
 from udl.plugins.apps.orch.chat import (
     AskPermissionRequest,
+    ChatAbout,
     ChatInfo,
     ChatList,
     Chats,
@@ -107,6 +108,7 @@ from udl.plugins.apps.orch.chat import (
     PermissionAnswer,
     PermissionRequest,
     SendChatRequest,
+    SetChatAboutRequest,
     StartChatRequest,
     StopChatRequest,
 )
@@ -847,6 +849,7 @@ _WORKSPACE_OPERATIONS: Final = (
     "send",
     "chat_start",
     "chat_send",
+    "chat_about",
     "chat_list",
     "chat_get",
     "chat_stop",
@@ -1588,6 +1591,16 @@ class Orch(AppPlugin[OrchSettings]):
                 cli=CLISpec(path=(*_CHATS, "send"), arguments=("chat", "text")),
             ),
             cls.operation(
+                "chat_about",
+                title="Attach a chat to an item",
+                hints=OperationHints(open_world=True, local=True),
+                cli=CLISpec(
+                    path=(*_CHATS, "about"),
+                    arguments=("chat",),
+                    options={"item": "--item", "quote": "--quote"},
+                ),
+            ),
+            cls.operation(
                 "chat_list",
                 title="Your chats",
                 hints=OperationHints(read_only=True),
@@ -1670,6 +1683,17 @@ class Orch(AppPlugin[OrchSettings]):
         """Say something to a chat: one turn of its harness, streamed into the chat's events."""
         chat = await self._chat(request.chat)
         return await self.chats.send(chat, request.text, draft=request.draft)
+
+    async def chat_about(self, request: SetChatAboutRequest) -> ChatInfo:
+        """Attach a chat to an item (a task, feature or question), or detach it with an empty
+        item. What it is about is then given to every turn."""
+        chat = await self._chat(request.chat)
+        about = (
+            ChatAbout(item=request.item, note=request.note, quote=request.quote)
+            if request.item
+            else None
+        )
+        return await self.chats.attach(chat, about)
 
     async def chat_list(self, request: ListChatsRequest) -> ChatList:
         """Your chats (only udl's owner asks for every chat: a chat's token sees its own)."""

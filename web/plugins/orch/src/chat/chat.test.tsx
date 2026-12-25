@@ -6,6 +6,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { JsonObject, PanelProps } from "@udl/ui-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setCurrentAbout, setPlace } from "../chatLink";
 import { fakeCtx } from "../testing/fake";
 import { ChatPanel } from "./chat";
 
@@ -101,6 +102,7 @@ function answered(over: JsonObject = {}) {
 
 beforeEach(() => {
 	localStorage.clear();
+	setCurrentAbout(null);
 });
 
 describe("the chat's panel", () => {
@@ -422,5 +424,156 @@ describe("the chat's panel", () => {
 		expect(await screen.findByLabelText("Completions")).toBeTruthy();
 		fireEvent.select(box);
 		expect(screen.getByLabelText("Completions")).toBeTruthy();
+	});
+});
+
+describe("the chat's pop-out and return (66.4)", () => {
+	it("puts an answer in the comment of the item the chat is about, and remembers where it went", async () => {
+		const about = { item: "task:udl:1", note: null, quote: "" };
+		const { fake, props } = panel((name) =>
+			name === "orch_chat_list" ? { items: [chat({ about })] } : chat({ about }),
+		);
+		render(<ChatPanel {...props} />);
+		const transcript = await screen.findByLabelText("Transcript");
+		fireEvent.click(within(transcript).getByRole("button", { name: "Put in my comment" }));
+		expect(JSON.parse(localStorage.getItem("udl-comments-draft:task:udl:1") ?? "{}")).toMatchObject(
+			{
+				text: expect.stringContaining("the queue is fine."),
+			},
+		);
+		expect(fake.toasts.some((one) => one.message.includes("task:udl:1"))).toBe(true);
+	});
+
+	it("returns a chat to its comment box and says it is open in the box when the box claimed it", async () => {
+		const about = { item: "task:udl:1", note: null, quote: "" };
+		localStorage.setItem("udl-chat-place:c-1", "box");
+		const { close, props } = panel((name) =>
+			name === "orch_chat_list" ? { items: [chat({ about })] } : chat({ about }),
+		);
+		const { unmount } = render(<ChatPanel {...props} />);
+		expect(await screen.findByText("This chat is open in the comment box.")).toBeTruthy();
+		expect(screen.queryByLabelText("Transcript")).toBeNull();
+		unmount();
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("box");
+
+		// (A chat not claimed by the box is the panel's, and Return hands it back.)
+		localStorage.removeItem("udl-chat-place:c-1");
+		const second = panel((name) =>
+			name === "orch_chat_list" ? { items: [chat({ about })] } : chat({ about }),
+		);
+		render(<ChatPanel {...second.props} />);
+		const back = await screen.findByRole("button", { name: "Return to comment box" });
+		fireEvent.click(back);
+		expect(second.close).toHaveBeenCalled();
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("box");
+		expect(localStorage.getItem("udl-comments-chat:task:udl:1")).toBe("c-1");
+		expect(close).not.toHaveBeenCalled();
+	});
+
+	it("hides the pop-out button when there is no chat, and pops out when there is one", async () => {
+		const { props } = panel((name) => (name === "orch_chat_list" ? { items: [] } : { items: [] }));
+		const first = render(<ChatPanel {...props} />);
+		await waitFor(() => {
+			expect(screen.queryByRole("button", { name: "Pop the chat out" })).toBeNull();
+		});
+		first.unmount();
+
+		const about = { item: "task:udl:1", note: null, quote: "" };
+		const second = panel((name) =>
+			name === "orch_chat_list" ? { items: [chat({ about })] } : chat({ about }),
+		);
+		render(<ChatPanel {...second.props} />);
+		await screen.findByLabelText("Transcript");
+		fireEvent.click(screen.getByRole("button", { name: "Pop the chat out" }));
+		expect(second.popOut).toHaveBeenCalledOnce();
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("window");
+	});
+});
+
+describe("a chat's item and attaching it (66.4)", () => {
+	it("shows what the chat is about in the header, with a link to it", async () => {
+		const about = { item: "task:udl:26.1", note: null, quote: "" };
+		const { props } = panel((name) =>
+			name === "orch_chat_list" ? { items: [chat({ about })] } : chat({ about }),
+		);
+		render(<ChatPanel {...props} />);
+		const link = await screen.findByRole("link", { name: "26.1" });
+		expect(link.getAttribute("href")).toBe("/ui/p/orch/tasks/26.1");
+		expect(screen.getByText("About")).toBeTruthy();
+	});
+
+	it("attaches the chat on show to the item whose page is open", async () => {
+		setCurrentAbout("task:udl:26.1");
+		let attached = false;
+		const { fake, props } = panel((name) => {
+			const about = attached ? { item: "task:udl:26.1", note: null, quote: "" } : null;
+			if (name === "orch_chat_list") return { items: [chat({ about })] };
+			if (name === "orch_chat_about") {
+				attached = true;
+				return chat({ about });
+			}
+			return chat({ about });
+		});
+		render(<ChatPanel {...props} />);
+		const button = await screen.findByRole("button", { name: "Talk about this task" });
+		fireEvent.click(button);
+		await waitFor(() => {
+			expect(fake.calls.find((one) => one.name === "orch_chat_about")?.request).toEqual({
+				chat: "c-1",
+				item: "task:udl:26.1",
+			});
+		});
+		expect(fake.toasts.some((one) => one.message.includes("task:udl:26.1"))).toBe(true);
+	});
+});
+
+describe("a chat's window and deleted item (66.4)", () => {
+	it("gives the chat back to the box when its window closes", async () => {
+		window.history.pushState({}, "", "/ui/panel/orch/chat");
+		setPlace("c-1", "window");
+		const { props } = panel(answered());
+		render(<ChatPanel {...props} />);
+		await screen.findByLabelText("Transcript");
+		fireEvent(window, new Event("pagehide"));
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBeNull();
+		window.history.pushState({}, "", "/");
+	});
+
+	it("says why when attaching to an item deleted meanwhile fails", async () => {
+		setCurrentAbout("task:udl:26.1");
+		const { fake, props } = panel((name) => {
+			if (name === "orch_chat_about") throw new Error("does_not_exist: Task gone");
+			if (name === "orch_chat_list") return { items: [chat()] };
+			return chat();
+		});
+		render(<ChatPanel {...props} />);
+		const button = await screen.findByRole("button", { name: "Talk about this task" });
+		fireEvent.click(button);
+		await waitFor(() => {
+			expect(fake.toasts.some((one) => one.kind === "error")).toBe(true);
+		});
+		expect(fake.toasts.some((one) => one.kind === "success")).toBe(false);
+	});
+});
+
+describe("chat window controls (66.4)", () => {
+	it("calls popOut without moving a chat that is already in its window", async () => {
+		window.history.pushState({}, "", "/ui/panel/orch/chat");
+		setPlace("c-1", "window");
+		const { props } = panel(answered());
+		render(<ChatPanel {...props} />);
+		fireEvent.click(await screen.findByRole("button", { name: "Pop the chat out" }));
+		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("window");
+		window.history.pushState({}, "", "/");
+	});
+
+	it("starts a new chat from the plus button", async () => {
+		localStorage.setItem("udl.orch.chat", "c-1");
+		const { props } = panel(answered());
+		render(<ChatPanel {...props} />);
+		fireEvent.click(await screen.findByRole("button", { name: "Start a new chat" }));
+		await waitFor(() => {
+			expect(localStorage.getItem("udl.orch.chat")).toBeNull();
+		});
 	});
 });

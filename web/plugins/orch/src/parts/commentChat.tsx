@@ -9,6 +9,14 @@ import type { UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { blocksOf } from "../chat/blocks";
 import { Permission } from "../chat/permission";
+import {
+	clearPlace,
+	readPlace,
+	sendReturn,
+	setPlace,
+	showInPanel,
+	useChatPlace,
+} from "../chatLink";
 import { codeOf, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import { type Chat, chatOf, chatsOf } from "../model";
@@ -105,6 +113,26 @@ export function CommentChat({
 	const timer = useRef<number | null>(null);
 	const alive = useRef(true);
 	chatId.current = chat?.id ?? chatId.current;
+	const place = useChatPlace(chat?.id ?? "");
+
+	// (The box is where a chat about this item lives, unless a panel or window claimed it.)
+	useEffect(() => {
+		if (chat === null) return;
+		if (readPlace(chat.id) === null) setPlace(chat.id, "box");
+	}, [chat]);
+
+	useEffect(() => {
+		if (chat === null) return;
+		const id = chat.id;
+		const onHide = (): void => {
+			if (readPlace(id) === "box") clearPlace(id);
+		};
+		window.addEventListener("pagehide", onHide);
+		return () => {
+			window.removeEventListener("pagehide", onHide);
+			if (readPlace(id) === "box") clearPlace(id);
+		};
+	}, [chat]);
 
 	const stopTimer = useCallback(() => {
 		if (timer.current !== null) {
@@ -349,10 +377,64 @@ export function CommentChat({
 						</select>
 					</label>
 				)}
-				<button className="btn btn-ghost btn-xs ml-auto" onClick={onClose} type="button">
-					Close chat
-				</button>
+				<div className="ml-auto flex flex-wrap items-center gap-1">
+					{chat !== null && ctx.openPanel !== undefined && (
+						<button
+							className="btn btn-ghost btn-xs"
+							onClick={() => {
+								showInPanel(chat.id);
+								setPlace(chat.id, "panel");
+								ctx.openPanel?.("orch/chat");
+							}}
+							type="button"
+						>
+							Open in side panel
+						</button>
+					)}
+					{chat !== null && (
+						<button
+							className="btn btn-ghost btn-xs hidden sm:inline-flex"
+							onClick={() => {
+								const opened = window.open(
+									"/ui/panel/orch/chat",
+									"udl-panel-orch-chat",
+									"popup=yes,width=480,height=900",
+								);
+								if (opened === null) {
+									ctx.toast("The browser blocked the chat window.", "warning");
+									return;
+								}
+								setPlace(chat.id, "window");
+								ctx.closePanel?.("orch/chat");
+							}}
+							type="button"
+						>
+							Pop out
+						</button>
+					)}
+					<button className="btn btn-ghost btn-xs" onClick={onClose} type="button">
+						Close chat
+					</button>
+				</div>
 			</header>
+			{chat !== null && place === "panel" && (
+				<output className="block text-xs opacity-70">This chat is open in the side panel.</output>
+			)}
+			{chat !== null && place === "window" && (
+				<output className="flex flex-wrap items-center gap-1 text-xs opacity-70">
+					<span>This chat is open in its own window.</span>
+					<button
+						className="btn btn-ghost btn-xs"
+						onClick={() => {
+							setPlace(chat.id, "box");
+							sendReturn(chat.id);
+						}}
+						type="button"
+					>
+						Bring it back
+					</button>
+				</output>
+			)}
 			{quote !== "" && (
 				<blockquote className="border-l-2 border-base-content/30 pl-2 text-xs opacity-70">
 					{`Quoted: ${quote}`}
@@ -375,71 +457,73 @@ export function CommentChat({
 					{error}
 				</p>
 			)}
-			<section
-				aria-label="Comment chat transcript"
-				className="flex max-h-80 flex-col gap-2 overflow-y-auto"
-			>
-				{chat !== null && blocks.length === 0 && (
-					<p className="text-xs opacity-70">
-						{chat.last_text !== "" ? chat.last_text : "Nothing said yet."}
-					</p>
-				)}
-				{blocks.map((block, index) => {
-					const key = `${block.kind}-${index}`;
-					if (block.kind === "said") {
+			{place !== "panel" && place !== "window" && (
+				<section
+					aria-label="Comment chat transcript"
+					className="flex max-h-80 flex-col gap-2 overflow-y-auto"
+				>
+					{chat !== null && blocks.length === 0 && (
+						<p className="text-xs opacity-70">
+							{chat.last_text !== "" ? chat.last_text : "Nothing said yet."}
+						</p>
+					)}
+					{blocks.map((block, index) => {
+						const key = `${block.kind}-${index}`;
+						if (block.kind === "said") {
+							return (
+								<p
+									className="ml-6 self-end whitespace-pre-wrap rounded-lg bg-base-200 px-2 py-1"
+									key={key}
+								>
+									{block.text}
+								</p>
+							);
+						}
+						if (block.kind === "text") {
+							return (
+								<section
+									aria-label="Answer"
+									className="flex flex-col gap-1 rounded-lg border border-base-content/10 p-2"
+									key={key}
+								>
+									<Markdown text={block.text} />
+									<div className="flex flex-wrap gap-1">
+										<button
+											className="btn btn-ghost btn-xs"
+											onClick={() => onInsert(block.text)}
+											type="button"
+										>
+											Insert
+										</button>
+										<button
+											className="btn btn-ghost btn-xs"
+											onClick={() => setProposed(block.text)}
+											type="button"
+										>
+											Replace my draft
+										</button>
+									</div>
+								</section>
+							);
+						}
+						if (block.kind === "tool") {
+							return (
+								<p className="text-xs opacity-70" key={key}>
+									{`${block.name}${block.summary === "" ? "" : ` — ${block.summary}`}${
+										block.ok === false ? " (failed)" : ""
+									}`}
+								</p>
+							);
+						}
 						return (
-							<p
-								className="ml-6 self-end whitespace-pre-wrap rounded-lg bg-base-200 px-2 py-1"
-								key={key}
-							>
+							<p className="text-xs text-warning" key={key}>
 								{block.text}
 							</p>
 						);
-					}
-					if (block.kind === "text") {
-						return (
-							<section
-								aria-label="Answer"
-								className="flex flex-col gap-1 rounded-lg border border-base-content/10 p-2"
-								key={key}
-							>
-								<Markdown text={block.text} />
-								<div className="flex flex-wrap gap-1">
-									<button
-										className="btn btn-ghost btn-xs"
-										onClick={() => onInsert(block.text)}
-										type="button"
-									>
-										Insert
-									</button>
-									<button
-										className="btn btn-ghost btn-xs"
-										onClick={() => setProposed(block.text)}
-										type="button"
-									>
-										Replace my draft
-									</button>
-								</div>
-							</section>
-						);
-					}
-					if (block.kind === "tool") {
-						return (
-							<p className="text-xs opacity-70" key={key}>
-								{`${block.name}${block.summary === "" ? "" : ` — ${block.summary}`}${
-									block.ok === false ? " (failed)" : ""
-								}`}
-							</p>
-						);
-					}
-					return (
-						<p className="text-xs text-warning" key={key}>
-							{block.text}
-						</p>
-					);
-				})}
-				{running && <p className="text-xs opacity-70">The model is answering…</p>}
-			</section>
+					})}
+					{running && <p className="text-xs opacity-70">The model is answering…</p>}
+				</section>
+			)}
 			{proposed !== null && (
 				<section
 					aria-label="Draft change"
@@ -475,7 +559,7 @@ export function CommentChat({
 					</div>
 				</section>
 			)}
-			{chat !== null && chat.permission !== null && (
+			{chat !== null && chat.permission !== null && place !== "panel" && place !== "window" && (
 				<Permission
 					chat={chat}
 					onAnswer={async (request, decision, message) => {
@@ -489,29 +573,31 @@ export function CommentChat({
 					}}
 				/>
 			)}
-			<div className="flex items-end gap-1">
-				<textarea
-					aria-label="Question"
-					className="textarea textarea-bordered min-h-16 flex-1 text-sm"
-					onChange={(event) => setQuestion(event.target.value)}
-					onKeyDown={(event) => {
-						if (event.key === "Enter" && !event.shiftKey) {
-							event.preventDefault();
-							void send();
-						}
-					}}
-					placeholder="Ask about this comment…"
-					value={question}
-				/>
-				<button
-					className="btn btn-primary btn-xs"
-					disabled={asking || question.trim() === ""}
-					onClick={() => void send()}
-					type="button"
-				>
-					{asking ? "Sending…" : "Send"}
-				</button>
-			</div>
+			{place !== "panel" && place !== "window" && (
+				<div className="flex items-end gap-1">
+					<textarea
+						aria-label="Question"
+						className="textarea textarea-bordered min-h-16 flex-1 text-sm"
+						onChange={(event) => setQuestion(event.target.value)}
+						onKeyDown={(event) => {
+							if (event.key === "Enter" && !event.shiftKey) {
+								event.preventDefault();
+								void send();
+							}
+						}}
+						placeholder="Ask about this comment…"
+						value={question}
+					/>
+					<button
+						className="btn btn-primary btn-xs"
+						disabled={asking || question.trim() === ""}
+						onClick={() => void send()}
+						type="button"
+					>
+						{asking ? "Sending…" : "Send"}
+					</button>
+				</div>
+			)}
 			<p className="text-xs opacity-60">
 				Each turn is given the item, the thread and your draft as they are then.
 			</p>

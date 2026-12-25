@@ -245,6 +245,19 @@ class StartChatRequest(_Model):
         return self
 
 
+class SetChatAboutRequest(_Model):
+    """Attaching a chat to an item (66.4): what it is about, as `task:<project>:<key>`."""
+
+    chat: UUID
+    """The chat."""
+    item: Text = ""
+    """The item it is about (empty: detach it)."""
+    note: UUID | None = None
+    """The note in the thread it was opened from, when one was."""
+    quote: Text = ""
+    """The quoted text, when it was opened from a selection."""
+
+
 class SendChatRequest(_Model):
     """Saying something to a chat, which is one turn of its harness."""
 
@@ -423,6 +436,18 @@ class Chats:
         refused)."""
 
     # -- starting ------------------------------------------------------------------------------
+
+    async def attach(self, chat: stored.Chat, about: ChatAbout | None) -> ChatInfo:
+        """Attach `chat` to the item in `about` (or detach it when `about` is None). The item's
+        project must be one its person may read."""
+        if about is not None and about.item:
+            project = reading.project_of(about.item)
+            who = await reading.principal_for(self._service, self._records, chat.owner)
+            if not await reading.readable(self._service, who, project):
+                raise NotAllowed("You may not read that item's project")
+        saved = await self._records.save(chat.model_copy(update={"about": about}))
+        await self._live(saved, "orch.chat.event", {"chat": str(saved.id), "kind": "about"})
+        return await self.info(saved, limit=0)
 
     async def start(self, request: StartChatRequest, *, owner: str) -> ChatInfo:
         """Start a chat: the person's harness, in their folder, with a token of its own (and

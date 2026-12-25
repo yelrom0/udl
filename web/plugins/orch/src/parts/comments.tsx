@@ -1,6 +1,7 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { completed, completing, matching } from "../chat/keys";
+import { subscribeDraft } from "../chatLink";
 import { useKeys } from "../hooks";
 import { asArray, asObject, asText, messageOf } from "../json";
 import { Markdown } from "../markdown";
@@ -317,6 +318,20 @@ export function Comments({
 			document.removeEventListener("keyup", onUp);
 		};
 	}, [ctx, notes, spec]);
+
+	useEffect(
+		() =>
+			subscribeDraft(item, () => {
+				const draft = loadDraft(item);
+				setKind(draft?.kind ?? "progress");
+				setText(draft?.text ?? "");
+				setReplyTo(draft?.replyTo ?? null);
+				setPicked(draft?.mentions ?? []);
+				setRemoved(null);
+				setError(null);
+			}),
+		[item],
+	);
 
 	useEffect(() => {
 		if (loadedItem !== item || typeof localStorage === "undefined") return;
@@ -822,10 +837,10 @@ export function Comments({
 									setQuote("");
 									setChatOpen(true);
 								}}
-								title="Chat about this comment (Ctrl+J)"
+								title="Chat about this (Ctrl+J)"
 								type="button"
 							>
-								Chat
+								Chat about this
 							</button>
 						)}
 						{replaceUndo !== null && (

@@ -1,5 +1,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { useEffect } from "react";
+import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { featureCrumbs } from "../crumbs";
 import { useFeature } from "../hooks";
@@ -39,6 +41,11 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 	const reading = info === null && error === null;
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `feature/${key}`;
+	useEffect(() => {
+		if (project === "" || key === "") return;
+		setCurrentAbout(`feature:${project}:${key}`);
+		return () => setCurrentAbout(null);
+	}, [project, key]);
 	const entries: readonly Entry[] = [
 		specEntry(specHeadings(info?.spec ?? "")),
 		entryOf("tasks", "Tasks"),

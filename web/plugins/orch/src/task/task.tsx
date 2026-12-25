@@ -1,5 +1,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { useEffect } from "react";
+import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { taskCrumbs } from "../crumbs";
 import { useTask } from "../hooks";
@@ -32,6 +34,11 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 	const reading = info === null && error === null;
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `task/${key}`;
+	useEffect(() => {
+		if (project === "" || key === "") return;
+		setCurrentAbout(`task:${project}:${key}`);
+		return () => setCurrentAbout(null);
+	}, [project, key]);
 	const entries: readonly Entry[] = [
 		specEntry(specHeadings(task?.spec ?? "")),
 		entryOf("notes", "Comments"),
