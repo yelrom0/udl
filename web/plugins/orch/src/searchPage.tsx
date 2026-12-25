@@ -26,7 +26,7 @@ const WORDS: Readonly<Record<string, string>> = {
  */
 export const SearchPage: Component<RouteProps> = ({ ctx, search }) => {
 	const query = queryOf(search);
-	const page = usePageProject(ctx, "search", search);
+	const page = usePageProject(ctx, "search", search, true);
 	const ready = page.loaded && page.error === null;
 	const { tasks, error } = useSearch(ctx, query, page.project, ready);
 	const shownError = page.error ?? error;

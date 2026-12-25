@@ -106,14 +106,17 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 		}
 	}, [active, open]);
 
+	const path = pagePath();
+	const route = routeOfPath(path);
+	const pageNeedsProject = route !== "" && needsProject(route);
 	const inAddress = addressProject();
 	const addressKnown = inAddress === "" || projects.some((one) => one.name === inAddress);
-	const current = !addressKnown
-		? ""
-		: (projects.find((one) => one.name === inAddress)?.name ??
-			projects.find((one) => one.name === selected)?.name ??
-			projects[0]?.name ??
-			"");
+	const chosen = projects.find((one) => one.name === selected)?.name ?? projects[0]?.name ?? "";
+	const current = !pageNeedsProject
+		? chosen
+		: !addressKnown
+			? ""
+			: (projects.find((one) => one.name === inAddress)?.name ?? chosen);
 	const label = current === "" ? "Choose a project" : current;
 	const matching = useMemo(() => projects.filter((one) => fits(one, query)), [projects, query]);
 
@@ -144,9 +147,7 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 		chooseProject(name);
 		setOpen(false);
 		setQuery("");
-		const path = pagePath();
-		const route = routeOfPath(path);
-		if (route !== "" && needsProject(route)) {
+		if (pageNeedsProject) {
 			ctx.navigate?.(`${path}${projectQuery(name)}`);
 		}
 	};

@@ -299,30 +299,34 @@ function Layout() {
 				<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
 				<div className="drawer-side z-10">
 					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
-					{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
-					{!wide ? (
-						<aside className="udl-header-start w-full border-b border-base-300 p-2">
-							<HeaderPoint place="start" />
-						</aside>
-					) : null}
-					<Menu
-						pages={shownPages}
-						path={path}
-						settingsActive={onSettings}
-						onNavigate={() => {
-							// (On a phone the nav covers the page: choosing a page closes it.)
-							if (nav.current !== null) {
-								nav.current.checked = false;
-							}
-						}}
-						footer={
-							wide ? undefined : (
-								<div className="flex items-center justify-between gap-2 border-t border-base-300 p-2">
-									<ThemeAndSignOut onSignOut={signOutNow} />
-								</div>
-							)
-						}
-					/>
+					<div className="flex h-full w-full flex-col">
+						{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
+						{!wide ? (
+							<aside className="udl-header-start w-full border-b border-base-300 p-2">
+								<HeaderPoint place="start" />
+							</aside>
+						) : null}
+						<div className="min-h-0 flex-1">
+							<Menu
+								pages={shownPages}
+								path={path}
+								settingsActive={onSettings}
+								onNavigate={() => {
+									// (On a phone the nav covers the page: choosing a page closes it.)
+									if (nav.current !== null) {
+										nav.current.checked = false;
+									}
+								}}
+								footer={
+									wide ? undefined : (
+										<div className="flex items-center justify-between gap-2 border-t border-base-300 p-2">
+											<ThemeAndSignOut onSignOut={signOutNow} />
+										</div>
+									)
+								}
+							/>
+						</div>
+					</div>
 				</div>
 				<div className="drawer-content flex min-h-0 flex-col">
 					{preferenceError === null ? null : (

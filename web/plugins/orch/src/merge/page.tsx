@@ -31,7 +31,7 @@ const ACTIONS = "What only a person can do: now, then after, then later.";
  * events, so a merge lands without a reload.
  */
 export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
-	const page = usePageProject(ctx, "merge", search);
+	const page = usePageProject(ctx, "merge", search, true);
 	const ready = page.loaded && page.error === null;
 	const { inbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
 	const shownError = page.error ?? error;
@@ -81,7 +81,7 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
  * inbox's list at full width rather than the strip the inbox shows.
  */
 export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
-	const page = usePageProject(ctx, "actions", search);
+	const page = usePageProject(ctx, "actions", search, true);
 	const ready = page.loaded && page.error === null;
 	const { inbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
 	const shownError = page.error ?? error;

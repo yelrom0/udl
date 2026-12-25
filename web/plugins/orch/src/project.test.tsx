@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { JsonValue } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { usePageProject } from "./hooks";
+import { useKeys, usePageProject } from "./hooks";
 import {
 	chooseProject,
 	needsProject,
@@ -113,7 +113,7 @@ describe("usePageProject (45.12)", () => {
 		chooseProject("zebra");
 		const fake = fakeCtx(() => TWO);
 		const before = window.history.length;
-		const { result } = renderHook(() => usePageProject(fake.ctx, "board", {}));
+		const { result } = renderHook(() => usePageProject(fake.ctx, "board", {}, true));
 		await waitFor(() => {
 			expect(result.current.project).toBe("zebra");
 		});
@@ -138,7 +138,7 @@ describe("usePageProject (45.12)", () => {
 
 	it("uses the first project by name when there are several and none was chosen", async () => {
 		const fake = fakeCtx(() => TWO);
-		const { result } = renderHook(() => usePageProject(fake.ctx, "merge", {}));
+		const { result } = renderHook(() => usePageProject(fake.ctx, "merge", {}, true));
 		await waitFor(() => {
 			expect(result.current.project).toBe("alpha");
 		});
@@ -197,6 +197,49 @@ describe("usePageProject (45.12)", () => {
 			expect(result.current).toMatchObject({ needed: false, project: "", error: null });
 		}
 		expect(fake.calls).toHaveLength(0);
+	});
+
+	it("does not write the project into the address by default (useKeys on pages without one)", async () => {
+		chooseProject("zebra");
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return TWO;
+			}
+			return { tasks: [], features: [], questions: [] };
+		});
+		for (const address of [
+			"/ui/w/acme/settings?tab=one",
+			"/ui/w/acme/p/orch/tasks/1.1",
+			"/ui/w/acme/p/other/page?keep=yes",
+		]) {
+			window.history.replaceState(null, "", address);
+			const { result, unmount } = renderHook(() => useKeys(fake.ctx));
+			await waitFor(() => {
+				expect(fake.calls.some((one) => one.name === "orch_list_projects")).toBe(true);
+			});
+			await settle();
+			expect(`${window.location.pathname}${window.location.search}`).toBe(address);
+			expect(result.current).toEqual([]);
+			unmount();
+		}
+	});
+
+	it("writes the address's project when asked to, but leaves another page's address alone", async () => {
+		window.history.replaceState(null, "", "/ui/w/acme/p/orch/board");
+		chooseProject("zebra");
+		const fake = fakeCtx(() => TWO);
+		const { result } = renderHook(() => usePageProject(fake.ctx, "board", {}, true));
+		await waitFor(() => {
+			expect(result.current.project).toBe("zebra");
+		});
+		expect(window.location.search).toBe("?project=zebra");
+
+		window.history.replaceState(null, "", "/ui/w/acme/p/orch/tasks/1.1?project=alpha");
+		const task = renderHook(() =>
+			usePageProject(fake.ctx, "tasks/$key", { project: "alpha" }, true),
+		);
+		expect(task.result.current).toMatchObject({ needed: false, project: "" });
+		expect(window.location.search).toBe("?project=alpha");
 	});
 
 	it("ignores a late answer for the list it no longer waits for", async () => {

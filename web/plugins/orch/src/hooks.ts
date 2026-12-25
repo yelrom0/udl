@@ -260,7 +260,7 @@ export function usePageProject(
 	ctx: UIContext,
 	path: string,
 	search: Readonly<Record<string, string>>,
-	write = true,
+	write = false,
 ): PageProject {
 	const needed = needsProject(path);
 	const requested = needed ? (search.project ?? "").trim() : "";

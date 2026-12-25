@@ -221,7 +221,7 @@ function ModelRowView({ row }: { readonly row: ModelRow }) {
  * series. A day's list and the table are read from the same series and opened in place.
  */
 export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
-	const page = usePageProject(ctx, "progress", search);
+	const page = usePageProject(ctx, "progress", search, true);
 	const project = page.project;
 	const askedRange = search.range ?? "6w";
 	const range = RANGES.some((one) => one.value === askedRange) ? askedRange : "6w";
