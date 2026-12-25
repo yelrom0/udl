@@ -7,7 +7,7 @@ import { useInbox, usePageProject } from "./hooks";
  * waits on a person without opening the plugin's page. 29.3 gives it the inbox's own cards.
  */
 export const Widget: Component<WidgetProps> = ({ ctx }) => {
-	const page = usePageProject(ctx, "widget", {});
+	const page = usePageProject(ctx, "widget", {}, false);
 	const { inbox, error } = useInbox(
 		ctx,
 		undefined,
