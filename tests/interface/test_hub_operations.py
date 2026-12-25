@@ -2434,9 +2434,9 @@ async def test_export_and_import_verify_and_move_a_workspace_audit_log(tmp_path:
         target = await services.get("copy")
         entries = await AuditLog(target.db, log_name).entries()
         assert [entry.action for entry in entries if entry.action == "get_config"]
-        report = await verify_database(target.db, log_name)
+        report = await verify_database(target.db, log_name, keys_db=services.hub)
         assert report.ok
-        assert report.foreign_key is not None
+        assert report.foreign_key is None
 
         for label, statement in (
             ("entry", "UPDATE record_audit_entry SET data = json_set(data, '$.action', 'x')"),
@@ -2462,6 +2462,64 @@ async def test_export_and_import_verify_and_move_a_workspace_audit_log(tmp_path:
                 await ops.import_workspace(ImportWorkspaceRequest(file=bad, name=label))
             found = await services.hub.list_records(Workspace, RecordQuery(where={"name": label}))
             assert not found
+
+
+async def test_export_and_import_refuse_a_log_whose_checkpoints_were_deleted(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    from udl.audit.chain import write_checkpoint
+    from udl.audit.keys import load_signing_key
+    from udl.people.operations import SetAuditEnabledRequest
+
+    hub = Hub(tmp_path)
+    hub.settings = hub.settings.model_copy(
+        update={"audit": hub.settings.audit.model_copy(update={"reads": True})}
+    )
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+        workspace = (
+            await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        )[0]
+        service = await services.get("a")
+        log_name = str(workspace.id)
+        log = AuditLog(service.db, log_name)
+        for _ in range(2001):
+            await log.append(
+                AuditEntry(
+                    log=log_name,
+                    actor="agent:a",
+                    via=AuditVia.MCP,
+                    action="get_config",
+                    outcome=AuditOutcome.OK,
+                    by=DecidedBy.AI,
+                )
+            )
+        hub_key = await load_signing_key(services.base_store())
+        await write_checkpoint(service.db, log_name, hub_key, hub.clock)
+        file = tmp_path / "export.db"
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        bad = tmp_path / "bad-checkpoints.db"
+        bad.write_bytes(file.read_bytes())
+        conn = sqlite3.connect(bad)
+        try:
+            for (name,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+            ).fetchall():
+                conn.execute(f'DROP TRIGGER "{name}"')
+            conn.execute("DELETE FROM record_audit_checkpoint")
+            conn.commit()
+        finally:
+            conn.close()
+        with pytest.raises(DatabaseError, match="no signature for entries"):
+            await ops.import_workspace(ImportWorkspaceRequest(file=bad, name="badcheckpoints"))
+        found = await services.hub.list_records(
+            Workspace, RecordQuery(where={"name": "badcheckpoints"})
+        )
+        assert not found
 
 
 async def test_export_and_import_verify_and_move_a_workspace_audit_log_on_postgres(
@@ -2502,9 +2560,9 @@ async def test_export_and_import_verify_and_move_a_workspace_audit_log_on_postgr
         target = await services.get("copy")
         entries = await AuditLog(target.db, log_name).entries()
         assert [entry.action for entry in entries if entry.action == "get_config"]
-        report = await verify_database(target.db, log_name)
+        report = await verify_database(target.db, log_name, keys_db=services.hub)
         assert report.ok
-        assert report.foreign_key is not None
+        assert report.foreign_key is None
 
 
 async def test_export_and_import_keep_a_rotated_keys_list_and_verify_on_another_hub(
@@ -2549,14 +2607,41 @@ async def test_export_and_import_keep_a_rotated_keys_list_and_verify_on_another_
         await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
         await ops.import_workspace(ImportWorkspaceRequest(file=file, name="copy"))
         target = await services.get("copy")
-        report = await verify_database(target.db, log_name)
+        report = await verify_database(target.db, log_name, keys_db=services.hub)
         assert report.ok
         other = Hub(tmp_path / "other")
         await other.seed()
         async with await other.services() as other_services:
             foreign = await verify_database(target.db, log_name, keys_db=other_services.hub)
-            assert foreign.ok
+            assert not foreign.ok
             assert foreign.foreign_key is not None
+            other_ops = HubOperations(other_services)
+            await other_ops.import_workspace(ImportWorkspaceRequest(file=file, name="copy"))
+            other_target = await other_services.get("copy")
+            imported = await verify_database(other_target.db, log_name, keys_db=other_services.hub)
+            assert imported.ok
+            from udl.audit.keys import AuditSigningKeys
+
+            other_record = (
+                await other_services.hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
+            )[0]
+            await other_services.hub.upsert_record(other_record.model_copy(update={"accepted": []}))
+            without = await verify_database(other_target.db, log_name, keys_db=other_services.hub)
+            assert not without.ok
+            await other_services.hub.upsert_record(other_record)
+            assert (await verify_database(other_target.db, log_name, keys_db=other_services.hub)).ok
+            again = tmp_path / "again.db"
+            await other_ops.export_workspace(ExportWorkspaceRequest(name="copy", file=again))
+            third = Hub(tmp_path / "third")
+            await third.seed()
+            async with await third.services() as third_services:
+                third_ops = HubOperations(third_services)
+                await third_ops.import_workspace(ImportWorkspaceRequest(file=again, name="copy"))
+                third_target = await third_services.get("copy")
+                on_third = await verify_database(
+                    third_target.db, log_name, keys_db=third_services.hub
+                )
+                assert on_third.ok
 
         bad = tmp_path / "bad-keys.db"
         bad.write_bytes(file.read_bytes())

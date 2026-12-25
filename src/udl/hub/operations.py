@@ -39,6 +39,7 @@ from udl.audit.log import move_log
 from udl.audit.models import AuditEntry, AuditEntryView, GetAuditEntryRequest
 from udl.audit.operations import audit_operations
 from udl.automations.runtime import WorkspaceRuntimeStatus
+from udl.clock import Clock
 from udl.config import DBConnectionConfig, Settings, data_dir, expand_path
 from udl.core.operations import (
     APISpec,
@@ -57,6 +58,7 @@ from udl.errors import (
     AlreadyExists,
     ConfigError,
     ConfirmationRequired,
+    DatabaseError,
     DoesNotExist,
     DuplicateKey,
     NotAllowed,
@@ -1685,10 +1687,18 @@ class HubOperations:
                     service = await self.services.get(request.name)
                     target = service.db.database(service.db.primary)
                     await source.connect()
-                    logs = await _verified_logs(source)
+                    logs = await _verified_logs(source, own_keys=True)
                     await _copy_workspace(source, target)
                     for log in logs:
                         await move_log(source, target, log)
+                    who = current_principal.get()
+                    await _accept_imported_keys(
+                        self.hub,
+                        source,
+                        logs,
+                        clock=self.services.clock,
+                        by=who.name if who is not None else "owner",
+                    )
                 finally:
                     await source.close()
             return await self._workspace(request.name)
@@ -1960,7 +1970,10 @@ def _storage_conflicts(first: StorageKey, second: StorageKey) -> bool:
 
 
 async def _verified_logs(
-    source: DBManager | DatabasePlugin, keys_db: DBManager | DatabasePlugin | None = None
+    source: DBManager | DatabasePlugin,
+    keys_db: DBManager | DatabasePlugin | None = None,
+    *,
+    own_keys: bool = False,
 ) -> list[str]:
     """Verify every audit log in `source` whole before anything is copied; return their names."""
     from udl.audit.chain import AuditGenesis, verify_database
@@ -1969,8 +1982,61 @@ async def _verified_logs(
     found = await source.list_records(AuditGenesis, RecordQuery())
     logs = sorted(one.log for one in found)
     for log in logs:
-        await verify_database(source, log, keys_db=keys_db)
+        report = await verify_database(source, log, keys_db=keys_db, own_keys=own_keys)
+        if not report.ok:
+            raise DatabaseError(
+                f"The audit log {log!r} does not verify: {'; '.join(report.findings)}",
+                hint="Keep the log that verifies.",
+            )
     return logs
+
+
+async def _accept_imported_keys(
+    hub: DBManager | DatabasePlugin,
+    source: DBManager | DatabasePlugin,
+    logs: list[str],
+    *,
+    clock: Clock,
+    by: str,
+) -> None:
+    """Record the public keys of imported logs as accepted by this hub, so a later verify
+    trusts them for those logs and no others."""
+    from udl.audit.chain import AuditGenesis, AuditLogKeys, AuditPublicKey
+    from udl.audit.keys import AuditAcceptedKey, AuditSigningKeys
+    from udl.db.records import RecordQuery
+
+    accepted: list[AuditAcceptedKey] = []
+    now = clock.now()
+    for log in logs:
+        found = await source.list_records(AuditLogKeys, RecordQuery(where={"log": log}, limit=1))
+        keys: list[AuditPublicKey] = list(found[0].keys) if found else []
+        if not keys:
+            genesis = await source.list_records(
+                AuditGenesis, RecordQuery(where={"log": log}, limit=1)
+            )
+            if genesis and genesis[0].hub_key:
+                keys = [AuditPublicKey(key=genesis[0].hub_key, since=genesis[0].started_at)]
+        for key in keys:
+            accepted.append(
+                AuditAcceptedKey(
+                    log=log,
+                    key=key.key,
+                    since=key.since,
+                    until=key.until,
+                    at=now,
+                    by=by,
+                )
+            )
+    if not accepted:
+        return
+    existing = await hub.list_records(AuditSigningKeys, RecordQuery(limit=1))
+    record = existing[0] if existing else AuditSigningKeys(id=UUID(int=0))
+    known = {(one.log, one.key) for one in record.accepted}
+    additions = [one for one in accepted if (one.log, one.key) not in known]
+    if additions:
+        await hub.upsert_record(
+            record.model_copy(update={"accepted": [*record.accepted, *additions]})
+        )
 
 
 async def _log_keys_to_write(
