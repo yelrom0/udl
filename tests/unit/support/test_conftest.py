@@ -40,6 +40,11 @@ from udl.hosts.shell import REPO_VARIABLES
 ROOT = Path(__file__).resolve().parents[3]
 """The repo, where a child pytest finds tests/conftest.py."""
 STARTED_HOME: Final = Path(os.environ["HOME"])
+SERVICE_ENV: Final = {
+    name: value for name, value in os.environ.items() if name.startswith("UDL_SERVICE_")
+}
+"""A guard container's helper service addresses: the isolated fixture clears `UDL_*`, so a child
+pytest started by a test here gets them back."""
 """The `$HOME` the run started with, read as this module is collected: before any fixture runs."""
 PROBE = "tests/unit/support/test_conftest.py::test_no_hook_variable_reaches_a_test"
 """The test that says no hook variable is in its environment."""
@@ -72,6 +77,8 @@ def child_pytest(
     out), and keeps its data there: in the repo's own `.coverage` it would erase and combine the
     data of the run it is part of."""
     flags = ["--cov", "--cov-report=", "--cov-fail-under=0"] if coverage_in else ["--no-cov"]
+    if env is not None:
+        env = {**SERVICE_ENV, **env}
     if coverage_in is not None:
         env = {
             **(os.environ if env is None else env),
