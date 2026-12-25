@@ -222,12 +222,12 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 	const currentText = useRef(text);
 	currentText.current = text;
 	const open = useRef(true);
-	useEffect(
-		() => () => {
+	useEffect(() => {
+		open.current = true;
+		return () => {
 			open.current = false;
-		},
-		[],
-	);
+		};
+	}, []);
 	const back = (at: number): void => {
 		requestAnimationFrame(() => {
 			box.current?.focus();
