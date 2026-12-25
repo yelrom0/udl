@@ -3253,6 +3253,7 @@ class Orch(AppPlugin[OrchSettings]):
         two hosts or providers share is told apart by the host (or provider) in it."""
         await self._project(request.project)
         found: list[Mentionable] = []
+        not_offered: list[str] = []
         if service.allows_local():
             try:
                 runners = await self.list_runners(ListRunnersRequest())
@@ -3263,8 +3264,12 @@ class Orch(AppPlugin[OrchSettings]):
                     if status.health.problems:
                         continue
                     if not _runner_keeps_only_udl_tools(service, status.runner):
+                        not_offered.append(f"{status.runner}: it cannot switch off its own tools")
                         continue
                     if status.host != "local" and not self.settings.hub_url:
+                        not_offered.append(
+                            f"{status.runner}@{status.host}: [apps.orch] hub_url is not set"
+                        )
                         continue
                     for model in status.models:
                         found.append(
@@ -3326,7 +3331,7 @@ class Orch(AppPlugin[OrchSettings]):
                 name = f"{name}#{suffix}"
             used.add(name)
             named.append(one.model_copy(update={"name": name}))
-        return MentionableList(models=named)
+        return MentionableList(models=named, not_offered=not_offered)
 
     async def _require_feature(self, project: str, key: str) -> stored.Feature:
         """The feature `key` of `project`, or DoesNotExist."""

@@ -432,6 +432,8 @@ class MentionableList(BaseModel):
 
     models: list[Mentionable] = Field(default_factory=list[Mentionable])
     """The models, runners first then providers."""
+    not_offered: list[str] = Field(default_factory=list[str])
+    """Why some harness models were not offered here (e.g. a remote host with no hub_url)."""
 
 
 class MergePolicy(StrEnum):

@@ -156,6 +156,7 @@ class _Line(BaseModel):
 
     type: str
     subtype: str | None = None
+    tools: list[str] | None = None
     is_error: bool = False
     result: str | None = None
     message: _Message | None = None
@@ -286,11 +287,15 @@ class ClaudeCode(AgentRunner[ClaudeCodeOptions]):
                 for line in chunk.decode(errors="replace").splitlines():
                     if not line.strip():
                         continue
-                    for event in self._events(line):
+                    for event in self._events(line, only_udl_tools=spec.only_udl_tools):
                         if isinstance(event, TurnEnded):
                             ended = event
                         else:
                             yield event
+                    if ended is not None:
+                        break
+                if ended is not None:
+                    break
         except TimeoutError:
             # (The turn ran past its turn_within: say so, rather than raising out of send().)
             ended = TurnEnded(
@@ -378,16 +383,21 @@ class ClaudeCode(AgentRunner[ClaudeCodeOptions]):
             if not spec.own_settings:
                 argv += ["--strict-mcp-config"]
         if spec.only_udl_tools:
-            argv += ["--tools", ""]
+            argv += ["--tools", "", "--setting-sources", ""]
         return argv
 
-    def _events(self, line: str) -> list[AgentEvent]:
+    def _events(self, line: str, *, only_udl_tools: bool = False) -> list[AgentEvent]:
         """What one line of the stream is (nothing, when udl does not know it)."""
         try:
             said = _Line.model_validate_json(line)
         except ValueError:
             log.debug("claude said a line udl cannot read: %r", line[:200])
             return []
+        if only_udl_tools and said.type == "system" and said.subtype == "init":
+            bad = [tool for tool in (said.tools or []) if not tool.startswith("mcp__udl__")]
+            if bad:
+                why = "Claude Code kept tools other than udl's: " + ", ".join(bad)
+                return [RunnerFailed(message=why), TurnEnded(reason=TurnReason.ERROR, text=why)]
         if said.type == "assistant" and said.message is not None:
             return self._content(said.message)
         if said.type == "user" and said.message is not None:
