@@ -8,6 +8,7 @@ import {
 	API_KEY,
 	acceptPasswordInvite,
 	addVirtualAuthenticator,
+	gotoWorkspace,
 	hub,
 	INITIALIZE,
 	MCP_HEADERS,
@@ -111,7 +112,7 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 		await seedProject(page, url, "default", "beta", "b1", "Beta screens", "Beta work");
 
 		// 2. They open the link, accept with a passkey, sign out and sign in again with it.
-		await page.goto(`${url}/ui/invite#${inviteToken}`);
+		await gotoWorkspace(page, `${url}/ui/invite#${inviteToken}`);
 		await expect(page.getByRole("heading", { name: "Join default" })).toBeVisible();
 		await addVirtualAuthenticator(page);
 		await page.getByLabel("Handle").fill(handle);
@@ -126,7 +127,7 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 		await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 
 		// 3. They make a personal token on the account page.
-		await page.goto(`${url}/ui/account`);
+		await gotoWorkspace(page, `${url}/ui/account`);
 		await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 		const tokens = section(page, "Personal tokens");
 		await tokens.getByLabel("Token name").fill("phase32-laptop");
@@ -246,7 +247,7 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 			"phase32-oauth",
 			{ endpoint: serverMetadata.authorization_endpoint },
 		);
-		await page.goto(`${url}/ui/authorize#${requestId}`);
+		await gotoWorkspace(page, `${url}/ui/authorize#${requestId}`);
 		await expect(
 			page.getByRole("heading", { name: "Allow Phase 32 app to connect?" }),
 		).toBeVisible();
@@ -257,7 +258,7 @@ test("Phase 32: invitation, passkey, token, CLI, OAuth MCP, then disabled", asyn
 		const continueLink = page.getByRole("link", { name: "Continue to Phase 32 app" });
 		await expect(continueLink).toHaveAttribute("target", "_blank");
 		const [opened] = await Promise.all([page.context().waitForEvent("page"), continueLink.click()]);
-		await opened.waitForURL(/\/ui\/account\?code=/);
+		await opened.waitForURL(/\/ui\/w\/default\/account\?code=/);
 		const returned = new URL(opened.url());
 		const code = returned.searchParams.get("code") ?? "";
 		expect(code).not.toBe("");

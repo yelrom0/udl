@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
+import { gotoWorkspace } from "./helpers";
 
 /**
  * 29.2's proof, in a real browser: `web/plugins/orch` is the orchestrator's own UI plugin,
@@ -53,7 +54,7 @@ test("every page the manifest contributes draws its heading, in the plugin's sha
 	page,
 }) => {
 	for (const [route, heading] of PAGES) {
-		await page.goto(`/ui/p/orch/${route}`);
+		await gotoWorkspace(page, `/ui/p/orch/${route}`);
 
 		await expect(
 			page
@@ -70,7 +71,7 @@ test("every page the manifest contributes draws its heading, in the plugin's sha
 });
 
 test("its nav is in the drawer, Progress after Board (Q-8)", async ({ page }) => {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 
 	const drawer = page.locator(".drawer-side");
 	// (The plugin's nav arrives with its manifest, which the shell reads as the page loads: on a
@@ -93,7 +94,7 @@ test("its nav is in the drawer, Progress after Board (Q-8)", async ({ page }) =>
 });
 
 test("its widget is on the dashboard, counting what waits on a person", async ({ page }) => {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 
 	const slots = page.locator(".udl-plugin-slot");
 	await expect
@@ -490,7 +491,7 @@ test("the story: a drag, a transcript, a question, an answer, and a pull, throug
 }, testInfo) => {
 	// (The story waits on sessions, polls and a bot: far longer than a page's own 30 seconds.)
 	test.setTimeout(600_000);
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	const seeded = await setup(page, `${testInfo.project.name}-story`);
 	// (The dispatcher reads its agents when udl starts (27.7), and a browser test can only make
 	// them once it runs: udl starts again, as a person's would after they set the agents up.)
@@ -573,7 +574,7 @@ test("the story: a drag, a transcript, a question, an answer, and a pull, throug
 	await call(page, "assign", { project: "udl", key: seeded.story, agent: seeded.worker });
 
 	// -- the board: a suggestion dragged onto an agent goes to work, live (29.4's step) ---------
-	await page.goto("/ui/p/orch/board");
+	await gotoWorkspace(page, "/ui/p/orch/board");
 	await expect(named(page, "Suggested")).toBeVisible();
 	await named(page, `Suggested: ${seeded.dragged} The dragged task`).dispatchEvent("dragstart");
 	await named(page, seeded.watcher).dispatchEvent("drop");
@@ -590,7 +591,7 @@ test("the story: a drag, a transcript, a question, an answer, and a pull, throug
 	await call(page, "pause_agent", { name: seeded.watcher });
 
 	// -- the agent's page: its transcript, as the session streams it (29.6's step) --------------
-	await page.goto(`/ui/p/orch/agents/${seeded.watcher}`);
+	await gotoWorkspace(page, `/ui/p/orch/agents/${seeded.watcher}`);
 	// (It is in one, and the page says so — not "it is not in a session".)
 	await expect(named(page, "Session")).toContainText("running", { timeout: 30_000 });
 	const transcript = named(page, "Transcript");
@@ -601,7 +602,7 @@ test("the story: a drag, a transcript, a question, an answer, and a pull, throug
 	await expect(transcript.getByText(/orch_get_task/)).toHaveCount(2, { timeout: 60_000 });
 
 	// -- the Q&A page: the agent asks, and the person answers (29.7's page) ---------------------
-	await page.goto("/ui/p/orch/questions");
+	await gotoWorkspace(page, "/ui/p/orch/questions");
 	const blocking = page.getByRole("region", { name: "Blocking" });
 	await expect(blocking.getByText("Which way?")).toBeVisible({ timeout: 90_000 });
 	await expect(blocking.getByText("Shall I carry on?")).toBeVisible({ timeout: 90_000 });
@@ -707,14 +708,14 @@ test("the story: a drag, a transcript, a question, an answer, and a pull, throug
 		.toBe(true);
 
 	// -- the task's page: ready, with its pull, its readiness and its decision ------------------
-	await page.goto(`/ui/p/orch/tasks/${seeded.story}`);
+	await gotoWorkspace(page, `/ui/p/orch/tasks/${seeded.story}`);
 	await expect(named(page, "State").getByText("ready")).toBeVisible({ timeout: 30_000 });
 	await expect(named(page, "Pull")).toContainText("Ready to merge");
 	const notes = page.getByRole("list", { name: "Comments" });
 	await expect(notes).toContainText("The right way.");
 
 	// -- the progress page: the history, drawn (29.11's step) ----------------------------------
-	await page.goto("/ui/p/orch/progress?project=udl");
+	await gotoWorkspace(page, "/ui/p/orch/progress?project=udl");
 	await expect(named(page, "The burn-up's lines")).toBeVisible({ timeout: 30_000 });
 	await expect(
 		named(page, "By feature").locator("li").filter({ hasText: seeded.feature }),
@@ -725,7 +726,7 @@ test("the chat allows a permission and assigns a task, and the Board has it (29.
 	page,
 }, testInfo) => {
 	test.setTimeout(600_000);
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	const seeded = await setup(page, `${testInfo.project.name}-chat`);
 
 	// (The agent the chat assigns to is paused before it: udl dispatches to an agent made while it
@@ -780,7 +781,7 @@ test("the chat allows a permission and assigns a task, and the Board has it (29.
 	await expect(asked).toBeHidden();
 
 	// (The assignment the chat made, on the Board: the task is that agent's.)
-	await page.goto("/ui/p/orch/board");
+	await gotoWorkspace(page, "/ui/p/orch/board");
 	await expect(named(page, seeded.watcher).locator(`[data-task="${seeded.dragged}"]`)).toBeVisible({
 		timeout: 60_000,
 	});

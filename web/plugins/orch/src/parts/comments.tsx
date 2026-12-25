@@ -6,6 +6,7 @@ import { asArray, asObject, asText, messageOf } from "../json";
 import { Markdown } from "../markdown";
 import type { Mentionable, Note } from "../model";
 import { Section } from "../sections";
+import { scopedKey } from "../workspace";
 
 const KINDS: readonly string[] = ["progress", "decision", "finding", "review"];
 
@@ -71,7 +72,7 @@ function atOf(at: string): string {
 }
 
 function draftKey(item: string | undefined): string {
-	return `udl-comments-draft:${item ?? "page"}`;
+	return scopedKey(`udl-comments-draft:${item ?? "page"}`);
 }
 
 function joinDraft(first: string, second: string): { text: string; added: number } {

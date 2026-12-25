@@ -5,6 +5,8 @@
  * page open rather than failing it.
  */
 
+import { scopedKey } from "./workspace";
+
 /** Where the folds are kept. */
 const KEY = "udl.orch.folded";
 
@@ -22,7 +24,7 @@ const unsaved: Stored = {};
 
 function fromStore(): Stored {
 	try {
-		const text = localStorage.getItem(KEY);
+		const text = localStorage.getItem(scopedKey(KEY));
 		if (text === null) {
 			return {};
 		}
@@ -53,7 +55,7 @@ function readAll(): Stored {
 
 function writeAll(all: Stored, page: string): void {
 	try {
-		localStorage.setItem(KEY, JSON.stringify(all));
+		localStorage.setItem(scopedKey(KEY), JSON.stringify(all));
 		delete unsaved[page];
 	} catch {
 		// (A store that refuses keeps the fold here, and only until the page is reloaded.)
