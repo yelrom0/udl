@@ -594,7 +594,7 @@ class AccountManager:
             )
             refused = sorted(set(requested) | set(changed))
             if refused:
-                _refuse_file_only(plugin, refused)
+                _refuse_file_only(plugin, refused, connecting=True)
         account = existing or Account(integration=plugin.name, name=request.name, method=method)
         if method is ConnectMethod.OAUTH:
             return await self._authorize(
@@ -946,9 +946,9 @@ def _changed_file_only(
     fields = _file_only_fields(plugin)
     if not fields:
         return []
-    old = plugin.account_model.model_validate(before)
-    new = plugin.account_model.model_validate(after)
-    return [name for name in fields if getattr(old, name) != getattr(new, name)]
+    defaults = plugin.account_model().model_dump(mode="json")
+    new = plugin.account_model.model_validate(after).model_dump(mode="json")
+    return [name for name in fields if before.get(name, defaults[name]) != new[name]]
 
 
 def _caller_via(who: Principal | None) -> Caller | None:
@@ -973,9 +973,16 @@ def _may_connect_file_only(who: Principal | None) -> bool:
     return browser_caller(who) and not _over_mcp_or_automation(who)
 
 
-def _refuse_file_only(plugin: type[Integration[Any, Any]], names: list[str]) -> NoReturn:
+def _refuse_file_only(
+    plugin: type[Integration[Any, Any]], names: list[str], *, connecting: bool = False
+) -> NoReturn:
+    rule = (
+        "is set by the server's own key or a signed-in person in the browser"
+        if connecting
+        else "is set by the server's own key only"
+    )
     raise NotAllowed(
-        f"{', '.join(names)} of the {plugin.name} integration is set by the server's own key only",
+        f"{', '.join(names)} of the {plugin.name} integration {rule}",
         hint="Set it with the server's own key (on its machine): it widens what udl reaches, so "
         "no API client or AI may change it.",
     )

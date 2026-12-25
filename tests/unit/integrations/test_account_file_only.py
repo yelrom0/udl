@@ -17,7 +17,7 @@ from uuid import uuid4
 
 # Package Imports
 import pytest
-from pydantic import BaseModel, JsonValue, SecretStr
+from pydantic import BaseModel, Field, JsonValue, SecretStr
 from pydantic.fields import FieldInfo
 
 # Local Imports
@@ -37,12 +37,13 @@ from udl.plugins.integrations.base import (
     ConnectMethod,
     Integration,
 )
+from udl.plugins.integrations.github.plugin import GitHubIntegration
 from udl.plugins.registry import INTEGRATIONS, PluginRegistry
 from udl.plugins.settings import FileOnly, is_file_only
 
 
 class FileOnlyAccountOptions(FakeAccountOptions):
-    endpoint: Annotated[str, FileOnly()] = "https://api.example.test"
+    endpoint: Annotated[str, FileOnly(), Field(pattern=r"^https://")] = "https://api.example.test"
     """Where the fake service's API is."""
 
 
@@ -232,7 +233,10 @@ async def test_a_file_only_account_option_follows_the_rule(
                 with pytest.raises(NotAllowed) as refused:
                     await service.accounts.connect(request)
                 assert field in refused.value.message
-                assert "server's own key only" in refused.value.message
+                assert (
+                    "is set by the server's own key or a signed-in person in the browser"
+                    in refused.value.message
+                )
                 assert await service.accounts.find(plugin.name, "other") is None
 
 
@@ -295,3 +299,60 @@ async def test_changing_a_file_only_option_without_credentials_keeps_the_account
 
         assert changed.status is AccountStatus.CONNECTED
         assert changed.last_error is None
+
+
+async def test_stored_options_that_are_not_valid_can_be_set_right_by_the_server_key(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_plugin(FileOnlyIntegration, monkeypatch)
+    harness.registry.register(INTEGRATIONS, FileOnlyIntegration)
+    async with harness.service() as service:
+        await connected(
+            service,
+            name="work",
+            integration=FileOnlyIntegration.name,
+            method=ConnectMethod.NONE,
+            options={"endpoint": "not-a-url", "label": "work"},
+        )
+        async with _as(
+            Principal(kind=PrincipalKind.OWNER, name="owner", via=Caller.CLI), Caller.CLI
+        ):
+            changed = await service.accounts.change(
+                SetAccountRequest(
+                    account=f"{FileOnlyIntegration.name}:work",
+                    options={"endpoint": "https://fixed.example.test"},
+                )
+            )
+
+        assert changed.options["endpoint"] == "https://fixed.example.test"
+
+
+async def test_invalid_stored_non_file_only_option_can_be_changed_by_anyone_who_may_change_accounts(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_plugin(GitHubIntegration, monkeypatch)
+    harness.registry.register(INTEGRATIONS, GitHubIntegration)
+    async with harness.service() as service:
+        await connected(
+            service,
+            name="work",
+            integration=GitHubIntegration.name,
+            method=ConnectMethod.NONE,
+            options={"repos": ["not a repo"], "api_url": "https://api.github.com"},
+        )
+        who = Principal(
+            kind=PrincipalKind.USER,
+            name="alice",
+            scopes=frozenset({"admin", "write", "read"}),
+            via=Caller.API,
+        )
+        async with _as(who, Caller.API):
+            changed = await service.accounts.change(
+                SetAccountRequest(
+                    account=f"{GitHubIntegration.name}:work",
+                    options={"repos": ["acme/widgets"]},
+                )
+            )
+
+        assert changed.options["repos"] == ["acme/widgets"]
+        assert changed.options["api_url"] == "https://api.github.com"
