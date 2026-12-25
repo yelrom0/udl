@@ -181,6 +181,45 @@ describe("<Comments>", () => {
 		expect(screen.queryByRole("button", { name: "Remove @sonnet-5" })).toBeNull();
 	});
 
+	it("ends a mention before a full stop, but not before a name that continues", async () => {
+		const gpt: Mentionable = { ...MODEL, name: "gpt-5", model: "gpt-5" };
+		const add = vi.fn(async () => {});
+		render(
+			<Comments notes={[]} onAdd={add} item="punctuation" source={sourceOf([MODEL, gpt], [])} />,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 7 } });
+		fireEvent.click(await screen.findByRole("button", { name: /^sonnet local/ }));
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+		fireEvent.change(box, { target: { value: "Ask @sonnet.", selectionStart: 12 } });
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+		fireEvent.change(box, { target: { value: "@gp", selectionStart: 3 } });
+		const models = await screen.findByRole("region", { name: "Models" });
+		fireEvent.click(within(models).getByRole("button", { name: /^gpt-5 local/ }));
+		expect(screen.getByRole("button", { name: "Remove @gpt-5" })).toBeTruthy();
+		fireEvent.change(box, { target: { value: "@gpt-5.1", selectionStart: 8 } });
+		expect(screen.queryByRole("button", { name: "Remove @gpt-5" })).toBeNull();
+	});
+
+	it("brings a mention back when the text it was deleted from is brought back", async () => {
+		const add = vi.fn(async () => {});
+		render(<Comments notes={[]} onAdd={add} item="undo-text" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Ask @so", selectionStart: 7 } });
+		fireEvent.click(await screen.findByRole("button", { name: /sonnet/ }));
+		expect(box).toHaveProperty("value", "Ask @sonnet ");
+		fireEvent.change(box, { target: { value: "Ask please", selectionStart: 10 } });
+		expect(screen.queryByRole("button", { name: "Remove @sonnet" })).toBeNull();
+		fireEvent.change(box, { target: { value: "Ask @sonnet please", selectionStart: 17 } });
+		expect(screen.getByRole("button", { name: "Remove @sonnet" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+		expect(add).toHaveBeenCalledWith({
+			note_kind: "progress",
+			text: "Ask @sonnet please",
+			mentions: ["sonnet"],
+		});
+	});
+
 	it("@name typed or pasted without picking is plain text and gives no mention", async () => {
 		const add = vi.fn(async () => {});
 		render(<Comments notes={[]} onAdd={add} item="task:6" source={sourceOf()} />);

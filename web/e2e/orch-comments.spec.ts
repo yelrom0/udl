@@ -109,3 +109,35 @@ test("a comment is written by keyboard alone, wide and on a phone (66.1)", async
 	expect(phoneFits).toBe(true);
 	await page.screenshot({ path: `test-results/orch-comments-${name}.png`, fullPage: false });
 });
+
+test("a mention deleted by hand comes back with Ctrl+Z (66.1)", async ({ page }, testInfo) => {
+	const name = testInfo.project.name;
+	const feature = `e2e-comments-undo-${name}`;
+	const key = `${feature}.1`;
+	await page.goto("/ui/");
+	await call(page, "set_project", { name: "udl", title: "udl" });
+	await call(page, "set_feature", { project: "udl", key: feature, title: "Comments undo" });
+	await call(page, "set_task", { project: "udl", key, feature, title: "Undo a mention" });
+	await call(page, "host_health", {});
+	await page.goto(`/ui/p/orch/tasks/${key}`);
+	const box = page.locator('.udl-plugin-slot textarea[aria-label="Comment"]');
+	await expect(box).toBeVisible();
+	await tabTo(page, "TEXTAREA Comment");
+	await page.keyboard.type("Ask @");
+	await expect(page.locator('.udl-plugin-slot [aria-label="Models"]')).toBeVisible();
+	await page.keyboard.press("Tab");
+	await page.keyboard.press("Enter");
+	const remove = page.getByRole("button", { name: /^Remove @/ });
+	await expect(remove).toBeVisible();
+	const picked = ((await remove.getAttribute("aria-label")) ?? "").replace(/^Remove @/, "");
+	await expect(box).toBeFocused();
+	await page.keyboard.type("please");
+	await expect(box).toHaveValue(`Ask @${picked} please`);
+	await page.keyboard.press("Control+a");
+	await page.keyboard.press("Backspace");
+	await expect(box).toHaveValue("");
+	await expect(remove).toHaveCount(0);
+	await page.keyboard.press("Control+z");
+	await expect(box).toHaveValue(`Ask @${picked} please`);
+	await expect(remove).toBeVisible();
+});

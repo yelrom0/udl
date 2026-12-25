@@ -86,6 +86,15 @@ function mentionFromName(name: string): Mentionable {
 	};
 }
 
+/** Whether `index` in `text` is outside the name: a `.` or `-` belongs to it only when a letter
+ * or digit follows (`gpt-5` in `gpt-5.1` is not found, but `@sonnet.` ends the name). */
+function outsideName(text: string, index: number): boolean {
+	const ch = text[index];
+	if (ch === undefined) return true;
+	if (ch === "." || ch === "-") return !/[A-Za-z0-9]/.test(text[index + 1] ?? "");
+	return !/[A-Za-z0-9_@]/.test(ch);
+}
+
 /** Where `@name` is written in the text, with a boundary so `sonnet` is not found in `sonnet-5`. */
 function mentionSpans(
 	text: string,
@@ -97,10 +106,7 @@ function mentionSpans(
 	while (from <= text.length) {
 		const at = text.indexOf(needle, from);
 		if (at < 0) break;
-		const before = at === 0 ? "" : (text[at - 1] ?? "");
-		const after = text[at + needle.length] ?? "";
-		const boundary = /[A-Za-z0-9_.@-]/;
-		if ((at === 0 || !boundary.test(before)) && (after === "" || !boundary.test(after))) {
+		if ((at === 0 || outsideName(text, at - 1)) && outsideName(text, at + needle.length)) {
 			spans.push({ start: at, end: at + needle.length });
 		}
 		from = at + 1;
@@ -192,7 +198,11 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 	const [text, setText] = useState(initial?.text ?? "");
 	const [caret, setCaret] = useState(0);
 	const [replyTo, setReplyTo] = useState<string | null>(initial?.replyTo ?? null);
-	const [mentions, setMentions] = useState<readonly Mentionable[]>(initial?.mentions ?? []);
+	const [picked, setPicked] = useState<readonly Mentionable[]>(initial?.mentions ?? []);
+	const mentions = useMemo(
+		() => picked.filter((one) => hasMention(text, one.name)),
+		[picked, text],
+	);
 	const [loadedItem, setLoadedItem] = useState(item);
 	const [removed, setRemoved] = useState<RemovedMention | null>(null);
 	const [offered, setOffered] = useState<MentionSource | null>(null);
@@ -213,7 +223,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 		setKind(draft?.kind ?? "progress");
 		setText(draft?.text ?? "");
 		setReplyTo(draft?.replyTo ?? null);
-		setMentions(draft?.mentions ?? []);
+		setPicked(draft?.mentions ?? []);
 		setRemoved(null);
 		setError(null);
 		setLoadedItem(item);
@@ -236,13 +246,6 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 			}),
 		);
 	}, [loadedItem, item, text, kind, replyTo, mentions]);
-
-	useEffect(() => {
-		setMentions((old) => {
-			const kept = old.filter((one) => hasMention(text, one.name));
-			return kept.length === old.length ? old : kept;
-		});
-	}, [text]);
 
 	const rootOf = useCallback(
 		(note: Note): Note => {
@@ -300,15 +303,11 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 		setText(value);
 		setCaret(next);
 		setPicking(true);
-		setMentions((old) => {
-			const kept = old.filter((one) => hasMention(value, one.name));
-			return kept.length === old.length ? old : kept;
-		});
 	};
 
 	const pickModel = (one: Mentionable): void => {
 		if (asking === null) return;
-		setMentions((old) => (old.some((m) => m.name === one.name) ? old : [...old, one]));
+		setPicked((old) => (old.some((m) => m.name === one.name) ? old : [...old, one]));
 		const before = text.slice(0, asking.at);
 		const after = text.slice(caret);
 		const space = after.startsWith(" ") ? "" : " ";
@@ -336,7 +335,6 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 			cut.chunks.length > 0
 				? cut.chunks
 				: [{ at: Math.min(caret, text.length), text: `@${one.name} ` }];
-		setMentions((old) => old.filter((m) => m.name !== one.name));
 		setText(cut.text);
 		setCaret((at) => Math.min(at, cut.text.length));
 		setRemoved({ one, chunks });
@@ -345,7 +343,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 	const undoMention = (): void => {
 		if (removed === null) return;
 		const restoredMention = removed.one;
-		setMentions((old) =>
+		setPicked((old) =>
 			old.some((m) => m.name === restoredMention.name) ? old : [...old, restoredMention],
 		);
 		let restored = text;
@@ -371,7 +369,7 @@ export function Comments({ page, notes, onAdd, source, id, item }: CommentsProps
 			});
 			setText("");
 			setReplyTo(null);
-			setMentions([]);
+			setPicked([]);
 			setRemoved(null);
 			setError(null);
 			if (typeof localStorage !== "undefined") localStorage.removeItem(draftKey(item));
