@@ -92,11 +92,13 @@ def test_the_hash_covers_asked_and_answered() -> None:
     asked = base.model_copy(update={"asked": "a" * 64})
     answered = base.model_copy(update={"answered": "b" * 64})
     changed = base.model_copy(update={"changed": ["udl:task:udl/1"]})
+    left_out = base.model_copy(update={"left_out": ["request.password"]})
     correlation = base.model_copy(update={"correlation": "event-1"})
     assert entry_hash(base) != entry_hash(asked)
     assert entry_hash(base) != entry_hash(answered)
     assert entry_hash(asked) != entry_hash(answered)
     assert entry_hash(base) != entry_hash(changed)
+    assert entry_hash(base) != entry_hash(left_out)
     assert entry_hash(base) != entry_hash(correlation)
 
 

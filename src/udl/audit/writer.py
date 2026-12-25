@@ -8,7 +8,7 @@ import time
 from collections.abc import Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 # Package Imports
@@ -191,7 +191,7 @@ def _audit_via(who: Principal | None, caller: Caller | None) -> AuditVia:
         return AuditVia.SYSTEM
 
 
-async def finished[T](coro: Coroutine[Any, Any, T], *, seconds: float | None = None) -> T:
+async def finished[T](coro: Coroutine[object, object, T], *, seconds: float | None = None) -> T:
     """Run `coro` to the end whatever happens to the caller, within `seconds`; a cancellation
     that arrives meanwhile is raised once it has finished."""
     limit = AUDIT_WRITE_SECONDS if seconds is None else seconds
@@ -201,13 +201,11 @@ async def finished[T](coro: Coroutine[Any, Any, T], *, seconds: float | None = N
             return await coro
 
     task = asyncio.ensure_future(bounded())
-    done = False
-    stored: Any = None
+    answers: list[T] = []
     cancelled: asyncio.CancelledError | None = None
     while True:
         try:
-            stored = await asyncio.shield(task)
-            done = True
+            answers.append(await asyncio.shield(task))
             break
         except asyncio.CancelledError as error:
             cancelled = error
@@ -221,9 +219,9 @@ async def finished[T](coro: Coroutine[Any, Any, T], *, seconds: float | None = N
         if task.done() and not task.cancelled():
             task.exception()
         raise cancelled
-    if not done:
+    if not answers:
         raise RuntimeError("the task finished without an answer")
-    return stored
+    return answers[0]
 
 
 async def _append_shielded(

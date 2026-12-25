@@ -966,6 +966,208 @@ async def test_a_stream_turned_on_while_open_writes_no_closing_entry(
         await service.close()
 
 
+async def test_a_stream_close_that_hangs_still_writes_its_closing_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from collections.abc import AsyncGenerator
+    from types import SimpleNamespace
+    from typing import Any
+
+    from udl.interfaces import streams
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+
+        async def authenticate(_request: object) -> None:
+            current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+
+        async def require(_service: object, _permission: str, _resource: str) -> None:
+            return None
+
+        monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+        monkeypatch.setattr(streams, "require_permission", require)
+        monkeypatch.setattr(streams, "AUDIT_WRITE_SECONDS", 0.05)
+        request: Any = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+        hang = asyncio.Event()
+
+        async def source() -> AsyncGenerator[str]:
+            try:
+                yield "one"
+                yield "two"
+            finally:
+                await hang.wait()
+
+        token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            stream = streams.guarded_stream(request, service, "events.read", source())
+            assert await anext(stream) == "one"
+            assert await anext(stream) == "two"
+            started = asyncio.get_running_loop().time()
+            await stream.aclose()
+            assert asyncio.get_running_loop().time() - started < 2
+        finally:
+            current_principal.reset(token)
+        entries = await AuditLog(service.db, service.audit_log).entries()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+        assert stream_entries[1].request["items"] == 1
+    finally:
+        await service.close()
+
+
+async def test_a_client_leaving_while_the_opening_entry_is_written_still_closes_the_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from collections.abc import AsyncGenerator
+    from types import SimpleNamespace
+    from typing import Any
+
+    from udl.interfaces import streams
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+
+        async def authenticate(_request: object) -> None:
+            current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+
+        async def require(_service: object, _permission: str, _resource: str) -> None:
+            return None
+
+        monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+        monkeypatch.setattr(streams, "require_permission", require)
+        request: Any = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+        started = asyncio.Event()
+        release = asyncio.Event()
+        original = AuditLog.append
+
+        async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+            if entry.action == "stream.opened":
+                started.set()
+                await release.wait()
+            return await original(self, entry)
+
+        monkeypatch.setattr(AuditLog, "append", hold)
+
+        async def source() -> AsyncGenerator[str]:
+            yield "one"
+            await asyncio.Event().wait()
+
+        token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            stream = streams.guarded_stream(request, service, "events.read", source())
+            task = asyncio.create_task(anext(stream))
+            await started.wait()
+            task.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            current_principal.reset(token)
+        entries = await AuditLog(service.db, service.audit_log).entries()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+    finally:
+        await service.close()
+
+
+async def test_a_client_leaving_while_an_mcp_streams_opening_entry_is_written_still_closes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from typing import Any
+
+    from starlette.types import Message, Receive, Scope, Send
+
+    from udl.interfaces.streams import McpAccessStream
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        original = AuditLog.append
+
+        async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+            if entry.action == "stream.opened":
+                started.set()
+                await release.wait()
+            return await original(self, entry)
+
+        monkeypatch.setattr(AuditLog, "append", hold)
+
+        async def inner(_scope: Scope, _receive: Receive, send: Send) -> None:
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"one", "more_body": False})
+
+        async def recheck(_watcher: Any) -> Principal:
+            return Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+
+        async def refuse(_error: object) -> None:
+            return None
+
+        async def receive() -> Message:
+            await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+
+        async def send(_message: Message) -> None:
+            return None
+
+        async def service_for() -> UDLService:
+            return service
+
+        scope: Scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/mcp",
+            "raw_path": b"/mcp",
+            "query_string": b"",
+            "headers": [],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 8765),
+        }
+        token = current_principal.set(
+            Principal(kind=PrincipalKind.USER, name="alice", credential="tok")
+        )
+        try:
+            stream = McpAccessStream(
+                inner,
+                scope,
+                receive,
+                "GET",
+                send,
+                recheck,
+                refuse,
+                lambda: None,
+                service_for=service_for,
+            )
+            task = asyncio.create_task(stream.run())
+            await started.wait()
+            task.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            current_principal.reset(token)
+        entries = await AuditLog(service.db, service.audit_log).entries()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+    finally:
+        await service.close()
+
+
 @pytest.mark.parametrize("how", ["config", "switch"])
 @pytest.mark.parametrize("end", ["cancel_scope", "task_cancel", "revoked"])
 async def test_an_mcp_stream_still_writes_its_closing_entry_when_cancelled(

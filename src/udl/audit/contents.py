@@ -150,6 +150,7 @@ async def entry_view(
         error=found.error,
         request=found.request,
         by=found.by,
+        left_out=found.left_out,
         correlation=found.correlation,
         asked=(found.asked or None) if see else None,
         answered=(found.answered or None) if see else None,

@@ -96,6 +96,12 @@ async def _audit_stream(
     return await service.audit_stream(opened, request)
 
 
+async def _audit_stream_on(service: PermissionService) -> bool:
+    if not isinstance(service, UDLService):
+        return False
+    return await service.stream_audit_enabled()
+
+
 type ResourceFor = Callable[[Request, PermissionService], Awaitable[str]]
 
 
@@ -171,7 +177,12 @@ async def guarded_stream[T](
         loop = asyncio.get_running_loop()
         # (Listen before the opening check answers, so an event that arrives meanwhile is kept.)
         next_task = asyncio.create_task(next_item())
-        logging_on = await _audit_stream(service, True, name, permission)
+        logging_on = await _audit_stream_on(service)
+        if logging_on:
+            await finished(
+                _audit_stream(service, True, name, permission),
+                seconds=AUDIT_WRITE_SECONDS * 4,
+            )
         if not await allowed():
             return
         deadline = loop.time() + STREAM_RECHECK_SECONDS
@@ -202,13 +213,19 @@ async def guarded_stream[T](
     finally:
         watcher.close()
 
-        async def close_stream() -> None:
+        async def clean_up() -> None:
             if next_task is not None:
                 next_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
                     await next_task
             with contextlib.suppress(Exception):
                 await iterator.aclose()
+
+        async def close_stream() -> None:
+            try:
+                await finished(clean_up(), seconds=AUDIT_WRITE_SECONDS)
+            except Exception as error:  # noqa: BLE001 - a cleanup failure must not lose the close entry
+                log.warning("Could not clean up the stream %s: %s", name, error)
             if logging_on:
                 try:
                     await _audit_stream(
@@ -329,6 +346,12 @@ class McpAccessStream:
             service, opened, self.audit_name, "mcp.connect", items=items, digest=digest
         )
 
+    async def _audit_on(self) -> bool:
+        if self.service_for is None:
+            return False
+        service = await self.service_for()
+        return await _audit_stream_on(service)
+
     async def _run_app(self) -> None:
         await self.app(self.scope, self.receive, self._tracked_send)
 
@@ -356,7 +379,9 @@ class McpAccessStream:
                     return
                 current_principal.set(fresh)
                 self.deadline = self.loop.time() + STREAM_RECHECK_SECONDS
-                self.logging_on = await self._audit(True)
+                self.logging_on = await self._audit_on()
+                if self.logging_on:
+                    await finished(self._audit(True), seconds=AUDIT_WRITE_SECONDS * 4)
             app_task = asyncio.create_task(self._run_app())
             while True:
                 other_done, changed = await wait_for_access(self.watcher, self.deadline, app_task)
@@ -384,11 +409,17 @@ class McpAccessStream:
                     return
         finally:
 
-            async def close_stream() -> None:
+            async def clean_up() -> None:
                 if app_task is not None and not app_task.done():
                     app_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await app_task
+
+            async def close_stream() -> None:
+                try:
+                    await finished(clean_up(), seconds=AUDIT_WRITE_SECONDS)
+                except Exception as error:  # noqa: BLE001 - a cleanup failure must not lose the close entry
+                    log.warning("Could not clean up the MCP stream %s: %s", self.audit_name, error)
                 if self.logging_on:
                     try:
                         await self._audit(False, items=self.items, digest=self.digest.hexdigest())

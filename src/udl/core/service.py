@@ -567,6 +567,12 @@ class UDLService:
             await self._start_checkpoint_loop()
         return AuditEnabledChanged(enabled=request.enabled, recorded=recorded)
 
+    async def stream_audit_enabled(self) -> bool:
+        """Whether a stream should be audited, asked before anything of it is read or kept."""
+        from udl.audit.writer import audit_enabled
+
+        return await audit_enabled(self._audit_state, self.settings.audit)
+
     async def audit_stream(self, opened: bool, request: StreamAuditRequest) -> bool:
         """Write the entry for a stream opening or closing, when the audit log is on.
         Returns whether the log is on."""

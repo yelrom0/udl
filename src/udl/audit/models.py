@@ -157,6 +157,7 @@ class AuditEntry(Record):
     asked: Hash = ""
     answered: Hash = ""
     changed: list[str] = Field(default_factory=list)
+    left_out: list[str] = Field(default_factory=list)
     correlation: str | None = None
     prev_hash: Hash = ""
     hash: Hash = ""
@@ -227,6 +228,7 @@ class AuditEntryView(BaseModel):
     error: ErrorCode | None = None
     request: JsonObject = Field(default_factory=dict[str, JsonValue])
     by: DecidedBy
+    left_out: list[str] = Field(default_factory=list[str])
     correlation: str | None = None
     asked: str | None = None
     answered: str | None = None
