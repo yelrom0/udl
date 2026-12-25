@@ -216,6 +216,50 @@ test("an admin gives a person a new way in from the Members page and the link re
 	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 });
 
+test("a hub admin sets up a security key for somebody else and the key signs them in", async ({
+	page,
+}) => {
+	const { url } = hub();
+	const target = unique("jane");
+	await acceptPasswordInvite(page, target, "correct horse battery", { name: "Jane" });
+	await signOut(page);
+
+	const admin = unique("kate");
+	await acceptPasswordInvite(page, admin, "admin correct horse battery", {
+		name: "Kate",
+		role: "admin",
+		hubAdmin: true,
+	});
+	await page.getByRole("link", { name: "Members", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
+	await page
+		.locator("tr")
+		.filter({ hasText: target })
+		.getByRole("link", { name: "Set up a security key" })
+		.click();
+	await expect(
+		page.getByRole("heading", { name: `Set up a security key for ${target}` }),
+	).toBeVisible();
+	await expect(page.getByText(/Whoever holds this key and knows its PIN/)).toBeVisible();
+
+	await addVirtualAuthenticator(page, "usb");
+	await page.getByLabel("What is this key called?").fill("Jane's YubiKey");
+	await page.getByRole("button", { name: "Set up a security key" }).click();
+	await expect(page.getByRole("status")).toContainText(`A security key is set up for ${target}.`);
+
+	await signOut(page);
+	await page.getByLabel("Handle or email").fill(target);
+	await page.getByRole("button", { name: "Use a passkey" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+
+	await page.goto(`${url}/ui/account`);
+	const passkeys = section(page, "Passkeys");
+	await expect(passkeys.getByText("Jane's YubiKey")).toBeVisible();
+	await passkeys.getByRole("button", { name: "Remove passkey Jane's YubiKey" }).click();
+	await page.getByRole("dialog").getByRole("button", { name: "Remove passkey" }).click();
+	await expect(page.getByText("You removed the passkey you were signed in with.")).toBeVisible();
+});
+
 test("the people pages fit a phone and work from the keyboard", async ({ page }) => {
 	const { url } = hub();
 	const handle = unique("dana");

@@ -39,7 +39,10 @@ function credentialJson(credential: Credential): unknown {
 	return credential;
 }
 
-export async function createPasskey(options: unknown): Promise<PasskeyResult> {
+export async function createPasskey(
+	options: unknown,
+	{ securityKey = false }: { readonly securityKey?: boolean } = {},
+): Promise<PasskeyResult> {
 	if (!passkeysSupported()) {
 		return { kind: "unsupported" };
 	}
@@ -47,13 +50,24 @@ export async function createPasskey(options: unknown): Promise<PasskeyResult> {
 	if (typeof statics.parseCreationOptionsFromJSON !== "function") {
 		return { kind: "unsupported" };
 	}
-	let parsed: PublicKeyCredentialCreationOptions;
+	type CreationWithHints = PublicKeyCredentialCreationOptions & {
+		hints?: readonly string[];
+		authenticatorAttachment?: string;
+	};
+	let parsed: CreationWithHints;
 	try {
 		parsed = statics.parseCreationOptionsFromJSON(
 			options as PublicKeyCredentialCreationOptionsJSON,
 		);
 	} catch {
 		throw new Error("udl sent passkey options this browser could not read.");
+	}
+	if (securityKey) {
+		parsed = {
+			...parsed,
+			hints: ["security-key"],
+			authenticatorAttachment: "cross-platform",
+		};
 	}
 	try {
 		const credential = await navigator.credentials.create({ publicKey: parsed });

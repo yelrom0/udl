@@ -88,6 +88,21 @@ describe("creating a passkey", () => {
 		expect(await getPasskey({})).toEqual({ kind: "unsupported" });
 	});
 
+	it("asks for a cross-platform security key when asked", async () => {
+		statics();
+		const create = vi.fn(async (_options: unknown) => null);
+		stubCredentials({ create, get: vi.fn() });
+		await createPasskey({ challenge: "x" }, { securityKey: true });
+		const sent = create.mock.calls[0]?.[0] as {
+			readonly publicKey: {
+				readonly hints?: readonly string[];
+				readonly authenticatorAttachment?: string;
+			};
+		};
+		expect(sent.publicKey.hints).toEqual(["security-key"]);
+		expect(sent.publicKey.authenticatorAttachment).toBe("cross-platform");
+	});
+
 	it("says this device already has a passkey when creation says InvalidStateError", async () => {
 		statics();
 		const fail = vi.fn(async () => {
