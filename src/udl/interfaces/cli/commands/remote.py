@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, Valid
 
 # Local Imports
 from udl.clock import Clock
+from udl.db.records import Name
 from udl.errors import ConfigError, DoesNotExist, NotAllowed, UDLError, Unauthorized
 from udl.interfaces.cli.common import Runtime, fail, run_async, usage_error
 from udl.interfaces.remote import (
@@ -58,7 +59,7 @@ class _DeviceToken(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     access_token: str = Field(min_length=1)
-    workspace: str | None = None
+    workspace: Name | None = None
 
 
 def _default_port(parts: SplitResult) -> int | None:
@@ -295,6 +296,15 @@ def login(
             for problem in e.errors()
         )
         usage_error(f"The hub's name is not valid: {problems}")
+    if runtime.workspace is not None:
+        try:
+            RemoteHub(name=hub.name, url=hub.url, workspace=runtime.workspace)
+        except ValidationError as e:
+            problems = "; ".join(
+                f"{'.'.join(map(str, problem['loc'])) or 'workspace'}: {problem['msg']}"
+                for problem in e.errors()
+            )
+            usage_error(f"The workspace's name is not valid: {problems}")
     settings = runtime.settings
 
     async def work() -> None:
@@ -307,7 +317,14 @@ def login(
             else:
                 token, browser_workspace = await _device_login(hub, url, local.clock)
             workspace = runtime.workspace or browser_workspace or "default"
-            stored_hub = hub.model_copy(update={"workspace": workspace})
+            try:
+                stored_hub = RemoteHub(name=hub.name, url=hub.url, workspace=workspace)
+            except ValidationError as e:
+                problems = "; ".join(
+                    f"{'.'.join(map(str, problem['loc'])) or 'workspace'}: {problem['msg']}"
+                    for problem in e.errors()
+                )
+                usage_error(f"The workspace's name is not valid: {problems}")
             remote = RemoteService(
                 stored_hub,
                 SecretStr(token),

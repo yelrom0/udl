@@ -73,6 +73,7 @@ from udl.db.manager import DBManager
 from udl.db.models import DownloadQuery, SiteQuery, Strategy
 from udl.db.records import Name, Record, RecordQuery, RecordScope, SyncRule
 from udl.errors import (
+    WORKSPACE_NOT_ALLOWED_HINT,
     ConfigError,
     DoesNotExist,
     ErrorInfo,
@@ -321,6 +322,11 @@ class RemoteHubOperations:
 
     def __init__(self, remote: RemoteService) -> None:
         self.remote = remote
+
+    @property
+    def workspace(self) -> str | None:
+        """The workspace this remote call uses (explicit, else the one login stored)."""
+        return self.remote.workspace
 
     async def call(self, name: str, request: BaseModel) -> BaseModel:
         return await self.remote.call(name, request)
@@ -605,8 +611,8 @@ class RemoteService:
         if response.status_code >= 400:
             error = _error_from_response(response, self.name)
             if isinstance(error, Unauthorized):
-                if error.hint is not None and "--workspace" in error.hint:
-                    raise Unauthorized(error.message, hint=error.hint)
+                if error.hint == WORKSPACE_NOT_ALLOWED_HINT:
+                    raise error
                 raise Unauthorized(
                     error.message,
                     hint=(f"Run `udl login {self.url} --name {self.name}` to store a valid token."),
@@ -757,21 +763,6 @@ class RemoteService:
                 raise refused from None
         except NotAllowed:
             pass
-
-
-async def hub_workspace(
-    settings: Settings,
-    make_service: ServiceFactory,
-    name: str,
-) -> str | None:
-    """The workspace `udl login` chose for the logged-in hub `name`, when there is one."""
-    local = make_service(settings)
-    await local.db.connect()
-    try:
-        hub = await find_hub(local.db, name)
-        return None if hub is None else hub.workspace
-    finally:
-        await local.db.close()
 
 
 @asynccontextmanager
