@@ -84,7 +84,8 @@ while read old new ref; do
   fi
   if echo "$files" | grep -q '^\\.github/workflows/'; then
     if [ ! -f workflows-allowed ]; then
-      echo "refusing to allow a GitHub App to create or update workflow '.github/workflows/x.yml' without 'workflows' permission" >&2  # noqa: E501
+      echo "refusing to allow a GitHub App to create or update workflow" \
+        "'.github/workflows/x.yml' without 'workflows' permission" >&2
       exit 1
     fi
   fi
@@ -514,7 +515,7 @@ def _commit_workflow(path: Path) -> None:
 async def _forget_github_permissions(service: UDLService) -> None:
     integration = await service.integrations.get("github")
     assert isinstance(integration, GitHubIntegration)
-    for tokens in integration._app_tokens.values():  # noqa: SLF001
+    for tokens in integration._app_tokens.values():
         tokens.refresh_repo(REPO)
 
 
@@ -525,10 +526,13 @@ def _prepare_commit(path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_a_push_with_a_workflow_file_is_refused_without_the_permission(
-    service: UDLService, fake: FakeGitHub, as_agent: None
+    service: UDLService,
+    fake: FakeGitHub,
+    as_agent: None,
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None and found.worktree  # noqa: E501
+    assert found is not None
+    assert found.worktree
     path = Path(found.worktree)
     _prepare_commit(path)
     app_id = next(iter(fake.apps))
@@ -542,10 +546,14 @@ async def test_a_push_with_a_workflow_file_is_refused_without_the_permission(
 
 @pytest.mark.anyio
 async def test_a_push_with_a_workflow_file_arrives_with_the_permission(
-    service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
+    service: UDLService,
+    server: GitServer,
+    fake: FakeGitHub,
+    as_agent: None,
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None and found.worktree and found.branch  # noqa: E501
+    assert found is not None
+    assert found.worktree and found.branch
     path = Path(found.worktree)
     _prepare_commit(path)
     app_id = next(iter(fake.apps))
@@ -560,10 +568,14 @@ async def test_a_push_with_a_workflow_file_arrives_with_the_permission(
 
 @pytest.mark.anyio
 async def test_permission_switched_on_after_a_refusal_lets_the_next_push_arrive(
-    service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
+    service: UDLService,
+    server: GitServer,
+    fake: FakeGitHub,
+    as_agent: None,
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None and found.worktree and found.branch  # noqa: E501
+    assert found is not None
+    assert found.worktree and found.branch
     path = Path(found.worktree)
     _prepare_commit(path)
     app_id = next(iter(fake.apps))
@@ -582,10 +594,14 @@ async def test_permission_switched_on_after_a_refusal_lets_the_next_push_arrive(
 
 @pytest.mark.anyio
 async def test_permission_taken_away_after_a_push_still_allows_a_push_without_workflows(
-    service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
+    service: UDLService,
+    server: GitServer,
+    fake: FakeGitHub,
+    as_agent: None,
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None and found.worktree and found.branch
+    assert found is not None
+    assert found.worktree and found.branch
     path = Path(found.worktree)
     _prepare_commit(path)
     app_id = next(iter(fake.apps))
