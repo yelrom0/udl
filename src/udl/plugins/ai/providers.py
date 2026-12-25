@@ -14,6 +14,7 @@ makes a provider out of one.
 # System Imports
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
 
 # Package Imports
@@ -25,6 +26,7 @@ from udl.errors import ConfigError, DoesNotExist, PluginError, SecretStoreError,
 from udl.plugins.ai.base import (
     AIProviderConnection,
     AnAI,
+    ChatChunk,
     ChatRequest,
     ChatResponse,
     ProviderHealth,
@@ -178,6 +180,12 @@ class AIProviders:
         """Ask the AI provider called `provider` one chat request (66.2)."""
         found = await self._connections(provider)
         return await (await self._ready(found[0])).chat(request)
+
+    async def stream(self, provider: str, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        """Ask the AI provider called `provider` one chat request, streamed (66.3)."""
+        found = await self._connections(provider)
+        async for chunk in (await self._ready(found[0])).stream(request):
+            yield chunk
 
     async def local_for(self, name: str) -> bool | None:
         """Whether the provider called `name` starts a program on this machine (True), runs

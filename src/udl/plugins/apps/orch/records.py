@@ -92,6 +92,7 @@ from udl.plugins.apps.orch.models import (
     ActionState,
     ActionWhen,
     BranchName,
+    ChatAbout,
     ChatPermissionState,
     CheckedBranchPattern,
     FeatureStatus,
@@ -1095,7 +1096,7 @@ class MentionRun(Record):
     """Where its answer is."""
     asked_by: str = ""
     """Who wrote the note."""
-    asker: "PeoplePrincipal | None" = None
+    asker: PeoplePrincipal | None = None
     """Who asked, as a principal for checking access and reading tools."""
     started_at: AwareDatetime = Field(default_factory=utcnow)
     """When it was first queued."""
@@ -1178,6 +1179,10 @@ class Chat(Record):
     """Who it is: `user:<handle>` (a person, as questions and actions name them)."""
     runner: Name
     """The harness it is in (`claude-code`)."""
+    provider: str = ""
+    """The AI provider it uses instead of a harness (66.3; empty for a harness)."""
+    about: ChatAbout | None = None
+    """What the chat belongs to (66.3): its item, note and quoted text."""
     model: str = ""
     """The model it was asked for (the harness's own default when empty)."""
     permission_mode: str = "manual"
@@ -1186,6 +1191,8 @@ class Chat(Record):
     """The host its harness runs on."""
     directory: str = ""
     """The folder it works in."""
+    temporary: bool = False
+    """Whether `directory` is an empty folder udl made for this chat, removed with it (66.3)."""
     ref: SessionRef | None = None
     """Its harness's session, once it has started one."""
     state: SessionState = SessionState.STARTING
@@ -1204,6 +1211,8 @@ class Chat(Record):
     pending: list[str] = Field(default_factory=list[str])
     """What the person said while a turn was running: each one is the next turn, in order
     (27.11: a chat takes one turn at a time)."""
+    pending_drafts: list[str] = Field(default_factory=list[str])
+    """The draft each queued turn was sent with, in the same order (66.3)."""
 
     @classmethod
     def example(cls) -> Self:

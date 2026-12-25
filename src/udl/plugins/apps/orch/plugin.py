@@ -1635,7 +1635,7 @@ class Orch(AppPlugin[OrchSettings]):
     async def chat_send(self, request: SendChatRequest) -> ChatInfo:
         """Say something to a chat: one turn of its harness, streamed into the chat's events."""
         chat = await self._chat(request.chat)
-        return await self.chats.send(chat, request.text)
+        return await self.chats.send(chat, request.text, draft=request.draft)
 
     async def chat_list(self, request: ListChatsRequest) -> ChatList:
         """Your chats (only udl's owner asks for every chat: a chat's token sees its own)."""

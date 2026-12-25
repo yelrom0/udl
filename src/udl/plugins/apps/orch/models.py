@@ -80,6 +80,7 @@ __all__ = [
     "BlockRequest",
     "BranchName",
     "BranchPattern",
+    "ChatAbout",
     "ChatPermissionState",
     "CloseQuestionRequest",
     "DeleteProjectRequest",
@@ -1122,6 +1123,17 @@ class QuestionState(StrEnum):
     OPEN = "open"
     ANSWERED = "answered"
     CLOSED = "closed"
+
+
+class ChatAbout(_Model):
+    """What a chat belongs to (66.3): the item, the note in its thread and a quoted line."""
+
+    item: str = ""
+    """The item it is about, as `task:<project>:<key>` (empty: no item)."""
+    note: UUID | None = None
+    """The note in the thread it was opened from, when one was."""
+    quote: str = ""
+    """The quoted text, when the chat was opened from a selection."""
 
 
 class ChatPermissionState(StrEnum):
