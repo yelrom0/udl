@@ -818,7 +818,7 @@ async def test_a_cache_that_is_not_ready_leaves_a_one_line_note(tmp_path: Path) 
 
 
 async def test_cache_volume_is_chowned_only_when_its_owner_is_wrong(tmp_path: Path) -> None:
-    from udl.hosts.container import _prepare_volume
+    from udl.hosts.container import prepare_volume
     from udl.hosts.shell import Host
 
     log = tmp_path / "engine.log"
@@ -841,11 +841,11 @@ async def test_cache_volume_is_chowned_only_when_its_owner_is_wrong(tmp_path: Pa
     )
     engine.chmod(0o755)
     base = LocalShell(Host.local(str(tmp_path)))
-    assert await _prepare_volume(
+    assert await prepare_volume(
         base, engine=str(engine), image="img", volume="vol", owner="1000:1000"
     )
     assert owner_file.read_text() == "1000:1000"
-    assert await _prepare_volume(
+    assert await prepare_volume(
         base, engine=str(engine), image="img", volume="vol", owner="1000:1000"
     )
     calls = [json.loads(line) for line in log.read_text().splitlines()]

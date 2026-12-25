@@ -752,7 +752,7 @@ async def _run_container(
         await asyncio.shield(base.run([engine, "rm", "-f", "-v", name], check=False))
 
 
-async def _prepare_volume(
+async def prepare_volume(
     base: HostShell,
     *,
     engine: str,
@@ -848,7 +848,7 @@ async def cache_mounts(
             )
             if made or owner is not None:
                 if owner is not None and Path(engine).name != "podman":
-                    ok = await _prepare_volume(
+                    ok = await prepare_volume(
                         base,
                         engine=engine,
                         image=image,
