@@ -26,6 +26,7 @@ import { Menu } from "../components/Menu";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { SettingsNav } from "../components/SettingsNav";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
+import { WorkspaceMenu } from "../components/WorkspaceMenu";
 import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load";
 import { WIDE_QUERY } from "../layout";
 import { startLive } from "../live/connection";
@@ -38,6 +39,7 @@ import {
 	visiblePages,
 } from "../people/nav";
 import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
+import { BASE } from "../router";
 import { useLive } from "../stores/live";
 import { useNav, usePlugins } from "../stores/plugins";
 import { preferences, usePreferences } from "../stores/preferences";
@@ -59,7 +61,10 @@ export const Route = createRootRoute({
 			preferences.getState().clear();
 			await usePeople.getState().loadMethods();
 		}
-		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
+		const withoutBase = location.pathname.startsWith(BASE)
+			? location.pathname.slice(BASE.length)
+			: location.pathname;
+		const path = withoutBase.replace(/^\/ui(?=\/)/, "") || "/";
 		const hash = window.location.hash.replace(/^#/, "");
 		if ((path === "/authorize" || path === "/device") && hash !== "") {
 			window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
@@ -268,6 +273,7 @@ function Layout() {
 					<Link to="/" className="btn btn-ghost px-2 text-xl">
 						udl
 					</Link>
+					{wide && <WorkspaceMenu />}
 				</div>
 				<div className="flex h-full min-w-0 flex-1 items-center justify-end gap-1 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
 					<span
@@ -290,6 +296,7 @@ function Layout() {
 				<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
 				<div className="drawer-side z-10">
 					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
+					{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
 					<Menu
 						pages={shownPages}
 						path={path}
