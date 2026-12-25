@@ -513,3 +513,78 @@ async def test_a_bundle_naming_more_than_one_ref_is_refused(
             origin_sha=None,
             within=timedelta(minutes=1),
         )
+
+
+@pytest.mark.anyio
+async def test_a_branch_set_back_to_an_older_commit_still_arrives_on_the_host(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = await _branch_in_checkout(tmp_path, server, "reset")
+    older = _commit(checkout, "one.txt", "feat/reset")
+    newer = _commit(checkout, "two.txt")
+    _git(checkout, "push", "origin", "feat/reset")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    assert _git(checkout, "rev-parse", "refs/remotes/origin/feat/reset") == newer
+    bare = server.root / "acme" / "widgets.git"
+    _git(bare, "update-ref", "refs/heads/feat/reset", older)
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(checkout), within=timedelta(minutes=1)
+    )
+    assert _git(checkout, "rev-parse", "refs/remotes/origin/feat/reset") == older
+
+
+@pytest.mark.anyio
+async def test_two_pushes_and_a_fetch_of_one_repo_at_once_all_finish(
+    tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    first = await _branch_in_checkout(tmp_path, server, "conc1")
+    second = await _branch_in_checkout(tmp_path, server, "conc2")
+    base = _git(first, "rev-parse", "origin/main")
+    sha1 = _commit(first, "c1.txt", "feat/c1")
+    sha2 = _commit(second, "c2.txt", "feat/c2")
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(first), within=timedelta(minutes=1)
+    )
+    await appgit.fetch_to_host(
+        _service(shell), _repo(), shell, str(second), within=timedelta(minutes=1)
+    )
+    await asyncio.gather(
+        appgit.push_from_host(
+            _service(shell),
+            _repo(),
+            shell,
+            worktree=str(first),
+            branch="feat/c1",
+            sha=sha1,
+            base=base,
+            origin_sha=None,
+            within=timedelta(minutes=1),
+        ),
+        appgit.push_from_host(
+            _service(shell),
+            _repo(),
+            shell,
+            worktree=str(second),
+            branch="feat/c2",
+            sha=sha2,
+            base=base,
+            origin_sha=None,
+            within=timedelta(minutes=1),
+        ),
+        appgit.fetch_to_host(
+            _service(shell), _repo(), shell, str(first), within=timedelta(minutes=1)
+        ),
+    )
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-parse", "refs/heads/feat/c1") == sha1
+    assert _git(bare, "rev-parse", "refs/heads/feat/c2") == sha2

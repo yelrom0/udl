@@ -61,8 +61,14 @@ _HOST_BUNDLE: Final = (
     'rm -f "$f"; exit 0'
 )
 _HOST_FETCH: Final = (
-    _UNSET_GIT + 'f=$(mktemp) || exit 1; base64 -d > "$f"; '
-    f'{_SAFE_GIT} -C "$1" fetch "$f" "+refs/heads/*:refs/remotes/origin/*"; rc=$?; rm -f "$f"; exit $rc'
+    _UNSET_GIT + "f=$(mktemp) || exit 1; rc=0; data=$(cat); "
+    'if [ -n "$data" ]; then printf "%s" "$data" | base64 -d > "$f"; '
+    f'{_SAFE_GIT} -C "$1" fetch "$f" "+refs/heads/*:refs/remotes/origin/*" || rc=$?; fi; '
+    'rm -f "$f"; [ $rc -ne 0 ] && exit $rc; '
+    'printf "%s\n" "$UDL_REFS" | while IFS=" " read -r ref sha; do '
+    '[ -n "$ref" ] && [ -n "$sha" ] && '
+    + _SAFE_GIT
+    + ' -C "$1" update-ref "$ref" "$sha"; done; exit 0'
 )
 
 
@@ -227,26 +233,66 @@ async def fetch_to_host(
             within=within,
             url=url,
         )
+    known = await shell.run(
+        [
+            "sh",
+            "-c",
+            _UNSET_GIT
+            + _SAFE_GIT
+            + ' -C "$1" for-each-ref --format="%(objectname)" refs/remotes/origin/',
+            "sh",
+            checkout,
+        ],
+        env=_bare_env(),
+        within=within,
+    )
+    negatives: list[str] = []
+    for line in known.stdout.splitlines():
+        candidate = line.strip()
+        if not candidate:
+            continue
+        try:
+            await _local(
+                local,
+                ["-C", str(path), "cat-file", "-e", candidate],
+                token="",
+                within=within,
+            )
+        except PluginFailed:
+            continue
+        negatives.append(f"^{candidate}")
     with tempfile.NamedTemporaryFile(prefix="udl-bundle-", suffix=".bundle", delete=False) as made:
         bundle = Path(made.name)
+    data = ""
     try:
         try:
             await _local(
                 local,
-                ["-C", str(path), "bundle", "create", str(bundle), "--branches"],
+                ["-C", str(path), "bundle", "create", str(bundle), "--branches", *negatives],
                 token="",
                 within=within,
             )
+            data = base64.b64encode(bundle.read_bytes()).decode("ascii")
         except PluginFailed as failed:
             if "Refusing to create empty bundle" not in f"{failed.message}\n{failed.hint or ''}":
                 raise
-            return
-        data = base64.b64encode(bundle.read_bytes()).decode("ascii")
     finally:
         bundle.unlink(missing_ok=True)
+    heads = await _local(
+        local,
+        ["-C", str(path), "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"],
+        token="",
+        within=within,
+    )
+    refs = "\n".join(
+        f"refs/remotes/origin/{line.split(' ', 1)[0].removeprefix('refs/heads/')} {line.split(' ', 1)[1]}"
+        for line in heads.splitlines()
+        if " " in line
+    )
+    host_env = {**_bare_env(), "UDL_REFS": refs}
     await shell.run(
         ["sh", "-c", _HOST_FETCH, "sh", checkout],
-        env=_bare_env(),
+        env=host_env,
         stdin=data.encode("ascii"),
         within=within,
     )
@@ -293,114 +339,119 @@ async def push_from_host(
     url = await app_url(service, repo)
     async with _lock(path):
         await _ensure_bare(local, path, within)
-    try:
-        made = await shell.run(
-            [
-                "sh",
-                "-c",
-                _HOST_BUNDLE,
-                "sh",
-                worktree,
-                f"refs/heads/{branch}",
-                base,
-                str(max_mib * 1024 * 1024),
-            ],
-            env=_bare_env(),
-            within=within,
-        )
-    except PluginFailed as failed:
-        if "exit code 9" in failed.message:
+    async with _lock(path):
+        try:
+            made = await shell.run(
+                [
+                    "sh",
+                    "-c",
+                    _HOST_BUNDLE,
+                    "sh",
+                    worktree,
+                    f"refs/heads/{branch}",
+                    base,
+                    str(max_mib * 1024 * 1024),
+                ],
+                env=_bare_env(),
+                within=within,
+            )
+        except PluginFailed as failed:
+            if "exit code 9" in failed.message:
+                raise NotAllowed(
+                    f"The push is larger than {max_mib} MiB",
+                    hint="Push fewer commits at once, or raise [apps.orch] push_max_mib.",
+                ) from failed
+            raise
+        try:
+            raw = base64.b64decode(made.stdout.strip(), validate=True)
+        except (binascii.Error, ValueError) as error:
+            raise NotAllowed(
+                "The commits could not be put into a bundle for udl",
+                hint=str(error),
+            ) from error
+        if len(raw) > max_mib * 1024 * 1024:
             raise NotAllowed(
                 f"The push is larger than {max_mib} MiB",
                 hint="Push fewer commits at once, or raise [apps.orch] push_max_mib.",
-            ) from failed
-        raise
-    try:
-        raw = base64.b64decode(made.stdout.strip(), validate=True)
-    except (binascii.Error, ValueError) as error:
-        raise NotAllowed(
-            "The commits could not be put into a bundle for udl",
-            hint=str(error),
-        ) from error
-    if len(raw) > max_mib * 1024 * 1024:
-        raise NotAllowed(
-            f"The push is larger than {max_mib} MiB",
-            hint="Push fewer commits at once, or raise [apps.orch] push_max_mib.",
-        )
-    with tempfile.NamedTemporaryFile(prefix="udl-push-", suffix=".bundle", delete=False) as file:
-        file.write(raw)
-        bundle = Path(file.name)
-    try:
+            )
+        with tempfile.NamedTemporaryFile(
+            prefix="udl-push-", suffix=".bundle", delete=False
+        ) as file:
+            file.write(raw)
+            bundle = Path(file.name)
         try:
-            await _local(
+            try:
+                await _local(
+                    local,
+                    [
+                        "-C",
+                        str(path),
+                        "-c",
+                        "transfer.fsckObjects=true",
+                        "bundle",
+                        "verify",
+                        str(bundle),
+                    ],
+                    token="",
+                    within=within,
+                )
+            except PluginFailed as failed:
+                raise NotAllowed(
+                    "The bundle of commits is not valid",
+                    hint=failed.hint or failed.message,
+                ) from failed
+            heads = await _local(
                 local,
-                [
-                    "-C",
-                    str(path),
-                    "-c",
-                    "transfer.fsckObjects=true",
-                    "bundle",
-                    "verify",
-                    str(bundle),
-                ],
+                ["-C", str(path), "bundle", "list-heads", str(bundle)],
                 token="",
                 within=within,
             )
-        except PluginFailed as failed:
-            raise NotAllowed(
-                "The bundle of commits is not valid",
-                hint=failed.hint or failed.message,
-            ) from failed
-        heads = await _local(
-            local,
-            ["-C", str(path), "bundle", "list-heads", str(bundle)],
-            token="",
-            within=within,
-        )
-        lines = [line for line in heads.splitlines() if line.strip()]
-        wanted = f"refs/heads/{branch}"
-        if len(lines) != 1:
-            raise NotAllowed("The bundle names more than the one branch it may")
-        head_sha, _, ref = lines[0].partition(" ")
-        if ref != wanted or head_sha != sha:
-            raise NotAllowed("The bundle names another commit or ref than the push asked for")
-        incoming = f"refs/udl/incoming/{branch}"
-        await _local(
-            local,
-            ["-C", str(path), "fetch", "--no-tags", str(bundle), f"{wanted}:{incoming}"],
-            token="",
-            within=within,
-        )
-        got = await _local(local, ["-C", str(path), "rev-parse", incoming], token="", within=within)
-        if got != sha:
-            raise NotAllowed("The bundle's commits are not the commit the push asked for")
-        lease_value = origin_sha or ""
-        lease = f"--force-with-lease=refs/heads/{branch}:{lease_value}"
-        try:
+            lines = [line for line in heads.splitlines() if line.strip()]
+            wanted = f"refs/heads/{branch}"
+            if len(lines) != 1:
+                raise NotAllowed("The bundle names more than the one branch it may")
+            head_sha, _, ref = lines[0].partition(" ")
+            if ref != wanted or head_sha != sha:
+                raise NotAllowed("The bundle names another commit or ref than the push asked for")
+            incoming = f"refs/udl/incoming/{branch}"
             await _local(
                 local,
-                ["-C", str(path), "push", lease, url, f"{sha}:refs/heads/{branch}"],
-                token=token,
-                within=within,
-                url=url,
-            )
-        except PluginFailed as failed:
-            raise NotAllowed(_refusal(failed)) from failed
-        await _local(
-            local,
-            ["-C", str(path), "update-ref", f"refs/heads/{branch}", sha],
-            token="",
-            within=within,
-        )
-    finally:
-        bundle.unlink(missing_ok=True)
-        with contextlib.suppress(PluginFailed):
-            await _local(
-                local,
-                ["-C", str(path), "update-ref", "-d", f"refs/udl/incoming/{branch}"],
+                ["-C", str(path), "fetch", "--no-tags", str(bundle), f"{wanted}:{incoming}"],
                 token="",
                 within=within,
             )
+            got = await _local(
+                local, ["-C", str(path), "rev-parse", incoming], token="", within=within
+            )
+            if got != sha:
+                raise NotAllowed("The bundle's commits are not the commit the push asked for")
+            lease_value = origin_sha or ""
+            lease = f"--force-with-lease=refs/heads/{branch}:{lease_value}"
+            try:
+                await _local(
+                    local,
+                    ["-C", str(path), "push", lease, url, f"{sha}:refs/heads/{branch}"],
+                    token=token,
+                    within=within,
+                    url=url,
+                )
+            except PluginFailed as failed:
+                raise NotAllowed(_refusal(failed)) from failed
+            await _local(
+                local,
+                ["-C", str(path), "update-ref", f"refs/heads/{branch}", sha],
+                token="",
+                within=within,
+            )
+        finally:
+            bundle.unlink(missing_ok=True)
+            with contextlib.suppress(PluginFailed):
+                await _local(
+                    local,
+                    ["-C", str(path), "update-ref", "-d", f"refs/udl/incoming/{branch}"],
+                    token="",
+                    within=within,
+                )
 
 
 def _refusal(failed: PluginFailed) -> str:
