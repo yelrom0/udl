@@ -23,7 +23,16 @@ from udl.core.operations import (
     host_resource,
 )
 from udl.errors import ConfigError, NotAllowed, PluginError
-from udl.people.policy import EVERY, NAMED_AREAS, WORKSPACE, Statement, evaluate, matches_permission
+from udl.people.policy import (
+    EVERY,
+    NAMED_AREAS,
+    WORKSPACE,
+    Decision,
+    Statement,
+    evaluate,
+    evaluate_any,
+    matches_permission,
+)
 
 __all__ = [
     "AREAS",
@@ -36,6 +45,8 @@ __all__ = [
     "catalogue",
     "connect_refusal_message",
     "connect_refused",
+    "evaluate_for",
+    "evaluate_read",
     "may_connect",
     "project_statements",
     "required_permission",
@@ -117,8 +128,11 @@ NAMED_PERMISSIONS: Final[tuple[PermissionInfo, ...]] = (
     ),
     _named("orch.work", "Do agent work", "Work on its own tasks: notes, pushes and readiness."),
     _named("orch.supervise", "Supervise reports", "Pass up and close its reports' questions."),
+    _named("orch.assigns", "Assign work to agents", "Assign, reorder and suggest tasks."),
+    _named("orch.answers", "Answer agent questions", "Answer questions agents ask."),
     _named("orch.review", "Review reports", "Review a report's work before it is ready."),
     _named("orch.plan", "Plan reports' work", "Create and split tasks for its reports."),
+    _named("orch.review_all", "Review every orch operation", "The reviewer's older broad access."),
     _named("github.pull", "Read a pull request", "Read one pull request and its checks."),
 )
 """The permissions named beside the areas' own."""
@@ -270,24 +284,20 @@ def catalogue(registry: OperationRegistry) -> dict[str, PermissionInfo]:
         found[info.name] = info
     for op in ops:
         required_permission(op)
+        if op.hints.narrow is not None:
+            area = area_of(op)
+            if op.hints.narrow not in _known_names({area}):
+                raise PluginError(
+                    f"The operation {op.name} has narrow permission {op.hints.narrow!r}, "
+                    "which is not in the permission catalogue",
+                    hint="Add it to the catalogue, or use one of the catalogue's names.",
+                )
     return found
 
 
 def _allow(permissions: tuple[str, ...], resources: tuple[str, ...] = (WORKSPACE,)) -> Statement:
     return Statement(effect="allow", permissions=permissions, resources=resources)
 
-
-_AGENT_WORKER: Final = ("orch.work", "decide.merge", "github.pull")
-_PLUGIN_NAMED: Final = ("orch.work", "orch.supervise", "orch.review", "orch.plan", "github.pull")
-_AGENT_NON_ADMIN: Final = (
-    "orch.read",
-    "orch.write",
-    "orch.work",
-    "orch.supervise",
-    "orch.review",
-    "orch.plan",
-    "decide.*",
-)
 
 BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
     "owner": (_allow((EVERY,)),),
@@ -298,7 +308,6 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
                 "*.write",
                 "*.admin",
                 "decide.*",
-                *_PLUGIN_NAMED,
                 "audit.read",
                 "analytics.read",
                 "pages.publish",
@@ -308,22 +317,31 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
             )
         ),
     ),
-    "member": (_allow(("*.read", "*.write", *_PLUGIN_NAMED, MCP_CONNECT)),),
+    "member": (_allow(("*.read", "*.write", MCP_CONNECT)),),
     # A guest's access is what its project roles give it; the workspace role alone gives nothing.
     "guest": (),
-    # An agent's built-in roles (57.4): its role is one of these, and it never holds the
-    # workspace, people or hub administration permissions.
-    "agent-worker": (_allow(_AGENT_WORKER),),
-    "agent-supervisor": (_allow((*_AGENT_WORKER, "orch.supervise")),),
-    "agent-assigns": (_allow(("decide.assign",)),),
-    "agent-answers": (_allow(("decide.answer",)),),
+    # An agent's built-in roles (57.4): its role is one of these; they hold only the narrow
+    # permissions and never the workspace, people or hub administration ones.
+    "agent-worker": (_allow(("orch.work", "github.pull")),),
+    "agent-supervisor": (_allow(("orch.work", "github.pull", "orch.supervise")),),
+    "agent-assigns": (_allow(("orch.assigns",)),),
+    "agent-answers": (_allow(("orch.answers",)),),
     "agent-reviews": (_allow(("orch.review",)),),
     "agent-plans": (_allow(("orch.plan",)),),
-    "agent-reviewer": (_allow(_AGENT_NON_ADMIN),),
-    "agent-admin": (_allow(("orch.admin", *_AGENT_NON_ADMIN, "github.read")),),
-    # An automation's default access (57.4): what an `operation` action may call today, every
-    # operation that is neither admin nor mcp=False (the mcp=False ones refuse automation
-    # callers themselves).
+    "agent-reviewer": (
+        _allow(
+            (
+                "orch.work",
+                "orch.supervise",
+                "orch.assigns",
+                "orch.answers",
+                "orch.review",
+                "orch.plan",
+                "orch.review_all",
+            )
+        ),
+    ),
+    # An automation's default access (57.4).
     "automation-basic": (
         _allow(
             (
@@ -335,6 +353,8 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
                 "decide.done",
                 "orch.work",
                 "orch.supervise",
+                "orch.assigns",
+                "orch.answers",
                 "orch.review",
                 "orch.plan",
                 "github.pull",
@@ -351,6 +371,7 @@ _AGENT_POWER_ROLES: Final[Mapping[str, str]] = {
     "review": "agent-reviews",
     "plan": "agent-plans",
 }
+"""The access role for each old manager power."""
 
 
 def agent_access_roles(role: str | None, powers: Iterable[str] = ()) -> tuple[str, ...]:
@@ -368,6 +389,32 @@ def agent_access_roles(role: str | None, powers: Iterable[str] = ()) -> tuple[st
                 names.append(name)
         return tuple(names)
     return ()
+
+
+READ_NARROW: Final = (
+    "orch.work",
+    "orch.supervise",
+    "orch.assigns",
+    "orch.answers",
+    "orch.review",
+    "orch.plan",
+    "orch.review_all",
+)
+"""The narrow permissions that also allow a list filter's `orch.read` check (57.4)."""
+
+
+def evaluate_for(
+    statements: Sequence[Statement], permission: str, narrow: str | None, resource: str
+) -> Decision:
+    """Evaluate `permission` (and its `narrow` permission, if any) on `resource`: the one
+    helper for the service, the catalogue and the role table (57.4)."""
+    permissions = (permission,) if narrow is None else (permission, narrow)
+    return evaluate_any(statements, permissions, resource)
+
+
+def evaluate_read(statements: Sequence[Statement], resource: str) -> Decision:
+    """Evaluate the `orch.read` filter check, taking any agent narrow permission too."""
+    return evaluate_any(statements, ("orch.read", *READ_NARROW), resource)
 
 
 _STANDALONE_PERMISSIONS: Final = (MCP_CONNECT,)

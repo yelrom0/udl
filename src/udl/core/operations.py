@@ -377,6 +377,9 @@ class OperationHints(BaseModel):
     permission: str | None = None
     """The permission it needs, when the area's own (`<area>.read`, `.write` or `.admin`) is not
     the right one (e.g. `sessions.read` for reading a transcript)."""
+    narrow: str | None = None
+    """A second, narrower permission that also allows this operation (57.4): the agent roles
+    hold only these. A deny covering either denies; an allow covering one allows."""
     filters_itself: bool = False
     """The operation's own answer shows only what `readable` lets through, so a caller allowed
     somewhere in the workspace may call it (57.3)."""

@@ -709,7 +709,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             idempotent=True,
             open_world=True,
             resource=account_resource,
-            permission="github.pull",
+            narrow="github.pull",
         ),
         ui=UISpec(group="Pulls", order=1),
     )

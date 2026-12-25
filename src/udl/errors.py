@@ -266,6 +266,10 @@ class NotAllowed(UDLError):
     code = ErrorCode.NOT_ALLOWED
 
 
+class OwnerMayNot(NotAllowed):
+    """An agent or automation's own access allows this, but its owner's does not (57.4)."""
+
+
 class Unauthorized(NotAllowed):
     """A request to the API (or the MCP server it serves) without the API key it needs."""
 

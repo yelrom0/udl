@@ -21,18 +21,22 @@ from udl.core.operations import OperationRegistry, Touches
 from udl.db.manager import DBManager
 from udl.db.models import utcnow
 from udl.db.records import RecordQuery
-from udl.errors import NotAllowed
+from udl.errors import NotAllowed, OwnerMayNot
 from udl.people.memberships import active_owners
 from udl.people.permissions import (
     AREAS,
     BUILT_IN_ROLES,
+    READ_NARROW,
     area_of,
+    evaluate_for,
+    evaluate_read,
     workspace_statements,
 )
 from udl.people.policy import (
     ANYWHERE,
     EVERY,
     WORKSPACE,
+    Decision,
     Statement,
     evaluate,
     matches_permission,
@@ -279,22 +283,36 @@ async def statements_for(
     return tuple(statements)
 
 
-def _permitted_by(statements: Sequence[Statement], permission: str, touches: Touches) -> bool:
-    """Whether `statements` alone allow `permission` on `touches`."""
+def _decision(
+    statements: Sequence[Statement], permission: str, narrow: str | None, resource: str
+) -> Decision:
+    if permission == "orch.read" and narrow is None:
+        return evaluate_read(statements, resource)
+    return evaluate_for(statements, permission, narrow, resource)
+
+
+def _permitted_by(
+    statements: Sequence[Statement],
+    permission: str,
+    touches: Touches,
+    narrow: str | None = None,
+) -> bool:
+    """Whether `statements` alone allow `permission` (or its `narrow` permission) on
+    `touches`."""
     if not touches.on:
         return False
     if ANYWHERE in touches.on:
         if touches.on != (ANYWHERE,) or touches.beside:
             return False
-        return allowed_anywhere(statements, permission)
+        return allowed_anywhere(statements, permission, narrow=narrow)
 
     def denied(one: str) -> bool:
-        decision = evaluate(statements, permission, one)
+        decision = _decision(statements, permission, narrow, one)
         return not decision.allowed and decision.by is not None and decision.by.effect == "deny"
 
-    return all(evaluate(statements, permission, one).allowed for one in touches.on) and not any(
-        denied(one) for one in touches.beside
-    )
+    return all(
+        _decision(statements, permission, narrow, one).allowed for one in touches.on
+    ) and not any(denied(one) for one in touches.beside)
 
 
 def permitted(
@@ -302,33 +320,51 @@ def permitted(
     permission: str,
     touches: Touches,
     ceiling: Sequence[Statement] | None = None,
+    narrow: str | None = None,
 ) -> bool:
     """Whether `statements` allow `permission` on every `on` resource and deny none of
     `beside` (the one check used by the service and by `require_permission`), and the ceiling
     (the owner's statements, when there is one) allows it too. `ANYWHERE` counts only when it is
     the whole `on`, never as one of several."""
-    if not _permitted_by(statements, permission, touches):
+    if not _permitted_by(statements, permission, touches, narrow):
         return False
-    return ceiling is None or _permitted_by(ceiling, permission, touches)
+    return ceiling is None or _permitted_by(ceiling, permission, touches, narrow)
 
 
-def owner_refusal(who: Principal, permission: str, statements: Sequence[Statement]) -> NotAllowed:
+def owner_refusal(who: Principal, permission: str, statements: Sequence[Statement]) -> OwnerMayNot:
     """The refusal for an agent or automation whose own statements allow it but whose owner's
     do not (57.4)."""
-    return NotAllowed(
+    return OwnerMayNot(
         f"`{who.name}` may, but its owner may not use {permission}",
         hint="Its owner's rights are the ceiling: ask the owner for access, or have it do this.",
     )
 
 
-def _has_allowed(statements: Sequence[Statement], permission: str, within: str) -> bool:
-    """Whether some allow for `permission` overlaps `within` and no single deny covers that
-    overlap: the one helper for `allowed_anywhere` and `ResourceFilter.may_see`."""
+def _names(permission: str, narrow: str | None) -> tuple[str, ...]:
+    if narrow is not None:
+        return (permission, narrow)
+    if permission == "orch.read":
+        return ("orch.read", *READ_NARROW)
+    return (permission,)
+
+
+def _has_allowed(
+    statements: Sequence[Statement],
+    permission: str,
+    within: str,
+    narrow: str | None = None,
+) -> bool:
+    """Whether some allow for `permission` (or its `narrow` permission) overlaps `within` and
+    no single deny covers that overlap: the one helper for `allowed_anywhere` and
+    `ResourceFilter.may_see`."""
+    names = _names(permission, narrow)
     for statement in statements:
         if statement.effect != "allow":
             continue
         if not any(
-            matches_permission(pattern, permission, "allow") for pattern in statement.permissions
+            matches_permission(pattern, name, "allow")
+            for pattern in statement.permissions
+            for name in names
         ):
             continue
         for pattern in statement.resources:
@@ -337,7 +373,11 @@ def _has_allowed(statements: Sequence[Statement], permission: str, within: str) 
                 continue
             covered = any(
                 deny.effect == "deny"
-                and any(matches_permission(one, permission, "deny") for one in deny.permissions)
+                and any(
+                    matches_permission(one, name, "deny")
+                    for one in deny.permissions
+                    for name in names
+                )
                 and any(covers(one, candidate) for one in deny.resources)
                 for deny in statements
             )
@@ -458,13 +498,14 @@ def allowed_anywhere(
     statements: Sequence[Statement],
     permission: str,
     ceiling: Sequence[Statement] | None = None,
+    narrow: str | None = None,
 ) -> bool:
     """Whether `statements` (and the ceiling, when there is one) allow `permission` somewhere in
     the workspace: on the workspace, a project, a feature, a host or an agent (the check before
     a request is validated, so a stranger learns nothing from it)."""
-    if not _has_allowed(statements, permission, WORKSPACE):
+    if not _has_allowed(statements, permission, WORKSPACE, narrow):
         return False
-    return ceiling is None or _has_allowed(ceiling, permission, WORKSPACE)
+    return ceiling is None or _has_allowed(ceiling, permission, WORKSPACE, narrow)
 
 
 def needs_permission_check(who: Principal | None) -> bool:
@@ -541,7 +582,11 @@ async def require_local_run(service: PermissionService) -> None:
 
 
 async def require_permission(
-    service: PermissionService, permission: str, resource: str | Sequence[str] | Touches
+    service: PermissionService,
+    permission: str,
+    resource: str | Sequence[str] | Touches,
+    *,
+    narrow: str | None = None,
 ) -> None:
     """Refuse the current caller unless `statements_for` allows `permission` on every `on`
     resource named (one resource, or several that must all be allowed) and no `beside` resource
@@ -572,12 +617,12 @@ async def require_permission(
         values = tuple(resource)
         touches = Touches(on=values) if values else None
     if isinstance(resource, str) and resource == ANYWHERE:
-        own_ok = allowed_anywhere(statements, permission)
-        ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
+        own_ok = allowed_anywhere(statements, permission, narrow=narrow)
+        ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission, narrow=narrow)
     else:
-        own_ok = touches is not None and permitted(statements, permission, touches)
+        own_ok = touches is not None and permitted(statements, permission, touches, narrow=narrow)
         ceiling_ok = ceiling is None or (
-            touches is not None and permitted(ceiling, permission, touches)
+            touches is not None and permitted(ceiling, permission, touches, narrow=narrow)
         )
     if not own_ok:
         if who.is_agent:

@@ -524,6 +524,55 @@ _CHATS: tuple[str, ...] = ("orch", "chats")
 _RUNNERS: tuple[str, ...] = ("orch", "runners")
 """The CLI words a harness's operations live under: `udl orch runners [install]`."""
 
+_AGENT_WORK_OPS: frozenset[str] = frozenset(
+    {
+        "my_task",
+        "get_task",
+        "get_feature",
+        "list_tasks",
+        "add_note",
+        "add_link",
+        "ask",
+        "block",
+        "reply",
+        "list_questions",
+        "get_question",
+        "push",
+        "run_checks",
+        "run_test",
+        "pr_status",
+        "gates",
+        "get_gate",
+        "stop_gate",
+        "list_tests",
+        "stop_test",
+        "ready",
+        "merge",
+    }
+)
+_AGENT_SUPERVISE_OPS: frozenset[str] = _AGENT_WORK_OPS | frozenset({"escalate", "close_question"})
+_AGENT_POWER_OPS: dict[str, frozenset[str]] = {
+    "orch.assigns": frozenset({"assign", "reorder_queue", "suggest"}),
+    "orch.answers": frozenset({"answer"}),
+    "orch.review": frozenset({"review_task"}),
+    "orch.plan": frozenset({"set_task", "split_task"}),
+}
+
+
+def _narrow_for(op: Operation) -> str | None:
+    """The agent role permission an operation also allows (57.4), matching the old role table."""
+    if op.name in _AGENT_WORK_OPS:
+        return "orch.work"
+    if op.name in _AGENT_SUPERVISE_OPS:
+        return "orch.supervise"
+    for permission, power_names in _AGENT_POWER_OPS.items():
+        if op.name in power_names:
+            return permission
+    if not op.hints.admin:
+        return "orch.review_all"
+    return None
+
+
 __all__ = ["Orch"]
 
 
@@ -947,7 +996,7 @@ async def _host_field_resource(service: PermissionService, request: BaseModel) -
     return WORKSPACE
 
 
-async def _gates_resource(service: PermissionService, request: BaseModel) -> Touches:
+async def _gates_resource(service: PermissionService, request: BaseModel) -> Touches | str:
     resources: list[str] = []
     host = getattr(request, "host", None)
     if isinstance(host, str) and host:
@@ -1428,18 +1477,18 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "unassign",
                 title="Unassign a task",
-                hints=OperationHints(permission="orch.write"),
+                hints=OperationHints(permission="decide.assign"),
                 cli=CLISpec(path=(*_QUEUE, "rm"), arguments=("key",)),
             ),
             cls.operation(
                 "push",
                 title="Push a task's work",
-                hints=OperationHints(open_world=True, local=True, permission="orch.work"),
+                hints=OperationHints(open_world=True, local=True),
             ),
             cls.operation(
                 "pr_status",
                 title="Whether a task's pull is ready",
-                hints=OperationHints(read_only=True, open_world=True, permission="orch.work"),
+                hints=OperationHints(read_only=True, open_world=True),
             ),
             cls.operation(
                 "get_queue",
@@ -1450,13 +1499,13 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "my_task",
                 title="What an agent is on",
-                hints=OperationHints(read_only=True, permission="orch.work"),
+                hints=OperationHints(read_only=True),
                 cli=CLISpec(path=(*_QUEUE, "mine"), arguments=("agent",)),
             ),
             cls.operation(
                 "suggest",
                 title="What to do next",
-                hints=OperationHints(read_only=True, permission="decide.assign"),
+                hints=OperationHints(read_only=True),
                 cli=CLISpec(path=("orch", "suggest")),
             ),
             cls.operation("set_action", title="Add a human action"),
@@ -1471,47 +1520,27 @@ class Orch(AppPlugin[OrchSettings]):
                 title="Drop a human action",
                 hints=OperationHints(idempotent=True),
             ),
-            cls.operation(
-                "ask", title="Ask a question", hints=OperationHints(permission="orch.work")
-            ),
-            cls.operation(
-                "block",
-                title="Block a task on a person",
-                hints=OperationHints(permission="orch.work"),
-            ),
+            cls.operation("ask", title="Ask a question"),
+            cls.operation("block", title="Block a task on a person"),
             cls.operation(
                 "answer",
                 title="Answer a question",
                 hints=OperationHints(permission="decide.answer"),
             ),
-            cls.operation(
-                "reply", title="Reply on a question", hints=OperationHints(permission="orch.work")
-            ),
-            cls.operation(
-                "escalate",
-                title="Pass a question up",
-                hints=OperationHints(permission="orch.supervise"),
-            ),
-            cls.operation(
-                "close_question",
-                title="Close a question unanswered",
-                hints=OperationHints(permission="orch.supervise"),
-            ),
+            cls.operation("reply", title="Reply on a question"),
+            cls.operation("escalate", title="Pass a question up"),
+            cls.operation("close_question", title="Close a question unanswered"),
             cls.operation(
                 "list_questions",
                 title="The questions waiting",
-                hints=OperationHints(read_only=True, filters_itself=True, permission="orch.work"),
+                hints=OperationHints(read_only=True, filters_itself=True),
             ),
             cls.operation(
                 "get_question",
                 title="A question with its thread",
-                hints=OperationHints(read_only=True, permission="orch.work"),
+                hints=OperationHints(read_only=True),
             ),
-            cls.operation(
-                "review_task",
-                title="A manager's verdict on a report's pull",
-                hints=OperationHints(permission="orch.review"),
-            ),
+            cls.operation("review_task", title="A manager's verdict on a report's pull"),
             cls.operation(
                 "readiness",
                 title="Whether a pull may be merged",
@@ -1520,7 +1549,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "ready",
                 title="Mark a task's pull ready",
-                hints=OperationHints(open_world=True, permission="orch.work"),
+                hints=OperationHints(open_world=True),
             ),
             cls.operation(
                 "run_checks",
@@ -1715,7 +1744,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "get_feature",
                 title="A feature, its tasks, links and notes",
-                hints=OperationHints(read_only=True, permission="orch.work"),
+                hints=OperationHints(read_only=True),
                 cli=CLISpec(path=(*_FEATURES, "show"), arguments=("key",)),
             ),
             cls.operation(
@@ -1739,7 +1768,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_tasks",
                 title="List a project's tasks",
-                hints=OperationHints(read_only=True, filters_itself=True, permission="orch.work"),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=_TASKS),
             ),
             cls.operation(
@@ -1751,13 +1780,13 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "get_task",
                 title="A task, its links, notes and questions",
-                hints=OperationHints(read_only=True, permission="orch.work"),
+                hints=OperationHints(read_only=True),
                 cli=CLISpec(path=(*_TASKS, "show"), arguments=("key",)),
             ),
             cls.operation(
                 "set_task",
                 title="Create or edit a task",
-                hints=OperationHints(idempotent=True, permission="orch.plan"),
+                hints=OperationHints(idempotent=True),
                 cli=CLISpec(path=(*_TASKS, "set"), arguments=("key",)),
             ),
             cls.operation(
@@ -1771,13 +1800,11 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "split_task",
                 title="Split a task into several",
-                hints=OperationHints(permission="orch.plan"),
                 cli=CLISpec(path=(*_TASKS, "split"), arguments=("key",)),
             ),
             cls.operation(
                 "add_link",
                 title="Link something to a task or a feature",
-                hints=OperationHints(permission="orch.work"),
                 cli=CLISpec(path=(*_LINKS, "add")),
             ),
             cls.operation(
@@ -1794,7 +1821,6 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "add_note",
                 title="Write a note on a task or a feature",
-                hints=OperationHints(permission="orch.work"),
                 cli=CLISpec(path=("orch", "note"), arguments=("owner", "text")),
             ),
             cls.operation(
@@ -1931,14 +1957,19 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "chat_permission",
                 title="Answer what a chat's harness asked",
-                hints=OperationHints(local=True, permission="orch.write"),
+                hints=OperationHints(local=True, permission="decide.answer"),
                 cli=CLISpec(path=(*_CHATS, "allow"), arguments=("chat", "request")),
             ),
         ]
         return [
             replace(
                 op,
-                hints=op.hints.model_copy(update={"resource_async": _orch_resource(op.name)}),
+                hints=op.hints.model_copy(
+                    update={
+                        "resource_async": _orch_resource(op.name),
+                        "narrow": _narrow_for(op),
+                    }
+                ),
             )
             for op in ops
         ]

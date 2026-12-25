@@ -172,7 +172,7 @@ def test_required_permission_follows_the_area_and_hints(registry: OperationRegis
     assert required_permission(registry.get("orch_assign")) == "decide.assign"
     assert required_permission(registry.get("orch_merge")) == "decide.merge"
     assert required_permission(registry.get("orch_move_task")) == "orch.write"
-    assert required_permission(registry.get("orch_chat_permission")) == "orch.write"
+    assert required_permission(registry.get("orch_chat_permission")) == "decide.answer"
     assert required_permission(registry.get("github_open_pull")) == "github.write"
     assert required_permission(registry.get("github_merge_pull")) == "github.admin"
     assert area_of(registry.get("fetch_pages")) == "downloads"
@@ -213,7 +213,7 @@ def test_built_in_roles_only_allow_never_deny() -> None:
             "agent-reviews",
             "agent-plans",
             "agent-reviewer",
-            "agent-admin",
+            "automation-basic",
         }
     assert BUILT_IN_ROLES["guest"] == ()
 

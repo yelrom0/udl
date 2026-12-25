@@ -21,7 +21,14 @@ IMPLEMENTER: Final = frozenset(
         "orch_list_questions",
         "orch_get_question",
         "orch_push",
+        "orch_run_checks",
+        "orch_run_test",
         "orch_pr_status",
+        "orch_gates",
+        "orch_get_gate",
+        "orch_stop_gate",
+        "orch_list_tests",
+        "orch_stop_test",
         "orch_ready",
         "orch_merge",
         "github_get_pull",
@@ -44,15 +51,19 @@ def test_the_agent_roles_are_built_in_roles() -> None:
         "agent-answers",
         "agent-reviews",
         "agent-plans",
-        "agent-admin",
+        "agent-reviewer",
     ):
         assert name in BUILT_IN_ROLES, name
+    assert "agent-admin" not in BUILT_IN_ROLES
 
 
 def test_an_agent_worker_still_may_call_every_implementer_operation() -> None:
+    from udl.people.permissions import evaluate_for
+
     statements = workspace_statements("agent-worker")
     for permission in ("orch.work", "decide.merge", "github.pull"):
-        assert evaluate(statements, permission, "workspace").allowed, permission
+        narrow = "orch.work" if permission == "decide.merge" else None
+        assert evaluate_for(statements, permission, narrow, "workspace").allowed, permission
 
 
 def test_an_agent_supervisor_keeps_manager_operations() -> None:

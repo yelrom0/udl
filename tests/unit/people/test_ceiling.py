@@ -138,7 +138,7 @@ async def test_an_agent_whose_owner_becomes_a_guest_can_only_read(tmp_path: Path
         ceiling = await ceiling_for(reader, "acme", hub=hub, db=db, registry=registry)
         assert ceiling is not None
         touches = Touches(on=("project:udl",))
-        assert permitted(own, "orch.write", touches, ceiling=ceiling)
+        assert permitted(own, "orch.write", touches, ceiling=ceiling, narrow="orch.review_all")
 
         # (Alice is made a guest with a viewer's seat in the project.)
         await hub.upsert_record(membership.model_copy(update={"role": Role.GUEST}))
@@ -146,4 +146,4 @@ async def test_an_agent_whose_owner_becomes_a_guest_can_only_read(tmp_path: Path
         ceiling = await ceiling_for(reader, "acme", hub=hub, db=db, registry=registry)
         assert ceiling is not None
         assert permitted(own, "orch.read", touches, ceiling=ceiling)
-        assert not permitted(own, "orch.write", touches, ceiling=ceiling)
+        assert not permitted(own, "orch.write", touches, ceiling=ceiling, narrow="orch.review_all")

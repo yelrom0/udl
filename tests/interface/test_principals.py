@@ -130,7 +130,7 @@ async def test_an_agent_is_refused_anything_else(keyed: Harness, token: str) -> 
     assert response.status_code == 403
     error = ErrorInfo.model_validate(response.json())
     assert error.code is ErrorCode.NOT_ALLOWED
-    assert "implementer" in error.message
+    assert "access roles" in (error.hint or "")
     assert error.hint
 
 
@@ -142,7 +142,7 @@ async def test_a_service_refuses_an_agent_before_it_reads_the_request(
     async with keyed.service() as service:
         current_principal.set(await OrchTokens(AppRecords(service.db)).principal_for(token))
 
-        with pytest.raises(NotAllowed, match="implementer"):
+        with pytest.raises(NotAllowed, match="may not call"):
             await service.call(DOWNLOAD, DownloadRequest(urls=["not-a-url"]))
 
 
@@ -152,7 +152,7 @@ async def test_a_service_method_is_guarded_too(keyed: Harness, token: str) -> No
     async with keyed.service() as service:
         current_principal.set(await OrchTokens(AppRecords(service.db)).principal_for(token))
 
-        with pytest.raises(NotAllowed, match="implementer"):
+        with pytest.raises(NotAllowed, match="may not call"):
             await service.download(DownloadRequest(urls=[URL], record=False))
 
 
@@ -180,7 +180,7 @@ async def test_the_mcp_server_refuses_an_agent_a_tool_it_may_not_call(
         refused = await mcp_call(client, token, session, CONFIG, {})
 
     assert refused["result"]["isError"] is True
-    assert "implementer" in refused["result"]["content"][0]["text"]
+    assert "access roles" in refused["result"]["content"][0]["text"]
 
 
 async def test_the_mcp_server_lets_an_agent_call_what_its_role_allows(
@@ -203,7 +203,7 @@ async def test_a_call_on_someone_elses_session_is_its_own_callers(
         refused = await mcp_call(client, token, session, CONFIG, {})
 
     assert refused["result"]["isError"] is True
-    assert "implementer" in refused["result"]["content"][0]["text"]
+    assert "access roles" in refused["result"]["content"][0]["text"]
 
 
 async def test_an_agents_token_as_a_bearer_header_is_its_own_call(
@@ -218,7 +218,7 @@ async def test_an_agents_token_as_a_bearer_header_is_its_own_call(
         allowed = await mcp_call(client, token, session, STATUS, {}, as_bearer=True)
 
     assert refused["result"]["isError"] is True
-    assert "implementer" in refused["result"]["content"][0]["text"]
+    assert "access roles" in refused["result"]["content"][0]["text"]
     assert "structuredContent" in allowed["result"]
 
 

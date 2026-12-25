@@ -2882,10 +2882,11 @@ async def _check_permission(
     )
 
     permission = required_permission(op)
+    narrow = op.hints.narrow
     checked: tuple[str, ...] = ()
     if request is None:
-        own_ok = allowed_anywhere(statements, permission)
-        ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
+        own_ok = allowed_anywhere(statements, permission, narrow=narrow)
+        ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission, narrow=narrow)
     else:
         resources: str | Sequence[str] | Touches
         if op.hints.resource_async is not None:
@@ -2896,8 +2897,8 @@ async def _check_permission(
             resources = WORKSPACE
         if resources == ANYWHERE:
             checked = ()
-            own_ok = allowed_anywhere(statements, permission)
-            ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
+            own_ok = allowed_anywhere(statements, permission, narrow=narrow)
+            ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission, narrow=narrow)
         else:
             touches: Touches | None
             if isinstance(resources, Touches):
@@ -2911,17 +2912,19 @@ async def _check_permission(
                 ceiling_ok = True
             else:
                 checked = touches.on
-                own_ok = permitted(statements, permission, touches)
-                ceiling_ok = ceiling is None or permitted(ceiling, permission, touches)
+                own_ok = permitted(statements, permission, touches, narrow=narrow)
+                ceiling_ok = ceiling is None or permitted(
+                    ceiling, permission, touches, narrow=narrow
+                )
     if (
         not own_ok
         and request is not None
         and op.hints.filters_itself
-        and allowed_anywhere(statements, permission)
+        and allowed_anywhere(statements, permission, narrow=narrow)
     ):
         own_ok = True
         if ceiling is not None:
-            ceiling_ok = allowed_anywhere(ceiling, permission)
+            ceiling_ok = allowed_anywhere(ceiling, permission, narrow=narrow)
     allowed = own_ok and ceiling_ok
     if not allowed:
         from udl.people.permissions import area_of
@@ -2931,7 +2934,13 @@ async def _check_permission(
         # one they may read but not change is a plain refusal, 57.3.)
         specific = [one for one in checked if one not in (ANYWHERE, WORKSPACE, "*")]
 
+        from udl.people.permissions import evaluate_read
+
         def readable(one: str) -> bool:
+            if read_permission == "orch.read":
+                own_read = evaluate_read(statements, one).allowed
+                ceil_read = ceiling is None or evaluate_read(ceiling, one).allowed
+                return own_read and ceil_read
             return evaluate(statements, read_permission, one).allowed and (
                 ceiling is None or evaluate(ceiling, read_permission, one).allowed
             )

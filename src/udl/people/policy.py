@@ -118,6 +118,25 @@ def _statement_key(statement: Statement) -> tuple[str, tuple[str, ...], tuple[st
     return (statement.effect, statement.permissions, statement.resources)
 
 
+def evaluate_any(
+    statements: Sequence[Statement], permissions: Sequence[str], resource: str
+) -> Decision:
+    """Evaluate any of `permissions` on `resource` under `statements`: denied when a deny
+    covers any of them, allowed when an allow covers one (57.4's narrow permission)."""
+    matching = [
+        statement
+        for statement in statements
+        if any(_matches(statement, permission, resource) for permission in permissions)
+    ]
+    denies = [statement for statement in matching if statement.effect == "deny"]
+    if denies:
+        return Decision(allowed=False, by=min(denies, key=_statement_key))
+    allows = [statement for statement in matching if statement.effect == "allow"]
+    if allows:
+        return Decision(allowed=True, by=min(allows, key=_statement_key))
+    return Decision(allowed=False, by=None)
+
+
 def evaluate(statements: Sequence[Statement], permission: str, resource: str) -> Decision:
     """Evaluate `permission` on `resource` under `statements`.
 
