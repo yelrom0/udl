@@ -421,6 +421,8 @@ async def test_reconnecting_an_app_account_over_mcp_is_refused_and_the_old_one_s
                     reconnect=True,
                 )
             )
+        with pytest.raises(NotAllowed):
+            await service.call("disconnect_account", {"account": "github:work"})
     finally:
         current_principal.reset(token)
     found = await service.call("github_installations", {"account": "github:work"})
@@ -467,3 +469,186 @@ async def test_a_pull_request_is_opened_with_the_apps_own_installation_token(
     )
     assert opened.number > 0
     assert any(one["permissions"] == {"pull_requests": "write"} for one in fake.token_requests)
+
+
+async def test_bad_or_reused_or_expired_state_and_no_code_leave_no_connected_account(
+    service: UDLService, fake: FakeGitHub, clock: FakeClock
+) -> None:
+    from udl.integrations.models import AccountStatus as Status
+
+    with pytest.raises(NotAllowed):
+        await service.accounts.complete({"code": "code-x", "state": "unknown"})
+    connection = await service.connect_account(
+        ConnectAccountRequest(
+            integration="github", name="work", method=ConnectMethod.APP, options={"api_url": BASE}
+        )
+    )
+    assert connection.authorization_url is not None
+    assert connection.manifest is not None
+    state = parse_qs(urlsplit(connection.authorization_url).query)["state"][0]
+    fake.manifest("code-1", connection.manifest)
+    done = await service.accounts.complete({"code": "code-1", "state": state})
+    assert done.account.status is Status.CONNECTED
+    with pytest.raises(NotAllowed):
+        await service.accounts.complete({"code": "code-1", "state": state})
+    # a second flow, expired
+    second = await service.connect_account(
+        ConnectAccountRequest(
+            integration="github",
+            name="other",
+            method=ConnectMethod.APP,
+            options={"api_url": BASE, "app_name": "udl-other"},
+        )
+    )
+    assert second.authorization_url is not None
+    assert second.manifest is not None
+    second_state = parse_qs(urlsplit(second.authorization_url).query)["state"][0]
+    fake.manifest("code-2", second.manifest)
+    await clock.advance(timedelta(hours=2))
+    with pytest.raises(NotAllowed):
+        await service.accounts.complete({"code": "code-2", "state": second_state})
+    found = await service.accounts.get("github:other")
+    assert found.status is not Status.CONNECTED
+    # person says no: GitHub comes back without a code
+    third = await service.connect_account(
+        ConnectAccountRequest(
+            integration="github",
+            name="third",
+            method=ConnectMethod.APP,
+            options={"api_url": BASE, "app_name": "udl-third"},
+        )
+    )
+    assert third.authorization_url is not None
+    third_state = parse_qs(urlsplit(third.authorization_url).query)["state"][0]
+    with pytest.raises((NotAllowed, ConfigError)):
+        await service.accounts.complete({"state": third_state})
+    assert (await service.accounts.get("github:third")).status is not Status.CONNECTED
+    # name taken: GitHub refuses the exchange
+    existing_name = next(iter(fake.apps.values()))["name"]
+    fourth = await service.connect_account(
+        ConnectAccountRequest(
+            integration="github",
+            name="fourth",
+            method=ConnectMethod.APP,
+            options={"api_url": BASE, "app_name": existing_name},
+        )
+    )
+    assert fourth.authorization_url is not None
+    assert fourth.manifest is not None
+    fourth_state = parse_qs(urlsplit(fourth.authorization_url).query)["state"][0]
+    fake.manifest("code-4", fourth.manifest)
+    with pytest.raises((NotAllowed, ConfigError)):
+        await service.accounts.complete({"code": "code-4", "state": fourth_state})
+    assert (await service.accounts.get("github:fourth")).status is not Status.CONNECTED
+
+
+async def test_two_calls_at_once_for_one_repo_ask_github_once_and_for_two_twice(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    import asyncio
+
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO, "acme/gadgets"])
+    await service.set_account(
+        __import__("udl.integrations.models", fromlist=["SetAccountRequest"]).SetAccountRequest(
+            account="github:work", options={"repos": [REPO]}
+        )
+    )
+    before = len(fake.token_requests)
+    await asyncio.gather(
+        service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}),
+        service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 8}),
+    )
+    assert len(fake.token_requests) == before + 3
+    fake.repos["acme/gadgets"] = __import__("support.github", fromlist=["repo_body"]).repo_body(
+        "acme/gadgets"
+    )
+    fake.pulls["acme/gadgets"] = [
+        __import__("support.github", fromlist=["pull_body"]).pull_body("acme/gadgets", 1)
+    ]
+    await service.set_account(
+        __import__("udl.integrations.models", fromlist=["SetAccountRequest"]).SetAccountRequest(
+            account="github:work", options={"repos": [REPO, "acme/gadgets"]}
+        )
+    )
+    before = len(fake.token_requests)
+    await asyncio.gather(
+        service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}),
+        service.call(
+            "github_get_pull", {"account": "github:work", "repo": "acme/gadgets", "number": 1}
+        ),
+    )
+    assert len(fake.token_requests) == before + 3
+
+
+async def test_the_private_key_tokens_and_manifest_code_are_in_no_record_log_or_error(
+    service: UDLService, fake: FakeGitHub, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from support.github import _TEST_PEM
+    from udl.db.records import RECORD_KINDS, RecordQuery
+
+    caplog.set_level(logging.DEBUG)
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    await service.set_account(
+        __import__("udl.integrations.models", fromlist=["SetAccountRequest"]).SetAccountRequest(
+            account="github:work", options={"repos": [REPO]}
+        )
+    )
+    errors: list[str] = []
+    try:
+        await service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7})
+    except Exception as error:
+        errors.append(str(error))
+    try:
+        await service.call("disconnect_account", {"account": "github:work"})
+    except Exception as error:
+        errors.append(str(error))
+    said: list[str] = []
+    for kind in RECORD_KINDS.values():
+        for one in await service.db.list_records(kind, RecordQuery()):
+            said.append(one.model_dump_json())
+    said += [caplog.text, "\n".join(errors)]
+    everything = "\n".join(said)
+    secrets = [_TEST_PEM, "code-1", *fake.installation_tokens.keys()]
+    for secret in secrets:
+        assert secret not in everything, secret[:20]
+
+
+async def test_a_personal_token_is_refused_at_every_app_step(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    await connect_app(service, fake)
+    token = current_principal.set(
+        Principal(kind=PrincipalKind.USER, name="alice", scopes=("read", "write"))
+    )
+    try:
+        with pytest.raises(NotAllowed):
+            await service.call(
+                "connect_account",
+                {
+                    "integration": "github",
+                    "name": "work",
+                    "method": "app",
+                    "options": {"api_url": BASE},
+                },
+            )
+        with pytest.raises(NotAllowed):
+            await service.connect_account(
+                ConnectAccountRequest(
+                    integration="github",
+                    name="work",
+                    method=ConnectMethod.APP,
+                    reconnect=True,
+                )
+            )
+        with pytest.raises(NotAllowed):
+            await service.call("disconnect_account", {"account": "github:work"})
+    finally:
+        current_principal.reset(token)
