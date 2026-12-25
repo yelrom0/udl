@@ -33,7 +33,7 @@ from collections.abc import Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Final, Literal, Self
+from typing import TYPE_CHECKING, Final, Literal, Self
 from uuid import UUID
 from weakref import WeakKeyDictionary
 
@@ -125,6 +125,9 @@ from udl.plugins.apps.orch.models import (
     WaitKind,
 )
 from udl.plugins.runners.base import SessionRef, TextDelta
+
+if TYPE_CHECKING:
+    from udl.core.service import UDLService
 
 
 class DecisionKind(StrEnum):
@@ -1329,6 +1332,22 @@ class RepoRecords:
         repo = await self.repo(project, name)
         return repo is not None and await self._records.delete(Repo, repo.id)
 
+    async def account_for(self, project: str, github: str, *, service: UDLService) -> str | None:
+        """The account of `project`'s repo whose GitHub is `github` (owner/repo, ignoring case),
+        when that account is connected; otherwise None."""
+        from udl.integrations.accounts import AccountRef
+
+        wanted = github.lower()
+        repo = next(
+            (one for one in await self.repos(project) if one.github.lower() == wanted), None
+        )
+        if repo is None:
+            return None
+        ref = AccountRef.parse(repo.account)
+        if await service.accounts.find(ref.integration, ref.name) is None:
+            return None
+        return repo.account
+
 
 class LinkRecords:
     """Where orch keeps its links: looked up by owner (what hangs on them) and by URL (what
@@ -1438,14 +1457,16 @@ class LinkRecords:
             await self.delete(link)
         return len(gone)
 
-    async def refresh(self, link: Link, *, github: PullReader) -> Link:
+    async def refresh(
+        self, link: Link, *, github: PullReader, service: UDLService | None = None
+    ) -> Link:
         """`link` with its state read again through `github_get_pull`, stored and given back.
 
         The link is the service's own: it is stored as it is, so what a pull is now is what a
         link says from now on. A link that is not a pull is given back unchanged."""
         from udl.plugins.apps.orch.links import refresh_pull
 
-        refreshed = await refresh_pull(link, github=github)
+        refreshed = await refresh_pull(link, github=github, records=self._records, service=service)
         if refreshed == link:
             return link
         return await self.save(refreshed)

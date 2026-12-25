@@ -47,7 +47,7 @@ from udl.plugins.apps.orch.models import (
     render_branch,
 )
 from udl.plugins.apps.orch.reaper import JobLike
-from udl.plugins.apps.orch.records import LinkRecords, Task, TaskRecords
+from udl.plugins.apps.orch.records import LinkRecords, RepoRecords, Task, TaskRecords
 from udl.process import ProcessResult
 
 __all__ = [
@@ -694,17 +694,17 @@ async def finish_push(
         within=GIT_QUIET,
     )
     first = not await _has_pull(task, records=records)
-    pull = await _as_udl(
-        service,
-        "github_open_pull",
-        {
-            "repo": repo.github,
-            "head": branch,
-            "title": title or (task.title if first else None),
-            "base": repo.base_branch,
-            "body": await _body(task, body, records=records) if body or first else None,
-        },
-    )
+    open_request: dict[str, object] = {
+        "repo": repo.github,
+        "head": branch,
+        "title": title or (task.title if first else None),
+        "base": repo.base_branch,
+        "body": await _body(task, body, records=records) if body or first else None,
+    }
+    account = await RepoRecords(records).account_for(repo.project, repo.github, service=service)
+    if account is not None:
+        open_request["account"] = account
+    pull = await _as_udl(service, "github_open_pull", open_request)
     url = pull.html_url if isinstance(pull, PullLike) else ""
     if url:
         await LinkRecords(records).add(
