@@ -107,3 +107,134 @@ async def test_sign_range_signs_commits_oldest_first_keeps_merges_and_trees(
     # signing again changes nothing
     again = await sshsig.sign_range(shell, str(repo), "refs/heads/feat", base, new_head, private)
     assert again == new_head
+
+
+def _init_repo(path: Path) -> Path:
+    path.mkdir()
+    _git(path, "init", "-b", "main")
+    for key, value in (
+        ("user.name", "A"),
+        ("user.email", "a@example.com"),
+        ("commit.gpgsign", "false"),
+    ):
+        _git(path, "config", key, value)
+    return path
+
+
+async def test_sign_range_handles_three_hundred_commits(tmp_path: Path) -> None:
+    from udl.hosts.shell import Host, LocalShell
+
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "f").write_text("0\n")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD").decode().strip()
+    _git(repo, "switch", "-c", "feat")
+    for number in range(1, 301):
+        (repo / "f").write_text(f"{number}\n")
+        _git(repo, "commit", "-am", f"c{number}")
+    head = _git(repo, "rev-parse", "HEAD").decode().strip()
+    private, _public = sshsig.generate_key()
+    shell = LocalShell(Host.local(str(tmp_path)))
+    new_head = await sshsig.sign_range(shell, str(repo), "refs/heads/feat", base, head, private)
+    assert new_head != head
+    assert len(_git(repo, "rev-list", f"{base}..{new_head}").decode().split()) == 300
+    assert sshsig.verify_commit(_git(repo, "cat-file", "commit", new_head), private)
+
+
+async def test_sign_range_reads_a_latin1_commit(tmp_path: Path) -> None:
+    from udl.hosts.shell import Host, LocalShell
+
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "f").write_text("0\n")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD").decode().strip()
+    _git(repo, "switch", "-c", "feat")
+    _git(
+        repo,
+        "-c",
+        "i18n.commitEncoding=ISO-8859-1",
+        "commit",
+        "--allow-empty",
+        "-F",
+        "-",
+        input="grüße\n".encode("latin-1"),
+    )
+    head = _git(repo, "rev-parse", "HEAD").decode().strip()
+    private, _public = sshsig.generate_key()
+    shell = LocalShell(Host.local(str(tmp_path)))
+    new_head = await sshsig.sign_range(shell, str(repo), "refs/heads/feat", base, head, private)
+    raw = _git(repo, "cat-file", "commit", new_head)
+    assert b"gr\xfc\xdfe" in raw
+    assert sshsig.verify_commit(raw, private)
+
+
+async def test_sign_range_does_not_follow_a_replaced_commit(tmp_path: Path) -> None:
+    from udl.hosts.shell import Host, LocalShell
+
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "f").write_text("0\n")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD").decode().strip()
+    _git(repo, "switch", "-c", "feat")
+    (repo / "f").write_text("1\n")
+    _git(repo, "commit", "-am", "real")
+    head = _git(repo, "rev-parse", "HEAD").decode().strip()
+    (repo / "g").write_text("fake\n")
+    _git(repo, "add", "g")
+    fake_tree = _git(repo, "write-tree").decode().strip()
+    fake = _git(repo, "commit-tree", fake_tree, "-p", base, "-m", "fake").decode().strip()
+    real_tree = _git(repo, "rev-parse", f"{head}^{{tree}}").decode().strip()
+    _git(repo, "replace", head, fake)
+    private, _public = sshsig.generate_key()
+    shell = LocalShell(Host.local(str(tmp_path)))
+    new_head = await sshsig.sign_range(shell, str(repo), "refs/heads/feat", base, head, private)
+    assert _git(repo, "rev-parse", f"{new_head}^{{tree}}").decode().strip() == real_tree
+
+
+async def test_sign_range_keeps_origin_commits_merged_in(tmp_path: Path) -> None:
+    from udl.hosts.shell import Host, LocalShell
+
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "f").write_text("0\n")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD").decode().strip()
+    _git(repo, "switch", "-c", "other", base)
+    (repo / "o").write_text("o\n")
+    _git(repo, "add", "o")
+    _git(repo, "commit", "-m", "other")
+    other = _git(repo, "rev-parse", "HEAD").decode().strip()
+    _git(repo, "update-ref", "refs/remotes/origin/other", other)
+    _git(repo, "switch", "-c", "feat", base)
+    (repo / "f").write_text("1\n")
+    _git(repo, "commit", "-am", "feat")
+    _git(repo, "merge", "--no-ff", "other", "-m", "merge")
+    head = _git(repo, "rev-parse", "HEAD").decode().strip()
+    private, _public = sshsig.generate_key()
+    shell = LocalShell(Host.local(str(tmp_path)))
+    new_head = await sshsig.sign_range(shell, str(repo), "refs/heads/feat", base, head, private)
+    assert _git(repo, "cat-file", "-t", other) == b"commit\n"
+    assert _git(repo, "merge-base", "--is-ancestor", other, new_head) == b""
+
+
+def test_a_signature_with_version_two_is_not_valid() -> None:
+    import base64
+
+    private, _public = sshsig.generate_key()
+    raw = b"tree " + b"0" * 40 + b"\nauthor A <a@e> 1 +0000\ncommitter A <a@e> 1 +0000\n\nmsg\n"
+    armor = sshsig.sign_bytes(raw, private).encode()
+    lines = armor.splitlines()
+    blob = bytearray(base64.b64decode(b"".join(lines[1:-1])))
+    assert blob[6:10] == b"\x00\x00\x00\x01"
+    blob[6:10] = b"\x00\x00\x00\x02"
+    changed = b"\n".join([lines[0], base64.b64encode(bytes(blob)), lines[-1]])
+
+    def as_commit(signature: bytes) -> bytes:
+        header = b"\n ".join(signature.splitlines())
+        return raw.replace(b"\n\n", b"\ngpgsig " + header + b"\n\n", 1)
+
+    assert sshsig.verify_commit(as_commit(armor), private)
+    assert not sshsig.verify_commit(as_commit(changed), private)
