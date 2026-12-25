@@ -150,6 +150,7 @@ def container_argv(
     read_only: bool = True,
     cap_add: Sequence[str] = (),
     network_alias: str | None = None,
+    tmpfs: Sequence[str] = (),
 ) -> list[str]:
     """The engine command line that makes a container for one guard run."""
     check_image(image)
@@ -158,9 +159,13 @@ def container_argv(
         "create",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
+        "--ulimit",
+        "nofile=64000:64000",
     ]
     if read_only:
         result += ["--read-only", "--tmpfs", "/tmp"]  # noqa: S108 - (a tmpfs inside the container)
+    for one in tmpfs:
+        result += ["--tmpfs", one]
     for capability in cap_add:
         result.append(f"--cap-add={capability}")
     result += ["--name", name, "--pids-limit", str(pids_limit)]
@@ -282,6 +287,8 @@ class ContainerShell:
     ) -> dict[str, str]:
         defaults = {
             "CI": "1",
+            "USER": "udl",
+            "LOGNAME": "udl",
             "HOME": "/tmp",  # noqa: S108 - (a tmpfs inside the container)
             "XDG_CACHE_HOME": "/cache",
             "UV_CACHE_DIR": "/cache/uv",
@@ -290,6 +297,8 @@ class ContainerShell:
             "UV_LINK_MODE": "copy",
         }
         merged = {**defaults, **self.own_env, **(env or {}), **(secret_env or {})}
+        merged["USER"] = "udl"
+        merged["LOGNAME"] = "udl"
         for key in merged:
             if key in RESERVED_ENV and key not in ("CI", "HOME"):
                 raise ValueError(f"environment name {key!r} is set by udl itself")

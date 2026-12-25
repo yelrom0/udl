@@ -10,6 +10,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git make build-essential ca-certificates libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 
+RUN useradd -u 1000 -m -s /bin/sh udl
+
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=pnpm /opt/pnpm /opt/pnpm
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

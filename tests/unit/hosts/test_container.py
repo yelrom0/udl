@@ -116,6 +116,10 @@ async def test_secret_env_values_never_appear_in_the_engine_argv(tmp_path: Path)
     assert "None|None|" in text
     assert "TOKEN=the-secret" in text
     assert "FOO=a-private-value" in text
+    assert "USER=udl" in text
+    assert "LOGNAME=udl" in text
+    assert "--ulimit" in create
+    assert create[create.index("--ulimit") + 1] == "nofile=64000:64000"
 
 
 async def test_docker_user_rootless_is_zero_and_unknown_is_none(tmp_path: Path) -> None:
@@ -436,7 +440,7 @@ async def test_a_cancelled_or_timed_out_container_is_removed(tmp_path: Path) -> 
     assert any(one[0] == "create" for one in calls), calls
     created = next(one for one in calls if one[0] == "create")
     name = created[created.index("--name") + 1]
-    assert ["rm", "-f", name] in calls
+    assert ["rm", "-f", "-v", name] in calls
 
 
 async def test_a_missing_image_that_cannot_be_pulled_is_refused(tmp_path: Path) -> None:
@@ -499,9 +503,9 @@ async def test_cleanup_removes_only_ended_jobs_containers(tmp_path: Path) -> Non
     assert removed == ["aaa", "ccc"]
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert any("label=udl-owner=me" in one for one in calls)
-    assert ["rm", "-f", "aaa"] in calls
-    assert ["rm", "-f", "bbb"] not in calls
-    assert ["rm", "-f", "ccc"] in calls
+    assert ["rm", "-f", "-v", "aaa"] in calls
+    assert ["rm", "-f", "-v", "bbb"] not in calls
+    assert ["rm", "-f", "-v", "ccc"] in calls
 
 
 async def test_cache_volumes_are_per_task_and_a_branch_never_writes_the_base_cache(
@@ -681,7 +685,7 @@ async def test_cleanup_asks_ps_without_q_and_leaves_a_line_without_a_job(tmp_pat
     ps = next(one for one in calls if one[0] == "ps")
     assert "-q" not in ps
     assert "-aq" not in ps
-    assert ["rm", "-f", "bbb"] not in calls
+    assert ["rm", "-f", "-v", "bbb"] not in calls
 
 
 async def test_interact_keeps_the_container_until_it_ends_or_is_closed(tmp_path: Path) -> None:

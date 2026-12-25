@@ -68,6 +68,30 @@ class Server:
     env: dict[str, str] = field(default_factory=dict[str, str])
     options: tuple[str, ...] = ()  # more for `docker run`
     command: tuple[str, ...] = ()  # more for the server itself (after the image)
+    ready: tuple[str, ...] = ()  # a command that answers once the server is ready
+
+
+def service_of(server: Server) -> dict[str, object]:
+    """A guard service (62.6) built from this server's own image, env, folders and args."""
+    in_memory: list[str] = []
+    index = 0
+    while index < len(server.options):
+        if server.options[index] == "--tmpfs" and index + 1 < len(server.options):
+            spec = server.options[index + 1]
+            path, _, rest = spec.partition(":")
+            size = rest.split("size=", 1)[1] if "size=" in rest else "2g"
+            in_memory.append(f"{path}={size}")
+            index += 2
+            continue
+        index += 1
+    return {
+        "image": server.image,
+        "env": dict(server.env),
+        "args": list(server.command),
+        "in_memory": in_memory,
+        "port": server.port,
+        "ready": list(server.ready),
+    }
 
 
 POSTGRES: Final = Server(
@@ -79,6 +103,7 @@ POSTGRES: Final = Server(
     # ready in 7.0 s instead of 1.5 s and made 20 databases in 3.2 s instead of 1.0 s; a run's
     # data was at most 63 MB (measured on jeff-wiggle, 22 Dec 2026).
     options=("--tmpfs", "/var/lib/postgresql:rw,size=1g"),
+    ready=("pg_isready", "-h", "127.0.0.1"),
 )
 MONGODB: Final = Server(
     image="mongo:8@sha256:34be06c7f5c32c92e765027e9a06b6dd7765906e724a809e3e988155695bf236",
@@ -100,6 +125,7 @@ MONGODB: Final = Server(
     # Its cache is half the machine's memory by default, and one server holds every worker's
     # databases: a test's data needs a fraction of it (it grew to 1.6 GiB in a suite, 28 Nov).
     command=("--wiredTigerCacheSizeGB", "0.25"),
+    ready=("mongosh", "--quiet", "--eval", "1"),
 )
 
 

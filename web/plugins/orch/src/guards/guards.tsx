@@ -22,6 +22,7 @@ interface GuardView {
 	readonly run_in: "host" | "container";
 	readonly image: string | null;
 	readonly containerfile: string | null;
+	readonly services: JsonObject;
 }
 
 interface LastView {
@@ -72,6 +73,7 @@ interface Draft {
 	runIn: "host" | "container";
 	image: string;
 	containerfile: string;
+	services: string;
 }
 
 function guardOf(value: JsonValue | undefined): GuardView | null {
@@ -102,6 +104,7 @@ function guardOf(value: JsonValue | undefined): GuardView | null {
 		run_in: asText(one.run_in) === "container" ? "container" : "host",
 		image: asText(one.image) || null,
 		containerfile: asText(one.containerfile) || null,
+		services: asObject(one.services),
 	};
 }
 
@@ -185,6 +188,10 @@ function draftOf(
 		runIn: guard?.run_in ?? "host",
 		image: guard?.image ?? "",
 		containerfile: guard?.containerfile ?? "",
+		services:
+			guard === null || Object.keys(guard.services).length === 0
+				? ""
+				: JSON.stringify(guard.services, null, 2),
 	};
 }
 
@@ -244,6 +251,18 @@ function guardBody(draft: Draft): JsonObject {
 			body.containerfile = containerfile;
 		}
 	}
+	if (draft.runIn === "container" && draft.services.trim() !== "") {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(draft.services);
+		} catch (caught) {
+			throw new Error(`Services: ${messageOf(caught)}`);
+		}
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+			throw new Error("Services must be a JSON object");
+		}
+		body.services = parsed as JsonObject;
+	}
 	if (draft.within.trim() !== "") {
 		const within = Number(draft.within);
 		if (!Number.isInteger(within) || within < 1 || within > 1440) {
@@ -276,6 +295,7 @@ function guardJson(guard: GuardView): JsonObject {
 		run_in: guard.run_in,
 		image: guard.image,
 		containerfile: guard.containerfile,
+		services: guard.services,
 	};
 }
 
@@ -421,6 +441,16 @@ function GuardForm({
 								onChange({ ...draft, containerfile: event.target.value });
 							}}
 							value={draft.containerfile}
+						/>
+					</label>
+					<label className="flex flex-col gap-1">
+						<span>Services (JSON: image, env, args, in_memory, port, ready, memory)</span>
+						<textarea
+							className="textarea textarea-bordered textarea-sm"
+							onChange={(event) => {
+								onChange({ ...draft, services: event.target.value });
+							}}
+							value={draft.services}
 						/>
 					</label>
 				</>

@@ -656,10 +656,38 @@ class Service(_Model):
     """A command run inside the service until it succeeds."""
     memory: PositiveInt = 1024**3
     """Its memory limit in bytes (1 GiB when nothing is said)."""
+    args: list[str] = Field(default_factory=list)
+    """More arguments for the server itself, after its image."""
+    in_memory: list[str] = Field(default_factory=list)
+    """Folders kept in memory (absolute paths, optionally path=size; no ':' or ',',
+    at most 2 GiB each)."""
 
     @model_validator(mode="after")
     def _check(self) -> Service:
         check_image(self.image)
+        for entry in self.in_memory:
+            if entry.count("=") > 1:
+                raise ValueError(f"in_memory entry {entry!r} has more than one '='")
+            path, _, size = entry.partition("=")
+            if not path.startswith("/") or ":" in path or "," in path or "\n" in path:
+                raise ValueError(
+                    f"in_memory folder {entry!r} must be an absolute path without ':' or ','"
+                )
+            if size != "":
+                found = re.fullmatch(r"(\d+)([kKmMgG]?)", size)
+                if found is None:
+                    raise ValueError(f"in_memory size {size!r} is not a size like 64m or 2g")
+                amount = (
+                    int(found.group(1))
+                    * {
+                        "": 1,
+                        "k": 1024,
+                        "m": 1024**2,
+                        "g": 1024**3,
+                    }[found.group(2).lower()]
+                )
+                if amount <= 0 or amount > 2 * 1024**3:
+                    raise ValueError(f"in_memory size {size!r} is above 2 GiB")
         for name, item in self.env.items():
             if name in {"CI", "HOME", "PATH"}:
                 raise ValueError(f"environment name {name!r} is set by udl itself")

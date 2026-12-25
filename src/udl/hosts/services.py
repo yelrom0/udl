@@ -29,6 +29,10 @@ class ServiceLike(Protocol):
     def ready(self) -> Sequence[str]: ...
     @property
     def memory(self) -> int: ...
+    @property
+    def args(self) -> Sequence[str]: ...
+    @property
+    def in_memory(self) -> Sequence[str]: ...
 
 
 _BACKGROUND: set[asyncio.Task[None]] = set()
@@ -61,6 +65,15 @@ def service_user(image: str, default: str | None) -> str | None:
     if image_name(image) in ("postgres", "mysql", "mariadb", "mongo"):
         return "0:0"
     return default
+
+
+def tmpfs_specs(in_memory: Sequence[str]) -> list[str]:
+    """Turn a service's in_memory entries (path or path=size) into --tmpfs specs."""
+    specs: list[str] = []
+    for entry in in_memory:
+        path, _, size = entry.partition("=")
+        specs.append(f"{path}:rw,size={size or '2g'}")
+    return specs
 
 
 def service_env_name(name: str) -> str:
@@ -150,7 +163,7 @@ async def start_services(
                 engine,
                 name=container,
                 image=image,
-                argv=[],
+                argv=list(service.args),
                 cwd=None,
                 copy=None,
                 mounts=[],
@@ -164,6 +177,7 @@ async def start_services(
                 read_only=False,
                 cap_add=caps,
                 network_alias=name,
+                tmpfs=tmpfs_specs(service.in_memory),
             )
             made = await _shielded_run(
                 base,

@@ -128,17 +128,27 @@ symlink), or a pattern like `COPY . .` (name the files); or a base image without
 stages are fine.
 
 A guard can also ask for helper services (`services`): each has an image by digest, plain `env`
-values (a name or value that looks like a secret is refused), a `port`, a `ready` command, and a
-memory cap (1 GiB when nothing is said). A service runs on the job's own network, with no
-published port, the same hardening as the guard as far as the image allows (only the named extra
-rights a known database image needs), and is gone with the job. When the guard's network is `none`,
-the job's network is internal. The guard gets `UDL_SERVICE_<NAME>_HOST` and
-`UDL_SERVICE_<NAME>_PORT` for each service. Service names match `[a-z][a-z0-9-]{0,30}`.
+values (a name or value that looks like a secret is refused), a `port`, a `ready` command, an
+optional `memory` cap (1 GiB when nothing is said), `args` for the server itself after its image,
+and `in_memory` folders kept in memory (`--tmpfs <path>:rw,size=<n>`, absolute paths only, no `:`
+or `,`, at most 2 GiB each; an entry may be `path=size`, default 2g). Every guard and service
+container gets `--ulimit nofile=64000:64000`, and `USER` and `LOGNAME` are `udl` inside. A service
+runs on the job's own network, with no published port, the same hardening as the guard as far as
+the image allows (only the named extra rights a known database image needs), and is gone with the
+job. When the guard's network is `none`, the job's network is internal. The guard gets
+`UDL_SERVICE_<NAME>_HOST` and `UDL_SERVICE_<NAME>_PORT` for each service. Service names match
+`[a-z][a-z0-9-]{0,30}`.
 
 A complete example: a PostgreSQL-backed test guard with its own image:
 
 ```sh
-udl orch guards set --project app --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"run_in":"container","containerfile":"containers/guard.Containerfile","within":20,"memory":4294967296,"services":{"postgres":{"image":"postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5","env":{"POSTGRES_HOST_AUTH_METHOD":"trust"},"port":5432,"ready":["pg_isready","-h","127.0.0.1"],"memory":536870912}}}'
+udl orch guards set --project app --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"run_in":"container","containerfile":"containers/guard.Containerfile","within":20,"memory":4294967296,"services":{"postgres":{"image":"postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5","env":{"POSTGRES_USER":"udl","POSTGRES_PASSWORD":"udl"},"port":5432,"ready":["pg_isready","-h","127.0.0.1"],"memory":536870912,"args":[],"in_memory":["/var/lib/postgresql=1g"]}}}'
+```
+
+A MongoDB example with its cache limit, arguments and in-memory data:
+
+```sh
+udl orch guards set --project app --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"run_in":"container","image":"python:3.12-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76","services":{"mongo":{"image":"mongo:8@sha256:34be06c7f5c32c92e765027e9a06b6dd7765906e724a809e3e988155695bf236","port":27017,"ready":["mongosh","--quiet","--eval","1"],"args":["--wiredTigerCacheSizeGB","0.25"],"in_memory":["/data/db=2g","/data/configdb=64m"]}}}'
 ```
 
 The Guard page shows whether a newer image is out only when you ask with **Check for a newer

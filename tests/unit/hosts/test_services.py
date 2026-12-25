@@ -113,6 +113,44 @@ async def test_services_get_their_own_internal_network_and_no_published_port() -
     assert shell.execs == 3
 
 
+async def test_services_pass_args_tmpfs_and_a_high_nofile_limit() -> None:
+    shell = FakeShell()
+    service = Service(
+        image="mongo@sha256:" + "a" * 64,
+        args=["--wiredTigerCacheSizeGB", "0.25"],
+        in_memory=["/data/db=2g", "/data/configdb=64m"],
+        port=27017,
+        ready=["mongosh"],
+    )
+    await start_services(
+        shell,
+        engine="docker",
+        job_id="job-abcdef1234567890",
+        services={"db": service},
+        network="open",
+        internal=False,
+        user="1000:1000",
+        owner_id="owner1",
+    )
+    create, _stdin = next((argv, data) for argv, data in shell.calls if argv[1] == "create")
+    assert "--ulimit" in create
+    assert create[create.index("--ulimit") + 1] == "nofile=64000:64000"
+    assert create[-2:] == ["--wiredTigerCacheSizeGB", "0.25"]
+    assert "/data/db:rw,size=2g" in create
+    assert "/data/configdb:rw,size=64m" in create
+
+
+def test_service_in_memory_refuses_bad_paths_and_sizes() -> None:
+    for bad in ("relative", "/a:b", "/a,b", "/a=3g", "/a=huge", "/a=0m"):
+        with pytest.raises(ValueError, match="in_memory"):
+            Service(
+                image="mongo@sha256:" + "a" * 64,
+                port=27017,
+                ready=["true"],
+                in_memory=[bad],
+            )
+
+
 async def test_a_service_that_is_never_ready_is_stopped_and_refused() -> None:
     shell = FakeShell(ready_after=999)
     service = Service(image="postgres@sha256:" + "a" * 64, port=5432, ready=["pg_isready"])
