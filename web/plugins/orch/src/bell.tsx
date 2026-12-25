@@ -39,7 +39,12 @@ function count(things: Waiting): number {
 
 export const Bell: Component<HeaderProps> = ({ ctx }) => {
 	const page = usePageProject(ctx, "bell", {}, false);
-	const { inbox } = useInbox(ctx, undefined, page.project, page.loaded && page.error === null);
+	const { inbox } = useInbox(
+		ctx,
+		undefined,
+		page.project,
+		page.loaded && page.error === null && !page.none,
+	);
 	const [open, setOpen] = useState(false);
 	const things = inbox === null ? null : waiting(inbox);
 	const total = things === null ? 0 : count(things);

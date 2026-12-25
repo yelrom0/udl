@@ -260,10 +260,17 @@ describe("the progress page (29.11)", () => {
 	});
 
 	it("says there is nothing to show when udl has no project", async () => {
-		const fake = fakeCtx(() => ({ projects: [] }) as never);
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [] } as never;
+			}
+			throw new Error(`should not be asked: ${name}`);
+		});
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
 		await read();
 
-		expect(screen.getByText("There is no project to work in yet.")).toBeTruthy();
+		expect(screen.getByText("No project yet, so there is nothing to measure.")).toBeTruthy();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByText("There is no project to work in yet.")).toBeNull();
 	});
 });

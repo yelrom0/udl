@@ -205,20 +205,244 @@ describe("the bell, the question page and their links (45.12)", () => {
 	});
 
 	it("a question page whose project changed opens the Q&A list for the new project", async () => {
-		const fake = fakeCtx((name) => {
+		const fake = fakeCtx((name, request) => {
 			if (name === "orch_list_projects") {
 				return PROJECTS;
 			}
 			if (name === "orch_get_question") {
-				throw new Error("no such question");
+				const said = `There is no question called 'Q-1' in '${String(request.project)}'`;
+				throw Object.assign(new Error(said), {
+					info: { code: "does_not_exist", message: said },
+					status: 404,
+				});
 			}
 			return {};
 		});
 		const { QuestionPageView } = await import("./qa/page");
-		render(<QuestionPageView ctx={fake.ctx} questionKey="Q-1" search={{ project: "two" }} />);
+		const view = (project: string) => (
+			<QuestionPageView ctx={fake.ctx} questionKey="Q-1" search={{ project }} />
+		);
+		const { rerender } = render(view("one"));
+		await waitFor(() => {
+			expect(screen.getByRole("alert").textContent).toContain("no question called");
+		});
+		expect(fake.navigations).toEqual([]);
+		rerender(view("two"));
 		await waitFor(() => {
 			expect(fake.navigations).toContain("/p/orch/questions?project=two");
 		});
+	});
+
+	it("knows a missing question by udl's code, not by its words", async () => {
+		const cases = [
+			{ said: "Nothing by that key here", code: "does_not_exist", status: 404, goes: true },
+			{
+				said: "There is no question called 'Q-1' in 'two'",
+				code: "not_allowed",
+				status: 403,
+				goes: false,
+			},
+		];
+		for (const one of cases) {
+			const fake = fakeCtx((name) => {
+				if (name === "orch_list_projects") {
+					return PROJECTS;
+				}
+				if (name === "orch_get_question") {
+					throw Object.assign(new Error(one.said), {
+						info: { code: one.code, message: one.said },
+						status: one.status,
+					});
+				}
+				return {};
+			});
+			const { QuestionPageView } = await import("./qa/page");
+			const view = (project: string) => (
+				<QuestionPageView ctx={fake.ctx} questionKey="Q-1" search={{ project }} />
+			);
+			const { rerender, unmount } = render(view("one"));
+			await waitFor(() => {
+				expect(screen.getByRole("alert").textContent).toContain(one.said);
+			});
+			rerender(view("two"));
+			if (one.goes) {
+				await waitFor(() => {
+					expect(fake.navigations).toContain("/p/orch/questions?project=two");
+				});
+			} else {
+				await new Promise((done) => setTimeout(done, 0));
+				expect(fake.navigations).toEqual([]);
+				expect(screen.getByRole("alert").textContent).toContain(one.said);
+			}
+			unmount();
+		}
+	});
+
+	it("reads the project list again when a new reader comes after a failure", async () => {
+		let lists = 0;
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				lists += 1;
+				if (lists === 1) {
+					throw new Error("the database is closed");
+				}
+				return PROJECTS;
+			}
+			if (name === "orch_inbox") {
+				return emptyInbox(String(request.project));
+			}
+			return {};
+		});
+		const { ProjectMenu } = await import("./ProjectMenu");
+		const view = render(
+			<>
+				<ProjectMenu ctx={fake.ctx} />
+				<BoardPage ctx={fake.ctx} path="board" params={{}} search={{}} />
+			</>,
+		);
+		expect(await screen.findByText("the database is closed")).toBeTruthy();
+		view.rerender(
+			<>
+				<ProjectMenu ctx={fake.ctx} />
+				<InboxPage ctx={fake.ctx} path="inbox" params={{}} search={{}} />
+			</>,
+		);
+		expect(
+			await screen.findByText(
+				"What needs you: questions, PRs ready to merge, and things only a person can do.",
+			),
+		).toBeTruthy();
+		expect(lists).toBe(2);
+	});
+
+	it("shows a timeout or a refusal on a question page, and a missing key opened from a link", async () => {
+		for (const [said, changed] of [
+			["udl did not answer in time", false],
+			["not allowed to read it", false],
+			["There is no question called 'Q-1' in 'two'", false],
+			["udl did not answer in time", true],
+		] as const) {
+			const fake = fakeCtx((name) => {
+				if (name === "orch_list_projects") {
+					return PROJECTS;
+				}
+				if (name === "orch_get_question") {
+					throw new Error(said);
+				}
+				return {};
+			});
+			const { QuestionPageView } = await import("./qa/page");
+			const view = (project: string) => (
+				<QuestionPageView ctx={fake.ctx} questionKey="Q-1" search={{ project }} />
+			);
+			const { rerender, unmount } = render(view("two"));
+			if (changed) {
+				// (The page was opened with `two` and changed to `one`: a timeout still shows.)
+				rerender(view("one"));
+			}
+			await waitFor(() => {
+				expect(screen.getByRole("alert").textContent).toContain(said);
+			});
+			expect(fake.navigations).toEqual([]);
+			unmount();
+		}
+	});
+
+	it("a page with no project draws its empty state, with no error and no alert", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [] };
+			}
+			throw new Error(`should not be asked: ${name}`);
+		});
+		const { unmount } = render(
+			<>
+				<InboxPage ctx={fake.ctx} path="inbox" params={{}} search={{}} />
+				<QaPage ctx={fake.ctx} path="questions" params={{}} search={{}} />
+				<SearchPage ctx={fake.ctx} path="search" params={{}} search={{ q: "bug" }} />
+				<MergePageView ctx={fake.ctx} path="merge" params={{}} search={{}} />
+				<ActionsPageView ctx={fake.ctx} path="actions" params={{}} search={{}} />
+			</>,
+		);
+		await waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_list_projects")).toBe(true);
+		});
+		expect(screen.queryAllByRole("alert")).toHaveLength(0);
+		expect(screen.queryByText("There is no project to work in yet.")).toBeNull();
+		expect(
+			screen.getAllByText(
+				"What needs you: questions, PRs ready to merge, and things only a person can do.",
+			).length,
+		).toBeGreaterThan(0);
+		expect(
+			screen.getByText("What agents are asking, and what was decided: the blocking ones first."),
+		).toBeTruthy();
+		unmount();
+	});
+
+	it("the bell and the widget say nothing waits when there is no project", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [] };
+			}
+			throw new Error(`should not be asked: ${name}`);
+		});
+		const { Bell } = await import("./bell");
+		const { Widget } = await import("./widget");
+		render(
+			<>
+				<Bell ctx={fake.ctx} />
+				<Widget slot="dashboard" plugin={fake.ctx.plugin} ctx={fake.ctx} />
+			</>,
+		);
+		await waitFor(() => {
+			expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
+		});
+		expect(screen.getByText("Nothing waits on a person.")).toBeTruthy();
+		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
+	});
+
+	it("shares one project list across the page, the menu, the bell, the chat and the widget", async () => {
+		const { ProjectMenu } = await import("./ProjectMenu");
+		const { Bell } = await import("./bell");
+		const { Widget } = await import("./widget");
+		const { useKeys } = await import("./hooks");
+		const ChatKeys = ({ ctx }: { readonly ctx: typeof fake.ctx }) => {
+			useKeys(ctx);
+			return null;
+		};
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				return PROJECTS;
+			}
+			if (name === "orch_inbox") {
+				return emptyInbox(String(request.project));
+			}
+			if (name === "orch_list_features") {
+				return { project: String(request.project), features: [] };
+			}
+			if (name === "orch_list_tasks") {
+				return { project: String(request.project), tasks: [] };
+			}
+			if (name === "orch_list_questions") {
+				return { project: String(request.project), questions: [] };
+			}
+			return {};
+		});
+		render(
+			<>
+				<BoardPage ctx={fake.ctx} path="board" params={{}} search={{}} />
+				<ProjectMenu ctx={fake.ctx} />
+				<Bell ctx={fake.ctx} />
+				<Widget slot="dashboard" plugin={fake.ctx.plugin} ctx={fake.ctx} />
+				<ChatKeys ctx={fake.ctx} />
+			</>,
+		);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_list_projects").length).toBe(1);
+		});
+		await new Promise((done) => setTimeout(done, 0));
+		expect(fake.calls.filter((one) => one.name === "orch_list_projects")).toHaveLength(1);
 	});
 
 	it("the Q&A list's links carry the project", async () => {

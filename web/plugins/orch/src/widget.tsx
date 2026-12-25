@@ -8,21 +8,20 @@ import { useInbox, usePageProject } from "./hooks";
  */
 export const Widget: Component<WidgetProps> = ({ ctx }) => {
 	const page = usePageProject(ctx, "widget", {}, false);
-	const { inbox, error } = useInbox(
-		ctx,
-		undefined,
-		page.project,
-		page.loaded && page.error === null,
-	);
+	const ready = page.loaded && page.error === null && !page.none;
+	const { inbox, error } = useInbox(ctx, undefined, page.project, ready);
+	const shownError = page.none ? null : (page.error ?? error);
 	return (
 		<div className="udl-card card-body gap-2 p-4">
 			<h2 className="card-title text-base">Orchestrator</h2>
-			{page.error !== null && <p className="text-sm text-error">{page.error}</p>}
-			{error !== null && <p className="text-sm text-error">{error}</p>}
-			{error === null && inbox === null && (
+			{shownError !== null && <p className="text-sm text-error">{shownError}</p>}
+			{shownError === null && page.none && (
+				<p className="text-sm opacity-70">Nothing waits on a person.</p>
+			)}
+			{shownError === null && !page.none && inbox === null && (
 				<p className="text-sm opacity-70">Reading what waits on a person…</p>
 			)}
-			{error === null && inbox !== null && (
+			{shownError === null && !page.none && inbox !== null && (
 				<ul className="flex flex-col gap-1 text-sm">
 					<li>{`${inbox.merge.ready.length} ready to merge`}</li>
 					<li>

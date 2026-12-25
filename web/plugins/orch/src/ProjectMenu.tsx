@@ -10,15 +10,36 @@ import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	chooseProject,
+	loadProjectList,
 	needsProject,
 	type ProjectOption,
 	projectQuery,
-	projectsOf,
 	routeOfPath,
-	setProjectCount,
+	useProjectList,
 	useSelectedProject,
 } from "./stores/project";
 import { pagePath } from "./workspace";
+
+/** The query fields that belong to the page rather than to one project: they stay when the
+ * project changes. `feature`, `day`, `session` and anything else belong to a project and go. */
+const PAGE_PARAMS = ["q", "text", "state", "since"] as const;
+
+/** The page's path with its own filters kept and `project` set to `name` (or left out when the
+ * workspace has no choice of projects). */
+function withProject(path: string, name: string): string {
+	const current = new URL(window.location.href).searchParams;
+	const kept = new URLSearchParams();
+	for (const [field, value] of current) {
+		if ((PAGE_PARAMS as readonly string[]).includes(field)) {
+			kept.append(field, value);
+		}
+	}
+	if (projectQuery(name) !== "") {
+		kept.set("project", name);
+	}
+	const said = kept.toString();
+	return said === "" ? path : `${path}?${said}`;
+}
 
 /** The project named in the address, if any. */
 function addressProject(): string {
@@ -40,64 +61,21 @@ function fits(one: ProjectOption, query: string): boolean {
 
 export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 	const selected = useSelectedProject();
-	const [projects, setProjects] = useState<readonly ProjectOption[]>([]);
-	const [failed, setFailed] = useState(false);
+	const list = useProjectList(ctx, true);
+	const projects = list.projects;
+	const failed = list.error !== null && projects.length === 0;
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
 	const [active, setActive] = useState(0);
-	const loaded = useRef(false);
 	const root = useRef<HTMLDivElement>(null);
 	const field = useRef<HTMLInputElement>(null);
 	const button = useRef<HTMLButtonElement>(null);
 	const activeRow = useRef<HTMLButtonElement | null>(null);
 
 	useEffect(() => {
-		let live = true;
-		void (async () => {
-			try {
-				const answer = await ctx.call("orch_list_projects", {});
-				if (live) {
-					const listed = projectsOf(answer);
-					setProjects(listed);
-					setProjectCount(listed.length);
-					setFailed(false);
-					loaded.current = true;
-				}
-			} catch {
-				if (live && !loaded.current) {
-					setFailed(true);
-				}
-			}
-		})();
-		return () => {
-			live = false;
-		};
-	}, [ctx]);
-
-	useEffect(() => {
-		if (!open) {
-			return;
+		if (open) {
+			void loadProjectList(ctx, true);
 		}
-		let live = true;
-		void (async () => {
-			try {
-				const answer = await ctx.call("orch_list_projects", {});
-				if (live) {
-					const listed = projectsOf(answer);
-					setProjects(listed);
-					setProjectCount(listed.length);
-					setFailed(false);
-					loaded.current = true;
-				}
-			} catch {
-				if (live && !loaded.current) {
-					setFailed(true);
-				}
-			}
-		})();
-		return () => {
-			live = false;
-		};
 	}, [ctx, open]);
 
 	useEffect(() => {
@@ -148,7 +126,7 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 		setOpen(false);
 		setQuery("");
 		if (pageNeedsProject) {
-			ctx.navigate?.(`${path}${projectQuery(name)}`);
+			ctx.navigate?.(withProject(path, name));
 		}
 	};
 
