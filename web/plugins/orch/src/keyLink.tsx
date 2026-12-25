@@ -1,4 +1,5 @@
 import { workspaceHref } from "./workspace";
+
 /** What `<KeyLink>` is given: what kind of key it is, and the key. */
 export interface KeyLinkProps {
 	/** What the key names: a task, a feature or a question (the pages the plugin draws). */

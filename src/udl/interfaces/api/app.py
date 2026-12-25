@@ -31,7 +31,9 @@ from urllib.parse import parse_qs, quote, urlsplit
 # Package Imports
 from fastapi import FastAPI, Request, Response, Security
 from fastapi.responses import JSONResponse
+from fastapi.routing import iter_route_contexts
 from fastapi.security import APIKeyHeader
+from fastapi.sse import EventSourceResponse
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.datastructures import Headers
@@ -337,9 +339,8 @@ def create_app(
         failed = ErrorInfo(code=ErrorCode.UDL_ERROR, message="udl failed; its log says why")
         return JSONResponse(failed.model_dump(mode="json"), 500)
 
-    from fastapi.routing import iter_route_contexts
-    from fastapi.sse import EventSourceResponse
-
+    # (The stream patterns are read once, after every route is there: a route added later is
+    # not a stream the middleware knows.)
     stream_patterns = tuple(
         route.path_regex
         for route in iter_route_contexts(app.routes)
