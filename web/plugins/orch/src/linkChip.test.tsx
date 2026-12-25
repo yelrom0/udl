@@ -133,7 +133,10 @@ describe("<LinkChip>", () => {
 			/>,
 		);
 
-		const badge = screen.getByText("Not verified");
+		const badge = screen.getByRole("img", {
+			name: "Not verified: GitHub doesn't know the signing key.",
+		});
+		expect(badge.textContent).toBe("Not verified");
 		expect(badge.className).toContain("badge-warning");
 		expect(badge.getAttribute("title")).toBe("GitHub doesn't know the signing key.");
 	});

@@ -152,7 +152,12 @@ export function LinkChip({ kind, url, title, state }: LinkChipProps) {
 				</span>
 			)}
 			{kind === "pull" && state?.unverified !== undefined && state.unverified !== "" && (
-				<span className="badge badge-warning badge-xs" title={state.unverified}>
+				<span
+					className="badge badge-warning badge-xs"
+					role="img"
+					aria-label={`Not verified: ${state.unverified}`}
+					title={state.unverified}
+				>
 					Not verified
 				</span>
 			)}
