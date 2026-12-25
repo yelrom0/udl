@@ -114,7 +114,7 @@ export function AuditSettings() {
 		try {
 			const answer = await api.call("get_audit_status", undefined);
 			setStatus(answer);
-			setDraft(answer.choices);
+			setDraft(answer.choices ?? STANDARD);
 			setDraftEnabled(answer.enabled);
 			setDenied(false);
 			setSaid(null);
@@ -132,7 +132,8 @@ export function AuditSettings() {
 	}, [load]);
 
 	const configuredNames = status?.configured_choices ?? [];
-	const configured = new Set(configuredNames);
+	const configured = new Set<string>(configuredNames);
+	const currentChoices: Choices = status?.choices ?? STANDARD;
 
 	const save = useCallback(async () => {
 		if (status === null || draft === null) return;
@@ -141,7 +142,7 @@ export function AuditSettings() {
 			const body: ChoicesRequest = {};
 			let choicesChanged = false;
 			for (const name of CHOICE_NAMES) {
-				if (draft[name] !== status.choices[name]) {
+				if (draft[name] !== currentChoices[name]) {
 					body[name] = draft[name];
 					choicesChanged = true;
 				}
@@ -165,11 +166,13 @@ export function AuditSettings() {
 			if (status === null || draft === null) return;
 			const next: Choices = { ...preset };
 			for (const name of configuredNames) {
-				next[name] = status.choices[name];
+				if ((CHOICE_NAMES as readonly string[]).includes(name)) {
+					next[name as ChoiceName] = currentChoices[name as ChoiceName];
+				}
 			}
 			setDraft(next);
 		},
-		[configuredNames, draft, status],
+		[configuredNames, currentChoices, draft, status],
 	);
 
 	if (denied) return null;
@@ -184,11 +187,11 @@ export function AuditSettings() {
 
 	const dirty =
 		draftEnabled !== status.enabled ||
-		CHOICE_NAMES.some((name) => draft[name] !== status.choices[name]);
+		CHOICE_NAMES.some((name) => draft[name] !== currentChoices[name]);
 	const stopped: string[] = [];
 	if (status.enabled && !draftEnabled) stopped.push("the whole audit log");
 	for (const name of CHOICE_NAMES) {
-		if (status.choices[name] && !draft[name]) stopped.push(name);
+		if (currentChoices[name] && !draft[name]) stopped.push(name);
 	}
 	const stoppedText =
 		stopped.length === 0
