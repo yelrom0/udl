@@ -1,6 +1,6 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { asObject, asText, messageOf } from "../json";
+import { asObject, asText, isRefusal, messageOf } from "../json";
 import {
 	type Agent,
 	type Board,
@@ -17,6 +17,7 @@ import { coalesced, on } from "./once";
 /** What the board store holds: a project's features, tasks, agents and suggestions. */
 export interface BoardState extends Board {
 	readonly error: string | null;
+	readonly refused: boolean;
 	/** A part of the board that failed, by the part's name: it says so in its own place. */
 	readonly partErrors: Readonly<Partial<Record<BoardPart, string>>>;
 	/** Which parts have arrived: one not yet is a quiet placeholder, not an empty list. */
@@ -58,6 +59,7 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 				merge: mergeListOf(undefined),
 				progress: progressOf(undefined),
 				error: null,
+				refused: false,
 				partErrors: {},
 				arrived: {},
 			},
@@ -68,9 +70,29 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 			return;
 		}
 		const why = messageOf(error);
+		const refused = isRefusal(error);
 		store.setState((was) => {
 			const partErrors = { ...was.partErrors, [part]: why };
-			return { partErrors, error: partErrors.features ?? null };
+			if (refused) {
+				return {
+					project: "",
+					features: [],
+					tasks: [],
+					agents: [],
+					suggestions: [],
+					merge: mergeListOf(undefined),
+					progress: progressOf(undefined),
+					partErrors,
+					error: why,
+					arrived: { ...was.arrived, features: true },
+					refused: true,
+				};
+			}
+			return {
+				partErrors,
+				error: refused ? why : (partErrors.features ?? null),
+				refused: refused || was.refused,
+			};
 		});
 	};
 	const got = (part: BoardPart, value: JsonValue): void => {

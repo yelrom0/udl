@@ -49,3 +49,22 @@ export function asFlag(value: JsonValue | undefined): boolean {
 export function messageOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
+
+/** Whether an error is udl refusing what the person may see (403/404, not a network failure). */
+export function isRefusal(error: unknown): boolean {
+	if (typeof error !== "object" || error === null) {
+		return false;
+	}
+	const status = (error as { status?: unknown }).status;
+	if (status === 403 || status === 404) {
+		return true;
+	}
+	const code = (error as { info?: { code?: unknown } }).info?.code;
+	return (
+		code === "not_allowed" ||
+		code === "does_not_exist" ||
+		code === "forbidden" ||
+		code === "not_found" ||
+		code === "unauthorized"
+	);
+}

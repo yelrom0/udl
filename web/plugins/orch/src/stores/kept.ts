@@ -1,5 +1,4 @@
 import type { UIContext } from "@udl/ui-sdk";
-import { createStore } from "zustand/vanilla";
 import type { Loaded } from "./inbox";
 
 /** How many stores one tab keeps: the pages visited last. */
@@ -68,8 +67,8 @@ export function peekKept<T>(key: string, initial: T): T {
 }
 
 /**
- * A store kept while the tab is open: opened again it draws what it had at once, and reads anew
- * behind it. Events while away only mark it old; they never make it read.
+ * A store kept while the tab is open: opened again it starts from what it had and reads anew
+ * behind it; a refusal empties what was kept, a network failure keeps it with its message.
  */
 export function openKept<T>(
 	ctx: UIContext,
@@ -95,24 +94,20 @@ export function openKept<T>(
 			entries.delete(oldest);
 		}
 	}
-	const outer = createStore<T>(() => entry.state as T);
 	let stopped = false;
 	const inner = make(entry.state as T);
 	const unsubscribe = inner.store.subscribe((next) => {
 		if (stopped) {
 			return;
 		}
-		const why = (next as { error?: unknown }).error;
-		if (typeof why === "string" && refusal(why)) {
+		if ((next as { refused?: boolean }).refused === true) {
 			entry.state = initial;
-			outer.setState(initial);
 			return;
 		}
 		entry.state = next;
-		outer.setState(next);
 	});
 	return {
-		store: outer,
+		store: inner.store,
 		refresh: async () => {
 			await inner.refresh();
 		},
@@ -123,14 +118,8 @@ export function openKept<T>(
 			stopped = true;
 			unsubscribe();
 			inner.stop();
-			entry.state = outer.getState();
+			const last = inner.store.getState();
+			entry.state = (last as { refused?: boolean }).refused === true ? initial : last;
 		},
 	};
-}
-
-/** Whether a refusal means the person may no longer see what was kept (403, 404, no project). */
-function refusal(why: string): boolean {
-	return /\b(403|404)\b|not allowed|no project|does not exist|not found|forbidden|isn't available|denied|refused/i.test(
-		why,
-	);
 }

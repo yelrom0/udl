@@ -1,6 +1,6 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { messageOf } from "../json";
+import { isRefusal, messageOf } from "../json";
 import { type Inbox, inboxOf } from "../model";
 import { coalesced, on } from "./once";
 
@@ -8,6 +8,7 @@ import { coalesced, on } from "./once";
 export interface InboxState {
 	readonly inbox: Inbox | null;
 	readonly error: string | null;
+	readonly refused: boolean;
 }
 
 /** A store, and what stops it listening. */
@@ -52,7 +53,9 @@ export function inboxStore(
 	project = "",
 	start?: InboxState,
 ): Loaded<InboxState> {
-	const store = createStore<InboxState>(() => start ?? { inbox: null, error: null });
+	const store = createStore<InboxState>(
+		() => start ?? { inbox: null, error: null, refused: false },
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {
@@ -62,7 +65,7 @@ export function inboxStore(
 			});
 			if (!stopped) {
 				const inbox = inboxOf(value);
-				store.setState({ inbox, error: null });
+				store.setState({ inbox, error: null, refused: false });
 				// (The drawer's question count (29.7's follow-up): what is still being asked. The
 				// inbox is the page a person reads first, and it re-reads on 28.5's question
 				// events, so the badge moves as questions are asked and answered — and there is
@@ -73,7 +76,11 @@ export function inboxStore(
 		},
 		(error) => {
 			if (!stopped) {
-				store.setState({ error: messageOf(error) });
+				store.setState((was) =>
+					isRefusal(error)
+						? { inbox: null, error: messageOf(error), refused: true }
+						: { inbox: was.inbox, error: messageOf(error), refused: was.refused },
+				);
 			}
 		},
 	);

@@ -1,6 +1,6 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { messageOf } from "../json";
+import { isRefusal, messageOf } from "../json";
 import {
 	type AgentInfo,
 	type AgentUsage,
@@ -26,6 +26,7 @@ export interface AgentsState {
 	/** Whether a read came back: until one has, the page is reading, not empty. */
 	readonly loaded: boolean;
 	readonly error: string | null;
+	readonly refused: boolean;
 }
 
 /**
@@ -59,6 +60,7 @@ export function agentsStore(ctx: UIContext, start?: AgentsState): Loaded<AgentsS
 				usage: [],
 				loaded: false,
 				error: null,
+				refused: false,
 			},
 	);
 	let stopped = false;
@@ -76,12 +78,17 @@ export function agentsStore(ctx: UIContext, start?: AgentsState): Loaded<AgentsS
 					usage: usage === undefined ? [] : usagesOf(usage),
 					loaded: true,
 					error: null,
+					refused: false,
 				});
 			}
 		},
 		(error) => {
 			if (!stopped) {
-				store.setState({ loaded: true, error: messageOf(error) });
+				store.setState((was) =>
+					isRefusal(error)
+						? { items: [], usage: [], loaded: true, error: messageOf(error), refused: true }
+						: { loaded: true, error: messageOf(error), refused: was.refused },
+				);
 			}
 		},
 	);
@@ -116,6 +123,7 @@ export interface AgentState {
 	readonly progress: Progress;
 	readonly loaded: boolean;
 	readonly error: string | null;
+	readonly refused: boolean;
 }
 
 /** What changes an agent's page: the agent itself, its session starting or ending (each line of
@@ -157,6 +165,7 @@ export function agentStore(ctx: UIContext, name: string, start?: AgentState): Lo
 				progress: progressOf(undefined),
 				loaded: false,
 				error: null,
+				refused: false,
 			},
 	);
 	let stopped = false;
@@ -208,12 +217,27 @@ export function agentStore(ctx: UIContext, name: string, start?: AgentState): Lo
 					progress: progressOf(beside[0]?.rates),
 					loaded: true,
 					error: null,
+					refused: false,
 				});
 			}
 		},
 		(error) => {
 			if (!stopped) {
-				store.setState({ loaded: true, error: messageOf(error) });
+				store.setState((was) =>
+					isRefusal(error)
+						? {
+								info: null,
+								usage: null,
+								agents: [],
+								tasks: [],
+								merge: mergeListOf(undefined),
+								progress: progressOf(undefined),
+								loaded: true,
+								error: messageOf(error),
+								refused: true,
+							}
+						: { loaded: true, error: messageOf(error), refused: was.refused },
+				);
 			}
 		},
 	);

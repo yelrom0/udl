@@ -33,7 +33,7 @@ import { type TaskState, taskStore } from "./stores/task";
 import { workspaceFromLocation } from "./workspace";
 
 /** The inbox before it is read: nothing yet, and nothing failed. */
-const NO_INBOX: InboxState = { inbox: null, error: null };
+const NO_INBOX: InboxState = { inbox: null, error: null, refused: false };
 
 /** What a page that can change what it read is given: the state, and a way to read it again. */
 export type Refreshable<T> = T & { refresh(): Promise<void> };
@@ -42,7 +42,7 @@ export type Refreshable<T> = T & { refresh(): Promise<void> };
 const NO_QUESTIONS: QuestionsState = { project: "", questions: null, error: null };
 
 /** The agents' page before it is read. */
-const NO_AGENTS: AgentsState = { items: [], usage: [], loaded: false, error: null };
+const NO_AGENTS: AgentsState = { items: [], usage: [], loaded: false, error: null, refused: false };
 
 /** An agent's page before it is read. */
 const NO_AGENT: AgentState = {
@@ -54,6 +54,7 @@ const NO_AGENT: AgentState = {
 	progress: progressOf(undefined),
 	loaded: false,
 	error: null,
+	refused: false,
 };
 
 /** The harnesses before they are read. */
@@ -77,6 +78,7 @@ const NO_BOARD: BoardState = {
 	error: null,
 	partErrors: {},
 	arrived: {},
+	refused: false,
 };
 
 /**
@@ -144,6 +146,7 @@ const NO_FEATURE: FeatureState = {
 	pace: 0,
 	pulls: {},
 	error: null,
+	refused: false,
 };
 
 /** A task's page before it is read. */
@@ -154,6 +157,7 @@ const NO_TASK: TaskState = {
 	session: null,
 	agents: [],
 	error: null,
+	refused: false,
 };
 
 /** A feature, with its own row of the project's progress (29.5). */
@@ -221,6 +225,7 @@ const NO_PROGRESS: ProgressState = {
 	report: null,
 	loaded: false,
 	error: null,
+	refused: false,
 };
 
 /** An idle progress store, before the page knows its project. */

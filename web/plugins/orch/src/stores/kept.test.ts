@@ -91,34 +91,42 @@ describe("stores kept while the tab is open", () => {
 		const make = (start?: {
 			n: number;
 			error?: string | null;
-		}): Loaded<{ n: number; error?: string | null }> => {
-			const store = createStore<{ n: number; error?: string | null }>(
-				() => start ?? { n: 0, error: null },
+			refused?: boolean;
+		}): Loaded<{ n: number; error?: string | null; refused?: boolean }> => {
+			const store = createStore<{ n: number; error?: string | null; refused?: boolean }>(
+				() => start ?? { n: 0, error: null, refused: false },
 			);
 			const read = async (): Promise<void> => {
 				try {
 					const n = (await fake.ctx.call("read", {})) as number;
-					store.setState({ n, error: null });
+					store.setState({ n, error: null, refused: false });
 				} catch (error) {
-					store.setState({ error: error instanceof Error ? error.message : String(error) });
+					const status = (error as { status?: number }).status;
+					const refused = status === 403 || status === 404;
+					store.setState((was) => ({
+						n: refused ? 0 : was.n,
+						error: error instanceof Error ? error.message : String(error),
+						refused,
+					}));
 				}
 			};
 			void read();
 			return { store, refresh: read, stop: () => {} };
 		};
-		const first = openKept(fake.ctx, "board", { n: 0, error: null }, make);
+		const first = openKept(fake.ctx, "board", { n: 0, error: null, refused: false }, make);
 		await settle();
 		first.stop();
 		fail = new Error("Failed to fetch");
-		const second = openKept(fake.ctx, "board", { n: 0, error: null }, make);
+		const second = openKept(fake.ctx, "board", { n: 0, error: null, refused: false }, make);
 		await settle();
 		expect(second.store.getState().n).toBe(1);
 		expect(second.store.getState().error).toContain("Failed to fetch");
 		second.stop();
-		fail = new Error("not allowed");
-		const third = openKept(fake.ctx, "board", { n: 0, error: null }, make);
+		fail = Object.assign(new Error("any words"), { status: 403 });
+		const third = openKept(fake.ctx, "board", { n: 0, error: null, refused: false }, make);
 		await settle();
 		expect(third.store.getState().n).toBe(0);
+		expect(third.store.getState().error).toBe("any words");
 		third.stop();
 	});
 

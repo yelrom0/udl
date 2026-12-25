@@ -109,6 +109,31 @@ describe("pages kept while the tab is open", () => {
 		second.unmount();
 	});
 
+	it("keeps the page on a network failure and empties it on a 403, showing the refusal", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		const first = renderHook(() => useBoard(fake.ctx, "udl"));
+		await waitFor(() => expect(first.result.current.tasks).toHaveLength(1));
+		first.unmount();
+
+		fake.ctx.call = async () => {
+			throw new Error("connection refused");
+		};
+		const second = renderHook(() => useBoard(fake.ctx, "udl"));
+		await waitFor(() => expect(second.result.current.error).toContain("connection refused"));
+		expect(second.result.current.tasks.map((one) => one.key)).toEqual(["29.2"]);
+		second.unmount();
+
+		const refused = Object.assign(new Error("any words"), { status: 403 });
+		fake.ctx.call = async () => {
+			throw refused;
+		};
+		const third = renderHook(() => useBoard(fake.ctx, "udl"));
+		await waitFor(() => expect(third.result.current.error).toBe("any words"));
+		expect(third.result.current.tasks).toEqual([]);
+		expect(third.result.current.features).toEqual([]);
+		third.unmount();
+	});
+
 	it("a workspace change leaves the last workspace's pages behind", async () => {
 		window.history.replaceState({}, "", "/ui/w/a/board");
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
