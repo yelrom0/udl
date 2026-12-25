@@ -2262,6 +2262,96 @@ async def test_three_stacked_tasks_get_three_worktrees_each_on_the_one_below(
     assert len({first.worktree, second.worktree, third.worktree}) == 3
 
 
+async def test_the_stack_below_needs_the_switch_one_unmerged_need_and_a_stackable_one(
+    service: UDLService,
+) -> None:
+    """(The switch, exactly one unmerged need, and a stackable one are the dispatcher's.)"""
+    from udl.plugins.apps.orch.models import GatePurpose, GateState
+    from udl.plugins.apps.orch.records import GateJob, GateJobRecords
+
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    projects = ProjectRecords(records)
+    project = await projects.project("udl")
+    assert project is not None
+    await projects.save_project(project.model_copy(update={"stack": True}))
+    now = datetime(2026, 12, 25, tzinfo=UTC)
+    for key in ("F-1.1", "F-1.2"):
+        found = await tasks.task("udl", key)
+        assert found is not None
+        found = await tasks.move(found, IN_PROGRESS, by=Principal(kind="system", role="start"))
+        found = await tasks.move(found, READY, by=Principal(kind="system", role="ready"))
+        await tasks.save_task(found.model_copy(update={"branch": f"feat/{key}"}))
+        await GateJobRecords(records).save(
+            GateJob(
+                project="udl",
+                task=key,
+                agent=AGENT,
+                host="local",
+                purpose=GatePurpose.PUSH,
+                state=GateState.PASSED,
+                queued_at=now,
+            )
+        )
+    await tasks.save_task(
+        Task(
+            project="udl",
+            feature="F-1",
+            key="F-1.3",
+            title="three",
+            needs=["F-1.1", "F-1.2"],
+        )
+    )
+    await tasks.save_task(
+        Task(
+            project="udl",
+            feature="F-1",
+            key="F-1.4",
+            title="four",
+            needs=["F-1.1"],
+        )
+    )
+    found, _ = await dispatcher(service)
+    every = {one.key: one for one in await tasks.tasks("udl")}
+    assert (
+        await found._stack_below(  # pyright: ignore[reportPrivateUsage]
+            every["F-1.3"], tasks, by_key=every
+        )
+        is None
+    )
+    assert (
+        await found._stack_below(  # pyright: ignore[reportPrivateUsage]
+            every["F-1.4"], tasks, by_key=every
+        )
+        == every["F-1.1"]
+    )
+    await projects.save_project(project.model_copy(update={"stack": False}))
+    assert (
+        await found._stack_below(  # pyright: ignore[reportPrivateUsage]
+            every["F-1.4"], tasks, by_key=every
+        )
+        is None
+    )
+    await projects.save_project(project.model_copy(update={"stack": True}))
+    await GateJobRecords(records).save(
+        GateJob(
+            project="udl",
+            task="F-1.1",
+            agent=AGENT,
+            host="local",
+            purpose=GatePurpose.PUSH,
+            state=GateState.WAITING,
+            queued_at=now + timedelta(seconds=1),
+        )
+    )
+    assert (
+        await found._stack_below(  # pyright: ignore[reportPrivateUsage]
+            every["F-1.4"], tasks, by_key=every
+        )
+        is None
+    )
+
+
 async def test_with_the_stack_switch_off_a_task_on_an_unmerged_one_waits(
     service: UDLService,
 ) -> None:
