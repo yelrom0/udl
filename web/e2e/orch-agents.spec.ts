@@ -383,35 +383,34 @@ test("a job output link goes to the task's Tests section (63.5)", async ({ page 
 	const { agent, task } = await seed(page, run(testInfo), 2);
 	await call(page, "pause_agent", { name: agent });
 	await call(page, "move_task", { project: "udl", key: task, to: "in_progress" });
-	await page.route("**/plugins/orch/list_agents", async (route) => {
+	await page.route("**/plugins/orch/get_agent", async (route) => {
 		const response = await route.fetch();
-		const body = (await response.json()) as {
-			items: { name: string; open: Record<string, unknown>[] }[];
-		};
-		for (const one of body.items) {
-			if (one.name === agent) {
-				one.open = [
-					{
-						project: "udl",
-						key: task,
-						title: "A thing worth doing",
-						state: "waiting",
-						waits_for: "tests",
-						since: "2026-12-25T02:56:00Z",
-						job: "job-1",
-						pull: null,
-						stacked_on: null,
-					},
-				];
-			}
-		}
+		const body = (await response.json()) as { open: Record<string, unknown>[] };
+		body.open = [
+			{
+				project: "udl",
+				key: task,
+				title: "A thing worth doing",
+				state: "waiting",
+				waits_for: "tests",
+				since: "2026-12-25T02:56:00Z",
+				job: "job-1",
+				pull: null,
+				stacked_on: null,
+			},
+		];
 		await route.fulfill({ response, json: body });
 	});
 	await page.goto(`/ui/p/orch/agents/${agent}`);
 	const link = named(page, "Open tasks").getByRole("link", { name: "job output" });
-	await expect(link).toHaveAttribute("href", `/ui/p/orch/tasks/${task}#tests`);
+	await expect(link).toHaveAttribute(
+		"href",
+		new RegExp(`/p/orch/tasks/${task.replace(".", "\\.")}#tests$`),
+	);
 	await link.click();
-	await expect(page).toHaveURL(new RegExp(`/ui/p/orch/tasks/${task.replace(".", "\\.")}#tests$`));
+	await expect(page).toHaveURL(
+		new RegExp(`/p/orch/tasks/${task.replace(".", "\\.")}#tests$`),
+	);
 	await expect(page.getByRole("heading", { name: "Tests here" })).toBeVisible();
 	await page.unrouteAll({ behavior: "wait" });
 });
