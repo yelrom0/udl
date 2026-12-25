@@ -23,6 +23,17 @@ def a_guard(value: object) -> GuardData:
     return value
 
 
+def test_a_container_guard_keeps_its_image_and_needs_one() -> None:
+    guard = GuardData(command=["make", "check"], run_in="container", image="python:3.12")
+    assert (guard.run_in, guard.image) == ("container", "python:3.12")
+    with pytest.raises(ValidationError, match="image"):
+        GuardData(command=["make"], run_in="container")
+    with pytest.raises(ValidationError, match="image"):
+        GuardData(command=["make"], run_in="container", image="   ")
+    with pytest.raises(ValidationError, match="image"):
+        GuardData(command=["make"], image="python:3.12")
+
+
 def test_a_guard_has_sensible_defaults() -> None:
     guard = GuardData(command=["make", "check"], title="Check")
 
@@ -35,7 +46,7 @@ def test_a_guard_has_sensible_defaults() -> None:
     assert guard.within is None
     assert guard.memory is None
     assert guard.env == {}
-    assert guard.run_in == "host"
+    assert guard.run_in is None
 
 
 def test_a_guards_command_is_an_argv() -> None:
@@ -50,10 +61,17 @@ def test_a_guard_refuses_an_environment_name_that_looks_like_a_secret(name: str)
     assert "secret" in str(caught.value).lower()
 
 
-def test_a_guard_takes_plain_environment_values() -> None:
-    guard = GuardData(command=["make"], env={"CI": "1", "PYTHONUNBUFFERED": "1"})
+@pytest.mark.parametrize("name", ["CI", "HOME", "PATH"])
+def test_a_guard_refuses_an_environment_name_udl_sets_itself(name: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        GuardData(command=["make"], env={name: "x"})
+    assert name in str(caught.value)
 
-    assert guard.env == {"CI": "1", "PYTHONUNBUFFERED": "1"}
+
+def test_a_guard_takes_plain_environment_values() -> None:
+    guard = GuardData(command=["make"], env={"NODE_ENV": "test", "PYTHONUNBUFFERED": "1"})
+
+    assert guard.env == {"NODE_ENV": "test", "PYTHONUNBUFFERED": "1"}
 
 
 def test_a_guard_can_ask_for_a_later_step_and_a_limit() -> None:
@@ -229,9 +247,7 @@ def test_more_names_that_look_like_a_secret(name: str) -> None:
         Guard(command=["make"], env={name: "hunter2-value"})
 
 
-@pytest.mark.parametrize(
-    "name", ["CI", "NODE_ENV", "KEYBOARD", "COMPASS", "XDG_SESSION_TYPE", "PATH"]
-)
+@pytest.mark.parametrize("name", ["NODE_ENV", "KEYBOARD", "COMPASS", "XDG_SESSION_TYPE"])
 def test_names_that_only_look_a_little_like_one(name: str) -> None:
     assert Guard(command=["make"], env={name: "1"}).env == {name: "1"}
 
@@ -326,3 +342,30 @@ def test_a_project_names_the_guard_files_and_a_change_matches_them() -> None:
     assert matches(project.guard_files, ["Makefile"])
     assert matches(project.guard_files, [".github/workflows/ci.yml"])
     assert not matches(project.guard_files, ["src/udl/core.py"])
+
+
+def test_a_repo_or_project_may_set_the_container_and_a_guards_own_value_wins() -> None:
+    from udl.plugins.apps.orch.guard_plan import effective_run_in
+
+    project = ProjectRecord(
+        name="p",
+        title="p",
+        run_in="container",
+        image="proj:1",
+        guards={"a": GuardData(command=["make"])},
+    )
+    repo = RepoRecord(
+        project="p",
+        name="r",
+        github="o/r",
+        account="github:o",
+        run_in="container",
+        image="repo:1",
+        guards={"b": GuardData(command=["make"], run_in="host")},
+    )
+    assert effective_run_in(GuardData(command=["make"]), project, repo) == ("container", "repo:1")
+    own = repo.guards["b"]
+    assert isinstance(own, GuardData)
+    assert effective_run_in(own, project, repo) == ("host", None)
+    plain = RepoRecord(project="p", name="r2", github="o/r2", account="github:o")
+    assert effective_run_in(GuardData(command=["make"]), project, plain) == ("container", "proj:1")

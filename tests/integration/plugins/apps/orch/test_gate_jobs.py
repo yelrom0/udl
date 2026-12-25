@@ -1124,6 +1124,10 @@ async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
         on_invocation: Callable[[str], Awaitable[None]] | None = None,
         tmp_dir: str | None = None,
         env: Mapping[str, str] | None = None,
+        run_in: str = "host",
+        image: str | None = None,
+        sha: str | None = None,
+        network: str = "open",
     ) -> GateRun:
         result = await original(
             task,
@@ -1287,7 +1291,9 @@ class _CappedShell:
         if limits is not None:
             if self.mode == "timeout":
                 raise TimeoutError
-            return ProcessResult(returncode=137, stdout="", stderr="", limits="enforced")
+            return ProcessResult(
+                returncode=137, stdout="", stderr="", limits="enforced", oom=self.mode == "memory"
+            )
         return await self._shell.run(
             argv,
             cwd=cwd,
@@ -2914,6 +2920,10 @@ async def test_two_guards_in_one_step_run_side_by_side_with_two_units(
         on_invocation: Callable[[str], Awaitable[None]] | None = None,
         tmp_dir: str | None = None,
         env: Mapping[str, str] | None = None,
+        run_in: str = "host",
+        image: str | None = None,
+        sha: str | None = None,
+        network: str = "open",
     ) -> GateRun:
         assert unit is not None
         units.append(unit)
@@ -3003,6 +3013,10 @@ async def test_a_secret_in_a_guards_output_is_masked_in_the_jobs_guards(
         on_invocation: Callable[[str], Awaitable[None]] | None = None,
         tmp_dir: str | None = None,
         env: Mapping[str, str] | None = None,
+        run_in: str = "host",
+        image: str | None = None,
+        sha: str | None = None,
+        network: str = "open",
     ) -> GateRun:
         return GateRun(
             exit_code=0,
@@ -3076,6 +3090,10 @@ async def test_a_guard_that_passed_is_used_again_after_a_failure_same_commit(
         on_invocation: Callable[[str], Awaitable[None]] | None = None,
         tmp_dir: str | None = None,
         env: Mapping[str, str] | None = None,
+        run_in: str = "host",
+        image: str | None = None,
+        sha: str | None = None,
+        network: str = "open",
     ) -> GateRun:
         assert argv is not None
         calls.append(str(argv[0]))
@@ -3166,6 +3184,10 @@ def _install_fake_gate(
         on_invocation: Callable[[str], Awaitable[None]] | None = None,
         tmp_dir: str | None = None,
         env: Mapping[str, str] | None = None,
+        run_in: str = "host",
+        image: str | None = None,
+        sha: str | None = None,
+        network: str = "open",
     ) -> GateRun:
         return await body(
             task=task,
@@ -3709,3 +3731,31 @@ async def test_a_tasks_last_push_answers_its_guards_and_output(
     assert last.guards[1].output == ""
     assert last.guards[2].output == "stopped output"
     assert last.guards[3].why == "no file of its paths changed"
+
+
+async def test_a_guard_that_asks_for_a_container_never_runs_on_the_host(
+    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+) -> None:
+    marker = home / "ran"
+    script = home / "should-not-run.sh"
+    script.write_text(f"#!/bin/sh\necho ran > {marker}\n")
+    script.chmod(0o755)
+    repos = RepoRecords(AppRecords(service.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    guards = dict(repo.guards)
+    guards["gate"] = Guard(
+        command=["sh", str(script)],
+        title="gate",
+        on="push",
+        run_in="container",
+        image="python:3.12",
+    )
+    await repos.save_repo(repo.model_copy(update={"guards": guards}))
+    host = await service.hosts.get("local")
+    await service.db.upsert_record(host.model_copy(update={"container_engine": "podman"}))
+
+    with pytest.raises(NotAllowed, match="podman"):
+        await service.call("orch_run_checks", {"key": "F-1.1", "wait": True})
+
+    assert not marker.exists()

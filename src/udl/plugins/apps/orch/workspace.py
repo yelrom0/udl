@@ -38,6 +38,16 @@ from udl.errors import (
     ToolUnavailable,
 )
 from udl.hosts import Host, HostName, HostShell, HostTransport
+from udl.hosts.container import (
+    ContainerShell,
+    cache_mounts,
+    choose_engine,
+    docker_user,
+    make_copy,
+    remember_container_host,
+    remove_copy,
+    udl_id,
+)
 from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
@@ -627,6 +637,10 @@ async def run_gate(
     on_invocation: Callable[[str], Awaitable[None]] | None = None,
     tmp_dir: str | None = None,
     env: Mapping[str, str] | None = None,
+    run_in: str = "host",
+    image: str | None = None,
+    sha: str | None = None,
+    network: str = "open",
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
 
@@ -654,21 +668,85 @@ async def run_gate(
         gate_guard = repo.guards.get("gate")
         chosen_argv = list(gate_guard.command) if isinstance(gate_guard, Guard) else []
     created: str | None = None
+    copy_path: str | None = None
+    run_key = uuid4().hex[:8]
     temp_job_id = job.id if job is not None else uuid4()
-    if tmp_dir is None and task.worktree:
-        created = await job_tmp.create(
-            shell,
-            job_id=temp_job_id,
-            project=task.project,
-            task=task.key,
-            now=service.clock.now(),
-            same_task_cleanup=False,
-        )
-        tmp_dir = created
+    try:
+        if tmp_dir is None and task.worktree:
+            created = await job_tmp.create(
+                shell,
+                job_id=temp_job_id,
+                project=task.project,
+                task=task.key,
+                now=service.clock.now(),
+                same_task_cleanup=False,
+            )
+            tmp_dir = created
+
+        run_shell: HostShell = shell
+        cache_note: str | None = None
+        if run_in == "container":
+            if not image:
+                raise NotAllowed("A guard that runs in a container needs an image")
+            if sha is None:
+                raise NotAllowed("A container guard needs the job's commit")
+            engine = await choose_engine(shell, host.container_engine)
+            remember_container_host(host.name)
+            if tmp_dir is None:
+                raise NotAllowed("A container guard needs the job's own folder")
+            copy_path = f"{tmp_dir}/copy-{run_key}"
+            await make_copy(shell, source=task.worktree or "", sha=sha, dest=copy_path)
+            if engine.name == "docker":
+                user = await docker_user(shell, engine=engine.binary)
+                if user is None:
+                    raise NotAllowed(
+                        "Could not tell this host user's uid and gid, so the container will not "
+                        "run as root",
+                        hint="Give the guard a user on the host, or use Podman.",
+                    )
+            else:
+                user = None
+            mounts = await cache_mounts(
+                shell,
+                engine=engine.binary,
+                image=image,
+                project=task.project,
+                repo_name=repo.name,
+                task=task.key,
+                branch=task.branch or "",
+                base_branch=repo.base_branch,
+                owner=user,
+                job_id=str(temp_job_id),
+            )
+            cache_note = mounts.note
+            container_shell = ContainerShell(
+                shell,
+                engine=engine.binary,
+                engine_name=engine.name,
+                image=image,
+                job_id=str(temp_job_id),
+                copy=copy_path,
+                mounts=mounts,
+                env=env or {},
+                network="none" if network == "none" else "open",
+                memory=memory,
+                user=user,
+                source_cwd=task.worktree,
+                owner_id=udl_id(),
+            )
+            run_shell = container_shell
+
+    except BaseException:
+        if copy_path is not None:
+            await remove_copy(shell, copy_path)
+        if created is not None:
+            with contextlib.suppress(Exception):
+                await job_tmp.remove(shell, created, temp_job_id)
+        raise
 
     async def run() -> ProcessResult:
         return await _gate(
-            shell,
+            run_shell,
             chosen_argv,
             task.worktree or "",
             within=within,
@@ -679,7 +757,7 @@ async def run_gate(
             job=job,
             job_provider=job_provider,
             on_invocation=on_invocation,
-            tmp_dir=tmp_dir,
+            tmp_dir=None if run_in == "container" else tmp_dir,
             env=env,
         )
 
@@ -690,14 +768,20 @@ async def run_gate(
             async with chosen.held():
                 gate = await run()
     except BaseException:
+        if copy_path is not None:
+            await remove_copy(shell, copy_path)
         if created is not None:
             with contextlib.suppress(Exception):
                 await job_tmp.remove(shell, created, temp_job_id)
         raise
+    if copy_path is not None:
+        await remove_copy(shell, copy_path)
     capped = over_cap(gate, limits)
     if created is not None and (capped is not None or gate.returncode == 0):
         await job_tmp.remove(shell, created, temp_job_id)
     output = _tails(gate.stdout, gate.stderr)
+    if cache_note:
+        output = _said(output, cache_note)
     if capped is not None and cleanup:
         output = _said(output, await _cleanup(shell, cleanup, task.worktree or ""))
     ran = GateRun(
@@ -1154,7 +1238,12 @@ def over_cap(gate: ProcessResult, limits: ResourceLimits | None) -> ResourceLimi
     """The cap a gate ended at, when the kernel stopped it there: SIGKILL (137, or -9 from a
     shell) on a run whose cap the host enforced, which udl did not stop itself (a timeout stops
     the unit and says so, 27.12). None: it ended on its own, or the cap was not enforced."""
-    if limits is None or gate.limits != "enforced" or gate.returncode not in (137, -9):
+    if (
+        limits is None
+        or gate.limits != "enforced"
+        or gate.returncode not in (137, -9)
+        or not gate.oom
+    ):
         return None
     return limits
 

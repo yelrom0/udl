@@ -159,6 +159,8 @@ class Host(Record):
     """Where worktrees go on it."""
     env: dict[str, str] = Field(default_factory=dict)
     """The environment programs get on it (not secrets: those are given to each shell)."""
+    container_engine: Literal["auto", "podman", "docker"] = "auto"
+    """The container engine for guards: auto (rootless podman, else docker), or a name."""
     enabled: bool = True
 
     @model_validator(mode="after")
@@ -904,7 +906,10 @@ def _stateful(
     result: ProcessResult, state: Literal["enforced", "unenforced"] | None
 ) -> ProcessResult:
     """`result` saying whether the cap it was given was enforced."""
-    return result if state is None else result.model_copy(update={"limits": state})
+    if state is None:
+        return result
+    oom = state == "enforced" and result.returncode in (137, -9)
+    return result.model_copy(update={"limits": state, "oom": oom})
 
 
 def _over_cap(

@@ -19,6 +19,7 @@ __all__ = [
     "PlacedGuard",
     "Step",
     "changed_files",
+    "effective_run_in",
     "guards_of",
     "matches",
     "plan",
@@ -65,10 +66,22 @@ class _ProjectGuards(Protocol):
     @property
     def guards(self) -> Mapping[str, Guard]: ...
 
+    @property
+    def run_in(self) -> Literal["host", "container"] | None: ...
+
+    @property
+    def image(self) -> str | None: ...
+
 
 class _RepoGuards(Protocol):
     @property
     def guards(self) -> Mapping[str, Guard | Literal["off"]]: ...
+
+    @property
+    def run_in(self) -> Literal["host", "container"] | None: ...
+
+    @property
+    def image(self) -> str | None: ...
 
 
 class GitShell(Protocol):
@@ -91,6 +104,19 @@ def guards_of(project: _ProjectGuards, repo: _RepoGuards) -> list[PlacedGuard]:
         else:
             placed[name] = PlacedGuard(name=name, guard=value, source="repo")
     return [one for one in placed.values() if one.guard.enabled]
+
+
+def effective_run_in(
+    guard: Guard, project: _ProjectGuards, repo: _RepoGuards
+) -> tuple[Literal["host", "container"], str | None]:
+    """Where `guard` runs and its image: its own value wins, then the repo's, then the project's,
+    else the host."""
+    if guard.run_in is not None:
+        return guard.run_in, guard.image
+    for owner in (repo, project):
+        if owner.run_in is not None:
+            return owner.run_in, owner.image
+    return "host", None
 
 
 def wait_time(

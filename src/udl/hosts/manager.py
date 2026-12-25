@@ -27,7 +27,15 @@ from udl.config import data_dir
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed
-from udl.hosts.models import HostCheck, HostInfo, HostList, SetHostRequest, ToolStatus
+from udl.hosts.container import Engine, choose_engine
+from udl.hosts.models import (
+    ContainerEngineInfo,
+    HostCheck,
+    HostInfo,
+    HostList,
+    SetHostRequest,
+    ToolStatus,
+)
 from udl.hosts.shell import LOCAL, Host, HostShell, shell_for
 
 if TYPE_CHECKING:
@@ -160,9 +168,54 @@ class Hosts:
             uname = await shell.run(["uname", "-a"])
         except Exception as e:  # noqa: BLE001 - (any failure is reported, not raised)
             return HostCheck(host=name, ok=False, problem=str(e))
+        engines = await self.containers(shell)
+        chosen: Engine | None = None
+        try:
+            chosen = await choose_engine(shell, shell.host.container_engine)
+        except Exception:  # noqa: BLE001 - (a missing engine is reported, not a failed check)
+            chosen = None
         return HostCheck(
-            host=name, ok=True, uname=uname.stdout.strip(), tools=await self.tools(shell)
+            host=name,
+            ok=True,
+            uname=uname.stdout.strip(),
+            tools=await self.tools(shell),
+            containers=engines,
+            container_engine=None if chosen is None else chosen.name,
         )
+
+    @staticmethod
+    async def containers(shell: HostShell) -> list[ContainerEngineInfo]:
+        """The container engines on a host: rootless podman and docker (with its socket)."""
+        found: list[ContainerEngineInfo] = []
+        try:
+            podman = await shell.run(
+                ["podman", "info", "--format", "{{.Host.Security.Rootless}}"], check=False
+            )
+            rootless = podman.returncode == 0 and podman.stdout.strip() == "true"
+            found.append(
+                ContainerEngineInfo(name="podman", found=podman.returncode == 0, rootless=rootless)
+            )
+        except Exception:  # noqa: BLE001
+            found.append(ContainerEngineInfo(name="podman", found=False, rootless=True))
+        try:
+            docker = await shell.run(
+                ["docker", "version", "--format", "{{.Server.Version}}"], check=False
+            )
+            found.append(
+                ContainerEngineInfo(
+                    name="docker",
+                    found=docker.returncode == 0,
+                    rootless=False,
+                    socket="/var/run/docker.sock",
+                )
+            )
+        except Exception:  # noqa: BLE001
+            found.append(
+                ContainerEngineInfo(
+                    name="docker", found=False, rootless=False, socket="/var/run/docker.sock"
+                )
+            )
+        return found
 
     @staticmethod
     async def tools(shell: HostShell) -> list[ToolStatus]:

@@ -38,12 +38,14 @@ from pydantic import (
     model_validator,
 )
 
-# Local Imports
 from udl.audit.redact import mask_secrets
 from udl.automations.events import EventType
 from udl.core.operations import ui_field
 from udl.db.models import JsonObject
 from udl.db.records import Name
+
+# Local Imports
+from udl.hosts.container import check_image
 
 __all__ = [
     "AFTER",
@@ -662,13 +664,30 @@ class Guard(_Model):
     """Its memory limit in bytes (None: the host's gate limit)."""
     env: dict[str, str] = Field(default_factory=dict)
     """Plain environment values for it; a name or value that looks like a secret is refused."""
-    run_in: Literal["host"] = "host"
-    """Where it runs: the host (62.5 adds containers)."""
+    run_in: Literal["host", "container"] | None = None
+    """Where it runs: the host, or a container (None: the project's or repo's default)."""
+    image: str | None = None
+    """The container image, for a guard that runs in a container."""
+    network: Literal["open", "none"] = "open"
+    """A container guard's network: open, or none."""
+
+    @model_validator(mode="after")
+    def _container_needs_an_image(self) -> Guard:
+        if self.run_in == "container":
+            if self.image is None or self.image.strip() == "":
+                raise ValueError("a guard that runs in a container needs an image")
+        elif self.image is not None:
+            raise ValueError("an image is only for a guard that runs in a container")
+        if self.image is not None:
+            check_image(self.image)
+        return self
 
     @field_validator("env")
     @classmethod
     def _no_secret_env(cls, value: dict[str, str]) -> dict[str, str]:
         for name, item in value.items():
+            if name in {"CI", "HOME", "PATH"}:
+                raise ValueError(f"environment name {name!r} is set by udl itself")
             if _looks_like_secret(name):
                 raise ValueError(
                     f"environment name {name!r} looks like a secret: guards take plain values, "
@@ -842,6 +861,18 @@ class Project(_Model):
     """Guards for all its repos; a repo's guard of the same name replaces it."""
     guard_files: list[str] = Field(default_factory=lambda: list(DEFAULT_GUARD_FILES))
     """Files whose change means a branch changes its own guards."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Project:
+        if self.run_in == "container" and (self.image is None or self.image.strip() == ""):
+            raise ValueError("a project whose guards run in a container needs an image")
+        if self.run_in != "container" and self.image is not None:
+            raise ValueError("an image is only for guards that run in a container")
+        return self
 
 
 DEFAULT_GUARD_FILES: tuple[str, ...] = (
@@ -907,6 +938,18 @@ class Repo(_Model):
     """Host name → the main checkout's path there (empty: udl does not know where it is yet)."""
     branch_pattern: CheckedBranchPattern = DEFAULT_BRANCH_PATTERN
     """How its task branches are named: {type}/{key}-{slug} (23.1)."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the project's, else host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Repo:
+        if self.run_in == "container" and (self.image is None or self.image.strip() == ""):
+            raise ValueError("a repo whose guards run in a container needs an image")
+        if self.run_in != "container" and self.image is not None:
+            raise ValueError("an image is only for guards that run in a container")
+        return self
 
     def branch(self, *, type: str, key: str, slug: str) -> str:  # noqa: A002 - (as its pattern names it)
         """The branch for a task of this repo: its pattern with `type`, `key` and `slug` in it.

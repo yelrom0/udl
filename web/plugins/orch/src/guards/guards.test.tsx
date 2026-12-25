@@ -627,6 +627,30 @@ describe("the guards answers", () => {
 	});
 });
 
+describe("container guards in the form", () => {
+	it("chooses a container and needs an image", async () => {
+		const fake = await drawn();
+		fireEvent.click(screen.getByRole("button", { name: "Add guard" }));
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "box" } });
+		fireEvent.change(screen.getByLabelText("Command"), { target: { value: "make test" } });
+		fireEvent.change(screen.getByLabelText("Where it runs"), { target: { value: "container" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(screen.getByRole("alert").textContent).toContain("image");
+		fireEvent.change(screen.getByLabelText("Image"), { target: { value: "python:3.12" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save guard" }));
+		await settle();
+		expect(fake.calls).toContainEqual({
+			name: "orch_set_guard",
+			request: {
+				project: "udl",
+				name: "box",
+				guard: expect.objectContaining({ run_in: "container", image: "python:3.12" }),
+			},
+		});
+	});
+});
+
 describe("the guards form names", () => {
 	it("refuses adding a guard with a name that is already there", async () => {
 		const fake = await drawn();

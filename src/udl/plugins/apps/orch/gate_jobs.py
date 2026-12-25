@@ -19,6 +19,13 @@ from udl.clock import Clock
 from udl.core.service import UDLService
 from udl.errors import NotAllowed, PluginFailed, ToolUnavailable, UDLError
 from udl.hosts import Host
+from udl.hosts.container import (
+    choose_engine,
+    cleanup_ended_containers,
+    cleanup_ended_task_volumes,
+    container_hosts,
+    udl_id,
+)
 from udl.hosts.shell import HostShell, LocalShell, ResourceLimits, enforces, unit_name
 from udl.plugins.apps.base import AppEvents, AppRecords
 from udl.plugins.apps.orch import guard_plan, job_tmp, workspace
@@ -33,6 +40,8 @@ from udl.plugins.apps.orch.guard_runs import (
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
+    DONE,
+    MERGED,
     GateInfo,
     GatePurpose,
     GateRun,
@@ -126,6 +135,7 @@ class GateJobs:
         self._lock_waiters: dict[tuple[str, str], int] = {}
         self._temps: dict[UUID, tuple[HostShell, str]] = {}
         self._test_lock = asyncio.Lock()
+        self._stale_task: asyncio.Task[None] | None = None
         self._reaper = reaper_module.Reaper(
             records=records, clock=clock, settings=settings, service=service, gates=self
         )
@@ -596,12 +606,54 @@ class GateJobs:
         except Exception:
             log.warning("watching task changes for gate jobs", exc_info=True)
 
+    async def _clean_containers_on(self, host: Host, owner: str, finished: set[str]) -> None:
+        """Remove stale guard containers on one host, with its own time limit and try."""
+        try:
+            shell = await asyncio.wait_for(self._service.hosts.shell(host.name), timeout=15)
+            engine = await asyncio.wait_for(choose_engine(shell, host.container_engine), timeout=15)
+            active = {str(one.id) for one in await self._jobs.running()}
+            await asyncio.wait_for(
+                cleanup_ended_containers(
+                    shell, engine=engine.binary, active_jobs=active, owner_id=owner
+                ),
+                timeout=60,
+            )
+            await asyncio.wait_for(
+                cleanup_ended_task_volumes(
+                    shell, engine=engine.binary, owner_id=owner, finished=finished
+                ),
+                timeout=60,
+            )
+        except Exception:
+            log.warning("removing stale guard containers on %s", host.name, exc_info=True)
+
+    async def _remove_stale_containers(self) -> None:
+        """Remove this udl's guard containers left by jobs that ended with the old process."""
+        owner = udl_id()
+        names = container_hosts()
+        if not names:
+            return
+        try:
+            hosts = [one for one in await self._service.hosts.all() if one.name in names]
+            projects = ProjectRecords(self._records)
+            finished: set[str] = set()
+            for project in await projects.projects():
+                for task in await TaskRecords(self._records).tasks(project.name):
+                    if task.state in (MERGED, DONE, CANCELLED):
+                        finished.add(f"{project.name}/{task.key}")
+        except Exception:
+            log.warning("listing hosts for stale guard containers", exc_info=True)
+            return
+        await asyncio.gather(*(self._clean_containers_on(one, owner, finished) for one in hosts))
+
     async def recover(self) -> None:
         """Give back jobs that were running when udl stopped; fail one stopped twice."""
         try:
             await self._reaper.recover()
         except Exception:
             log.warning("recovering gate jobs", exc_info=True)
+        if self._stale_task is None or self._stale_task.done():
+            self._stale_task = asyncio.create_task(self._remove_stale_containers())
         running = await self._jobs.running()
         active = {one.id for one in running}
         for found in running:
@@ -772,6 +824,9 @@ class GateJobs:
                 finally:
                     watch.cancel()
                     await asyncio.gather(watch, return_exceptions=True)
+                    if not work.done():
+                        work.cancel()
+                    await asyncio.gather(work, return_exceptions=True)
                 current = await self._jobs.job(running.id)
                 if current is not None and current.state is GateState.STOPPED:
                     await self._stop_unit_for(current)
@@ -975,6 +1030,10 @@ class GateJobs:
         if project is None:
             project = Project(name=job.project, title=job.project)
         placed = guard_plan.guards_of(project, repo)
+        container_job = any(
+            guard_plan.effective_run_in(one.guard, project, repo)[0] == "container"
+            for one in placed
+        )
         touched: list[str] = []
         if only is not None:
             chosen = next((one for one in placed if one.name == only), None)
@@ -1010,6 +1069,7 @@ class GateJobs:
 
         async def run_one(chosen: guard_plan.PlacedGuard) -> GuardResult:
             guard = chosen.guard
+            run_in, image = guard_plan.effective_run_in(guard, project, repo)
             fingerprint = guard_fingerprint(guard)
             if only is None and fingerprint in reuse:
                 old = reuse[fingerprint]
@@ -1111,6 +1171,10 @@ class GateJobs:
                     on_invocation=remember,
                     tmp_dir=tmp_dir,
                     env=guard.env,
+                    run_in=run_in,
+                    image=image,
+                    sha=job.sha,
+                    network=guard.network,
                 )
             except NotAllowed as failed:
                 if isinstance(failed, workspace.GateCapped):
@@ -1134,6 +1198,8 @@ class GateJobs:
         async def after_step(
             step: guard_plan.Step, step_results: Sequence[GuardResult]
         ) -> str | None:
+            if container_job:
+                return None
             problem = await workspace.worktree_problem(task, shell=shell, sha=job.sha)
             if problem:
                 changed_worktree.append(([one.name for one in step_results], problem))
@@ -1213,10 +1279,18 @@ class GateJobs:
             tmp_dir = await self._make_temp(running, task, shell)
             await self._run_test(running, task, repo=repo, shell=shell, tmp_dir=tmp_dir)
             return
-        problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
-        if problem:
-            await self._end(running, state=GateState.VOID, why=problem)
-            return
+        project_for_guards = await ProjectRecords(self._records).project(running.project)
+        if project_for_guards is None:
+            project_for_guards = Project(name=running.project, title=running.project)
+        running_container = any(
+            guard_plan.effective_run_in(one.guard, project_for_guards, repo)[0] == "container"
+            for one in guard_plan.guards_of(project_for_guards, repo)
+        )
+        if not running_container:
+            problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
+            if problem:
+                await self._end(running, state=GateState.VOID, why=problem)
+                return
         tmp_dir = await self._make_temp(running, task, shell)
         only: str | None = None
         if running.purpose is GatePurpose.CHECKS:
