@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 29.14's proof, in a real browser: a feature's page starts with its contents — a link to each
@@ -25,7 +25,7 @@ async function call(page: Page, name: string, body: unknown): Promise<void> {
 
 /** A feature with a spec whose headings the contents list, two tasks and a note. */
 async function seed(page: Page, run: string): Promise<string> {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	// (Its own key, so a spec that seeds `e2e-<theme>` finds its own feature and not this one.)
 	const feature = `contents-${run}`;
 	await call(page, "set_project", { name: "udl", title: "udl" });
@@ -55,7 +55,7 @@ test("a page's contents jump to its sections, and a fold is kept (29.14)", async
 	page,
 }, testInfo) => {
 	const feature = await seed(page, testInfo.project.name);
-	await page.goto(`/ui/p/orch/features/${feature}`);
+	await gotoWorkspace(page, `/ui/p/orch/features/${feature}`);
 
 	// (Its contents, under the breadcrumb: each section, and the spec's ### under the spec.)
 	const contents = page.locator('.udl-plugin-slot nav[aria-label="Contents"]').first();

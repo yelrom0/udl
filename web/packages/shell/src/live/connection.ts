@@ -10,6 +10,7 @@
 
 import { publishEvent } from "../plugins/events";
 import { clear, pushEvent, setConnection, setJob, setRun } from "../stores/live";
+import { withWorkspaceQuery } from "../workspace";
 
 /** How long the first retry waits, and the longest one. */
 export const FIRST_DELAY = 1_000;
@@ -152,7 +153,7 @@ export class LiveConnection {
 		if (stream === undefined) {
 			return;
 		}
-		const source = new this.#source(path);
+		const source = new this.#source(withWorkspaceQuery(path));
 		stream.source = source;
 		source.addEventListener("open", () => this.#opened(stream));
 		source.addEventListener("error", () => this.#lost(stream));
