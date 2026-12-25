@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import os
+import shutil
+import subprocess
 from collections.abc import AsyncIterator, Iterator
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -17,11 +22,12 @@ from support.git_server import GitServer
 from support.github import FakeGitHub
 from support.integrations import http_to
 from udl.core.service import UDLService
-from udl.errors import NotAllowed
+from udl.errors import NotAllowed, PluginFailed
 from udl.hosts import Host
 from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import appgit
 from udl.plugins.apps.orch.models import IN_PROGRESS, PushResult
 from udl.plugins.apps.orch.models import Principal as Who
 from udl.plugins.apps.orch.plugin import Orch
@@ -66,7 +72,7 @@ def server(tmp_path: Path, fake: FakeGitHub) -> Iterator[GitServer]:
     (seed / "README.md").write_text("hello\n")
     _git(seed, "add", "README.md")
     _git(seed, "commit", "-m", "first")
-    _git(seed, "push", str(bare), "main")
+    _git(seed, "push", "--force", str(bare), "main")
     found = GitServer(root, accepts=lambda token: token in fake.installation_tokens)
     yield found
     found.close()
@@ -281,3 +287,108 @@ async def test_a_deleted_branch_is_pushed_again_as_a_new_one(
     _, branch, second = await _commit_again(service, "two.txt")
     await service.call("orch_push", {"key": "F-1.1", "title": "It"})
     assert _git(bare, "rev-parse", f"refs/heads/{branch}") == second
+
+
+async def _pieces(*parts: bytes) -> AsyncIterator[bytes]:
+    for part in parts:
+        yield part
+
+
+@pytest.mark.anyio
+async def test_receive_joins_pieces_cut_in_the_middle_of_a_line(tmp_path: Path) -> None:
+    raw = b"hello bundle\n" * 100
+    text = base64.b64encode(raw)
+    framed = b"size " + str(len(raw)).encode() + b"\n" + text[:8] + b"\n" + text[8:] + b"\nend 0\n"
+    into = tmp_path / "out.bundle"
+    total = await appgit._receive(
+        _pieces(framed[:5], framed[5:31], framed[31:80], framed[80:]), into, max_mib=1
+    )
+    assert total == len(raw)
+    assert into.read_bytes() == raw
+
+
+@pytest.mark.anyio
+async def test_receive_refuses_a_missing_end_line(tmp_path: Path) -> None:
+    raw = b"abc"
+    text = base64.b64encode(raw)
+    with pytest.raises(NotAllowed):
+        await appgit._receive(
+            _pieces(b"size 3\n" + text + b"\n"), tmp_path / "out.bundle", max_mib=1
+        )
+
+
+@pytest.mark.anyio
+async def test_receive_refuses_a_wrong_size(tmp_path: Path) -> None:
+    text = base64.b64encode(b"abc")
+    with pytest.raises(NotAllowed):
+        await appgit._receive(
+            _pieces(b"size 10\n" + text + b"\nend 0\n"), tmp_path / "out.bundle", max_mib=1
+        )
+
+
+@pytest.mark.anyio
+async def test_receive_reports_gits_words_on_an_error(tmp_path: Path) -> None:
+    with pytest.raises(PluginFailed) as caught:
+        await appgit._receive(
+            _pieces(b"fatal: not a git repository\nend 128\n"), tmp_path / "out.bundle", max_mib=1
+        )
+    assert "not a git repository" in (caught.value.hint or "")
+
+
+@pytest.mark.parametrize("size", [20_000, 200_000, 3_000_000])
+@pytest.mark.anyio
+async def test_a_push_of(
+    size: int, service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
+) -> None:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree and found.branch  # noqa: PT018
+    path = Path(found.worktree)
+    for key, value in (("user.name", "A"), ("user.email", "a@b.test"), ("commit.gpgsign", "false")):
+        _git(path, "config", key, value)
+    (path / "big.bin").write_bytes(os.urandom(size))
+    _git(path, "add", "big.bin")
+    _git(path, "commit", "-m", "feat: big")
+    await service.call("orch_push", {"key": "F-1.1", "title": "It"})
+    bare = server.root / "acme" / "widgets.git"
+    assert _git(bare, "rev-parse", f"refs/heads/{found.branch}") == _git(path, "rev-parse", "HEAD")
+
+
+@pytest.mark.anyio
+async def test_many_branches_with_one_new_commit(
+    service: UDLService, server: GitServer, fake: FakeGitHub, tmp_path: Path
+) -> None:
+    bare = server.root / "acme" / "widgets.git"
+    one = _git(bare, "rev-parse", "refs/heads/main")
+    seed = tmp_path / "seed-many"
+    seed.mkdir()
+    _git(seed, "init", "-b", "main")
+    _git(seed, "config", "user.email", "a@b.test")
+    _git(seed, "config", "user.name", "A")
+    (seed / "n.txt").write_text("n")
+    _git(seed, "add", "n.txt")
+    _git(seed, "commit", "-m", "new")
+    _git(seed, "push", "--force", str(bare), "main")
+    names = [f"feat/a-branch-with-a-usual-name-{n:04}" for n in range(1500)]
+    git = shutil.which("git") or "git"
+    await asyncio.to_thread(
+        subprocess.run,
+        [git, "-C", str(bare), "update-ref", "--stdin"],
+        input="".join(f"create refs/heads/{name} {one}\n" for name in names).encode(),
+        check=True,
+    )
+    repo = await RepoRecords(AppRecords(service.db)).repo("udl", "udl")
+    assert repo is not None
+    checkout = tmp_path / "checkout-many"
+    checkout.mkdir()
+    _git(checkout, "init")
+    await appgit.fetch_to_host(
+        service,
+        repo,
+        await service.hosts.shell("local"),
+        str(checkout),
+        within=timedelta(minutes=2),
+    )
+    there = _git(
+        checkout, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/"
+    ).splitlines()
+    assert len(there) >= len(names)

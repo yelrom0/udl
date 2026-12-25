@@ -8,6 +8,7 @@ import base64
 import binascii
 import contextlib
 import tempfile
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -54,10 +55,12 @@ _SAFE_GIT: Final = (
 _HOST_BUNDLE: Final = (
     _UNSET_GIT + "f=$(mktemp) || exit 1; trap 'rm -f \"$f\"' EXIT; trap 'exit 143' HUP INT TERM; "
     f'out=$({_SAFE_GIT} -C "$1" bundle create "$f" "$2" "^$3" 2>&1); rc=$?; '
-    'if [ $rc -eq 0 ]; then size=$(wc -c < "$f"); '
-    'if [ "$size" -gt "$4" ]; then rm -f "$f"; exit 9; fi; base64 -w0 "$f"; '
-    'elif echo "$out" | grep -q "Refusing to create empty bundle"; then exit 0; '
-    'else echo "$out" >&2; rm -f "$f"; exit $rc; fi; '
+    'if [ $rc -eq 0 ]; then size=$(wc -c < "$f"); echo "size $size"; '
+    'if [ "$size" -gt "$4" ]; then echo "end 9"; rm -f "$f"; exit 0; fi; '
+    'base64 "$f"; echo "end 0"; '
+    'elif echo "$out" | grep -q "Refusing to create empty bundle"; then '
+    'echo "size 0"; echo "end 0"; '
+    'else echo "$out" >&2; echo "end $rc"; fi; '
     'rm -f "$f"; exit 0'
 )
 _HOST_FETCH: Final = (
@@ -221,6 +224,70 @@ async def _ensure_bare(local: HostShell, path: Path, within: timedelta) -> None:
     )
 
 
+async def _receive(pieces: AsyncIterator[bytes], into: Path, *, max_mib: int) -> int:
+    """Write the base64 lines of a host's bundle into `into`, checking the framed size and end."""
+    import re
+
+    size: int | None = None
+    ended: list[int | None] = [None]
+    total = 0
+    said: list[str] = []
+    buffer = b""
+    with into.open("wb") as out:
+
+        async def take(line: bytes) -> None:
+            nonlocal size, total
+            if ended[0] is not None:
+                return
+            match = re.match(rb"^size (\d+)$", line)
+            if match is not None:
+                size = int(match.group(1))
+                return
+            match = re.match(rb"^end (\d+)$", line)
+            if match is not None:
+                ended[0] = int(match.group(1))
+                return
+            if size is None:
+                said.append(line.decode("utf-8", "replace"))
+                return
+            if not line:
+                return
+            try:
+                raw = base64.b64decode(line, validate=True)
+            except (binascii.Error, ValueError) as error:
+                raise NotAllowed(
+                    "The bundle sent by the host is not valid base64", hint=str(error)
+                ) from error
+            await asyncio.to_thread(out.write, raw)
+            total += len(raw)
+
+        async for piece in pieces:
+            buffer += piece
+            while b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                await take(line)
+        if buffer:
+            await take(buffer)
+    if ended[0] == 9:
+        raise NotAllowed(
+            f"The push is larger than {max_mib} MiB",
+            hint="Push fewer commits at once, or raise [apps.orch] push_max_mib.",
+        )
+    if ended[0] is None:
+        raise NotAllowed("The bundle sent by the host ended without its end line")
+    if ended[0] != 0:
+        raise PluginFailed(
+            f"sh failed with exit code {ended[0]}",
+            hint="\n".join(said[-5:]) or None,
+        )
+    if size is None or total != size:
+        raise NotAllowed(
+            "The bundle sent by the host is not the size it announced",
+            hint=f"announced {size}, got {total} bytes",
+        )
+    return total
+
+
 async def fetch_to_host(
     service: UDLService,
     repo: RepoLike,
@@ -349,50 +416,32 @@ async def push_from_host(
     async with _lock(path):
         await _ensure_bare(local, path, within)
     async with _lock(path):
-        made = await shell.run(
-            [
-                "sh",
-                "-c",
-                _HOST_BUNDLE,
-                "sh",
-                worktree,
-                f"refs/heads/{branch}",
-                base,
-                str(max_mib * 1024 * 1024),
-            ],
-            env=_bare_env(),
-            within=within,
-            check=False,
-        )
-        if made.returncode == 9:
-            raise NotAllowed(
-                f"The push is larger than {max_mib} MiB",
-                hint="Push fewer commits at once, or raise [apps.orch] push_max_mib.",
-            )
-        if made.returncode != 0:
-            lines = (made.stderr or made.stdout).strip().splitlines()
-            raise PluginFailed(
-                f"sh failed with exit code {made.returncode}",
-                hint="\n".join(lines[-5:]) or None,
-            )
-        try:
-            raw = base64.b64decode(made.stdout.strip(), validate=True)
-        except (binascii.Error, ValueError) as error:
-            raise NotAllowed(
-                "The commits could not be put into a bundle for udl",
-                hint=str(error),
-            ) from error
-        if len(raw) > max_mib * 1024 * 1024:
-            raise NotAllowed(
-                f"The push is larger than {max_mib} MiB",
-                hint="Push fewer commits at once, or raise [apps.orch] push_max_mib.",
-            )
         with tempfile.NamedTemporaryFile(
             prefix="udl-push-", suffix=".bundle", delete=False
         ) as file:
-            file.write(raw)
             bundle = Path(file.name)
         try:
+            total = await _receive(
+                shell.stream(
+                    [
+                        "sh",
+                        "-c",
+                        _HOST_BUNDLE,
+                        "sh",
+                        worktree,
+                        f"refs/heads/{branch}",
+                        base,
+                        str(max_mib * 1024 * 1024),
+                    ],
+                    env=_bare_env(),
+                    within=within,
+                ),
+                bundle,
+                max_mib=max_mib,
+            )
+            if total == 0:
+                await asyncio.to_thread(bundle.unlink, missing_ok=True)
+                return
             try:
                 await _local(
                     local,
