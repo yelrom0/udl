@@ -209,7 +209,9 @@ async def test_orch_push_puts_the_branch_on_the_server_and_opens_the_pull_reques
 
 async def _commit_again(service: UDLService, name: str) -> tuple[Path, str, str]:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None and found.worktree and found.branch
+    assert found is not None
+    assert found.worktree
+    assert found.branch
     path = Path(found.worktree)
     (path / name).write_text(name)
     _git(path, "add", name)
@@ -221,7 +223,8 @@ async def test_a_second_push(
     service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None and found.worktree
+    assert found is not None
+    assert found.worktree
     path = Path(found.worktree)
     for key, value in (("user.name", "A"), ("user.email", "a@b.test"), ("commit.gpgsign", "false")):
         _git(path, "config", key, value)
@@ -238,7 +241,8 @@ async def test_somebody_else_pushed(
     service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None, tmp_path: Path
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None and found.worktree
+    assert found is not None
+    assert found.worktree
     path = Path(found.worktree)
     for key, value in (("user.name", "A"), ("user.email", "a@b.test"), ("commit.gpgsign", "false")):
         _git(path, "config", key, value)
@@ -265,7 +269,8 @@ async def test_a_deleted_branch_is_pushed_again_as_a_new_one(
     service: UDLService, server: GitServer, fake: FakeGitHub, as_agent: None
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
-    assert found is not None and found.worktree
+    assert found is not None
+    assert found.worktree
     path = Path(found.worktree)
     for key, value in (("user.name", "A"), ("user.email", "a@b.test"), ("commit.gpgsign", "false")):
         _git(path, "config", key, value)
