@@ -257,6 +257,8 @@ class FakeGitHub:
         default_factory=dict[int, list[JsonObject]]
     )
     """Annotations of check runs, by run id."""
+    annotations_status: int | None = None
+    """When set, the status the annotations endpoint answers with (e.g. 403)."""
 
     def __post_init__(self) -> None:
         self.repos.setdefault("acme/widgets", repo_body("acme/widgets"))
@@ -607,6 +609,20 @@ class FakeGitHub:
         permissions = body.get("permissions") or {}
         if not isinstance(permissions, dict):
             permissions = {}
+        app = self.apps.get(installation["app_id"])
+        granted = app["permissions"] if app is not None else {}
+        for name, level in permissions.items():
+            have = granted.get(str(name))
+            if level == "write" and have != "write":
+                return JSONResponse(
+                    {"message": "The permissions requested are not granted to this installation."},
+                    status_code=422,
+                )
+            if level == "read" and have not in ("read", "write"):
+                return JSONResponse(
+                    {"message": "The permissions requested are not granted to this installation."},
+                    status_code=422,
+                )
         token = f"ghs_{installation_id}_{len(self.installation_tokens) + 1}"
         self.installation_tokens[token] = (
             installation_id,
@@ -765,6 +781,10 @@ class FakeGitHub:
 
     async def _annotations(self, request: Request) -> Response:
         run_id = int(request.path_params["run_id"])
+        if self.annotations_status is not None:
+            return self._answer(
+                request, self.annotations_status, {"message": "Resource not accessible"}
+            )
         return self._answer(request, 200, list(self.check_annotations.get(run_id, [])))
 
     async def _comments(self, request: Request) -> Response:

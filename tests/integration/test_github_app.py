@@ -11,7 +11,7 @@ import pytest
 
 # Local Imports
 from support.clock import FakeClock
-from support.github import BASE, FakeGitHub
+from support.github import BASE, FakeGitHub, check_run_body
 from support.interfaces import Harness
 from udl.core.service import UDLService
 from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
@@ -659,3 +659,42 @@ async def test_a_personal_token_is_refused_at_every_app_step(
             await service.call("disconnect_account", {"account": "github:work"})
     finally:
         current_principal.reset(token)
+
+
+async def test_a_check_is_still_shown_when_its_annotations_cannot_be_read(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+    pull = fake.pulls[REPO][0]
+    fake.set_checks(pull.head.sha, check_run_body("ci", "failure"))
+    fake.annotations_status = 403
+
+    found = await service.call(
+        "github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}
+    )
+    assert isinstance(found, PullDetail)
+    assert any(check.name == "ci" and check.conclusion == "failure" for check in found.checks)
+
+
+async def test_a_checks_text_is_kept_to_two_thousand_characters(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+    pull = fake.pulls[REPO][0]
+    run = check_run_body("ci", "failure")
+    fake.set_checks(pull.head.sha, run)
+    fake.check_annotations[run.id] = [{"title": "", "message": "x" * 5000}]
+
+    found = await service.call(
+        "github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}
+    )
+    assert isinstance(found, PullDetail)
+    check = next(one for one in found.checks if one.name == "ci")
+    assert check.output is not None
+    assert len(check.output) == 2000
