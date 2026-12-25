@@ -1161,15 +1161,16 @@ class Chats:
 
         async def who() -> PeoplePrincipal | None:
             principal = await reading.principal_for(self._service, self._records, chat.owner)
-            if not await reading.readable(self._service, principal, project):
-                return None
             if principal is None:
+                return None
+            if not await reading.readable(self._service, principal, project):
                 return None
             return PeoplePrincipal(
                 kind=PrincipalKind.CHAT,
                 name=chat.owner,
                 workspace=getattr(self._service, "workspace", None),
                 read_only_project=project,
+                on_behalf_of=principal,
             )
 
         return reading.reading_tools(self._service, who)

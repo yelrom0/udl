@@ -343,11 +343,17 @@ class OrchTokens:
                 if run is None or run.state.value != "answering":
                     await MentionTokenRecords(self._records).delete_for(mention.run)
                     return None
+                from udl.plugins.apps.orch import reading
+
+                person = await reading.principal_for(self._service, self._records, run.asked_by)
+                if person is None:
+                    return None
                 return Principal(
                     kind=PrincipalKind.CHAT,
                     name=run.asked_by,
                     workspace=run.workspace,
                     read_only_project=run.project,
+                    on_behalf_of=person,
                     credential=str(mention.id),
                 )
             chat = await self._chat_records.by_id(kept.chat)

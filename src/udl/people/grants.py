@@ -480,6 +480,15 @@ async def ceiling_for(
 ) -> tuple[Statement, ...] | None:
     """The ceiling an agent or automation is held under (57.4): its owner's statements now, or
     None when the caller has no owner (or is not an agent or automation)."""
+    if principal.read_only_project is not None:
+        if principal.on_behalf_of is None:
+            return ()
+        owner = principal.on_behalf_of
+        if owner.kind is PrincipalKind.USER and hub is not None:
+            found = await hub.list_records(User, RecordQuery(where={"handle": owner.name}, limit=1))
+            if not found or found[0].status is not UserStatus.ACTIVE:
+                return ()
+        return await statements_for(owner, workspace, hub=hub, db=db, registry=registry, now=now)
     if principal.kind not in (PrincipalKind.AGENT, PrincipalKind.SYSTEM):
         return None
     if principal.on_behalf_of is None:
