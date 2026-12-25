@@ -33,18 +33,6 @@ from uuid import UUID
 if TYPE_CHECKING:
     from udl.core.service import UDLService
 
-
-class AgentAccess(Protocol):
-    """What an agent's powers are read from (its stored record or its shape)."""
-
-    @property
-    def name(self) -> str: ...
-
-    @property
-    def role(self) -> object: ...
-
-    def access_roles(self) -> tuple[str, ...]: ...
-
 # Package Imports
 from pydantic import (
     AwareDatetime,
@@ -83,6 +71,19 @@ from udl.plugins.runners.base import (
     TurnEnded,
     Usage,
 )
+
+
+class AgentAccess(Protocol):
+    """What an agent's powers are read from (its stored record or its shape)."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def role(self) -> object: ...
+
+    def access_roles(self) -> tuple[str, ...]: ...
+
 
 __all__ = [
     "Agent",
