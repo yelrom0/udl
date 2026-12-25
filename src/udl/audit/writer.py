@@ -232,6 +232,13 @@ async def _append_shielded(
     return await finished(AuditLog(db, log_name, hub_key=hub_key).append(entry))
 
 
+async def append_shielded(
+    db: DBManager, log_name: str, entry: AuditEntry, *, hub_key: str = ""
+) -> AuditEntry:
+    """Public wrapper for writing one entry shielded from a cancelled caller."""
+    return await _append_shielded(db, log_name, entry, hub_key=hub_key)
+
+
 _KIND_BY_OP: dict[str, str] = {
     "create_workspace": "workspace",
     "suspend_workspace": "workspace",

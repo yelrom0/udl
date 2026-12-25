@@ -2282,3 +2282,83 @@ async def test_verify_on_a_live_workspace_uses_the_hubs_signing_key(tmp_path: Pa
         report = await verify_database(service.db, str(workspace.id), keys_db=service.audit_keys_db)
         assert report.ok
         assert report.checkpoints == 1
+
+
+async def test_export_and_import_verify_and_move_a_workspace_audit_log(tmp_path: Path) -> None:
+    import sqlite3
+
+    from udl.audit.chain import verify_database
+    from udl.people.operations import SetAuditEnabledRequest
+
+    hub = Hub(tmp_path)
+    hub.settings = hub.settings.model_copy(
+        update={"audit": hub.settings.audit.model_copy(update={"reads": True})}
+    )
+    await hub.seed()
+    async with await hub.services() as services:
+        ops = HubOperations(services)
+        await ops.call("set_audit_enabled", SetAuditEnabledRequest(enabled=True))
+        workspace = (
+            await services.hub.list_records(Workspace, RecordQuery(where={"name": "a"}, limit=1))
+        )[0]
+        service = await services.get("a")
+        token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            await service.call("get_config", {})
+        finally:
+            current_principal.reset(token)
+        log_name = str(workspace.id)
+        from udl.audit.chain import write_checkpoint
+        from udl.audit.contents import store_content
+        from udl.audit.keys import load_signing_key
+
+        stored = await store_content(service.db, log_name, {"note": "secret answer"})
+        await AuditLog(service.db, log_name).append(
+            AuditEntry(
+                log=log_name,
+                actor="agent:a",
+                via=AuditVia.MCP,
+                action="get_config",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.AI,
+                asked=stored.digest,
+            )
+        )
+        hub_key = await load_signing_key(services.base_store())
+        await write_checkpoint(service.db, log_name, hub_key, hub.clock)
+        file = tmp_path / "export.db"
+        await ops.export_workspace(ExportWorkspaceRequest(name="a", file=file))
+        await ops.import_workspace(ImportWorkspaceRequest(file=file, name="copy"))
+        target = await services.get("copy")
+        entries = await AuditLog(target.db, log_name).entries()
+        assert [entry.action for entry in entries if entry.action == "get_config"]
+        report = await verify_database(target.db, log_name)
+        assert report.ok
+        assert report.foreign_key is not None
+
+        for label, statement in (
+            ("entry", "UPDATE record_audit_entry SET data = json_set(data, '$.action', 'x')"),
+            ("content", "DELETE FROM record_audit_content"),
+            (
+                "checkpoint",
+                "UPDATE record_audit_checkpoint SET data = json_set(data, '$.signature', 'bad')",
+            ),
+        ):
+            bad = tmp_path / f"bad-{label}.db"
+            bad.write_bytes(file.read_bytes())
+            conn = sqlite3.connect(bad)
+            try:
+                for (name,) in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='trigger'"
+                ).fetchall():
+                    conn.execute(f'DROP TRIGGER "{name}"')
+                conn.execute(statement)
+                conn.commit()
+            finally:
+                conn.close()
+            with pytest.raises(DatabaseError):
+                await ops.import_workspace(ImportWorkspaceRequest(file=bad, name=label))
+            found = await services.hub.list_records(
+                Workspace, RecordQuery(where={"name": label})
+            )
+            assert not found

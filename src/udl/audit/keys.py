@@ -1,7 +1,9 @@
 """The hub's audit signing key: made once, kept in the secret store, published with its history."""
 
 # System Imports
+import asyncio
 import base64
+import logging
 from typing import Self
 from uuid import UUID
 
@@ -14,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from pydantic import Field, SecretStr
 
 # Local Imports
-from udl.audit.chain import AuditKeys, AuditPublicKey
+from udl.audit.chain import AuditPublicKey
 from udl.clock import Clock
 from udl.db.manager import DBManager
 from udl.db.records import Record, RecordQuery, RecordScope, SyncRule
@@ -33,6 +35,7 @@ class AuditSigningKeys(Record):
 
     current: str = Field(min_length=1)
     keys: list[AuditPublicKey] = Field(default_factory=list[AuditPublicKey])
+    warning: str = ""
 
     @classmethod
     def example(cls) -> Self:
@@ -78,17 +81,46 @@ async def load_signing_key(store: SecretStore) -> Ed25519PrivateKey:
     return key
 
 
+_KEYS_LOCK = asyncio.Lock()
+
+
 async def ensure_keys(db: DBManager, store: SecretStore, clock: Clock) -> AuditSigningKeys:
-    """The hub's audit keys record, made with a new signing key on first use."""
-    found = await db.list_records(AuditSigningKeys, RecordQuery(limit=1))
-    if found:
-        return found[0]
-    key = await load_signing_key(store)
-    text = public_key_text(key.public_key())
-    now = clock.now()
-    keys = AuditKeys(
-        current=text,
-        keys=[AuditPublicKey(key=text, since=now)],
-    )
-    record = AuditSigningKeys(id=UUID(int=0), current=keys.current, keys=keys.keys)
-    return await db.upsert_record(record)
+    """The hub's audit keys record, made with a new signing key on first use. When the store's
+    key differs from the published one, the old one gets its `until`, the new one becomes
+    `current`, and a warning is logged and kept on the record."""
+    async with _KEYS_LOCK:
+        key = await load_signing_key(store)
+        text = public_key_text(key.public_key())
+        found = await db.list_records(AuditSigningKeys, RecordQuery(limit=1))
+        now = clock.now()
+        if not found:
+            record = AuditSigningKeys(
+                id=UUID(int=0),
+                current=text,
+                keys=[AuditPublicKey(key=text, since=now)],
+            )
+            try:
+                return await db.upsert_record(record)
+            except Exception:
+                found = await db.list_records(AuditSigningKeys, RecordQuery(limit=1))
+                if not found:
+                    raise
+        current = found[0]
+        if current.current == text:
+            return current
+        warning = (
+            f"The audit signing key in the secret store is not the published one "
+            f"({current.current[:8]}… is published, {text[:8]}… is in the store); "
+            f"the store's key is now used"
+        )
+        logging.getLogger(__name__).warning("%s", warning)
+        keys = [
+            one.model_copy(update={"until": now})
+            if one.key == current.current and one.until is None
+            else one
+            for one in current.keys
+        ]
+        if not any(one.key == text for one in keys):
+            keys.append(AuditPublicKey(key=text, since=now))
+        updated = current.model_copy(update={"current": text, "keys": keys, "warning": warning})
+        return await db.upsert_record(updated)

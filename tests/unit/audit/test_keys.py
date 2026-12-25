@@ -53,3 +53,62 @@ def test_signing_keys_example_is_a_valid_record() -> None:
     example = AuditSigningKeys.example()
     assert example.current
     assert example.keys == []
+
+
+async def test_a_lost_or_changed_store_key_rotates_the_published_key(tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from udl.audit.chain import verify_database, write_checkpoint
+    from udl.audit.log import AuditLog
+    from udl.audit.models import AuditEntry, AuditOutcome, AuditVia, DecidedBy
+
+    async with await _a_manager(tmp_path) as db:
+        clock = FakeClock()
+        store = MemorySecretStore(SecretsSettings())
+        first = await ensure_keys(db, store, clock)
+        key = await load_signing_key(store)
+        log = AuditLog(db, "hub")
+        await log.append(
+            AuditEntry(
+                log="hub",
+                actor="user:owner",
+                via=AuditVia.API,
+                action="get_config",
+                outcome=AuditOutcome.OK,
+                by=DecidedBy.RULE,
+            )
+        )
+        await write_checkpoint(db, "hub", key, clock)
+        assert (await verify_database(db, "hub")).ok
+
+        await clock.advance(timedelta(seconds=10))
+        empty = MemorySecretStore(SecretsSettings())
+        rotated = await ensure_keys(db, empty, clock)
+        assert rotated.current != first.current
+        old = next(one for one in rotated.keys if one.key == first.current)
+        assert old.until == clock.now()
+        assert rotated.warning
+        assert any(one.key == rotated.current for one in rotated.keys)
+        assert (await verify_database(db, "hub")).ok
+
+        # Another change to a different store key rotates again and keeps history.
+        third_store = MemorySecretStore(SecretsSettings())
+        third = await ensure_keys(db, third_store, clock)
+        assert third.current not in {first.current, rotated.current}
+        assert len(third.keys) == 3
+
+
+async def test_two_first_starts_publish_one_key_the_store_one(tmp_path: Path) -> None:
+    import asyncio
+
+    async with await _a_manager(tmp_path) as db:
+        store = MemorySecretStore(SecretsSettings())
+        clock = FakeClock()
+        one, two = await asyncio.gather(
+            ensure_keys(db, store, clock), ensure_keys(db, store, clock)
+        )
+        stored = await db.list_records(AuditSigningKeys, RecordQuery())
+        key = await load_signing_key(store)
+        assert len(stored) == 1
+        assert one.current == two.current == public_key_text(key.public_key())
+        assert len(stored[0].keys) == 1

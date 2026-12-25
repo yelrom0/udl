@@ -22,6 +22,7 @@ from udl.db.manager import DBManager
 from udl.db.models import utcnow
 from udl.db.records import Record, RecordQuery, RecordScope, SyncRule
 from udl.errors import DatabaseError
+from udl.plugins.databases.base import DatabasePlugin
 
 
 def entry_hash(entry: AuditEntry) -> str:
@@ -235,10 +236,17 @@ class AuditVerification(BaseModel):
     entries: int
     checkpoints: int
     ok: bool = True
+    signed_up_to: int = 0
+    """The last entry a checkpoint signs, 0 when none does."""
+    unsigned_from: int | None = None
+    unsigned_to: int | None = None
+    findings: list[str] = Field(default_factory=list[str])
+    foreign_key: str | None = None
+    """The genesis key when it is not one of this hub's keys."""
 
 
 async def verify_database(
-    db: DBManager, log: str, *, keys_db: DBManager | None = None
+    db: DBManager | DatabasePlugin, log: str, *, keys_db: DBManager | DatabasePlugin | None = None
 ) -> AuditVerification:
     """Verify a log's chain and every checkpoint's signature in `db`, naming the first bad
     entry. Raises DatabaseError when anything does not hold. `keys_db` is where the signing
@@ -260,6 +268,18 @@ async def verify_database(
     )
     keys_found = await (keys_db or db).list_records(AuditSigningKeys, RecordQuery(limit=1))
     keys = keys_found[0].keys if keys_found else []
+    genesis_key = genesis_found[0].hub_key if genesis_found else ""
+    foreign = (
+        genesis_key
+        if genesis_key and not any(one.key == genesis_key for one in keys)
+        else None
+    )
+    foreign_public = None
+    if foreign is not None:
+        try:
+            foreign_public = public_key_from_text(foreign)
+        except ValueError as error:
+            raise DatabaseError("The audit genesis names a key that cannot be read") from error
     for checkpoint in checkpoints:
         if checkpoint.seq < 1 or checkpoint.seq > len(entries):
             raise DatabaseError(f"Audit checkpoint at entry {checkpoint.seq} is outside the log")
@@ -267,6 +287,12 @@ async def verify_database(
             raise DatabaseError(
                 f"Audit checkpoint at entry {checkpoint.seq} does not match the log"
             )
+        if foreign_public is not None:
+            if not verify_checkpoint(foreign_public, checkpoint):
+                raise DatabaseError(
+                    f"Audit checkpoint at entry {checkpoint.seq} has no valid signature"
+                )
+            continue
         valid = [
             key
             for key in keys
@@ -276,4 +302,30 @@ async def verify_database(
             raise DatabaseError(
                 f"Audit checkpoint at entry {checkpoint.seq} has no valid signature"
             )
-    return AuditVerification(log=log, entries=len(entries), checkpoints=len(checkpoints))
+    last = checkpoints[-1].seq if checkpoints else 0
+    findings: list[str] = []
+    gaps: list[tuple[int, int]] = []
+    previous = 0
+    for checkpoint in checkpoints:
+        if checkpoint.seq - previous - 1 > 2000:
+            gaps.append((previous + 1, checkpoint.seq - 1))
+        previous = checkpoint.seq
+    if len(entries) - last > 2000:
+        gaps.append((last + 1, len(entries)))
+    for start, end in gaps:
+        findings.append(
+            f"no signature for entries {start} to {end}, though one was due"
+        )
+    unsigned_from = last + 1 if len(entries) > last else None
+    unsigned_to = len(entries) if len(entries) > last else None
+    return AuditVerification(
+        log=log,
+        entries=len(entries),
+        checkpoints=len(checkpoints),
+        ok=not findings,
+        signed_up_to=last,
+        unsigned_from=unsigned_from,
+        unsigned_to=unsigned_to,
+        findings=findings,
+        foreign_key=foreign,
+    )

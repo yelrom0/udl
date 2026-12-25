@@ -631,6 +631,8 @@ class AuditStatus(_Frozen):
     signed: bool | None = None
     """Whether checkpoints can be signed: None while the log is off; False when the secret
     store cannot be used, so no checkpoints are written."""
+    warning: str | None = None
+    """What is wrong with the signing key, when the store's key is not the published one."""
 
 
 class SetAuditEnabledRequest(_Frozen):

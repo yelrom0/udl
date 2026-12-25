@@ -49,6 +49,7 @@ from udl.core.operations import (
     valid_name,
 )
 from udl.core.service import UDLService
+from udl.db.manager import DBManager
 from udl.db.models import DownloadQuery, SiteQuery
 from udl.db.records import Record, RecordQuery, RecordScope, record_kinds
 from udl.errors import (
@@ -364,14 +365,15 @@ class HubOperations:
         enabled = await audit_enabled(self.services.audit_state, self.settings.audit)
         if enabled:
             await self.services.start_checkpoint_loop()
-        await check_audit(
-            self.services.audit_state,
-            self.services.hub,
-            "hub",
-            read_only=op.hints.read_only,
-            enabled=enabled,
-            label="The hub's",
-        )
+        if name != "set_audit_enabled":
+            await check_audit(
+                self.services.audit_state,
+                self.services.hub,
+                "hub",
+                read_only=op.hints.read_only,
+                enabled=enabled,
+                label="The hub's",
+            )
         who = current_principal.get()
         outcome_error: BaseException | None = None
         result: BaseModel | None = None
@@ -508,12 +510,15 @@ class HubOperations:
     async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status
 
-        enabled, configured, signed = await audit_status(
+        enabled, configured, signed, warning = await audit_status(
             self.services.audit_state,
             self.settings,
             key_store=self.services.base_store(),
+            keys_db=self.services.hub,
         )
-        return AuditStatus(enabled=enabled, configured=configured, signed=signed)
+        return AuditStatus(
+            enabled=enabled, configured=configured, signed=signed, warning=warning
+        )
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
         from udl.audit.contents import entry_view, may_see_entry_contents
@@ -1570,6 +1575,7 @@ class HubOperations:
         service: UDLService,
     ) -> ExportWorkspaceResponse:
         source = service.db.database(service.db.primary)
+        logs = await _verified_logs(service.db, service.audit_keys_db or service.db)
         secrets = list(await service.secrets.list())
         exported_at = self.services.clock.now()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1596,6 +1602,8 @@ class HubOperations:
             try:
                 await target.connect()
                 counts = await _copy_workspace(source, target)
+                for log in logs:
+                    await move_log(source, target, log)
             finally:
                 await target.close()
             manifest = WorkspaceExportManifest(
@@ -1679,7 +1687,10 @@ class HubOperations:
                     service = await self.services.get(request.name)
                     target = service.db.database(service.db.primary)
                     await source.connect()
+                    logs = await _verified_logs(source)
                     await _copy_workspace(source, target)
+                    for log in logs:
+                        await move_log(source, target, log)
                 finally:
                     await source.close()
             return await self._workspace(request.name)
@@ -1950,6 +1961,20 @@ def _storage_conflicts(first: StorageKey, second: StorageKey) -> bool:
     return True
 
 
+async def _verified_logs(
+    source: DBManager | DatabasePlugin, keys_db: DBManager | DatabasePlugin | None = None
+) -> list[str]:
+    """Verify every audit log in `source` whole before anything is copied; return their names."""
+    from udl.audit.chain import AuditGenesis, verify_database
+    from udl.db.records import RecordQuery
+
+    found = await source.list_records(AuditGenesis, RecordQuery())
+    logs = sorted(one.log for one in found)
+    for log in logs:
+        await verify_database(source, log, keys_db=keys_db)
+    return logs
+
+
 async def _copy_workspace(source: DatabasePlugin, target: DatabasePlugin) -> _Counts:
     counts = _Counts()
     for site in await source.list_sites(SiteQuery()):
@@ -1972,7 +1997,7 @@ async def _copy_workspace(source: DatabasePlugin, target: DatabasePlugin) -> _Co
                 await target.update_download(download)
             counts.downloads += 1
     for kind in record_kinds():
-        if kind.scope is RecordScope.HUB:
+        if kind.scope is RecordScope.HUB or kind.append_only:
             continue
         total = 0
         offset = 0

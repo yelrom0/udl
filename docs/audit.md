@@ -51,9 +51,18 @@ by field names and error places and types only, never by value.
 - `audit.read` lets someone see the entry. The contents and digests also need the
   permission the recorded call itself needed, so the log gives nobody what they could not
   have read otherwise. Everyone else with `audit.read` sees that there was a request and
-  an answer, and their sizes.
+  an answer, and their sizes; without the recorded call's permission, `request` shows
+  only the field names, for every entry including a person's.
 - `udl audit verify` checks the hash chain, the signed checkpoints and the stored
-  contents, and names the first bad entry. It works whether the log is on or off.
+  contents, and names the first bad entry. It works whether the log is on or off. The
+  report says up to which entry the log is signed (`signed_up_to`), names the entries
+  after the last checkpoint as not signed yet, and fails with `no signature for entries
+  M to N, though one was due` when more than 2,000 entries in a row have no checkpoint
+  (between two checkpoints or at the end). If the log's genesis names another hub's
+  signing key, its checkpoints are checked with that key and `foreign_key` says so.
+- If the signing key in the secret store is missing or different from the published one,
+  the old key gets its `until`, the store's key becomes `current`, a warning is logged and
+  shown by `get_audit_status`.
 - For `get_audit_entry` the AI's own entry records the numbers of the entries that were
   shown, not their contents, so the log does not hold copies of itself.
 

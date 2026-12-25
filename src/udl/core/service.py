@@ -551,12 +551,15 @@ class UDLService:
     async def audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status as status
 
-        enabled, configured, signed = await status(
+        enabled, configured, signed, warning = await status(
             self._audit_state,
             self.settings,
             key_store=self.audit_key_store or self._lazy_secrets,
+            keys_db=self.audit_keys_db or self.db,
         )
-        return AuditStatus(enabled=enabled, configured=configured, signed=signed)
+        return AuditStatus(
+            enabled=enabled, configured=configured, signed=signed, warning=warning
+        )
 
     async def set_audit_enabled(self, request: SetAuditEnabledRequest) -> AuditEnabledChanged:
         from udl.audit.switch import switch_audit
@@ -744,14 +747,15 @@ class UDLService:
         enabled = await audit_enabled(self._audit_state, self.settings.audit)
         if enabled and self._checkpoint_task is None:
             await self._start_checkpoint_loop()
-        await check_audit(
-            self._audit_state,
-            self.db,
-            self.audit_log,
-            read_only=op.hints.read_only,
-            enabled=enabled,
-            hub_key=self._audit_hub_key,
-        )
+        if name != "set_audit_enabled":
+            await check_audit(
+                self._audit_state,
+                self.db,
+                self.audit_log,
+                read_only=op.hints.read_only,
+                enabled=enabled,
+                hub_key=self._audit_hub_key,
+            )
         who = principal()
         outcome_error: BaseException | None = None
         result: BaseModel | None = None
