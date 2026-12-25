@@ -29,8 +29,69 @@ void loadGeneratedOnce();
 // (A plugin's `ctx.navigate("/sites")` is a path of the page's: the router moves, with its
 // basepath, instead of the browser loading `/sites` from udl.)
 onNavigate(routerNavigation(router.history, BASE));
-createRoot(root).render(
-	<StrictMode>
-		<RouterProvider router={router} />
-	</StrictMode>,
-);
+async function routeToWorkspace(): Promise<boolean> {
+	const pathname = window.location.pathname;
+	if (pathname.startsWith("/ui/w/") || !pathname.startsWith("/ui")) {
+		return true;
+	}
+	try {
+		const workspaces = await globalThis.fetch("/session/workspaces", {
+			credentials: "same-origin",
+		});
+		if (!workspaces.ok) {
+			return true;
+		}
+		const body: unknown = await workspaces.json();
+		const names =
+			typeof body === "object" &&
+			body !== null &&
+			"workspaces" in body &&
+			Array.isArray(body.workspaces)
+				? body.workspaces.filter((one): one is string => typeof one === "string")
+				: [];
+		if (names.length === 0) {
+			return true;
+		}
+		let last: string | null = null;
+		const saved = await globalThis.fetch("/session/preferences", {
+			credentials: "same-origin",
+		});
+		if (saved.ok) {
+			const values: unknown = await saved.json();
+			if (typeof values === "object" && values !== null && "workspace" in values) {
+				const value = values.workspace;
+				if (
+					typeof value === "object" &&
+					value !== null &&
+					"name" in value &&
+					typeof value.name === "string"
+				) {
+					last = value.name;
+				}
+			}
+		}
+		const chosen =
+			(last !== null && names.includes(last) ? last : null) ??
+			(names.includes("default") ? "default" : (names[0] ?? "default"));
+		const rest = pathname.slice("/ui".length) || "/";
+		const target = `/ui/w/${encodeURIComponent(chosen)}${rest}${window.location.search}${window.location.hash}`;
+		if (target !== `${pathname}${window.location.search}${window.location.hash}`) {
+			window.location.replace(target);
+			return false;
+		}
+	} catch {
+		// (A page that cannot ask keeps its plain `/ui/` address: the server answers `default`.)
+	}
+	return true;
+}
+
+void routeToWorkspace().then((start) => {
+	if (!start) {
+		return;
+	}
+	createRoot(root).render(
+		<StrictMode>
+			<RouterProvider router={router} />
+		</StrictMode>,
+	);
+});

@@ -30,7 +30,7 @@ from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.errors import NotAllowed
 from udl.hub.config import HubSettings
-from udl.hub.records import Workspace
+from udl.hub.records import Workspace, WorkspaceStatus
 from udl.interfaces.api.app import create_app
 from udl.interfaces.web.preferences import MAX_KEYS, MAX_VALUE_BYTES, Preferences
 from udl.interfaces.web.records import UIPreference
@@ -498,6 +498,33 @@ async def test_the_preferences_class_picks_the_kind_and_validates(tmp_path: Path
             } == {"owner.key"}
         finally:
             current_principal.reset(person)
+
+
+async def test_workspaces_menu_lists_what_a_signed_in_person_may_open(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, app, hub, harness):
+        await hub.upsert_record(Workspace(name="third"))
+        await hub.upsert_record(Workspace(name="paused", status=WorkspaceStatus.SUSPENDED))
+        await person_cookie(client, app, "bob")
+        answer = await client.get("/session/workspaces")
+        assert answer.status_code == 200, answer.text
+        assert answer.json() == {"workspaces": ["default", "other"]}
+        await owner_cookie(client)
+        answer = await client.get("/session/workspaces")
+        assert answer.status_code == 200, answer.text
+        assert answer.json() == {"workspaces": ["default", "other", "third"]}
+
+
+async def test_a_stream_workspace_in_the_address_and_a_different_header_are_refused(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, app, hub, harness):
+        await owner_cookie(client)
+        answer = await client.get(
+            "/events/stream?workspace=other",
+            headers={"X-UDL-Workspace": "default"},
+        )
+        assert answer.status_code == 403, answer.text
+        assert answer.json()["code"] == "not_allowed"
 
 
 def test_both_preference_kinds_have_the_right_scope_and_never_sync() -> None:

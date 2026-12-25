@@ -26,6 +26,7 @@ import { Menu } from "../components/Menu";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { SettingsNav } from "../components/SettingsNav";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
+import { WorkspaceMenu } from "../components/WorkspaceMenu";
 import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load";
 import { WIDE_QUERY } from "../layout";
 import { startLive } from "../live/connection";
@@ -38,6 +39,7 @@ import {
 	visiblePages,
 } from "../people/nav";
 import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
+import { BASE } from "../router";
 import { useLive } from "../stores/live";
 import { useNav, usePlugins } from "../stores/plugins";
 import { preferences, usePreferences } from "../stores/preferences";
@@ -59,7 +61,10 @@ export const Route = createRootRoute({
 			preferences.getState().clear();
 			await usePeople.getState().loadMethods();
 		}
-		const path = location.pathname.replace(/^\/ui(?=\/)/, "") || "/";
+		const withoutBase = location.pathname.startsWith(BASE)
+			? location.pathname.slice(BASE.length)
+			: location.pathname;
+		const path = withoutBase.replace(/^\/ui(?=\/)/, "") || "/";
 		const hash = window.location.hash.replace(/^#/, "");
 		if ((path === "/authorize" || path === "/device") && hash !== "") {
 			window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
@@ -281,6 +286,7 @@ function Layout() {
 						/>
 						<span className={connection === "live" ? "sr-only" : undefined}>{connection}</span>
 					</span>
+					<WorkspaceMenu />
 					<HeaderPoint />
 					<PanelButtons />
 					{wide ? <ThemeAndSignOut onSignOut={signOutNow} /> : null}

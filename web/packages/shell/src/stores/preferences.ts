@@ -10,6 +10,7 @@
 
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
+import { workspaceFetch } from "../workspace";
 
 export type PreferenceValue = Record<string, unknown>;
 
@@ -59,7 +60,7 @@ async function messageOf(answer: Response): Promise<string> {
 }
 
 async function read(): Promise<Record<string, PreferenceValue>> {
-	const answer = await fetch("/session/preferences", { credentials: "same-origin" });
+	const answer = await workspaceFetch("/session/preferences", { credentials: "same-origin" });
 	if (!answer.ok) {
 		throw new Error(await messageOf(answer));
 	}
@@ -82,7 +83,7 @@ async function write(path: string, method: "PUT" | "DELETE", body?: unknown): Pr
 	if (body !== undefined) {
 		headers["Content-Type"] = "application/json";
 	}
-	return fetch(path, {
+	return workspaceFetch(path, {
 		method,
 		credentials: "same-origin",
 		headers,
