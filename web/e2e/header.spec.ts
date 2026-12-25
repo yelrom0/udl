@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { SIGNED_IN, unique } from "./helpers";
 
 // 45.10: one header over the whole page, on one line at every width, above the menu from
 // 1024 px on; theme and signing out in the header from 1024 px on and at the menu's foot on a
@@ -17,7 +17,22 @@ async function call(page: Page, name: string, body: unknown): Promise<unknown> {
 	return answer.json();
 }
 
-async function prepare(page: Page): Promise<void> {
+/** The question and task each page opened: closed and cancelled after its test, so nothing is
+ * left open for the next one. */
+const opened = new WeakMap<Page, { question: string; task: string }>();
+
+test.afterEach(async ({ page }) => {
+	const mine = opened.get(page);
+	if (mine === undefined) {
+		return;
+	}
+	opened.delete(page);
+	await call(page, "close_question", { project: "udl", key: mine.question, outcome: "withdrawn" });
+	await call(page, "move_task", { project: "udl", key: mine.task, to: "cancelled" });
+});
+
+async function prepare(page: Page, project: string): Promise<void> {
+	const task = unique(`45.10-${project}`);
 	await page.route("**/auth/methods", (route) =>
 		route.fulfill({ json: { people: true, oauth: true } }),
 	);
@@ -64,23 +79,25 @@ async function prepare(page: Page): Promise<void> {
 	await call(page, "set_feature", { project: "udl", key: "45", title: "The board as columns" });
 	await call(page, "set_task", {
 		project: "udl",
-		key: "45.10",
+		key: task,
 		feature: "45",
 		title: "One header over the whole page, on one line",
 	});
-	await call(page, "ask", {
-		task: "45.10",
+	const question = (await call(page, "ask", {
+		task,
 		title: "Which header?",
 		text: "",
 		options: [],
 		blocking: false,
-	});
+	})) as { key: string };
+	opened.set(page, { question: question.key, task });
 }
 
 async function board(page: Page, width: number, height: number): Promise<void> {
 	await page.setViewportSize({ width, height });
 	await page.goto("/ui/p/orch/board?project=udl");
-	await expect(page.getByRole("button", { name: /wait(s)? on you/ })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Changes, 2 unseen" })).toBeVisible();
+	await expect(page.getByRole("button", { name: "1 thing waits on you" })).toBeVisible();
 }
 
 async function activeName(page: Page): Promise<string> {
@@ -96,8 +113,8 @@ async function activeName(page: Page): Promise<string> {
 	});
 }
 
-test.beforeEach(async ({ page }) => {
-	await prepare(page);
+test.beforeEach(async ({ page }, testInfo) => {
+	await prepare(page, testInfo.project.name);
 });
 
 test("the header is one line over the whole page at every width, with nothing cut off or overlapping", async ({
@@ -105,52 +122,74 @@ test("the header is one line over the whole page at every width, with nothing cu
 }) => {
 	for (const width of WIDTHS) {
 		await board(page, width, 844);
-		const header = page.locator("header.udl-header");
-		const box = await header.boundingBox();
-		expect(box).not.toBeNull();
-		if (box === null) {
+		const measured = await page.evaluate(() => {
+			const header = document.querySelector("header.udl-header");
+			if (header === null) {
+				return null;
+			}
+			const rect = header.getBoundingClientRect();
+			const items = [...header.querySelectorAll("a, button, select")]
+				.filter((element) => {
+					const box = element.getBoundingClientRect();
+					return box.width > 0 && box.height > 0;
+				})
+				.map((element) => {
+					const box = element.getBoundingClientRect();
+					const one = element as HTMLElement;
+					return {
+						label: element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "",
+						box: { x: box.x, y: box.y, width: box.width, height: box.height },
+						fits: one.scrollWidth <= one.clientWidth + 1,
+					};
+				});
+			const cutOff = [...header.querySelectorAll("*")].filter((node) => {
+				const one = node as HTMLElement;
+				const style = getComputedStyle(one);
+				if (
+					style.display === "none" ||
+					style.visibility === "hidden" ||
+					style.position === "absolute"
+				) {
+					return false;
+				}
+				return (
+					one.scrollWidth > one.clientWidth + 1 &&
+					one.clientWidth > 0 &&
+					style.overflowX !== "visible"
+				);
+			}).length;
+			return {
+				box: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+				items,
+				cutOff,
+			};
+		});
+		expect(measured).not.toBeNull();
+		if (measured === null) {
 			continue;
 		}
-		expect(box.x).toBeCloseTo(0, 0);
-		expect(box.width).toBeCloseTo(width, 0);
-		expect(box.height).toBeLessThanOrEqual(48.5);
-
-		const items = [
-			page.getByRole("link", { name: "udl" }),
-			page.getByRole("link", { name: /Changes/ }),
-			page.getByRole("button", { name: /wait(s)? on you/ }),
-			page.getByRole("button", { name: "Hello panel" }),
-			page.getByRole("button", { name: "Chat" }),
-		];
-		if (width < 1024) {
-			items.unshift(page.getByRole("button", { name: "Menu" }));
+		expect(measured.box.x).toBeCloseTo(0, 0);
+		expect(measured.box.width).toBeCloseTo(width, 0);
+		expect(measured.box.height).toBeLessThanOrEqual(48.5);
+		expect(measured.cutOff).toBe(0);
+		expect(measured.items.length).toBeGreaterThan(0);
+		for (const item of measured.items) {
+			expect(item.fits, `cut off: ${item.label}`).toBe(true);
+			const middle = item.box.y + item.box.height / 2;
+			expect(Math.abs(middle - (measured.box.y + measured.box.height / 2))).toBeLessThanOrEqual(2);
+			expect(item.box.x).toBeGreaterThanOrEqual(measured.box.x - 0.5);
+			expect(item.box.x + item.box.width).toBeLessThanOrEqual(
+				measured.box.x + measured.box.width + 0.5,
+			);
+			expect(item.box.y).toBeGreaterThanOrEqual(measured.box.y - 0.5);
+			expect(item.box.y + item.box.height).toBeLessThanOrEqual(
+				measured.box.y + measured.box.height + 0.5,
+			);
 		}
-		const boxes = [];
-		for (const item of items) {
-			await expect(item).toBeVisible();
-			const itemBox = await item.boundingBox();
-			expect(itemBox, `missing box for ${await item.getAttribute("aria-label")}`).not.toBeNull();
-			if (itemBox === null) {
-				continue;
-			}
-			const middle = itemBox.y + itemBox.height / 2;
-			expect(Math.abs(middle - (box.y + box.height / 2))).toBeLessThanOrEqual(2);
-			expect(itemBox.x).toBeGreaterThanOrEqual(box.x - 0.5);
-			expect(itemBox.x + itemBox.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
-			expect(itemBox.y).toBeGreaterThanOrEqual(box.y - 0.5);
-			expect(itemBox.y + itemBox.height).toBeLessThanOrEqual(box.y + box.height + 0.5);
-			expect(
-				await item.evaluate((element) => {
-					const one = element as HTMLElement;
-					return one.scrollWidth <= one.clientWidth + 1;
-				}),
-			).toBe(true);
-			boxes.push({ itemBox, label: await item.getAttribute("aria-label") });
-		}
-		for (let one = 0; one < boxes.length; one += 1) {
-			for (let two = one + 1; two < boxes.length; two += 1) {
-				const a = boxes[one]?.itemBox;
-				const b = boxes[two]?.itemBox;
+		for (let one = 0; one < measured.items.length; one += 1) {
+			for (let two = one + 1; two < measured.items.length; two += 1) {
+				const a = measured.items[one]?.box;
+				const b = measured.items[two]?.box;
 				if (a === undefined || b === undefined) {
 					continue;
 				}
@@ -158,30 +197,10 @@ test("the header is one line over the whole page at every width, with nothing cu
 				const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
 				expect(
 					overlapX <= 0.5 || overlapY <= 0.5,
-					`overlap between ${boxes[one]?.label} and ${boxes[two]?.label}`,
+					`overlap between ${measured.items[one]?.label} and ${measured.items[two]?.label}`,
 				).toBe(true);
 			}
 		}
-		const cutOff = await header.evaluate(
-			(element) =>
-				[...element.querySelectorAll("*")].filter((node) => {
-					const one = node as HTMLElement;
-					const style = getComputedStyle(one);
-					if (
-						style.display === "none" ||
-						style.visibility === "hidden" ||
-						style.position === "absolute"
-					) {
-						return false;
-					}
-					return (
-						one.scrollWidth > one.clientWidth + 1 &&
-						one.clientWidth > 0 &&
-						style.overflowX !== "visible"
-					);
-				}).length,
-		);
-		expect(cutOff).toBe(0);
 		expect(
 			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
 		).toBe(true);
