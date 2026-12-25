@@ -7,6 +7,7 @@ import os
 import shutil
 import socket
 import subprocess
+import time
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -332,6 +333,16 @@ async def _ended(service: UDLService, job_id: UUID, states: tuple[GateState, ...
             return last
         await asyncio.sleep(0.02)
     raise AssertionError(f"the gate job did not reach {states}: {last}")
+
+
+async def _gone(path: Path) -> None:
+    """Wait until `path` is gone (the worker removes a job's folder just after its state)."""
+    deadline = time.monotonic() + 8
+    while path.exists():  # noqa: ASYNC240
+        if time.monotonic() >= deadline:
+            held = sorted(one.name for one in path.iterdir()) if path.is_dir() else []  # noqa: ASYNC240
+            raise AssertionError(f"{path} is still there; it holds: {held}")
+        await asyncio.sleep(0.02)
 
 
 def _gates(
@@ -1549,7 +1560,34 @@ async def test_a_passing_gate_gets_a_temporary_folder_of_its_own_and_removes_it(
     cache = Path(os.environ["XDG_CACHE_HOME"])
     assert path.is_relative_to(cache / "udl" / "jobs")
     assert result.job.hex[:8] in path.name
-    assert not path.exists()  # noqa: ASYNC240
+    await _gone(path)
+
+
+async def test_a_folder_removed_a_moment_after_the_state_is_waited_for(
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    serving: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = home / "tmpdir"
+    script = home / "tmp-slow-remove.sh"
+    script.write_text(f'printf "%s\\n" "$TMPDIR" > {seen}\nexit 0\n')
+    await set_gate(service, ["sh", str(script)])
+    original = job_tmp.remove
+
+    async def slow(shell: HostShell, path: str, job_id: UUID | None = None) -> bool:
+        await asyncio.sleep(0.2)
+        return await original(shell, path, job_id)
+
+    monkeypatch.setattr(job_tmp, "remove", slow)
+    result = PushResult.model_validate(await service.call("orch_run_checks", {"key": "F-1.1"}))
+    assert result.job is not None
+    await _ended(service, result.job, (GateState.PASSED,))
+    path = Path(seen.read_text().strip())
+    assert path.exists()  # noqa: ASYNC240
+    await _gone(path)
 
 
 async def test_a_jobs_tmpdir_is_outside_the_worktree(
@@ -1678,7 +1716,7 @@ async def test_a_failing_gate_keeps_its_folder_until_the_next_job_of_the_task(
     assert not old.exists()  # noqa: ASYNC240
     new = Path(seen2.read_text().strip())
     assert new != old
-    assert not new.exists()  # noqa: ASYNC240
+    await _gone(new)
 
 
 async def test_a_gate_that_sets_its_own_tmpdir_keeps_it(
@@ -1729,8 +1767,8 @@ async def test_two_test_jobs_at_the_same_time_do_not_share_a_folder(
     a_path = Path(a_out.read_text().strip())
     b_path = Path(b_out.read_text().strip())
     assert a_path != b_path
-    assert not a_path.exists()  # noqa: ASYNC240
-    assert not b_path.exists()  # noqa: ASYNC240
+    await _gone(a_path)
+    await _gone(b_path)
 
 
 async def test_a_stopped_job_removes_its_temporary_folder(
@@ -1760,11 +1798,7 @@ async def test_a_stopped_job_removes_its_temporary_folder(
     assert app.gate_jobs is not None
     await app.gate_jobs.stop(job_id, "cut off")
     await _ended(service, job_id, (GateState.STOPPED,))
-    for _ in range(100):
-        if not path.exists():  # noqa: ASYNC240
-            break
-        await asyncio.sleep(0.02)
-    assert not path.exists()  # noqa: ASYNC240
+    await _gone(path)
 
 
 async def test_a_job_that_outlives_a_restart_loses_its_folder_or_keeps_it_when_failed(
