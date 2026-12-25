@@ -47,6 +47,21 @@ interface Seeded {
 	readonly task: string;
 }
 
+/** The agents each page seeded: paused after its test, so a later udl restart never dispatches them. */
+const seededByPage = new WeakMap<Page, Seeded>();
+
+test.afterEach(async ({ page }) => {
+	const seeded = seededByPage.get(page);
+	if (seeded === undefined) {
+		return;
+	}
+	seededByPage.delete(page);
+	const headers = { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin };
+	for (const name of [seeded.manager, seeded.agent, seeded.spare]) {
+		await page.request.post("/plugins/orch/pause_agent", { data: { name }, headers });
+	}
+});
+
 /** A project, a feature, a manager, an implementer and one task on it. */
 async function seed(page: Page, run: string, taskNumber = 1): Promise<Seeded> {
 	// (A page first: a write says where it comes from, and that is the server's own address.)
@@ -94,7 +109,9 @@ async function seed(page: Page, run: string, taskNumber = 1): Promise<Seeded> {
 		size: "L",
 	});
 	await call(page, "assign", { project: "udl", key: task, agent });
-	return { manager, agent, spare, task };
+	const seeded = { manager, agent, spare, task };
+	seededByPage.set(page, seeded);
+	return seeded;
 }
 
 test("the tree draws who reports to whom, and a drag gives an agent to a manager (29.6)", async ({
