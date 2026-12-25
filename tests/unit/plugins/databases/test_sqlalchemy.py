@@ -14,9 +14,11 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 # Package Imports
 import aiosqlite
@@ -189,6 +191,48 @@ async def test_a_cancelled_connect_leaves_no_aiosqlite_worker(
         assert aiosqlite_workers() == before
     finally:
         await db.close()
+
+
+async def test_a_cancelled_opening_closes_the_opened_sqlite3_connection(
+    make_db: MakeDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancellation while aiosqlite is opening its connection must not lose the sqlite3
+    connection aiosqlite had just opened (its `_connect` sets `_connection = None` on a cancel)."""
+    real = aiosqlite.connect
+    opened = threading.Event()
+    release = threading.Event()
+    made: list[aiosqlite.Connection] = []
+    raw: list[sqlite3.Connection] = []
+
+    def fake_connect(database: str | Path, **kwargs: Any) -> aiosqlite.Connection:
+        connection = real(database, **kwargs)
+        made.append(connection)
+        original = connection._connector  # pyright: ignore[reportPrivateUsage]
+
+        def connector() -> sqlite3.Connection:
+            result = original()
+            raw.append(result)
+            opened.set()
+            release.wait(timeout=10)
+            return result
+
+        connection._connector = connector  # pyright: ignore[reportPrivateUsage]
+        return connection
+
+    monkeypatch.setattr(aiosqlite, "connect", fake_connect)
+    db = make_db("udl.db")
+    task = asyncio.create_task(db.connect())
+    assert await asyncio.to_thread(opened.wait, 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    assert made
+    assert raw
+    await asyncio.to_thread(made[0]._thread.join, 10)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(sqlite3.ProgrammingError):
+        raw[0].execute("select 1")
+    await db.close()
 
 
 async def test_a_worker_that_does_not_end_is_logged(
