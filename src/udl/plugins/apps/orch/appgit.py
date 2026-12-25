@@ -638,7 +638,7 @@ def _refusal(failed: PluginFailed) -> str:
     text = f"{failed.message}\n{failed.hint or ''}"
     low = text.lower()
     if "workflow" in low and ("scope" in low or "permission" in low or "refusing" in low):
-        return "The app may not change workflow files: grant it Workflows permission."
+        return 'The app may not change workflow files: switch on "May change workflow files" for the app on GitHub.'
     if "protected branch" in low or "protected branch hook declined" in low:
         return "The branch is protected: the app may not push to it."
     if (

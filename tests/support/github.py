@@ -557,8 +557,15 @@ class FakeGitHub:
             repos = item["repos"]
             assert isinstance(repos, list)
             if item["app_id"] == app_id and repo in repos:
+                app = self.apps.get(app_id)
+                permissions = app["permissions"] if app is not None else {}
                 return JSONResponse(
-                    {"id": item["id"], "account": {"login": item["account"]}}, status_code=200
+                    {
+                        "id": item["id"],
+                        "account": {"login": item["account"]},
+                        "permissions": permissions,
+                    },
+                    status_code=200,
                 )
         return JSONResponse({"message": "Not Found"}, status_code=404)
 
