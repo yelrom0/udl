@@ -145,10 +145,16 @@ MATRIX: dict[str, tuple[str | tuple[str, ...], str]] = {
     "get_audit_status": ("audit", "GET /hub/audit"),
     "set_audit_enabled": (("audit on", "audit off"), "POST /hub/audit"),
     "get_audit_entry": ("audit show", "GET /hub/audit/entries/{seq}"),
+    "set_audit_choices": ("audit record", "POST /hub/audit/choices"),
 }
 
 # (The audit log's operations are the hub's, and a standalone udl serves them too.)
-AUDIT_OPERATIONS = {"get_audit_status", "set_audit_enabled", "get_audit_entry"}
+AUDIT_OPERATIONS = {
+    "get_audit_status",
+    "set_audit_enabled",
+    "get_audit_entry",
+    "set_audit_choices",
+}
 
 # Interface-only, so exempt: they run the other interfaces, need a browser on the user's
 # machine, or ask the user (the wizard, which runs suggest_chain, test_chain and set_site_chain).

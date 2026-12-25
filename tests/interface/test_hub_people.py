@@ -1007,6 +1007,8 @@ def matrix_request(name: str, caller: str) -> tuple[str, str, MatrixKwargs]:
         return "POST", "/hub/audit", {"json": {"enabled": False}}
     if name == "get_audit_entry":
         return "GET", "/hub/audit/entries/1", {}
+    if name == "set_audit_choices":
+        return "POST", "/hub/audit/choices", {"json": {"request": True}}
     if name == "set_oauth_client":
         return (
             "PATCH",
@@ -1039,6 +1041,7 @@ HUB_ONLY = {
     "get_audit_status",
     "set_audit_enabled",
     "get_audit_entry",
+    "set_audit_choices",
 }
 WORKSPACE_ADMIN = {
     "invite_user",

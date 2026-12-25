@@ -8,7 +8,6 @@ import json
 import logging
 import zlib
 from pathlib import Path
-from typing import Any
 
 # Package Imports
 import pytest
@@ -23,6 +22,7 @@ from udl.audit.context import RequestOrigin, current_origin
 from udl.audit.log import AuditLog
 from udl.config import DBConnectionConfig
 from udl.core.operations import Caller, Operation, OperationHints, current_caller
+from udl.core.service import UDLService
 from udl.errors import NotAllowed
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppPlugin, AppSettings
@@ -77,7 +77,7 @@ class MarkerApp(AppPlugin[AppSettings]):
 DETAILS = ("request", "ai_contents", "address", "program", "credential", "links")
 
 
-def _harness(tmp_path: Path, audit: dict[str, Any]) -> tuple[Harness, Path]:
+def _harness(tmp_path: Path, audit: dict[str, object]) -> tuple[Harness, Path]:
     db_path = tmp_path / "workspace.db"
     harness = Harness(
         tmp_path,
@@ -100,7 +100,7 @@ def _no_marker_in_files(root: Path, marker: str) -> None:
 
 
 async def _found(
-    service: Any, tmp_path: Path, marker: str, caplog: pytest.LogCaptureFixture
+    service: UDLService, tmp_path: Path, marker: str, caplog: pytest.LogCaptureFixture
 ) -> bool:
     from udl.audit.models import AuditContent
     from udl.db.records import RecordQuery
@@ -128,7 +128,7 @@ async def _found(
 
 
 async def _run(
-    service: Any,
+    service: UDLService,
     *,
     op: str,
     text: str,
@@ -159,7 +159,7 @@ async def test_each_detail_is_found_when_on_and_never_when_off(
     on: bool,
 ) -> None:
     marker = f"MARKER-DETAIL-{detail}-{'on' if on else 'off'}"
-    details = dict.fromkeys(DETAILS, False)
+    details: dict[str, bool] = dict.fromkeys(DETAILS, False)
     details[detail] = on
     harness, _ = _harness(
         tmp_path, {"enabled": True, "details": details, "record": {"reads": False}}
@@ -170,7 +170,7 @@ async def test_each_detail_is_found_when_on_and_never_when_off(
         kind=PrincipalKind.OWNER,
         name="owner",
         credential=marker,
-        via="mcp" if detail == "ai_contents" else None,
+        via=Caller.MCP if detail == "ai_contents" else None,
     )
     origin = RequestOrigin(address=marker, user_agent=marker, request_id=marker)
     text = marker[::-1] if detail == "ai_contents" else marker
@@ -242,15 +242,16 @@ async def test_streams_and_sign_ins_are_found_only_when_on(
     try:
         with caplog.at_level(logging.DEBUG):
             if kind == "streams":
-                from udl.interfaces.streams import _audit_stream
+                from udl.audit.operations import StreamAuditRequest
 
-                await _audit_stream(service, True, marker, "events.read")
-                await _audit_stream(service, False, marker, "events.read")
+                request = StreamAuditRequest(stream=marker, permission="events.read")
+                await service.audit_stream(True, request)
+                await service.audit_stream(False, request)
             else:
                 from udl.audit.writer import audit_mcp_connected
 
                 await audit_mcp_connected(
-                    state=service._audit_state,
+                    state=service.audit_state,
                     db=service.db,
                     log_name=service.audit_log,
                     audit=service.settings.audit,
@@ -258,7 +259,7 @@ async def test_streams_and_sign_ins_are_found_only_when_on(
                     clock=service.clock,
                     who=who,
                     client={"name": marker},
-                    secret_store=service._lazy_secrets,
+                    secret_store=service.secrets,
                 )
     finally:
         current_principal.reset(token)
@@ -274,7 +275,7 @@ async def test_mcp_connected_follows_each_detail(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, detail: str, on: bool
 ) -> None:
     marker = f"MARKER-MCP-{detail}-{'on' if on else 'off'}"
-    details = dict.fromkeys(DETAILS, False)
+    details: dict[str, bool] = dict.fromkeys(DETAILS, False)
     details[detail] = on
     harness, _ = _harness(tmp_path, {"enabled": True, "details": details})
     service = harness.service()
@@ -288,7 +289,7 @@ async def test_mcp_connected_follows_each_detail(
             from udl.audit.writer import audit_mcp_connected
 
             await audit_mcp_connected(
-                state=service._audit_state,
+                state=service.audit_state,
                 db=service.db,
                 log_name=service.audit_log,
                 audit=service.settings.audit,
@@ -296,7 +297,7 @@ async def test_mcp_connected_follows_each_detail(
                 clock=service.clock,
                 who=who,
                 client={"name": marker},
-                secret_store=service._lazy_secrets,
+                secret_store=service.secrets,
             )
     finally:
         current_origin.reset(origin_token)
@@ -311,7 +312,7 @@ async def test_request_detail_through_api_cli_and_mcp(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, interface: str, on: bool
 ) -> None:
     marker = f"MARKER-IFACE-{interface}-{'on' if on else 'off'}"
-    details = dict.fromkeys(DETAILS, False)
+    details: dict[str, bool] = dict.fromkeys(DETAILS, False)
     details["request"] = on
     harness, _ = _harness(tmp_path, {"enabled": True, "details": details})
     with caplog.at_level(logging.DEBUG):
@@ -349,7 +350,8 @@ async def test_request_detail_through_api_cli_and_mcp(
 
 
 async def test_two_services_open_at_once_share_the_choice(tmp_path: Path) -> None:
-    marker = "MARKER-33.11-two-open"
+    marker_before = "MARKER-33.11-two-open-before"
+    marker_after = "MARKER-33.11-two-open-after"
     db_path = tmp_path / "shared.db"
     harness_a = Harness(
         tmp_path,
@@ -390,19 +392,28 @@ async def test_two_services_open_at_once_share_the_choice(tmp_path: Path) -> Non
             ):
                 if op.name not in first.operations:
                     first.operations.add(op)
+            await _run(
+                second,
+                op="marker_poke",
+                text=marker_before,
+                who=owner,
+                origin=RequestOrigin(address="127.0.0.1", user_agent="ua", request_id="rid"),
+            )
+            before_entries = await AuditLog(second.db, second.audit_log).entries()
+            assert any(marker_before in str(entry.request) for entry in before_entries)
             await first.call("set_audit_choices", {"request": False})
             await _run(
                 second,
                 op="marker_poke",
-                text=marker,
+                text=marker_after,
                 who=owner,
                 origin=RequestOrigin(address="127.0.0.1", user_agent="ua", request_id="rid"),
             )
         finally:
             current_principal.reset(token)
         entries = await AuditLog(second.db, second.audit_log).entries()
-        assert all(marker not in str(entry.request) for entry in entries)
-        await asyncio.to_thread(_no_marker_in_files, tmp_path, marker)
+        assert all(marker_after not in str(entry.request) for entry in entries)
+        await asyncio.to_thread(_no_marker_in_files, tmp_path, marker_after)
     finally:
         await first.close()
         await second.close()

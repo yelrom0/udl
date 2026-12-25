@@ -203,7 +203,7 @@ async def test_config_enabled_false_reads_no_switch_from_the_database(
     service = harness.service()
     await service.start()
     try:
-        state = service._audit_state
+        state = service.audit_state
 
         async def boom(*_args: object, **_kwargs: object) -> object:
             raise AssertionError("the switch database was read while the config file has it off")
@@ -308,7 +308,7 @@ async def test_each_kind_gets_an_entry_only_when_on(
         caller_token = current_caller.set(Caller.API)
         try:
             await audit_call(
-                state=service._audit_state,
+                state=service.audit_state,
                 db=service.db,
                 log_name=service.audit_log,
                 audit=service.settings.audit,
