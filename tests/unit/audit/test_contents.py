@@ -960,7 +960,10 @@ async def test_get_audit_entry_hides_contents_the_caller_could_not_read(
     harness = Harness(tmp_path, audit={"enabled": True})
     service = harness.service()
     for op in audit_operations(
-        type(service).audit_status, type(service).set_audit_enabled, type(service).get_audit_entry
+        type(service).audit_status,
+        type(service).set_audit_enabled,
+        type(service).get_audit_entry,
+        type(service).set_audit_choices,
     ):
         if op.name not in service.operations:
             service.operations.add(op)
@@ -1128,7 +1131,10 @@ async def test_turning_the_log_off_empties_pending_entries_and_contents(
     harness = Harness(tmp_path)
     service = harness.service()
     for op in audit_operations(
-        type(service).audit_status, type(service).set_audit_enabled, type(service).get_audit_entry
+        type(service).audit_status,
+        type(service).set_audit_enabled,
+        type(service).get_audit_entry,
+        type(service).set_audit_choices,
     ):
         if op.name not in service.operations:
             service.operations.add(op)
@@ -1530,7 +1536,10 @@ async def test_a_long_request_and_answer_are_kept_whole_in_contents_while_the_en
     harness = Harness(tmp_path, audit={"enabled": True, "reads": False})
     service = harness.service()
     for op in audit_operations(
-        type(service).audit_status, type(service).set_audit_enabled, type(service).get_audit_entry
+        type(service).audit_status,
+        type(service).set_audit_enabled,
+        type(service).get_audit_entry,
+        type(service).set_audit_choices,
     ):
         if op.name not in service.operations:
             service.operations.add(op)

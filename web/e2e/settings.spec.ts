@@ -114,6 +114,43 @@ test("Settings gathers every settings page, reachable by keyboard, wide and on a
 	await goThroughSettingsByKeyboard(page, true, PAGES.slice(1));
 });
 
+test("the audit log settings choose, say what stops, save, and fit a phone", async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto("/ui/settings");
+	const section = page.locator("#audit-log");
+	await expect(section.getByRole("heading", { name: "Audit log" })).toBeVisible();
+	const reads = section.getByLabel(/Reads by a person/);
+	await expect(reads).not.toBeChecked();
+	await reads.check();
+	await expect(section.getByText("Nothing will stop being recorded.")).toBeVisible();
+	await section.getByLabel(/Changes by a person/).uncheck();
+	await expect(section.getByText(/Will no longer be recorded: changes/)).toBeVisible();
+	await section.getByRole("button", { name: "Save" }).click();
+	await expect(section.getByLabel(/Changes by a person/)).not.toBeChecked();
+	await page.reload();
+	await expect(page.locator("#audit-log").getByLabel(/Reads by a person/)).toBeChecked();
+	// (Put the choices back.)
+	await page
+		.locator("#audit-log")
+		.getByLabel(/Reads by a person/)
+		.uncheck();
+	await page
+		.locator("#audit-log")
+		.getByLabel(/Changes by a person/)
+		.check();
+	await page.locator("#audit-log").getByRole("button", { name: "Save" }).click();
+	await expect(page.locator("#audit-log").getByLabel(/Changes by a person/)).toBeChecked();
+
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.reload();
+	const box = await page.locator("#audit-log").boundingBox();
+	expect(box).not.toBeNull();
+	if (box !== null) {
+		expect(box.x + box.width).toBeLessThanOrEqual(390);
+	}
+	await expect(page.locator("#audit-log").getByRole("button", { name: "Save" })).toBeVisible();
+});
+
 test("an old settings address opens inside Settings", async ({ page }) => {
 	await page.goto("/ui/plugins");
 	await expect(page.getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible();

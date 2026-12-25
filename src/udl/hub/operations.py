@@ -76,6 +76,7 @@ from udl.people.operations import (
     AccessNoticeList,
     AccessNoticesSeen,
     AccessNoticeSummary,
+    AuditChoicesChanged,
     AuditEnabledChanged,
     AuditStatus,
     CreateTokenRequest,
@@ -119,6 +120,7 @@ from udl.people.operations import (
     SessionList,
     SessionRevoked,
     SessionSummary,
+    SetAuditChoicesRequest,
     SetAuditEnabledRequest,
     SetHubAdminRequest,
     SetMembershipRequest,
@@ -354,7 +356,7 @@ class HubOperations:
         """Run the hub operation called `name`, with `request`, checking its hub rule."""
         from udl.audit.writer import (
             AUDIT_WRITE_SECONDS,
-            audit_enabled,
+            audit_switch,
             check_audit,
             write_or_keep_small,
         )
@@ -362,7 +364,7 @@ class HubOperations:
         from udl.people.principals import current_principal
 
         op = hub_operations()[name]
-        enabled = await audit_enabled(self.services.audit_state, self.settings.audit)
+        enabled, choices = await audit_switch(self.services.audit_state, self.settings.audit)
         if enabled:
             await self.services.start_checkpoint_loop()
         if name != "set_audit_enabled":
@@ -496,13 +498,15 @@ class HubOperations:
                     key_store=self.services.base_store(),
                     keys_db=self.services.hub,
                     secret_store=self.services.base_store(),
+                    choices=choices,
                     seconds=AUDIT_WRITE_SECONDS * 4,
                 )
 
     async def get_audit_status(self, request: GetAuditStatusRequest) -> AuditStatus:
         from udl.audit.switch import audit_status
+        from udl.audit_choices import AuditChoices
 
-        enabled, configured, signed, warning = await audit_status(
+        enabled, configured, signed, choices, configured_choices, warning = await audit_status(
             self.services.audit_state,
             self.settings,
             key_store=self.services.base_store(),
@@ -517,6 +521,34 @@ class HubOperations:
             signed=signed,
             warning=warning,
             accepted=accepted,
+            choices=choices,
+            configured_choices=configured_choices,
+            sets={
+                "least": AuditChoices.least(),
+                "standard": AuditChoices.standard(),
+                "everything": AuditChoices.everything(),
+            },
+        )
+
+    async def set_audit_choices(self, request: SetAuditChoicesRequest) -> AuditChoicesChanged:
+        from udl.audit.switch import switch_audit_choices
+        from udl.people.principals import current_principal
+
+        choices, recorded, changed_on, changed_off = await switch_audit_choices(
+            self.services.hub,
+            "hub",
+            state=self.services.audit_state,
+            who=current_principal.get(),
+            clock=self.services.clock,
+            audit=self.settings.audit,
+            request=request,
+            key_store=self.services.base_store(),
+        )
+        return AuditChoicesChanged(
+            choices=choices,
+            recorded=recorded,
+            changed_on=changed_on,
+            changed_off=changed_off,
         )
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:
@@ -2200,6 +2232,7 @@ def _make_hub_operations() -> dict[str, Operation]:
             HubOperations.get_audit_status,
             HubOperations.set_audit_enabled,
             HubOperations.get_audit_entry,
+            HubOperations.set_audit_choices,
         ),
         Operation(
             name="get_workspace",

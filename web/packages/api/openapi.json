@@ -2111,6 +2111,212 @@
         "title": "AuditAcceptedKey",
         "type": "object"
       },
+      "AuditChoices": {
+        "additionalProperties": false,
+        "description": "One bool for every kind and every detail the audit log can record.",
+        "properties": {
+          "address": {
+            "default": true,
+            "title": "Address",
+            "type": "boolean"
+          },
+          "ai_changes": {
+            "default": true,
+            "title": "Ai Changes",
+            "type": "boolean"
+          },
+          "ai_contents": {
+            "default": true,
+            "title": "Ai Contents",
+            "type": "boolean"
+          },
+          "ai_reads": {
+            "default": true,
+            "title": "Ai Reads",
+            "type": "boolean"
+          },
+          "automations": {
+            "default": true,
+            "title": "Automations",
+            "type": "boolean"
+          },
+          "changed": {
+            "default": true,
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "changes": {
+            "default": true,
+            "title": "Changes",
+            "type": "boolean"
+          },
+          "credential": {
+            "default": true,
+            "title": "Credential",
+            "type": "boolean"
+          },
+          "links": {
+            "default": true,
+            "title": "Links",
+            "type": "boolean"
+          },
+          "program": {
+            "default": true,
+            "title": "Program",
+            "type": "boolean"
+          },
+          "reads": {
+            "default": false,
+            "title": "Reads",
+            "type": "boolean"
+          },
+          "refused": {
+            "default": true,
+            "title": "Refused",
+            "type": "boolean"
+          },
+          "request": {
+            "default": true,
+            "title": "Request",
+            "type": "boolean"
+          },
+          "sensitive_reads": {
+            "default": true,
+            "title": "Sensitive Reads",
+            "type": "boolean"
+          },
+          "sign_ins": {
+            "default": true,
+            "title": "Sign Ins",
+            "type": "boolean"
+          },
+          "streams": {
+            "default": true,
+            "title": "Streams",
+            "type": "boolean"
+          }
+        },
+        "title": "AuditChoices",
+        "type": "object"
+      },
+      "AuditChoicesChanged": {
+        "additionalProperties": false,
+        "description": "The choices in force now, and whether the change was recorded in the log.",
+        "properties": {
+          "changed_off": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed Off",
+            "type": "array"
+          },
+          "changed_on": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed On",
+            "type": "array"
+          },
+          "choices": {
+            "$ref": "#/components/schemas/AuditChoices"
+          },
+          "recorded": {
+            "default": true,
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "choices"
+        ],
+        "title": "AuditChoicesChanged",
+        "type": "object"
+      },
+      "AuditDetailSettings": {
+        "additionalProperties": false,
+        "description": "The [audit.details] table: detail choices set in the config file.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "ai_contents": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Contents"
+          },
+          "changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed"
+          },
+          "credential": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential"
+          },
+          "links": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Links"
+          },
+          "program": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Program"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request"
+          }
+        },
+        "title": "AuditDetailSettings",
+        "type": "object"
+      },
       "AuditEnabledChanged": {
         "additionalProperties": false,
         "description": "The audit log's new state, and whether the change was recorded in it.",
@@ -2256,6 +2462,12 @@
             "title": "Left Out",
             "type": "array"
           },
+          "left_out_text": {
+            "description": "What was left out by choice, in words.",
+            "readOnly": true,
+            "title": "Left Out Text",
+            "type": "string"
+          },
           "log": {
             "title": "Log",
             "type": "string"
@@ -2304,7 +2516,8 @@
           "origin",
           "action",
           "outcome",
-          "by"
+          "by",
+          "left_out_text"
         ],
         "title": "AuditEntryView",
         "type": "object"
@@ -2392,10 +2605,121 @@
         "title": "AuditOutcome",
         "type": "string"
       },
+      "AuditRecordSettings": {
+        "additionalProperties": false,
+        "description": "The [audit.record] table: choices set in the config file, beating the stored ones.",
+        "properties": {
+          "ai_changes": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Changes"
+          },
+          "ai_reads": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Reads"
+          },
+          "automations": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Automations"
+          },
+          "changes": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changes"
+          },
+          "reads": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reads"
+          },
+          "refused": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refused"
+          },
+          "sensitive_reads": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sensitive Reads"
+          },
+          "sign_ins": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sign Ins"
+          },
+          "streams": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Streams"
+          }
+        },
+        "title": "AuditRecordSettings",
+        "type": "object"
+      },
       "AuditSettings": {
         "additionalProperties": false,
         "description": "The [audit] table: what the audit log records and how long it keeps entries.",
         "properties": {
+          "details": {
+            "$ref": "#/components/schemas/AuditDetailSettings",
+            "fileOnly": true
+          },
           "enabled": {
             "anyOf": [
               {
@@ -2420,6 +2744,10 @@
             "fileOnly": true,
             "title": "Reads",
             "type": "boolean"
+          },
+          "record": {
+            "$ref": "#/components/schemas/AuditRecordSettings",
+            "fileOnly": true
           },
           "retention": {
             "anyOf": [
@@ -2449,6 +2777,10 @@
             "title": "Accepted",
             "type": "array"
           },
+          "choices": {
+            "$ref": "#/components/schemas/AuditChoices",
+            "description": "What is recorded now: every kind and every detail."
+          },
           "configured": {
             "anyOf": [
               {
@@ -2460,9 +2792,25 @@
             ],
             "title": "Configured"
           },
+          "configured_choices": {
+            "description": "The choices the config file sets (they cannot be changed from the page).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Configured Choices",
+            "type": "array"
+          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
+          },
+          "sets": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AuditChoices"
+            },
+            "description": "The three named sets (least, standard, everything), as the server defines them.",
+            "title": "Sets",
+            "type": "object"
           },
           "signed": {
             "anyOf": [
@@ -16328,6 +16676,206 @@
         "title": "SetAgentRequest",
         "type": "object"
       },
+      "SetAuditChoicesRequest": {
+        "additionalProperties": false,
+        "description": "Change what the audit log records: a set to start from, and/or single choices.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "ai_changes": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Changes"
+          },
+          "ai_contents": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Contents"
+          },
+          "ai_reads": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Reads"
+          },
+          "automations": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Automations"
+          },
+          "changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed"
+          },
+          "changes": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changes"
+          },
+          "credential": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential"
+          },
+          "links": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Links"
+          },
+          "program": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Program"
+          },
+          "reads": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reads"
+          },
+          "refused": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refused"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request"
+          },
+          "sensitive_reads": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sensitive Reads"
+          },
+          "set": {
+            "anyOf": [
+              {
+                "enum": [
+                  "least",
+                  "standard",
+                  "everything"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Set"
+          },
+          "sign_ins": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sign Ins"
+          },
+          "streams": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Streams"
+          }
+        },
+        "title": "SetAuditChoicesRequest",
+        "type": "object"
+      },
       "SetAuditEnabledRequest": {
         "additionalProperties": false,
         "description": "Turn the audit log on or off.",
@@ -25204,6 +25752,103 @@
           }
         ],
         "summary": "Turn the audit log on or off",
+        "tags": [
+          "hub"
+        ]
+      }
+    },
+    "/hub/audit/choices": {
+      "post": {
+        "description": "Choose which kinds of calls get an entry and what an entry holds, recording the change in the log.",
+        "operationId": "set_audit_choices",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAuditChoicesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditChoicesChanged"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Choose what the audit log records",
         "tags": [
           "hub"
         ]

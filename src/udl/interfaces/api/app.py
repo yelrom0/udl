@@ -546,13 +546,13 @@ class McpConnect:
                     isinstance(value, (str, int, float, bool)) or value is None
                 ):
                     client[key] = value
-        from udl.audit.writer import audit_enabled, audit_mcp_connected
+        from udl.audit.writer import audit_mcp_connected, audit_switch
 
         path = scope.get("path", "")
         hub = self.hub_services() if self.hub_services is not None else None
         if hub is not None and not (isinstance(path, str) and path.startswith("/w/")):
             # (`/mcp` on a hub is not a workspace's: a hub tool must never open the default one.)
-            enabled = await audit_enabled(hub.audit_state, hub.settings.audit)
+            enabled, choices = await audit_switch(hub.audit_state, hub.settings.audit)
             await audit_mcp_connected(
                 state=hub.audit_state,
                 db=hub.hub,
@@ -563,13 +563,14 @@ class McpConnect:
                 who=current_principal.get(),
                 client=client,
                 secret_store=hub.base_store(),
+                choices=choices,
             )
             return
         try:
             service = await self.service_for()
         except UDLError:
             return  # (an unknown or suspended workspace: the tool call itself says why)
-        enabled = await audit_enabled(service.audit_state, service.settings.audit)
+        enabled, choices = await audit_switch(service.audit_state, service.settings.audit)
         await audit_mcp_connected(
             state=service.audit_state,
             db=service.db,
@@ -580,6 +581,7 @@ class McpConnect:
             who=current_principal.get(),
             client=client,
             secret_store=service.secrets,
+            choices=choices,
         )
 
 

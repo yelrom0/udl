@@ -14,10 +14,12 @@ from pydantic import (
     JsonValue,
     NonNegativeInt,
     StringConstraints,
+    computed_field,
     field_validator,
 )
 
 # Local Imports
+from udl.audit_choices import AuditChoices
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Record, RecordScope, SyncRule
 from udl.errors import ErrorCode
@@ -93,6 +95,7 @@ class AuditSwitch(Record):
 
     key: str = "global"
     enabled: bool = False
+    choices: AuditChoices = Field(default_factory=AuditChoices.standard)
 
     @classmethod
     def example(cls) -> Self:
@@ -236,3 +239,11 @@ class AuditEntryView(BaseModel):
     answered_size: NonNegativeInt | None = None
     asked_content: JsonValue | None = None
     answered_content: JsonValue | None = None
+
+    @computed_field
+    @property
+    def left_out_text(self) -> str:
+        """What was left out by choice, in words."""
+        if not self.left_out:
+            return ""
+        return "not recorded (turned off): " + ", ".join(self.left_out)

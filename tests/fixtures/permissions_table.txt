@@ -238,6 +238,7 @@ owner	run_schedule	automations.admin	workspace	True
 owner	set_account	accounts.admin	workspace	True
 owner	set_action	automations.admin	workspace	True
 owner	set_ai_provider	ai.admin	workspace	True
+owner	set_audit_choices	people.admin	hub	False
 owner	set_audit_enabled	people.admin	hub	False
 owner	set_host	hosts.admin	workspace	True
 owner	set_hub_admin	hub.admin	hub	False
@@ -496,6 +497,7 @@ admin	run_schedule	automations.admin	workspace	True
 admin	set_account	accounts.admin	workspace	True
 admin	set_action	automations.admin	workspace	True
 admin	set_ai_provider	ai.admin	workspace	True
+admin	set_audit_choices	people.admin	hub	False
 admin	set_audit_enabled	people.admin	hub	False
 admin	set_host	hosts.admin	workspace	True
 admin	set_hub_admin	hub.admin	hub	False
@@ -754,6 +756,7 @@ member	run_schedule	automations.admin	workspace	False
 member	set_account	accounts.admin	workspace	False
 member	set_action	automations.admin	workspace	False
 member	set_ai_provider	ai.admin	workspace	False
+member	set_audit_choices	people.admin	hub	False
 member	set_audit_enabled	people.admin	hub	False
 member	set_host	hosts.admin	workspace	False
 member	set_hub_admin	hub.admin	hub	False
@@ -1012,6 +1015,7 @@ guest	run_schedule	automations.admin	workspace	False
 guest	set_account	accounts.admin	workspace	False
 guest	set_action	automations.admin	workspace	False
 guest	set_ai_provider	ai.admin	workspace	False
+guest	set_audit_choices	people.admin	hub	False
 guest	set_audit_enabled	people.admin	hub	False
 guest	set_host	hosts.admin	workspace	False
 guest	set_hub_admin	hub.admin	hub	False
@@ -1270,6 +1274,7 @@ guest (project demo)	run_schedule	automations.admin	workspace	False
 guest (project demo)	set_account	accounts.admin	workspace	False
 guest (project demo)	set_action	automations.admin	workspace	False
 guest (project demo)	set_ai_provider	ai.admin	workspace	False
+guest (project demo)	set_audit_choices	people.admin	hub	False
 guest (project demo)	set_audit_enabled	people.admin	hub	False
 guest (project demo)	set_host	hosts.admin	workspace	False
 guest (project demo)	set_hub_admin	hub.admin	hub	False
@@ -1528,6 +1533,7 @@ maintainer (project demo)	run_schedule	automations.admin	workspace	False
 maintainer (project demo)	set_account	accounts.admin	workspace	False
 maintainer (project demo)	set_action	automations.admin	workspace	False
 maintainer (project demo)	set_ai_provider	ai.admin	workspace	False
+maintainer (project demo)	set_audit_choices	people.admin	hub	False
 maintainer (project demo)	set_audit_enabled	people.admin	hub	False
 maintainer (project demo)	set_host	hosts.admin	workspace	False
 maintainer (project demo)	set_hub_admin	hub.admin	hub	False
@@ -1786,6 +1792,7 @@ contributor (project demo)	run_schedule	automations.admin	workspace	False
 contributor (project demo)	set_account	accounts.admin	workspace	False
 contributor (project demo)	set_action	automations.admin	workspace	False
 contributor (project demo)	set_ai_provider	ai.admin	workspace	False
+contributor (project demo)	set_audit_choices	people.admin	hub	False
 contributor (project demo)	set_audit_enabled	people.admin	hub	False
 contributor (project demo)	set_host	hosts.admin	workspace	False
 contributor (project demo)	set_hub_admin	hub.admin	hub	False
@@ -2044,6 +2051,7 @@ viewer (project demo)	run_schedule	automations.admin	workspace	False
 viewer (project demo)	set_account	accounts.admin	workspace	False
 viewer (project demo)	set_action	automations.admin	workspace	False
 viewer (project demo)	set_ai_provider	ai.admin	workspace	False
+viewer (project demo)	set_audit_choices	people.admin	hub	False
 viewer (project demo)	set_audit_enabled	people.admin	hub	False
 viewer (project demo)	set_host	hosts.admin	workspace	False
 viewer (project demo)	set_hub_admin	hub.admin	hub	False

@@ -50,3 +50,19 @@ def test_show_names_who_asked_and_what_came_back(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert '"action":"get_config"' in result.stdout.replace(" ", "")
     assert '"asked_content"' in result.stdout.replace(" ", "")
+
+
+def test_record_shows_and_changes_the_choices(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    shown = CLI(harness)("audit", "record", "--json")
+    assert shown.exit_code == 0, shown.output
+    assert '"reads":false' in shown.stdout.replace(" ", "")
+    changed = CLI(harness)("audit", "record", "--set", "least", "--json")
+    assert changed.exit_code == 0, changed.output
+    assert '"address":false' in changed.stdout.replace(" ", "")
+    after = CLI(harness)("audit", "record", "--json")
+    assert after.exit_code == 0, after.output
+    assert '"ai_reads":false' in after.stdout.replace(" ", "")
+    turned = CLI(harness)("audit", "record", "--on", "reads", "--json")
+    assert turned.exit_code == 0, turned.output
+    assert '"reads":true' in turned.stdout.replace(" ", "")

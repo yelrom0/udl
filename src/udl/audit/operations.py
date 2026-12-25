@@ -8,9 +8,11 @@ from udl.audit.models import (
 )
 from udl.core.operations import APISpec, Operation, OperationHints, OperationMethod
 from udl.people.operations import (
+    AuditChoicesChanged,
     AuditEnabledChanged,
     AuditStatus,
     GetAuditStatusRequest,
+    SetAuditChoicesRequest,
     SetAuditEnabledRequest,
 )
 
@@ -19,8 +21,9 @@ def audit_operations(
     status_method: OperationMethod,
     set_method: OperationMethod,
     entry_method: OperationMethod,
-) -> tuple[Operation, Operation, Operation]:
-    """The operations that show and change the audit log's switch."""
+    set_choices_method: OperationMethod,
+) -> tuple[Operation, Operation, Operation, Operation]:
+    """The operations that show and change the audit log's switch and choices."""
     return (
         Operation(
             name="get_audit_status",
@@ -66,6 +69,21 @@ def audit_operations(
                 sensitive=True,
                 permission="audit.read",
             ),
+        ),
+        Operation(
+            name="set_audit_choices",
+            title="Choose what the audit log records",
+            request=SetAuditChoicesRequest,
+            response=AuditChoicesChanged,
+            summary="Choose what the audit log records",
+            description=(
+                "Choose which kinds of calls get an entry and what an entry holds, recording "
+                "the change in the log."
+            ),
+            method=set_choices_method,
+            api=APISpec("POST", "/hub/audit/choices", status=200),
+            hub_rule="hub",
+            hints=OperationHints(idempotent=True, admin=True, mcp=False),
         ),
     )
 
