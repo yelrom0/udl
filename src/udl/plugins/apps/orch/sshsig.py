@@ -133,7 +133,9 @@ def verify_commit(raw: bytes, private_key: bytes) -> bool:
         blob = base64.b64decode("".join(lines[1:-1]))
     except ValueError:
         return False
-    if blob[:6] != MAGIC:
+    if blob[:6] != MAGIC or len(blob) < 10:
+        return False
+    if struct.unpack(">I", blob[6:10])[0] != 1:
         return False
     pos = 10
 
@@ -214,32 +216,78 @@ async def sign_range(
     shell: HostShell, worktree: str, branch: str, base: str, head: str, private_key: bytes
 ) -> str:
     """Sign `base..head` oldest first, rewrite the branch with `update-ref`, and return its new
-    head. The key stays here: the host only reads commits and writes finished objects."""
+    head. `branch` is a full ref (`refs/heads/<name>`). The key stays here: the host only reads
+    commits and writes finished objects."""
     from udl.errors import PluginFailed
 
+    clean = [
+        "env",
+        "-u",
+        "GIT_DIR",
+        "-u",
+        "GIT_WORK_TREE",
+        "-u",
+        "GIT_INDEX_FILE",
+        "-u",
+        "GIT_OBJECT_DIRECTORY",
+        "-u",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "-u",
+        "GIT_CONFIG",
+        "-u",
+        "GIT_CONFIG_COUNT",
+        "-u",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_NO_REPLACE_OBJECTS=1",
+        "git",
+        "-C",
+        worktree,
+    ]
+
     async def ask(argv: list[str], stdin: bytes | None = None) -> str:
-        done = await shell.run(["git", "-C", worktree, *argv], stdin=stdin, check=True)
+        done = await shell.run([*clean, *argv], stdin=stdin, check=True)
         return done.stdout
 
+    async def ask_bytes(argv: list[str], stdin: bytes | None = None) -> bytes:
+        pieces = [piece async for piece in shell.stream([*clean, *argv], stdin=stdin)]
+        return b"".join(pieces)
+
     for _attempt in range(5):
-        listing = await ask(
-            ["rev-list", "--reverse", "--topo-order", "--parents", f"{base}..{head}"]
-        )
+        listing = (
+            await ask_bytes(
+                [
+                    "rev-list",
+                    "--reverse",
+                    "--topo-order",
+                    "--parents",
+                    head,
+                    "--not",
+                    base,
+                    "--remotes=origin",
+                ]
+            )
+        ).decode("ascii")
         rows = [line.split() for line in listing.splitlines() if line.strip()]
         if not rows:
             return head
         order = [row[0] for row in rows]
         parents_by = {row[0]: row[1:] for row in rows}
-        batch = await ask(["cat-file", "--batch"], ("\n".join(order) + "\n").encode())
+        data = await ask_bytes(["cat-file", "--batch"], ("\n".join(order) + "\n").encode())
         raw_by: dict[str, bytes] = {}
         pos = 0
-        data = batch.encode("utf-8", "surrogateescape")
         for sha in order:
             end = data.index(b"\n", pos)
             header = data[pos:end].split()
+            if len(header) < 3 or header[1] != b"commit":
+                raise PluginFailed(f"Could not read commit {sha}")
             size = int(header[2])
             start = end + 1
-            raw_by[sha] = data[start : start + size]
+            raw = data[start : start + size]
+            if hashlib.sha1(b"commit %d\0" % len(raw) + raw).hexdigest() != sha and (
+                hashlib.sha256(b"commit %d\0" % len(raw) + raw).hexdigest() != sha
+            ):
+                raise PluginFailed(f"The host sent bytes that are not commit {sha}")
+            raw_by[sha] = raw
             pos = start + size + 1
         mapping: dict[str, str] = {}
         for sha in order:
@@ -262,7 +310,14 @@ async def sign_range(
         try:
             await ask(["update-ref", branch, new_head, head])
         except PluginFailed:
-            head = (await ask(["rev-parse", branch])).strip()
+            now = (await ask(["rev-parse", branch])).strip()
+            if now == head:
+                raise
+            head = now
             continue
+        if (await ask(["rev-parse", f"{new_head}^{{tree}}"])).strip() != (
+            await ask(["rev-parse", f"{head}^{{tree}}"])
+        ).strip():
+            raise PluginFailed("Signing changed a commit's tree")
         return new_head
     raise PluginFailed("The branch kept moving while its commits were being signed")
