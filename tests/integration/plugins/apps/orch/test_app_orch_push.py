@@ -553,7 +553,8 @@ async def test_a_push_with_a_workflow_file_arrives_with_the_permission(
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
     assert found is not None
-    assert found.worktree and found.branch
+    assert found.worktree
+    assert found.branch
     path = Path(found.worktree)
     _prepare_commit(path)
     app_id = next(iter(fake.apps))
@@ -575,7 +576,8 @@ async def test_permission_switched_on_after_a_refusal_lets_the_next_push_arrive(
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
     assert found is not None
-    assert found.worktree and found.branch
+    assert found.worktree
+    assert found.branch
     path = Path(found.worktree)
     _prepare_commit(path)
     app_id = next(iter(fake.apps))
@@ -601,7 +603,8 @@ async def test_permission_taken_away_after_a_push_still_allows_a_push_without_wo
 ) -> None:
     found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
     assert found is not None
-    assert found.worktree and found.branch
+    assert found.worktree
+    assert found.branch
     path = Path(found.worktree)
     _prepare_commit(path)
     app_id = next(iter(fake.apps))
