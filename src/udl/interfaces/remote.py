@@ -250,7 +250,7 @@ def default_hub_name(url: str) -> str:
     return cleaned[:100]
 
 
-def _validation_problems(error: ValidationError, *, field: str = "answer") -> str:
+def validation_problems(error: ValidationError, *, field: str = "answer") -> str:
     """A ValidationError's fields and messages, never the values that were sent."""
     return "; ".join(
         f"{'.'.join(map(str, problem['loc'])) or field}: {problem['msg']}"
@@ -634,7 +634,7 @@ class RemoteService:
         except ValidationError as e:
             raise UDLError(
                 f"Hub {self.name!r} answered {name!r} with something udl did not expect: "
-                f"{_validation_problems(e)}",
+                f"{validation_problems(e)}",
                 hint="Check that the hub and udl are the same version.",
             ) from e
 

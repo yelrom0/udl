@@ -26,6 +26,7 @@ from udl.interfaces.cli.common import (
     show,
     usage_error,
 )
+from udl.interfaces.remote import RemoteHubOperations
 from udl.people.records import Role
 
 users = typer.Typer(
@@ -80,7 +81,9 @@ def _call(ctx: typer.Context, name: str, fields: dict[str, object], as_json: boo
     async def work(ops: HubOperations) -> None:
         resolved = dict(fields)
         if "workspace" in resolved and resolved["workspace"] is None:
-            resolved["workspace"] = getattr(ops, "workspace", None) or "default"
+            resolved["workspace"] = (
+                ops.workspace or "default" if isinstance(ops, RemoteHubOperations) else "default"
+            )
         request = parse(hub_operations()[name].request, **resolved)
         response = await ops.call(name, request)
         show(response, as_json, render.model)

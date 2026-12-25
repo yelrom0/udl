@@ -38,6 +38,7 @@ from udl.interfaces.remote import (
     save_hub,
     token_ref,
     validate_hub_url,
+    validation_problems,
 )
 
 _DEVICE_CLIENT = "udl-cli"
@@ -291,20 +292,14 @@ def login(
     try:
         hub = RemoteHub(name=hub_name, url=url)
     except ValidationError as e:
-        problems = "; ".join(
-            f"{'.'.join(map(str, problem['loc'])) or 'name'}: {problem['msg']}"
-            for problem in e.errors()
-        )
-        usage_error(f"The hub's name is not valid: {problems}")
+        usage_error(f"The hub's name is not valid: {validation_problems(e, field='name')}")
     if runtime.workspace is not None:
         try:
             RemoteHub(name=hub.name, url=hub.url, workspace=runtime.workspace)
         except ValidationError as e:
-            problems = "; ".join(
-                f"{'.'.join(map(str, problem['loc'])) or 'workspace'}: {problem['msg']}"
-                for problem in e.errors()
+            usage_error(
+                f"The workspace's name is not valid: {validation_problems(e, field='workspace')}"
             )
-            usage_error(f"The workspace's name is not valid: {problems}")
     settings = runtime.settings
 
     async def work() -> None:
@@ -317,14 +312,7 @@ def login(
             else:
                 token, browser_workspace = await _device_login(hub, url, local.clock)
             workspace = runtime.workspace or browser_workspace or "default"
-            try:
-                stored_hub = RemoteHub(name=hub.name, url=hub.url, workspace=workspace)
-            except ValidationError as e:
-                problems = "; ".join(
-                    f"{'.'.join(map(str, problem['loc'])) or 'workspace'}: {problem['msg']}"
-                    for problem in e.errors()
-                )
-                usage_error(f"The workspace's name is not valid: {problems}")
+            stored_hub = RemoteHub(name=hub.name, url=hub.url, workspace=workspace)
             remote = RemoteService(
                 stored_hub,
                 SecretStr(token),
