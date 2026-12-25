@@ -105,6 +105,7 @@ def service_operations() -> dict[str, Operation]:
                 UDLService.audit_status,
                 UDLService.set_audit_enabled,
                 UDLService.get_audit_entry,
+                UDLService.set_audit_choices,
             )
         },
     }
