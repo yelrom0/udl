@@ -14,7 +14,7 @@ from support.clock import FakeClock
 from support.github import BASE, FakeGitHub
 from support.interfaces import Harness
 from udl.core.service import UDLService
-from udl.errors import ConfigError, NotAllowed, ReauthRequired
+from udl.errors import ConfigError, NotAllowed, ReauthRequired, UDLError
 from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.plugins.integrations.base import AccountStatus, ConnectMethod
 from udl.plugins.integrations.github import app as github_app
