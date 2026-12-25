@@ -13,14 +13,17 @@ from support.interfaces import Harness
 from udl.audit.contents import load_content
 from udl.audit.context import RequestOrigin, current_correlation, current_origin
 from udl.audit.log import AuditLog
-from udl.audit.models import AuditSwitch
+from udl.audit.models import AuditEntry, AuditSwitch
 from udl.audit.redact import MASK
 from udl.audit.switch import switch_audit_choices
 from udl.audit.writer import (
+    append_shielded,
     audit_call,
     audit_mcp_connected,
     audit_switch,
+    audit_switch_change,
     set_audit_switch,
+    write_or_keep_small,
 )
 from udl.audit_choices import (
     DETAILS,
@@ -592,5 +595,167 @@ async def test_set_audit_switch_gives_up_after_eight_lost_swaps(
             AuditSwitch, RecordQuery(where={"key": "global"}, limit=1)
         )
         assert rows[0].enabled is False
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("way", ["built", "in_time"])
+async def test_small_entry_never_holds_a_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    marker = "stored-secret-value-123"
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+        who = Principal(kind=PrincipalKind.OWNER, name="owner", credential=marker)
+        op = service.operations.get("get_config")
+
+        class Ask(BaseModel):
+            note: str
+
+        if way == "built":
+
+            def broken_origin(*_args: object, **_kwargs: object) -> object:
+                raise RuntimeError("cannot build the entry")
+
+            monkeypatch.setattr("udl.audit.writer._origin", broken_origin)
+        else:
+
+            async def timeout_append(*_args: object, **_kwargs: object) -> object:
+                raise TimeoutError("too slow")
+
+            monkeypatch.setattr("udl.audit.writer._append_shielded", timeout_append)
+        await write_or_keep_small(
+            state=service.audit_state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            op=op,
+            who=who,
+            request=Ask(note="hello"),
+            result=None,
+            error=None,
+            choices=AuditChoices.everything().model_copy(update={"credential": False}),
+        )
+        assert len(service.audit_state.pending) == 1
+        small = service.audit_state.pending[0]
+        assert small.credential is None
+        assert "credential" in small.left_out
+        assert marker not in small.model_dump_json()
+        monkeypatch.undo()
+        await append_shielded(service.db, "hub", small)
+        entries = [
+            one for one in await AuditLog(service.db, "hub").entries() if one.action == "get_config"
+        ]
+        assert len(entries) == 1
+        assert entries[0].credential is None
+        assert marker not in entries[0].model_dump_json()
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("action", ["audit.turned_on", "audit.turned_off", "audit.choices_changed"])
+async def test_switch_change_follows_the_rule_for_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    marker = "stored-secret-value-123"
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+        await service.secrets.set(SecretRef.of("test", "value"), SecretStr(marker))
+        who = Principal(kind=PrincipalKind.OWNER, name="owner", credential=marker)
+
+        async def matching() -> list[AuditEntry]:
+            return [
+                one for one in await AuditLog(service.db, "hub").entries() if one.action == action
+            ]
+
+        before = len(await matching())
+        origin = current_origin.set(
+            RequestOrigin(address=marker, user_agent=marker, request_id=marker)
+        )
+        try:
+            await audit_switch_change(
+                service.db,
+                "hub",
+                action=action,
+                who=who,
+                clock=service.clock,
+                audit=service.settings.audit,
+                choices=AuditChoices.everything(),
+                secret_store=service.secrets,
+            )
+        finally:
+            current_origin.reset(origin)
+        entries = await matching()
+        assert len(entries) == before + 1
+        entry = entries[-1]
+        assert entry.credential == MASK
+        assert entry.origin is not None
+        assert entry.origin.address == MASK
+        assert entry.origin.user_agent == MASK
+        assert entry.origin.request_id == MASK
+
+        service.secrets.audit_secret_values = None
+
+        async def unreadable() -> list[SecretRef]:
+            raise OSError("the store cannot be read")
+
+        monkeypatch.setattr(service.secrets, "list", unreadable)
+        origin = current_origin.set(
+            RequestOrigin(address=marker, user_agent=marker, request_id=marker)
+        )
+        try:
+            await audit_switch_change(
+                service.db,
+                "hub",
+                action=action,
+                who=who,
+                clock=service.clock,
+                audit=service.settings.audit,
+                choices=AuditChoices.everything(),
+                secret_store=service.secrets,
+            )
+        finally:
+            current_origin.reset(origin)
+        entries = await matching()
+        assert len(entries) == before + 2
+        entry = entries[-1]
+        assert entry.credential is None
+        assert entry.origin is not None
+        assert entry.origin.address is None
+        assert entry.origin.user_agent is None
+        assert entry.origin.request_id is None
+        assert marker not in entry.model_dump_json()
+
+        origin = current_origin.set(
+            RequestOrigin(address=marker, user_agent=marker, request_id=marker)
+        )
+        try:
+            await audit_switch_change(
+                service.db,
+                "hub",
+                action=action,
+                who=who,
+                clock=service.clock,
+                audit=service.settings.audit,
+                choices=AuditChoices.least(),
+                secret_store=service.secrets,
+            )
+        finally:
+            current_origin.reset(origin)
+        entries = await matching()
+        assert len(entries) == before + 3
+        entry = entries[-1]
+        assert entry.credential is None
+        assert entry.origin is not None
+        assert entry.origin.address is None
+        assert entry.origin.user_agent is None
+        assert entry.origin.request_id is None
+        assert marker not in entry.model_dump_json()
     finally:
         await service.close()

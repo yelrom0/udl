@@ -500,10 +500,6 @@ async def audit_target(
     return AuditTarget(kind="operation", key=op.name)
 
 
-def _clean(value: str | None) -> str | None:
-    return clean_text(value) if value is not None else None
-
-
 def _text_reader(secrets: Sequence[str], readable: bool) -> Callable[[str | None], str | None]:
     """The one rule for every text detail: masked when the store was read, else left out."""
 
@@ -517,36 +513,22 @@ def _text_reader(secrets: Sequence[str], readable: bool) -> Callable[[str | None
 
 def _origin(
     who: Principal | None,
-    text: Callable[[str | None], str | None] = _clean,
+    text: Callable[[str | None], str | None],
     *,
-    choices: AuditChoices | None = None,
+    choices: AuditChoices,
 ) -> AuditOrigin:
     data = current_origin.get()
     interface = _audit_via(who, current_caller.get())
     device = (
         text(_text(who.credential) or _text(who.name))
-        if who is not None
-        and who.kind is PrincipalKind.DEVICE
-        and (choices is None or choices.credential)
+        if who is not None and who.kind is PrincipalKind.DEVICE and choices.credential
         else None
     )
 
     return AuditOrigin(
-        address=(
-            text(data.address)
-            if data is not None and (choices is None or choices.address)
-            else None
-        ),
-        user_agent=(
-            text(data.user_agent)
-            if data is not None and (choices is None or choices.program)
-            else None
-        ),
-        request_id=(
-            text(data.request_id)
-            if data is not None and (choices is None or choices.links)
-            else None
-        ),
+        address=(text(data.address) if data is not None and choices.address else None),
+        user_agent=(text(data.user_agent) if data is not None and choices.program else None),
+        request_id=(text(data.request_id) if data is not None and choices.links else None),
         interface=interface,
         device=device,
     )
@@ -603,9 +585,15 @@ async def audit_switch_change(
     audit: AuditSettings,
     request: Mapping[str, JsonValue] | None = None,
     target_key: str = "enabled",
-    choices: AuditChoices | None = None,
+    choices: AuditChoices,
+    secret_store: SecretStore | None = None,
 ) -> None:
     """Append one switch entry (audit.turned_on, audit.turned_off, audit.choices_changed)."""
+    secret_values: list[str] = []
+    readable = True
+    if secret_store is not None and choices.needs_secrets():
+        secret_values, readable = await _secret_values(secret_store)
+    text = _text_reader(secret_values, readable)
     via = _audit_via(who, current_caller.get())
     at = clock.now()
     retention = audit.retention
@@ -616,11 +604,11 @@ async def audit_switch_change(
         on_behalf_of=[clean_text(one) for one in _on_behalf_of(who)],
         via=via,
         credential=(
-            clean_text(who.credential)
-            if who is not None and who.credential and (choices is None or choices.credential)
+            text(who.credential)
+            if who is not None and who.credential and choices.credential
             else None
         ),
-        origin=_origin(who, choices=choices),
+        origin=_origin(who, text, choices=choices),
         action=action,
         request=dict(request or {}),
         target=AuditTarget(kind="audit", key=target_key),
@@ -924,12 +912,13 @@ def _small_entry(
         actor=_principal_label(who),
         on_behalf_of=_on_behalf_of(who),
         via=_audit_via(who, current_caller.get()),
-        credential=who.credential if who is not None else None,
+        credential=None,
         action=op.name,
         request={"left_out": reason},
         outcome=outcome,
         error=code,
         by=by,
+        left_out=["credential"],
         keep_until=None if audit.retention is None else at + audit.retention,
     )
     state.pending.append(minimal)
