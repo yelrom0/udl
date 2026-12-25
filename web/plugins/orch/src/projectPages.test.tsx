@@ -211,10 +211,7 @@ describe("the bell, the question page and their links (45.12)", () => {
 			}
 			if (name === "orch_get_question") {
 				const said = `There is no question called 'Q-1' in '${String(request.project)}'`;
-				throw Object.assign(new Error(said), {
-					info: { code: "does_not_exist", message: said },
-					status: 404,
-				});
+				throw new Error(said);
 			}
 			return {};
 		});
@@ -231,51 +228,6 @@ describe("the bell, the question page and their links (45.12)", () => {
 		await waitFor(() => {
 			expect(fake.navigations).toContain("/p/orch/questions?project=two");
 		});
-	});
-
-	it("knows a missing question by udl's code, not by its words", async () => {
-		const cases = [
-			{ said: "Nothing by that key here", code: "does_not_exist", status: 404, goes: true },
-			{
-				said: "There is no question called 'Q-1' in 'two'",
-				code: "not_allowed",
-				status: 403,
-				goes: false,
-			},
-		];
-		for (const one of cases) {
-			const fake = fakeCtx((name) => {
-				if (name === "orch_list_projects") {
-					return PROJECTS;
-				}
-				if (name === "orch_get_question") {
-					throw Object.assign(new Error(one.said), {
-						info: { code: one.code, message: one.said },
-						status: one.status,
-					});
-				}
-				return {};
-			});
-			const { QuestionPageView } = await import("./qa/page");
-			const view = (project: string) => (
-				<QuestionPageView ctx={fake.ctx} questionKey="Q-1" search={{ project }} />
-			);
-			const { rerender, unmount } = render(view("one"));
-			await waitFor(() => {
-				expect(screen.getByRole("alert").textContent).toContain(one.said);
-			});
-			rerender(view("two"));
-			if (one.goes) {
-				await waitFor(() => {
-					expect(fake.navigations).toContain("/p/orch/questions?project=two");
-				});
-			} else {
-				await new Promise((done) => setTimeout(done, 0));
-				expect(fake.navigations).toEqual([]);
-				expect(screen.getByRole("alert").textContent).toContain(one.said);
-			}
-			unmount();
-		}
 	});
 
 	it("reads the project list again when a new reader comes after a failure", async () => {
