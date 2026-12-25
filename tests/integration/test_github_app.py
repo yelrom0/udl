@@ -153,3 +153,24 @@ async def test_tokens_are_reused_until_five_minutes_before_they_expire(
     await clock.advance(timedelta(minutes=56))
     await service.call("github_get_pull", {"account": "github:work", "repo": REPO, "number": 7})
     assert len(fake.token_requests) == first * 2
+
+
+async def test_app_git_token_asks_for_read_on_fetch_and_write_on_push(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    await connect_app(service, fake)
+    integration = await service.integrations.get("github")
+    assert isinstance(integration, GitHubIntegration)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    account = await service.accounts.get("github:work")
+    credentials = await service.accounts.credentials(account, integration)
+    options = integration.account_model.model_validate(account.options)
+    from udl.plugins.integrations.github.app import GitHubAppCredentials
+
+    assert isinstance(credentials, GitHubAppCredentials)
+    before = len(fake.token_requests)
+    await integration.app_git_token(credentials, options, REPO, write=False)
+    assert fake.token_requests[before]["permissions"] == {"contents": "read"}
+    await integration.app_git_token(credentials, options, REPO, write=True)
+    assert any(one["permissions"] == {"contents": "write"} for one in fake.token_requests)
