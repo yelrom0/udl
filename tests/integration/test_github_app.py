@@ -446,3 +446,24 @@ async def test_app_git_token_asks_for_read_on_fetch_and_write_on_push(
     assert fake.token_requests[before]["permissions"] == {"contents": "read"}
     await integration.app_git_token(credentials, options, REPO, write=True)
     assert any(one["permissions"] == {"contents": "write"} for one in fake.token_requests)
+
+
+async def test_a_pull_request_is_opened_with_the_apps_own_installation_token(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+    opened = await service.call(
+        "github_open_pull",
+        {
+            "account": "github:work",
+            "repo": REPO,
+            "head": "feat/app",
+            "title": "Opened by the app",
+            "body": "Body",
+        },
+    )
+    assert opened.number > 0
+    assert any(one["permissions"] == {"pull_requests": "write"} for one in fake.token_requests)
