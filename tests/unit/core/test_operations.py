@@ -682,6 +682,7 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "orch_set_guard": False,
         "orch_list_features": False,
         "orch_list_guards": False,
+        "orch_check_guard_image": False,
         "orch_get_feature": False,
         "orch_set_feature": False,
         "orch_progress": False,

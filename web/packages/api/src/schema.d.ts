@@ -9501,6 +9501,13 @@ export interface components {
              */
             run_in?: ("host" | "container") | null;
             /**
+             * Services
+             * @description Helper services started on the job's own network for this guard (62.6).
+             */
+            services?: {
+                [key: string]: components["schemas"]["Service"];
+            };
+            /**
              * Step
              * @description Its step: starts when the step before has passed; guards of one step run side by side.
              * @default 1
@@ -14738,6 +14745,52 @@ export interface components {
              * @description The scope's points (the tasks made by then and not cancelled by then, at their size now).
              */
             points: number;
+        };
+        /**
+         * Service
+         * @description One helper service a container guard needs (62.6): a database or the like, on the job's
+         *     own network, ready before the guard starts and gone with it.
+         */
+        Service: {
+            /**
+             * Args
+             * @description More arguments for the server itself, after its image.
+             */
+            args?: string[];
+            /**
+             * Env
+             * @description Plain environment values for it; a name or value that looks like a secret is refused.
+             */
+            env?: {
+                [key: string]: string;
+            };
+            /**
+             * Image
+             * @description Its image, by digest (`name@sha256:...`; a tag is looked up once and kept by digest).
+             */
+            image: string;
+            /**
+             * In Memory
+             * @description Folders kept in memory (absolute paths, optionally path=size; no ':' or ',',
+             *     at most 2 GiB each).
+             */
+            in_memory?: string[];
+            /**
+             * Memory
+             * @description Its memory limit in bytes (1 GiB when nothing is said).
+             * @default 1073741824
+             */
+            memory: number;
+            /**
+             * Port
+             * @description The port the service listens on inside the job's network.
+             */
+            port: number;
+            /**
+             * Ready
+             * @description A command run inside the service until it succeeds.
+             */
+            ready: string[];
         };
         /**
          * SessionEventShape

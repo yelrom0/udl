@@ -8910,6 +8910,14 @@
             "description": "Where it runs: the host, or a container (None: the project's or repo's default).",
             "title": "Run In"
           },
+          "services": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Service"
+            },
+            "description": "Helper services started on the job's own network for this guard (62.6).",
+            "title": "Services",
+            "type": "object"
+          },
           "step": {
             "default": 1,
             "description": "Its step: starts when the step before has passed; guards of one step run side by side.",
@@ -18139,6 +18147,70 @@
           "merged"
         ],
         "title": "SeriesPoint",
+        "type": "object"
+      },
+      "Service": {
+        "additionalProperties": false,
+        "description": "One helper service a container guard needs (62.6): a database or the like, on the job's\nown network, ready before the guard starts and gone with it.",
+        "properties": {
+          "args": {
+            "description": "More arguments for the server itself, after its image.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Args",
+            "type": "array"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Plain environment values for it; a name or value that looks like a secret is refused.",
+            "title": "Env",
+            "type": "object"
+          },
+          "image": {
+            "description": "Its image, by digest (`name@sha256:...`; a tag is looked up once and kept by digest).",
+            "title": "Image",
+            "type": "string"
+          },
+          "in_memory": {
+            "description": "Folders kept in memory (absolute paths, optionally path=size; no ':' or ',',\nat most 2 GiB each).",
+            "items": {
+              "type": "string"
+            },
+            "title": "In Memory",
+            "type": "array"
+          },
+          "memory": {
+            "default": 1073741824,
+            "description": "Its memory limit in bytes (1 GiB when nothing is said).",
+            "exclusiveMinimum": 0.0,
+            "title": "Memory",
+            "type": "integer"
+          },
+          "port": {
+            "description": "The port the service listens on inside the job's network.",
+            "exclusiveMinimum": 0.0,
+            "title": "Port",
+            "type": "integer"
+          },
+          "ready": {
+            "description": "A command run inside the service until it succeeds.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Ready",
+            "type": "array"
+          }
+        },
+        "required": [
+          "image",
+          "port",
+          "ready"
+        ],
+        "title": "Service",
         "type": "object"
       },
       "SessionEventShape": {
