@@ -2631,6 +2631,39 @@
         "title": "ChallengeList",
         "type": "object"
       },
+      "ChatAbout": {
+        "additionalProperties": false,
+        "description": "What a chat belongs to (66.3): the item, the note in its thread and a quoted line.",
+        "properties": {
+          "item": {
+            "default": "",
+            "description": "The item it is about, as `task:<project>:<key>` (empty: no item).",
+            "title": "Item",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note in the thread it was opened from, when one was.",
+            "title": "Note"
+          },
+          "quote": {
+            "default": "",
+            "description": "The quoted text, when the chat was opened from a selection.",
+            "title": "Quote",
+            "type": "string"
+          }
+        },
+        "title": "ChatAbout",
+        "type": "object"
+      },
       "ChatDecision": {
         "description": "What a person decided about what a chat's harness asked.",
         "enum": [
@@ -2645,6 +2678,17 @@
         "additionalProperties": false,
         "description": "A chat as an operation answers it: whose it is, where it got to, what it has cost, what it\nlast said, and what its harness is waiting on.",
         "properties": {
+          "about": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatAbout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the chat belongs to: its item, note and quoted text."
+          },
           "cost": {
             "anyOf": [
               {
@@ -2774,6 +2818,12 @@
             "default": "manual",
             "description": "The harness's permission mode.",
             "title": "Permission Mode",
+            "type": "string"
+          },
+          "provider": {
+            "default": "",
+            "description": "The AI provider it uses instead of a harness (empty for a harness).",
+            "title": "Provider",
             "type": "string"
           },
           "runner": {
@@ -15363,6 +15413,13 @@
             "title": "Chat",
             "type": "string"
           },
+          "draft": {
+            "default": "",
+            "description": "The comment draft as it is now (66.3).",
+            "maxLength": 2000,
+            "title": "Draft",
+            "type": "string"
+          },
           "text": {
             "description": "What to say (the turn's prompt).",
             "maxLength": 2000,
@@ -17810,11 +17867,29 @@
         "additionalProperties": false,
         "description": "Starting a chat with the caller's own harness (27.11): their runner, their folder, their\nmodel \u2014 and `manual` permissions, so the harness may ask before it acts.",
         "properties": {
+          "about": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatAbout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the chat belongs to (66.3): its item, note and quoted text."
+          },
           "directory": {
             "default": "",
-            "description": "The folder it works in (empty: the folder udl runs in).",
+            "description": "The folder it works in (empty: a harness gets an empty folder of its own).",
             "maxLength": 2000,
             "title": "Directory",
+            "type": "string"
+          },
+          "draft": {
+            "default": "",
+            "description": "The comment draft this turn is given (66.3).",
+            "maxLength": 2000,
+            "title": "Draft",
             "type": "string"
           },
           "host": {
@@ -17831,9 +17906,22 @@
             "title": "Model",
             "type": "string"
           },
+          "provider": {
+            "default": "",
+            "description": "The AI provider to use instead of a harness (66.3).",
+            "title": "Provider",
+            "type": "string"
+          },
           "runner": {
-            "$ref": "#/components/schemas/Name",
-            "description": "The harness (`claude-code`)."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The harness (`claude-code`); none when a provider is named."
           },
           "text": {
             "default": "",
@@ -17850,9 +17938,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "runner"
-        ],
         "title": "StartChatRequest",
         "type": "object"
       },

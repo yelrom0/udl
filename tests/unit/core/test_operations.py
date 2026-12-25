@@ -667,6 +667,8 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "orch_find_links": False,
         "orch_add_note": False,
         "orch_list_mentionable": False,
+        "orch_stop_mention": False,
+        "orch_retry_mention": False,
         "orch_import_plan": True,
         "orch_list_agents": False,
         "orch_usage": False,
