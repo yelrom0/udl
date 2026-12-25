@@ -323,13 +323,6 @@ def create_app(
     # (The event stream before the generated routes: /events/stream is not /events/{id}.)
     for router in (downloads.router, sites.router, chains.router, system.router, events.router):
         app.include_router(router)
-    if not settings.hub.enabled:
-        from udl.audit.operations import audit_operations
-
-        for op in audit_operations(
-            UDLService.audit_status, UDLService.set_audit_enabled, UDLService.get_audit_entry
-        ):
-            service.operations.add(op)
     add_routes(app, service.operations)  # (the operations plugins add)
     if settings.hub.enabled:
         add_hub_routes(app, hub_operations())  # (the hub's workspace operations)
