@@ -6,20 +6,24 @@ import base64
 import json
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import Any
 
 # Package Imports
 import httpx
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, TypeAdapter
 
 # Local Imports
 from udl.clock import Clock
+from udl.db.models import JsonObject
 from udl.errors import ConfigError, NotAllowed, PluginError, ReauthRequired
 from udl.http import HttpClientFactory
 from udl.plugins.integrations.github.client import ACCEPT, API_VERSION, TOOL, repo_name, user_agent
+
+_JSON: TypeAdapter[JsonValue] = TypeAdapter[JsonValue](JsonValue)
+_OBJECT: TypeAdapter[JsonObject] = TypeAdapter[JsonObject](JsonObject)
+_LIST: TypeAdapter[list[JsonObject]] = TypeAdapter[list[JsonObject]](list[JsonObject])
 
 
 class GitHubAppCredentials(BaseModel):
@@ -131,7 +135,7 @@ class AppTokens:
         *,
         token: str,
         body: Mapping[str, object] | None = None,
-    ) -> Any:
+    ) -> JsonValue:
         url = f"{self.api_url}{path}"
         async with self._http(tool=TOOL) as client:
             response = await client.request(method, url, headers=self._headers(token), json=body)
@@ -140,7 +144,7 @@ class AppTokens:
         if not response.content:
             return None
         try:
-            return response.json()
+            return _JSON.validate_json(response.text)
         except ValueError as e:
             raise PluginError(f"GitHub answered {url} with something that is not JSON") from e
 
@@ -164,19 +168,23 @@ class AppTokens:
     async def installations(self) -> GitHubInstallations:
         """The app's installations and each one's repositories (GET /app/installations)."""
         jwt = _jwt(self.credentials, self._clock.now())
-        found = await self._request("GET", "/app/installations", token=jwt)
+        found = _LIST.validate_python(await self._request("GET", "/app/installations", token=jwt))
         result: list[GitHubInstallation] = []
-        for item in found or []:
-            installation_id = int(item["id"])
-            account = str((item.get("account") or {}).get("login") or "")
+        for item in found:
+            installation_id = int(str(item["id"]))
+            account_info = _OBJECT.validate_python(item.get("account") or {})
+            account = str(account_info.get("login") or "")
             suspended = bool(item.get("suspended_at"))
             repos: list[str] = []
             if not suspended:
                 token = await self.token(installation_id, None, {"metadata": "read"})
-                listed = await self._request(
-                    "GET", "/installation/repositories", token=token.get_secret_value()
+                listed = _OBJECT.validate_python(
+                    await self._request(
+                        "GET", "/installation/repositories", token=token.get_secret_value()
+                    )
                 )
-                repos = [str(repo["full_name"]) for repo in (listed or {}).get("repositories", [])]
+                listed_repos = _LIST.validate_python(listed.get("repositories") or [])
+                repos = [str(repo["full_name"]) for repo in listed_repos]
             result.append(
                 GitHubInstallation(
                     id=installation_id,
@@ -192,8 +200,10 @@ class AppTokens:
             return self._installations[repo]
         jwt = _jwt(self.credentials, self._clock.now())
         owner, _, name = repo_name(repo).partition("/")
-        answer = await self._request("GET", f"/repos/{owner}/{name}/installation", token=jwt)
-        installation_id = int(answer["id"])
+        answer = _OBJECT.validate_python(
+            await self._request("GET", f"/repos/{owner}/{name}/installation", token=jwt)
+        )
+        installation_id = int(str(answer["id"]))
         self._installations[repo] = installation_id
         return installation_id
 
@@ -222,8 +232,13 @@ class AppTokens:
             body: dict[str, object] = {"permissions": dict(wanted)}
             if repo is not None:
                 body["repositories"] = [repo_name(repo).split("/")[1]]
-            answer = await self._request(
-                "POST", f"/app/installations/{installation_id}/access_tokens", token=jwt, body=body
+            answer = _OBJECT.validate_python(
+                await self._request(
+                    "POST",
+                    f"/app/installations/{installation_id}/access_tokens",
+                    token=jwt,
+                    body=body,
+                )
             )
             self.issued += 1
             token = SecretStr(str(answer["token"]))
@@ -268,12 +283,12 @@ async def convert_manifest(
             )
         raise PluginError(f"GitHub answered {response.status_code} for {url}")
     try:
-        answer = response.json()
+        answer = _OBJECT.validate_json(response.text)
     except ValueError as e:
         raise PluginError(f"GitHub answered {url} with something that is not JSON") from e
     try:
         credentials = GitHubAppCredentials(
-            app_id=int(answer["id"]),
+            app_id=int(str(answer["id"])),
             client_id=str(answer.get("client_id", "")),
             slug=str(answer["slug"]),
             private_key=SecretStr(str(answer["pem"])),

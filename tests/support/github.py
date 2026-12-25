@@ -22,13 +22,13 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Final, TypedDict
 
 # Package Imports
 import httpx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from pydantic import TypeAdapter
+from pydantic import JsonValue, TypeAdapter
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -159,6 +159,23 @@ def _key(repo: str, number: int) -> str:
     return f"{repo}#{number}"
 
 
+class _App(TypedDict):
+    id: int
+    slug: str
+    client_id: str
+    pem: str
+    name: str
+    permissions: JsonObject
+
+
+class _Installation(TypedDict):
+    id: int
+    app_id: int
+    account: str
+    repos: list[str]
+    suspended: bool
+
+
 @dataclass
 class FakeGitHub:
     """A GitHub API with state: the repositories, their pulls, comments and checks.
@@ -225,14 +242,12 @@ class FakeGitHub:
     """The JSON body of every call that had one (what udl asks for)."""
     manifest_codes: dict[str, JsonObject] = field(default_factory=dict[str, JsonObject])
     """Manifest codes waiting to be exchanged for an app, by code."""
-    apps: dict[int, dict[str, object]] = field(default_factory=dict[int, dict[str, object]])
+    apps: dict[int, _App] = field(default_factory=dict[int, _App])
     """The GitHub Apps created from manifests, by app id."""
-    installations: dict[int, dict[str, object]] = field(
-        default_factory=dict[int, dict[str, object]]
-    )
+    installations: dict[int, _Installation] = field(default_factory=dict[int, _Installation])
     """The installations of those apps, by installation id."""
-    installation_tokens: dict[str, tuple[int, str | None, dict[str, str]]] = field(
-        default_factory=dict[str, tuple[int, str | None, dict[str, str]]]
+    installation_tokens: dict[str, tuple[int, str | None, dict[str, JsonValue]]] = field(
+        default_factory=dict[str, tuple[int, str | None, dict[str, JsonValue]]]
     )
     """Issued installation tokens: (installation id, repository or None, permissions)."""
     token_requests: list[JsonObject] = field(default_factory=list[JsonObject])
@@ -271,7 +286,6 @@ class FakeGitHub:
     def take_repo(self, installation_id: int, repo: str) -> None:
         """Take a repository away from an installation."""
         repos = self.installations[installation_id]["repos"]
-        assert isinstance(repos, list)
         if repo in repos:
             repos.remove(repo)
 
@@ -493,13 +507,14 @@ class FakeGitHub:
         app_id = 1000 + len(self.apps)
         name = str(manifest.get("name") or "udl-app")
         slug = name.lower().replace(" ", "-")
-        app = {
+        permissions = manifest.get("default_permissions")
+        app: _App = {
             "id": app_id,
             "slug": slug,
             "client_id": f"Iv1.{app_id}",
             "pem": _TEST_PEM,
             "name": name,
-            "permissions": manifest.get("default_permissions") or {},
+            "permissions": permissions if isinstance(permissions, dict) else {},
         }
         self.apps[app_id] = app
         return JSONResponse(
@@ -560,7 +575,6 @@ class FakeGitHub:
         body = await self._read(request)
         self.token_requests.append(body)
         repos = installation["repos"]
-        assert isinstance(repos, list)
         chosen = body.get("repositories")
         repo: str | None = None
         if isinstance(chosen, list) and chosen:
@@ -575,7 +589,11 @@ class FakeGitHub:
         if not isinstance(permissions, dict):
             permissions = {}
         token = f"ghs_{installation_id}_{len(self.installation_tokens) + 1}"
-        self.installation_tokens[token] = (installation_id, repo, dict(permissions))
+        self.installation_tokens[token] = (
+            installation_id,
+            repo,
+            {str(key): value for key, value in permissions.items()},
+        )
         now = (self.now or (lambda: datetime.now(UTC)))()
         return JSONResponse(
             {
@@ -595,7 +613,6 @@ class FakeGitHub:
             return JSONResponse({"message": "Bad credentials"}, status_code=401)
         installation = self.installations.get(info[0])
         repos = installation["repos"] if installation is not None else []
-        assert isinstance(repos, list)
         return JSONResponse(
             {
                 "total_count": len(repos),

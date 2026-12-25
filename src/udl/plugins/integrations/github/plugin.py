@@ -541,7 +541,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         )
         owner = options.get("app_owner")
         workflows = bool(options.get("app_workflows", True))
-        permissions: dict[str, str] = {
+        permissions: dict[str, JsonValue] = {
             "contents": "write",
             "pull_requests": "write",
             "actions": "write",
@@ -575,7 +575,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         options: JsonObject,
     ) -> tuple[BaseModel, JsonObject, AccountIdentity]:
         """Exchange GitHub's manifest code, keeping the private key in the credentials."""
-        model = self.account_model.model_validate(options)
+        model = GitHubOptions.model_validate(options)
         credentials, changed = await convert_manifest(self.http, model.api_url, code)
         merged = {**options, **changed}
         return (

@@ -17,7 +17,8 @@ from udl.core.service import UDLService
 from udl.errors import NotAllowed, ReauthRequired
 from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.plugins.integrations.base import AccountStatus, ConnectMethod
-from udl.plugins.integrations.github.plugin import GitHubIntegration
+from udl.plugins.integrations.github import app as github_app
+from udl.plugins.integrations.github.plugin import GitHubIntegration, PullDetail
 from udl.plugins.registry import INTEGRATIONS
 
 REPO = "acme/widgets"
@@ -64,7 +65,7 @@ async def connect_app(service: UDLService, fake: FakeGitHub) -> str:
     fake.manifest("code-1", connection.manifest)
     done = await service.accounts.complete({"code": "code-1", "state": state})
     assert done.account.status is AccountStatus.CONNECTED
-    return done.account.id
+    return str(done.account.id)
 
 
 async def test_the_app_is_created_from_the_manifest_and_its_installations_listed(
@@ -75,6 +76,7 @@ async def test_the_app_is_created_from_the_manifest_and_its_installations_listed
     fake.install_app(app_id, 42, "acme", [REPO])
 
     found = await service.call("github_installations", {"account": "github:work"})
+    assert isinstance(found, github_app.GitHubInstallations)
 
     installations = found.installations
     assert [one.id for one in installations] == [42]
@@ -92,6 +94,7 @@ async def test_an_installation_token_asks_for_one_repo_and_only_the_needed_permi
     found = await service.call(
         "github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}
     )
+    assert isinstance(found, PullDetail)
 
     assert found.number == 7
     assert all(one["repositories"] == ["widgets"] for one in fake.token_requests)
