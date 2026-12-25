@@ -294,23 +294,33 @@ async def test_an_app_option_is_refused_with_a_token(
         )
 
 
-async def test_an_app_option_is_refused_when_changing_a_token_account(
+async def test_an_app_does_not_name_its_repositories_when_connecting(
     service: UDLService,
 ) -> None:
-    await service.connect_account(
-        ConnectAccountRequest(
-            integration="github",
-            name="work",
-            method=ConnectMethod.TOKENS,
-            options={"api_url": BASE, "repos": [REPO]},
-            tokens={"token": SecretStr(TOKEN)},
+    with pytest.raises(ConfigError, match="repos") as refused:
+        await service.connect_account(
+            ConnectAccountRequest(
+                integration="github",
+                name="work",
+                method=ConnectMethod.APP,
+                options={"api_url": BASE, "repos": [REPO]},
+            )
         )
+    assert refused.value.hint is not None
+    assert "installed" in refused.value.hint
+
+
+async def test_an_app_account_chooses_its_repositories_after_it_is_installed(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    await connect_app(service, fake)
+    fake.install_app(next(iter(fake.apps)), 42, "acme", [REPO])
+
+    changed = await service.set_account(
+        SetAccountRequest(account="github:work", options={"repos": [REPO]})
     )
 
-    with pytest.raises(ConfigError, match="app_name"):
-        await service.set_account(
-            SetAccountRequest(account="github:work", options={"app_name": "udl-test"})
-        )
+    assert changed.options["repos"] == [REPO]
 
 
 async def test_forgetting_an_app_drops_its_cached_tokens(

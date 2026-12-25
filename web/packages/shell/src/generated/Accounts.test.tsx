@@ -43,7 +43,7 @@ function githubOptionsSchema() {
 	return {
 		type: "object",
 		properties: {
-			repos: { type: "array", "x-udl-ui": { label: "Repositories" } },
+			repos: { type: "array", "x-udl-ui": { label: "Repositories", methods: ["tokens"] } },
 			app_owner: { type: "string", "x-udl-ui": { label: "For whom", methods: ["app"] } },
 			app_name: { type: "string", "x-udl-ui": { label: "App name", methods: ["app"] } },
 			app_workflows: {
@@ -463,7 +463,7 @@ describe("an integration's accounts", () => {
 		expect(screen.getByLabelText("For whom")).toBeDefined();
 		expect(screen.getByLabelText("App name")).toBeDefined();
 		expect(screen.getByLabelText("May change workflow files")).toBeDefined();
-		expect(screen.getByLabelText("Repositories")).toBeDefined();
+		expect(screen.queryByLabelText("Repositories")).toBeNull();
 		expect(screen.queryByLabelText("app_id")).toBeNull();
 		expect(screen.queryByLabelText("app_slug")).toBeNull();
 		expect(screen.queryByLabelText("client_id")).toBeNull();
