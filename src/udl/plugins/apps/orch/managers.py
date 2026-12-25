@@ -49,10 +49,11 @@ def switched_on(powers: ManagerPowers | None) -> frozenset[str]:
     from udl.core.operations import OperationRegistry
     from udl.people.permissions import (
         agent_access_roles,
+        evaluate_for,
         required_permission,
         workspace_statements,
     )
-    from udl.people.policy import WORKSPACE, evaluate
+    from udl.people.policy import WORKSPACE
     from udl.plugins.registry import PluginRegistry
 
     given = tuple(power for power in POWERS if getattr(powers, power))
@@ -67,8 +68,10 @@ def switched_on(powers: ManagerPowers | None) -> frozenset[str]:
     return frozenset(
         op.name
         for op in ops
-        if evaluate(statements, required_permission(op), WORKSPACE).allowed
-        and not evaluate(supervisor, required_permission(op), WORKSPACE).allowed
+        if evaluate_for(statements, required_permission(op), op.hints.narrow, WORKSPACE).allowed
+        and not evaluate_for(
+            supervisor, required_permission(op), op.hints.narrow, WORKSPACE
+        ).allowed
     )
 
 
