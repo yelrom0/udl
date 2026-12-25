@@ -5429,6 +5429,7 @@ class Orch(AppPlugin[OrchSettings]):
                 repo=repo,
                 shells=service.hosts,
                 clock=self.clock,
+                service=service,
             )
             if not behind:
                 return
@@ -6035,7 +6036,9 @@ class Orch(AppPlugin[OrchSettings]):
                 repo_of=self._repo_of,
                 events=AppEvents(service.bus, self.name, self.event_types()),
             )
-        checked = await space.check_push(task, repo=repo, shell=shell, records=self.records)
+        checked = await space.check_push(
+            task, repo=repo, shell=shell, records=self.records, service=service
+        )
         passed = await gates.passed_gate(
             project=task.project,
             task=task.key,
@@ -6056,6 +6059,7 @@ class Orch(AppPlugin[OrchSettings]):
                     title=request.title,
                     body=request.body,
                     ran=ran,
+                    max_mib=self.settings.push_max_mib,
                 )
                 return result.model_copy(
                     update={"ahead": 0, "job": passed.id, "state": GateState.PASSED}
@@ -6082,6 +6086,7 @@ class Orch(AppPlugin[OrchSettings]):
                 title=request.title,
                 body=request.body,
                 ran=ran,
+                max_mib=self.settings.push_max_mib,
             )
             return result.model_copy(update={"ahead": 0})
         job = await gates.submit(
@@ -6189,7 +6194,9 @@ class Orch(AppPlugin[OrchSettings]):
                 settings=self.settings,
                 repo_of=self._repo_of,
             )
-        checked = await space.check_checks(task, repo=repo, shell=shell, records=self.records)
+        checked = await space.check_checks(
+            task, repo=repo, shell=shell, records=self.records, service=service
+        )
         job = await gates.submit(
             project=task.project,
             task=task.key,

@@ -151,9 +151,19 @@ class GhPull(GhModel):
         """The commit at its head (GitHub leaves it out where it has none)."""
 
 
+class GhCheckOutput(GhModel):
+    """What a check run printed."""
+
+    title: str | None = None
+    summary: str | None = None
+    text: str | None = None
+
+
 class GhCheckRun(GhModel):
     """One check run of a commit."""
 
+    id: int = 0
+    """Its number (for reading its annotations)."""
     name: str
     """Its name (e.g. the job that ran)."""
     status: str
@@ -167,6 +177,8 @@ class GhCheckRun(GhModel):
     """When it started (None: GitHub did not say)."""
     completed_at: AwareDatetime | None = None
     """When it concluded (None: it has not)."""
+    output: GhCheckOutput | None = None
+    """What it printed (the summary often says why it failed)."""
 
 
 class GhComment(GhModel):

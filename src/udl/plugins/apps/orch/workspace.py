@@ -35,7 +35,7 @@ from udl.hosts import Host, HostName, HostShell, HostTransport
 from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch import job_tmp
+from udl.plugins.apps.orch import appgit, job_tmp
 from udl.plugins.apps.orch.links import pull_ref
 from udl.plugins.apps.orch.models import (
     CANCELLED,
@@ -81,6 +81,7 @@ class RepoLike(Protocol):
     project: str
     name: str
     github: str
+    account: str
     base_branch: str
     gate: list[str]
     checks: dict[str, list[str]]
@@ -130,6 +131,7 @@ async def prepare(
     shell: HostShell,
     stacked_on: str | None = None,
     tasks: TaskRecords | None = None,
+    service: UDLService | None = None,
 ) -> Worktree:
     """`task`'s worktree on `host`, made off `stacked_on` (or the repo's base branch).
 
@@ -152,7 +154,10 @@ async def prepare(
     found = Worktree(host=host.name, path=path, branch=branch, base=base)
     if await _branch_of(shell, path) == branch:
         return await _saved(found, task=task, tasks=tasks)
-    await _git(shell, ["-C", checkout, "fetch", "origin"])
+    if service is not None and await appgit.is_app_repo(service, repo):
+        await appgit.fetch_to_host(service, repo, shell, checkout, within=GIT)
+    else:
+        await _git(shell, ["-C", checkout, "fetch", "origin"])
     if await _has_branch(shell, checkout, branch):
         raise NotAllowed(
             f"there is already a branch {branch!r} in {repo.github}",
@@ -360,6 +365,7 @@ async def check_push(
     repo: RepoLike,
     shell: HostShell,
     records: AppRecords,
+    service: UDLService | None = None,
 ) -> PushCheck:
     """Check `task` is ready to push: no uncommitted work, no commits on the branch this task did
     not push, and rebase on what it is built on when that has moved (27.5). This is the quick
@@ -382,15 +388,20 @@ async def check_push(
     # refused rather than overwritten, and the lease pinned to origin's tip means the same holds
     # for a push to the branch while the gate runs, 27.5.)
     seen = await _sha_of(shell, path, _pushed(branch))
-    await _git(shell, ["-C", path, "fetch", "origin"])
-    moved = await _sha_of(shell, path, f"origin/{branch}")
+    app_repo = service is not None and await appgit.is_app_repo(service, repo)
+    if app_repo:
+        if service is None:
+            raise NotAllowed("An app repository needs a service")
+        await appgit.fetch_to_host(service, repo, shell, path, within=GIT)
+        moved = await appgit.remote_branch_sha(service, repo, branch, within=GIT) or ""
+    else:
+        await _git(shell, ["-C", path, "fetch", "origin"])
+        moved = await _sha_of(shell, path, f"origin/{branch}")
     if moved and moved != seen and not await _contains(shell, path, moved):
+        rebase = f"git rebase origin/{branch}" if app_repo else f"git pull --rebase origin {branch}"
         raise NotAllowed(
             f"{branch!r} has commits this worktree does not",
-            hint=(
-                f"Someone else pushed to it: `git pull --rebase origin {branch}` in the worktree,"
-                " then push again."
-            ),
+            hint=f"Someone else pushed to it: `{rebase}` in the worktree, then push again.",
         )
     if task.stacked_on:
         base = await _rebase_stacked(task, repo=repo, shell=shell, path=path, records=records)
@@ -468,6 +479,7 @@ async def check_checks(
     repo: RepoLike,
     shell: HostShell,
     records: AppRecords,
+    service: UDLService | None = None,
 ) -> PushCheck:
     """Check `task` is ready for a named check (63.2): its worktree, its branch, no uncommitted
     work, and the head and base commit the check belongs to."""
@@ -483,7 +495,10 @@ async def check_checks(
             f"{task.key!r} has uncommitted work",
             hint=_summary(dirty),
         )
-    await _git(shell, ["-C", path, "fetch", "origin"])
+    if service is not None and await appgit.is_app_repo(service, repo):
+        await appgit.fetch_to_host(service, repo, shell, path, within=GIT)
+    else:
+        await _git(shell, ["-C", path, "fetch", "origin"])
     origin_sha = await _sha_of(shell, path, f"origin/{branch}")
     onto = await _built_on(task, repo=repo, records=records)
     base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
@@ -643,21 +658,36 @@ async def finish_push(
     title: str | None,
     body: str | None,
     ran: GateRun,
+    max_mib: int = 512,
 ) -> PushResult:
     """Finish a push after its gate passed: git push with the lease pinned to origin's tip,
     `refs/udl/pushed`, the pull request and its link on the task (27.5)."""
     path, branch = check.path, check.branch
-    await _git(
-        shell,
-        [
-            "-C",
-            path,
-            "push",
-            *_lease(branch, check.origin_sha),
-            "origin",
-            f"{check.sha}:refs/heads/{branch}",
-        ],
-    )
+    if await appgit.is_app_repo(service, repo):
+        await appgit.push_from_host(
+            service,
+            repo,
+            shell,
+            worktree=path,
+            branch=branch,
+            sha=check.sha,
+            base=check.base,
+            origin_sha=check.origin_sha,
+            within=GIT,
+            max_mib=max_mib,
+        )
+    else:
+        await _git(
+            shell,
+            [
+                "-C",
+                path,
+                "push",
+                *_lease(branch, check.origin_sha),
+                "origin",
+                f"{check.sha}:refs/heads/{branch}",
+            ],
+        )
     await _git(
         shell,
         ["-C", path, "update-ref", _pushed(branch), check.sha],
@@ -721,7 +751,7 @@ async def push(
     a gate the kernel stops at the cap, or one udl stops at its time, pushes nothing and says
     which it was; `cleanup` (the repo's own argv) runs in the worktree after either, and what it
     says is added to the refusal."""
-    check = await check_push(task, repo=repo, shell=shell, records=records)
+    check = await check_push(task, repo=repo, shell=shell, records=records, service=service)
     ran = await run_gate(
         task,
         repo=repo,

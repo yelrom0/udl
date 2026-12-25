@@ -30,6 +30,9 @@ interface Account {
 	readonly enabled: boolean;
 	readonly access: readonly string[];
 	readonly connected_at: string | null;
+	readonly method: string;
+	readonly options: JsonObject;
+	readonly identity: { readonly display?: string } | null;
 }
 
 /** What udl says checking one ended in (`AccountHealth`, as the page reads it). */
@@ -50,6 +53,7 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 	const [accounts, setAccounts] = useState<readonly Account[] | null>(null);
 	const [said, setSaid] = useState<{ message: string; hint: string | null } | null>(null);
 	const [checked, setChecked] = useState<Record<string, Health>>({});
+	const [choosing, setChoosing] = useState<string | null>(null);
 	const live = useRef(true);
 
 	useEffect(() => {
@@ -73,6 +77,9 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 							enabled: one.enabled,
 							access: one.access ?? [],
 							connected_at: one.connected_at ?? null,
+							method: one.method ?? "oauth",
+							options: jsonObject(one.options ?? {}),
+							identity: one.identity ?? null,
 						})),
 				);
 			}
@@ -180,6 +187,27 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 										>
 											Check
 										</button>
+										{account.method === "app" && (
+											<>
+												{typeof account.options.app_slug === "string" && (
+													<a
+														className="btn btn-xs"
+														href={`https://github.com/apps/${account.options.app_slug}/installations/new`}
+														target="_blank"
+														rel="noreferrer"
+													>
+														Install the app on GitHub
+													</a>
+												)}
+												<button
+													type="button"
+													className="btn btn-xs"
+													onClick={() => setChoosing(account.id)}
+												>
+													Choose the repos
+												</button>
+											</>
+										)}
 										<button
 											type="button"
 											className="btn btn-xs btn-error"
@@ -193,6 +221,17 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 						</tbody>
 					</table>
 				</div>
+			)}
+			{choosing !== null && accounts !== null && (
+				<RepoChooser
+					account={accounts.find((one) => one.id === choosing) ?? null}
+					api={api}
+					onSaved={() => {
+						setChoosing(null);
+						void read();
+					}}
+					onCancel={() => setChoosing(null)}
+				/>
 			)}
 			{contributed("accountSetup", plugin.name, registry) ? (
 				<PluginSlot
@@ -216,6 +255,17 @@ export function AccountsTab({ plugin, api, registry = shellRegistry }: AccountsT
 
 /** The form that connects an account: its name, what for, its tokens, and how (when the
  * integration offers more than one way). */
+/** The options a form starts with: the ticked checkboxes its schema defaults to on. */
+function defaultOptions(schema: JsonObject): JsonObject {
+	const fields = jsonObject(schema.properties ?? {});
+	const chosen: JsonObject = {};
+	for (const [name, field] of Object.entries(fields)) {
+		const one = jsonObject(field);
+		if (one.default === true) chosen[name] = true;
+	}
+	return chosen;
+}
+
 function ConnectForm({
 	plugin,
 	accounts,
@@ -232,14 +282,22 @@ function ConnectForm({
 	const [access, setAccess] = useState<string[]>(accounts.access_levels.slice(0, 1));
 	const [method, setMethod] = useState<string>(accounts.connect[0] ?? "oauth");
 	const [tokens, setTokens] = useState<JsonObject>({});
-	const [options, setOptions] = useState<JsonObject>({});
+	const optionsSchema = jsonObject(accounts.options_schema);
+	const [options, setOptions] = useState<JsonObject>(() => defaultOptions(optionsSchema));
 	const [said, setSaid] = useState<{ message: string; hint: string | null } | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [waiting, setWaiting] = useState<string | null>(null);
+	const [manifest, setManifest] = useState<{ action: string; manifest: JsonObject } | null>(null);
 
 	const tokensWanted = method === "tokens";
-	const optionsSchema = jsonObject(accounts.options_schema);
-	const optionsFields = fieldsOf(optionsSchema);
+	const appWanted = method === "app";
+	const optionsFields = fieldsOf(optionsSchema).filter((one) => {
+		const name = String(one.name);
+		if (name === "app_id" || name === "app_slug" || name === "client_id") return false;
+		if (["app_owner", "app_name", "app_workflows"].includes(name)) return appWanted;
+		if (name === "repos") return tokensWanted;
+		return true;
+	});
 
 	const connect = async () => {
 		setBusy(true);
@@ -258,7 +316,10 @@ function ConnectForm({
 			// (OAuth: udl is waiting for the browser to come back, and the page says where to go.
 			// Left out is no OAuth at all, not one without a page.)
 			const page = answered.authorization_url ?? null;
-			if (page !== null) {
+			const posted = jsonObject(answered.manifest ?? {});
+			if (page !== null && appWanted && Object.keys(posted).length > 0) {
+				setManifest({ action: page, manifest: posted });
+			} else if (page !== null) {
 				setWaiting(page);
 			} else {
 				setName("");
@@ -327,7 +388,7 @@ function ConnectForm({
 						>
 							{accounts.connect.map((way) => (
 								<option key={way} value={way}>
-									{way}
+									{way === "app" ? "GitHub App" : way === "tokens" ? "Token" : way}
 								</option>
 							))}
 						</select>
@@ -340,14 +401,29 @@ function ConnectForm({
 						onChange={setTokens}
 					/>
 				)}
+				{appWanted && (
+					<p className="text-xs opacity-70">
+						The app asks for contents, pull requests and actions (write), checks, statuses and
+						metadata (read); workflow files (write) only with the tick.
+					</p>
+				)}
 				{optionsFields.length > 0 && (
 					<SchemaForm schema={optionsSchema} value={options} onChange={setOptions} />
 				)}
 				<div className="card-actions items-center">
 					<button type="submit" className="btn btn-primary btn-sm" disabled={busy || name === ""}>
-						{method === "oauth" ? "Sign in" : "Connect"}
+						{appWanted ? "Create an app for udl" : method === "oauth" ? "Sign in" : "Connect"}
 					</button>
 				</div>
+				{manifest !== null && (
+					<form method="post" action={manifest.action} className="flex flex-col gap-2">
+						<input type="hidden" name="manifest" value={JSON.stringify(manifest.manifest)} />
+						<p className="text-sm">GitHub asks you to confirm the app, then sends you back here.</p>
+						<button type="submit" className="btn btn-primary btn-sm">
+							Continue to GitHub
+						</button>
+					</form>
+				)}
 				{waiting !== null && (
 					<output className="alert">
 						<span>
@@ -371,6 +447,116 @@ function ConnectForm({
 	);
 }
 
+/** The repositories a GitHub App installation may use, chosen and saved on the account. */
+function RepoChooser({
+	account,
+	api,
+	onSaved,
+	onCancel,
+}: {
+	readonly account: Account | null;
+	readonly api: UdlApi;
+	readonly onSaved: () => void;
+	readonly onCancel: () => void;
+}) {
+	const [repos, setRepos] = useState<readonly string[] | null>(null);
+	const [selected, setSelected] = useState<string[]>(
+		Array.isArray(account?.options.repos)
+			? account.options.repos.filter((one): one is string => typeof one === "string")
+			: [],
+	);
+	const [said, setSaid] = useState<{ message: string; hint: string | null } | null>(null);
+	const [busy, setBusy] = useState(false);
+	useEffect(() => {
+		if (account === null) return;
+		void (async () => {
+			try {
+				const found = await api.call("github_installations", {
+					account: account.account,
+				});
+				const all: string[] = [];
+				for (const one of found.installations ?? []) {
+					if (one.suspended === true) continue;
+					for (const repo of one.repos ?? []) all.push(repo);
+				}
+				setRepos(all);
+			} catch (error) {
+				setSaid(saidBy(error));
+				setRepos([]);
+			}
+		})();
+	}, [account, api]);
+	if (account === null) return null;
+	const save = async () => {
+		setBusy(true);
+		setSaid(null);
+		try {
+			await api.call("set_account", { options: { repos: selected } }, { account: account.account });
+			onSaved();
+		} catch (error) {
+			setSaid(saidBy(error));
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<section className="card bg-base-200">
+			<div className="card-body gap-3">
+				<h3 className="card-title">Choose the repos for {account.account}</h3>
+				{repos === null && <p className="opacity-70">Reading the app's installations…</p>}
+				{repos !== null && repos.length === 0 && (
+					<p className="opacity-70">
+						No installation yet. Install the app on GitHub first, then come back.
+					</p>
+				)}
+				{repos !== null && repos.length > 0 && (
+					<fieldset className="form-control">
+						<legend className="label-text">Repositories</legend>
+						{repos.map((repo) => (
+							<label key={repo} className="label cursor-pointer justify-start gap-2">
+								<input
+									type="checkbox"
+									className="checkbox checkbox-sm"
+									checked={selected.includes(repo)}
+									onChange={(event) =>
+										setSelected((chosen) =>
+											event.target.checked
+												? [...chosen, repo]
+												: chosen.filter((one) => one !== repo),
+										)
+									}
+								/>
+								<span className="label-text">{repo}</span>
+							</label>
+						))}
+					</fieldset>
+				)}
+				{said !== null && (
+					<div role="alert" className="alert alert-error">
+						<span>
+							{said.message}
+							{said.hint !== null && <span className="block text-xs opacity-80">{said.hint}</span>}
+						</span>
+					</div>
+				)}
+				<div className="card-actions">
+					<button
+						type="button"
+						className="btn btn-primary btn-sm"
+						disabled={busy || repos === null || repos.length === 0}
+						onClick={() => void save()}
+					>
+						Save the repos
+					</button>
+					<button type="button" className="btn btn-ghost btn-sm" onClick={onCancel}>
+						Cancel
+					</button>
+				</div>
+			</div>
+		</section>
+	);
+}
+
 /** `values`'s text values only (a token's value is a string, and a secret is never drawn back). */
 function strings(values: JsonObject): Record<string, string> {
 	const said: Record<string, string> = {};
@@ -383,7 +569,7 @@ function strings(values: JsonObject): Record<string, string> {
 }
 
 /** How an account connects, as the API names the ways (`ConnectMethod`). */
-const CONNECT_METHODS = ["oauth", "tokens", "none"] as const;
+const CONNECT_METHODS = ["oauth", "tokens", "none", "app"] as const;
 
 function isConnectMethod(value: string): value is (typeof CONNECT_METHODS)[number] {
 	return (CONNECT_METHODS as readonly string[]).includes(value);
