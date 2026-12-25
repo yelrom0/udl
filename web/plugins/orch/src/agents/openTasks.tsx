@@ -1,5 +1,6 @@
 import { useNow } from "../inbox/now";
 import type { OpenTask } from "../model";
+import { workspaceHref } from "../workspace";
 
 /** How long something has been so, in words: `4 min`, `2 h`, `1 d`. */
 export function elapsedWords(since: string | null, now: number): string {
@@ -28,6 +29,9 @@ export function waitWords(task: OpenTask, now: number): string {
 	if (task.state === "working") {
 		return "working";
 	}
+	if (task.state === "idle") {
+		return "not running";
+	}
 	if (task.state === "set_aside") {
 		return withTime("set aside");
 	}
@@ -47,16 +51,6 @@ export function waitWords(task: OpenTask, now: number): string {
 		default:
 			return withTime("waiting");
 	}
-}
-
-/** Keeps the workspace in the page's address (`/ui/w/<name>/...`) when linking within it. */
-function workspaceHref(path: string): string {
-	const match = /^\/ui\/w\/([^/]+)(?:\/|$)/.exec(window.location.pathname);
-	const name = match?.[1];
-	if (name === undefined) {
-		return path;
-	}
-	return path.replace(/^\/ui(?=\/)/, "/" + `ui/w/${name}`);
 }
 
 /** Where a gate job's output is read: its task's Tests section (63.5). */

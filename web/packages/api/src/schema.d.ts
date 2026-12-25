@@ -10574,10 +10574,11 @@ export interface components {
             stacked_on?: string | null;
             /**
              * State
-             * @description What the agent is doing with it: working on it, waiting for something, or set aside.
+             * @description What the agent is doing with it: working on it, waiting for something, set aside, or idle
+             *     (in progress with no running session).
              * @enum {string}
              */
-            state: "working" | "waiting" | "set_aside";
+            state: "working" | "waiting" | "set_aside" | "idle";
             /**
              * Title
              * @description What it is, in a line.

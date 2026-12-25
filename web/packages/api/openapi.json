@@ -11555,11 +11555,12 @@
             "title": "Stacked On"
           },
           "state": {
-            "description": "What the agent is doing with it: working on it, waiting for something, or set aside.",
+            "description": "What the agent is doing with it: working on it, waiting for something, set aside, or idle\n(in progress with no running session).",
             "enum": [
               "working",
               "waiting",
-              "set_aside"
+              "set_aside",
+              "idle"
             ],
             "title": "State",
             "type": "string"
