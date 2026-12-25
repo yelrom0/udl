@@ -172,6 +172,46 @@ test("with the chat open, choosing on a task's page keeps its address and the bo
 	}
 });
 
+test("choosing another project on a question's page opens that project's Q&A list (45.12)", async ({
+	page,
+}) => {
+	await seed(page);
+	await call(page, "set_feature", { project: "udl", key: "q-open", title: "Question feature" });
+	await call(page, "set_task", {
+		project: "udl",
+		key: "q-open.1",
+		feature: "q-open",
+		title: "A task with a question",
+	});
+	const asked = (await call(page, "ask", {
+		project: "udl",
+		task: "q-open.1",
+		title: "Only in the first project",
+		text: "This question exists in udl only.",
+		blocking: false,
+	})) as { key?: string };
+	const key = asked.key ?? "";
+	expect(key).not.toBe("");
+	try {
+		await gotoWorkspace(page, `/ui/p/orch/questions/${key}?project=udl`);
+		await expect(page.getByRole("heading", { level: 1, name: "Q&A" })).toBeVisible();
+		await expect(page.getByRole("heading", { name: "Only in the first project" })).toBeVisible();
+		await page.getByRole("button", { name: "udl", exact: true }).click();
+		await page.getByRole("option", { name: /The Second Project/ }).click();
+		await expect(page).toHaveURL(/\/p\/orch\/questions\?project=z-e2e-second/);
+		await expect(page.getByRole("heading", { level: 1, name: "Q&A" })).toBeVisible();
+		await expect(page.getByRole("alert")).toHaveCount(0);
+		await expect(page.getByRole("heading", { name: "Only in the first project" })).toHaveCount(0);
+	} finally {
+		await cancelTask(page, "udl", "q-open.1");
+		try {
+			await call(page, "answer", { project: "udl", key, answer: "done" });
+		} catch {
+			// (The question may not have been asked when the test failed before that.)
+		}
+	}
+});
+
 test("the project menu stays inside the window at every width, with a long workspace name beside it (45.13)", async ({
 	page,
 }) => {
