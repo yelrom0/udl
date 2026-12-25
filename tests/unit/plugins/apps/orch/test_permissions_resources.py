@@ -266,6 +266,7 @@ async def test_list_mentionable_is_a_project_operation_refused_to_guests_and_out
     resource = await resource_of(op, service, op.request.model_construct())
     registered = service.operations.get("orch_list_mentionable")
 
+    assert isinstance(resource, str)
     assert resource == "project:udl"
     assert not evaluate(BUILT_IN_ROLES["guest"], required_permission(registered), resource).allowed
     assert not evaluate(
