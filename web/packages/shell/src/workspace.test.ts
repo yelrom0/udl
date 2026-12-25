@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	basePath,
 	currentWorkspace,
+	routeToWorkspace,
 	setCurrentWorkspace,
 	WORKSPACE_HEADER,
 	withWorkspaceQuery,
 	workspaceFetch,
+	workspaceFreePath,
 	workspaceFromLocation,
 	workspacePath,
 } from "./workspace";
@@ -64,6 +66,126 @@ describe("the workspace a page shows", () => {
 		expect(basePath()).toBe("/ui");
 		window.history.replaceState({}, "", "/login");
 		expect(basePath()).toBe("/ui");
+	});
+
+	it("leaves the sign-in and other workspace-free addresses alone", () => {
+		for (const path of [
+			"/ui/login",
+			"/ui/invite/abc",
+			"/ui/reset",
+			"/ui/pair",
+			"/ui/authorize",
+			"/ui/device/extra",
+		]) {
+			expect(workspaceFreePath(path)).toBe(true);
+		}
+		for (const path of ["/ui", "/ui/tasks", "/ui/w/acme/tasks"]) {
+			expect(workspaceFreePath(path)).toBe(false);
+		}
+	});
+
+	it("sends a plain page to the last workspace, else default, else the first", async () => {
+		const replace = vi.fn();
+		const where = { pathname: "/ui/tasks", search: "?x=1", hash: "#h" };
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				if (String(input).includes("workspaces")) {
+					return new Response(JSON.stringify({ workspaces: ["acme", "other"] }));
+				}
+				return new Response(JSON.stringify({ workspace: { name: "other" } }));
+			}),
+		);
+		expect(await routeToWorkspace({ location: where, replace })).toBe(false);
+		expect(replace).toHaveBeenCalledWith("/ui/w/other/tasks?x=1#h");
+
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				if (String(input).includes("workspaces")) {
+					return new Response(JSON.stringify({ workspaces: ["acme", "default"] }));
+				}
+				return new Response(JSON.stringify({ workspace: { name: "gone" } }));
+			}),
+		);
+		await routeToWorkspace({ location: where, replace });
+		expect(replace).toHaveBeenLastCalledWith("/ui/w/default/tasks?x=1#h");
+
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				if (String(input).includes("workspaces")) {
+					return new Response(JSON.stringify({ workspaces: ["acme"] }));
+				}
+				return new Response(JSON.stringify({ workspace: "bad" }));
+			}),
+		);
+		await routeToWorkspace({ location: where, replace });
+		expect(replace).toHaveBeenLastCalledWith("/ui/w/acme/tasks?x=1#h");
+	});
+
+	it("draws the page as it is when the workspace list cannot be read", async () => {
+		const replace = vi.fn();
+		const where = { pathname: "/ui", search: "", hash: "" };
+		for (const answer of [
+			() => new Response("no", { status: 500 }),
+			() => new Response(JSON.stringify({ workspaces: [] })),
+			() => new Response(JSON.stringify({})),
+			() => {
+				throw new Error("offline");
+			},
+		]) {
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async () => answer()),
+			);
+			expect(await routeToWorkspace({ location: where, replace })).toBe(true);
+		}
+		expect(replace).not.toHaveBeenCalled();
+	});
+
+	it("keeps the plain address for workspace-free pages and addresses already in a workspace", async () => {
+		const replace = vi.fn();
+		const fetch = vi.fn();
+		vi.stubGlobal("fetch", fetch);
+		for (const pathname of ["/ui/w/acme/tasks", "/other", "/ui/login", "/ui/pair"]) {
+			expect(
+				await routeToWorkspace({ location: { pathname, search: "", hash: "" }, replace }),
+			).toBe(true);
+		}
+		expect(fetch).not.toHaveBeenCalled();
+		expect(replace).not.toHaveBeenCalled();
+	});
+
+	it("draws the page after two seconds at the latest when the list hangs", async () => {
+		const replace = vi.fn();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => new Promise<Response>(() => {})),
+		);
+		expect(
+			await routeToWorkspace({
+				location: { pathname: "/ui", search: "", hash: "" },
+				replace,
+				timeoutMs: 5,
+			}),
+		).toBe(true);
+		expect(replace).not.toHaveBeenCalled();
+	});
+
+	it("still chooses when the remembered workspace cannot be read", async () => {
+		const replace = vi.fn();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				if (String(input).includes("workspaces")) {
+					return new Response(JSON.stringify({ workspaces: ["acme"] }));
+				}
+				return new Response("no", { status: 500 });
+			}),
+		);
+		await routeToWorkspace({ location: { pathname: "/ui/", search: "", hash: "" }, replace });
+		expect(replace).toHaveBeenCalledWith("/ui/w/acme/");
 	});
 
 	it("leaves a default workspace's requests untouched and handles every input kind", async () => {

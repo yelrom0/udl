@@ -10,7 +10,6 @@ import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { isSaid, onUnauthorized } from "../api";
 import { usePeople } from "../people/store";
-import { workspaceFetch } from "../workspace";
 import { preferences } from "./preferences";
 
 export type SessionState = "unknown" | "signed-in" | "signed-out";
@@ -42,7 +41,7 @@ export class SignInError extends Error {
 export async function check(): Promise<SessionState> {
 	// (Any answer but a 401 is a signed-in page: a 500 is udl's, not the session's. A plain
 	// `fetch` rather than the typed client: this is a probe, not data.)
-	const response = await workspaceFetch("/sites?limit=1", { credentials: "same-origin" });
+	const response = await fetch("/sites?limit=1", { credentials: "same-origin" });
 	const state: SessionState = response.status === 401 ? "signed-out" : "signed-in";
 	session.setState({ state });
 	return state;
@@ -76,7 +75,7 @@ export async function pair(code: string): Promise<void> {
 }
 
 async function postSession(body: Record<string, string>): Promise<void> {
-	const answer = await workspaceFetch("/session", {
+	const answer = await fetch("/session", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify(body),
@@ -92,7 +91,7 @@ async function postSession(body: Record<string, string>): Promise<void> {
 
 /** Sign out: udl drops the session, and the page goes back to the login page. */
 export async function signOut(): Promise<void> {
-	await workspaceFetch("/session", {
+	await fetch("/session", {
 		method: "DELETE",
 		headers: { "X-UDL-CSRF": "1" },
 	});

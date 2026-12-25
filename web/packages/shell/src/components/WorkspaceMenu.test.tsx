@@ -68,6 +68,7 @@ describe("the workspace menu", () => {
 		vi.stubGlobal("fetch", listing({ workspaces: ["acme", "other"] }));
 		setCurrentWorkspace("acme");
 		render(<WorkspaceMenu />);
+		fireEvent.click(await screen.findByLabelText("Workspace: acme"));
 		fireEvent.click(await screen.findByRole("button", { name: "other" }));
 		await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
 	});
@@ -91,6 +92,36 @@ describe("the workspace menu", () => {
 		expect(container.querySelector("[data-testid=workspace-menu]")).toBeNull();
 	});
 
+	it("says when the workspace is not available and still offers another one", async () => {
+		vi.stubGlobal("fetch", listing({ workspaces: ["acme", "other"] }));
+		setCurrentWorkspace("gone");
+		const assign = vi.fn();
+		render(<WorkspaceMenu navigate={assign} />);
+		expect((await screen.findByRole("alert")).textContent).toContain(
+			"The workspace “gone” is not available. Choose another workspace.",
+		);
+		fireEvent.click(screen.getByLabelText("Workspace: gone"));
+		fireEvent.click(screen.getByRole("button", { name: "acme" }));
+		await waitFor(() => expect(assign).toHaveBeenCalled());
+	});
+
+	it("closes on a choice, on Escape and on a click elsewhere", async () => {
+		vi.stubGlobal("fetch", listing({ workspaces: ["acme", "other"] }));
+		setCurrentWorkspace("acme");
+		render(<WorkspaceMenu navigate={vi.fn()} />);
+		const toggle = await screen.findByLabelText("Workspace: acme");
+		fireEvent.click(toggle);
+		expect(screen.getByRole("button", { name: "other" })).toBeTruthy();
+		fireEvent.keyDown(window, { key: "Escape" });
+		expect(screen.queryByRole("button", { name: "other" })).toBeNull();
+		fireEvent.click(toggle);
+		fireEvent.mouseDown(document.body);
+		expect(screen.queryByRole("button", { name: "other" })).toBeNull();
+		fireEvent.click(toggle);
+		fireEvent.click(screen.getByRole("button", { name: "other" }));
+		expect(screen.queryByRole("button", { name: "other" })).toBeNull();
+	});
+
 	it("goes on to the chosen workspace even when the preference cannot be kept", async () => {
 		const fetch = vi.fn(async (input: RequestInfo | URL) => {
 			const url = String(input);
@@ -106,6 +137,7 @@ describe("the workspace menu", () => {
 		window.history.replaceState({}, "", "/ui/w/acme");
 		const assign = vi.fn();
 		render(<WorkspaceMenu navigate={assign} />);
+		fireEvent.click(await screen.findByLabelText("Workspace: acme"));
 		fireEvent.click(await screen.findByRole("button", { name: "other" }));
 		await waitFor(() => expect(assign).toHaveBeenCalledWith("/ui/w/other/"));
 	});
