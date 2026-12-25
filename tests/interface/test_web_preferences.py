@@ -593,6 +593,66 @@ async def test_a_stream_opens_in_the_workspace_named_in_its_address(tmp_path: Pa
             assert got in {403, 404}, (refused, got)
 
 
+async def test_an_open_stream_closes_when_the_person_is_removed_from_its_workspace(
+    tmp_path: Path,
+) -> None:
+    from udl.people.memberships import Memberships
+
+    async with hub_client(tmp_path) as (client, app, hub, _harness):
+        await person_cookie(client, app, "bob")
+        token = client.cookies.get(SESSION_COOKIE)
+        assert token
+        started = asyncio.Event()
+        ended = asyncio.Event()
+        incoming: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+        status: list[int] = []
+
+        async def receive() -> dict[str, object]:
+            return await incoming.get()
+
+        async def send(message: dict[str, object]) -> None:
+            if message["type"] == "http.response.start":
+                status.append(int(message["status"]))  # type: ignore[arg-type]
+                started.set()
+            elif message["type"] == "http.response.body" and not message.get("more_body", False):
+                ended.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/events/stream",
+            "raw_path": b"/events/stream",
+            "query_string": b"workspace=other",
+            "headers": [
+                (b"host", b"127.0.0.1:8765"),
+                (b"cookie", f"{SESSION_COOKIE}={token}".encode()),
+            ],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 8765),
+        }
+        task = asyncio.create_task(app(scope, receive, send))  # type: ignore[arg-type]
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            assert status[0] == 200
+            async def noop(_user: str, _workspace: str) -> None:
+                return None
+
+            memberships = Memberships(hub, on_removed=noop)
+            assert await memberships.remove("bob", "other")
+            await asyncio.wait_for(ended.wait(), 2)
+        finally:
+            incoming.put_nowait({"type": "http.disconnect"})
+            try:
+                await asyncio.wait_for(task, 2)
+            except TimeoutError:
+                task.cancel()
+        answer = await client.get("/session/workspaces")
+        assert answer.json() == {"workspaces": ["default"]}
+
+
 async def test_the_workspace_in_the_address_is_ignored_on_every_other_route() -> None:
     import re
 

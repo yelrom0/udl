@@ -19,6 +19,11 @@ export function scopedKey(base: string): string {
 	return workspace === null || workspace === "default" ? base : `${base}:${workspace}`;
 }
 
+/** The address of one agent session's page under `/ui`. */
+export function agentSessionPath(agent: string, session: string): string {
+	return `/ui/p/orch/agents/${encodeURIComponent(agent)}?session=${encodeURIComponent(session)}`;
+}
+
 /** The page's address for a path under `/ui`, keeping the workspace in the page's address. */
 export function workspaceHref(path: string): string {
 	const workspace = workspaceFromLocation();

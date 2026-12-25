@@ -225,7 +225,7 @@ export async function seedProject(
 		}),
 	});
 	expect(made.status, await made.text()).toBe(200);
-	const key = { "X-API-Key": API_KEY };
+	const key = { "X-API-Key": API_KEY, "X-UDL-Workspace": workspace };
 	const featureAnswer = await page.request.post(`${url}/plugins/orch/set_feature`, {
 		headers: key,
 		data: { project, key: feature, title: featureTitle },

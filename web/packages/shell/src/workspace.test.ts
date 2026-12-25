@@ -66,6 +66,9 @@ describe("the workspace a page shows", () => {
 		expect(basePath()).toBe("/ui");
 		window.history.replaceState({}, "", "/login");
 		expect(basePath()).toBe("/ui");
+		window.history.replaceState({}, "", "/ui/w/%E0/tasks");
+		expect(workspaceFromLocation()).toBe("%E0");
+		expect(currentWorkspace()).toBe("%E0");
 	});
 
 	it("leaves the sign-in and other workspace-free addresses alone", () => {
