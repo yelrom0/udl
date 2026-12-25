@@ -26,6 +26,7 @@ test.use({ storageState: SIGNED_OUT });
 async function memberRow(page: Page, handle: string) {
 	const row = page.locator("tr").filter({ hasText: handle });
 	const pager = page.getByRole("navigation", { name: "Pages" });
+	await expect(row.or(pager).first()).toBeVisible();
 	for (let turn = 0; turn < 100; turn += 1) {
 		if ((await row.count()) > 0) {
 			return row;
