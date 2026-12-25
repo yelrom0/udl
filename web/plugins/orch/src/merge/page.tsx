@@ -11,6 +11,7 @@ import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { pageCrumbs } from "../crumbs";
 import { useInbox, usePageProject } from "../hooks";
+import { inboxOf } from "../model";
 import { Page, Said } from "../page";
 import { Actions } from "./actions";
 import { Merge } from "./merge";
@@ -19,6 +20,9 @@ import { Merge } from "./merge";
 const WHAT = "What is ready to merge, and what only a person can do.";
 /** And what To action is for: it has no merge list, so it does not talk about one. */
 const ACTIONS = "What only a person can do: now, then after, then later.";
+
+/** The empty inbox drawn when there is no project yet. */
+const EMPTY_INBOX = inboxOf({});
 
 /**
  * Ready to merge (29.8): ready now, numbered in merge order; coming soon with its blockers; held
@@ -32,9 +36,10 @@ const ACTIONS = "What only a person can do: now, then after, then later.";
  */
 export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
 	const page = usePageProject(ctx, "merge", search, true);
-	const ready = page.loaded && page.error === null;
-	const { inbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
-	const shownError = page.error ?? error;
+	const ready = page.loaded && page.error === null && !page.none;
+	const { inbox: readInbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
+	const inbox = page.none ? EMPTY_INBOX : readInbox;
+	const shownError = page.none ? null : (page.error ?? error);
 
 	if (shownError !== null) {
 		return (
@@ -82,9 +87,10 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
  */
 export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 	const page = usePageProject(ctx, "actions", search, true);
-	const ready = page.loaded && page.error === null;
-	const { inbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
-	const shownError = page.error ?? error;
+	const ready = page.loaded && page.error === null && !page.none;
+	const { inbox: readInbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
+	const inbox = page.none ? EMPTY_INBOX : readInbox;
+	const shownError = page.none ? null : (page.error ?? error);
 
 	if (shownError !== null) {
 		return (

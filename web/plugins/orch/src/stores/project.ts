@@ -4,9 +4,9 @@
  * this tab keeps it and a new tab starts with it (45.11's keys).
  */
 
-import type { JsonValue } from "@udl/ui-sdk";
-import { useSyncExternalStore } from "react";
-import { asArray, asObject, asText } from "../json";
+import type { JsonValue, UIContext } from "@udl/ui-sdk";
+import { useEffect, useSyncExternalStore } from "react";
+import { asArray, asObject, asText, messageOf } from "../json";
 import { scopedKey } from "../workspace";
 
 /** Where the chosen project is kept, per workspace. */
@@ -14,25 +14,36 @@ const KEY = "udl.orch.project";
 
 const listeners = new Set<() => void>();
 
+/** The last choice in memory, used when the browser's own store refuses. */
+let memoryProject: string | null = null;
+let storageRefused = false;
+
 /** The project chosen in this workspace, or "" when there is none. */
 export function selectedProject(): string {
 	try {
-		return localStorage.getItem(scopedKey(KEY)) ?? "";
+		const stored = localStorage.getItem(scopedKey(KEY));
+		if (stored !== null) {
+			return stored;
+		}
+		return storageRefused ? (memoryProject ?? "") : "";
 	} catch {
-		return "";
+		return memoryProject ?? "";
 	}
 }
 
 /** Choose a project for this workspace (an empty name forgets the choice). */
 export function chooseProject(name: string): void {
+	memoryProject = name === "" ? null : name;
 	try {
 		if (name === "") {
 			localStorage.removeItem(scopedKey(KEY));
 		} else {
 			localStorage.setItem(scopedKey(KEY), name);
 		}
+		storageRefused = false;
 	} catch {
 		// (A store that refuses still lets the pages of this tab use what is chosen.)
+		storageRefused = true;
 	}
 	for (const listener of listeners) {
 		listener();
@@ -110,6 +121,145 @@ export function projectsOf(answer: JsonValue): readonly ProjectOption[] {
 	return found.sort((left, right) =>
 		left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
 	);
+}
+
+/** The projects the person may see, as the pages and the menu read them. */
+export interface ProjectListState {
+	readonly projects: readonly ProjectOption[];
+	readonly loaded: boolean;
+	readonly error: string | null;
+}
+
+const NO_LIST: ProjectListState = { projects: [], loaded: false, error: null };
+
+let listState: ProjectListState = NO_LIST;
+let listWorkspace = "";
+let listGeneration = 0;
+let listInFlight: Promise<void> | null = null;
+let listRefs = 0;
+let listCtx: UIContext | null = null;
+let listEventStop: (() => void) | null = null;
+const listListeners = new Set<() => void>();
+
+/** The key the project list is kept under (the workspace's own). */
+function listKey(): string {
+	return scopedKey("udl.orch.projects");
+}
+
+/** Put a fresh list in the store and tell everyone who reads it. */
+function setList(next: ProjectListState): void {
+	listState = next;
+	setProjectCount(next.projects.length);
+	for (const listener of [...listListeners]) {
+		listener();
+	}
+}
+
+/** Start again with no list when the workspace changed (never the old workspace's list). */
+function syncProjectWorkspace(): void {
+	const key = listKey();
+	if (key === listWorkspace) {
+		return;
+	}
+	listWorkspace = key;
+	listGeneration += 1;
+	listInFlight = null;
+	listState = NO_LIST;
+	projectCount = 0;
+}
+
+/** Read the visible projects, sharing one read in flight between every reader. */
+export function loadProjectList(ctx: UIContext, force = false): Promise<void> {
+	syncProjectWorkspace();
+	if (!force && listInFlight !== null) {
+		return listInFlight;
+	}
+	const generation = ++listGeneration;
+	const key = listWorkspace;
+	const promise = (async () => {
+		try {
+			const answer = await ctx.call("orch_list_projects", {});
+			if (generation !== listGeneration || key !== listWorkspace) {
+				return;
+			}
+			setList({ projects: projectsOf(answer), loaded: true, error: null });
+		} catch (error) {
+			if (generation !== listGeneration || key !== listWorkspace) {
+				return;
+			}
+			if (!listState.loaded) {
+				setList({ projects: [], loaded: true, error: messageOf(error) });
+			}
+		} finally {
+			if (generation === listGeneration) {
+				listInFlight = null;
+			}
+		}
+	})();
+	listInFlight = promise;
+	return promise;
+}
+
+/** Be told when the list changes (React's external store subscription). */
+export function subscribeProjectList(listener: () => void): () => void {
+	listListeners.add(listener);
+	return () => {
+		listListeners.delete(listener);
+	};
+}
+
+/** Attach a reader to the shared list, and let it go when the last one leaves. */
+function attachProjectList(ctx: UIContext): () => void {
+	syncProjectWorkspace();
+	listRefs += 1;
+	listCtx = ctx;
+	if (listEventStop === null) {
+		listEventStop = ctx.events.subscribe("orch.project.changed", () => {
+			if (listCtx !== null) {
+				void loadProjectList(listCtx, true);
+			}
+		});
+	}
+	// (A reader that comes when the last answer was an error reads again: a failure does not
+	// stick for as long as the header's menu keeps the list alive.)
+	if ((!listState.loaded || listState.error !== null) && listInFlight === null) {
+		void loadProjectList(ctx, false);
+	}
+	return () => {
+		listRefs -= 1;
+		if (listRefs === 0) {
+			listEventStop?.();
+			listEventStop = null;
+			listCtx = null;
+			listGeneration += 1;
+			listInFlight = null;
+			listState = NO_LIST;
+			projectCount = 0;
+		}
+	};
+}
+
+/**
+ * The visible projects, shared by every page, the bell, the chat, the widget and the menu:
+ * one read in flight, read again when the menu opens (by its caller) and when a project
+ * changes. A reader that is not active (a page that needs no project) reads nothing.
+ */
+export function useProjectList(ctx: UIContext, active = true): ProjectListState {
+	const key = listKey();
+	syncProjectWorkspace();
+	const state = useSyncExternalStore(
+		subscribeProjectList,
+		() => listState,
+		() => listState,
+	);
+	useEffect(() => {
+		if (!active) {
+			return;
+		}
+		void key;
+		return attachProjectList(ctx);
+	}, [ctx, active, key]);
+	return state;
 }
 
 /** The routes that say themselves what they are of, and so need no project of the page's. */
