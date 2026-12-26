@@ -44,6 +44,7 @@ from udl.errors import (
     NotAllowed,
     RateLimited,
     SecretStoreError,
+    UDLError,
     Unauthorized,
 )
 from udl.hub.operations import HubOperations
@@ -1725,6 +1726,13 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             secure=is_https(settings),
         )
 
+    def device_error(error: UDLError, status: int) -> Response:
+        response = JSONResponse(
+            error.to_info().model_dump(mode="json"), status_code=status, headers=_NO_STORE
+        )
+        clear_waiting_cookie(response)
+        return response
+
     async def device_start(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
         prune_device_sign_ins()
@@ -1795,7 +1803,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         waiting = request.cookies.get(DEVICE_WAITING_COOKIE)
         pending = pending_by_waiting(waiting) if waiting else None
         if pending is None:
-            raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
+            return device_error(DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT), 404)
         if pending.refused:
             device_sign_ins.pop(pending.waiting_hash, None)
             response = JSONResponse(
@@ -1806,7 +1814,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         if pending.approved_by is None:
             return JSONResponse({"state": "pending"}, headers=_NO_STORE)
         if device_sign_ins.pop(pending.waiting_hash, None) is not pending:
-            raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
+            return device_error(DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT), 404)
         user = await hub.get_record(User, pending.approved_by)
         now = clock.now()
         approver = (
@@ -1822,9 +1830,12 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             or approver.expires_at <= now
             or approver.created_at + PERSON_SESSION_MAX <= now
         ):
-            raise Unauthorized(
-                "This account's session is no longer valid",
-                hint="Sign in again.",
+            return device_error(
+                Unauthorized(
+                    "This account's session is no longer valid",
+                    hint="Sign in again.",
+                ),
+                401,
             )
         token = await person_sessions().sign_in(
             user,
