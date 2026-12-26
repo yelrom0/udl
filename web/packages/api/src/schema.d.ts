@@ -631,7 +631,7 @@ export interface paths {
         };
         /**
          * What happens, as it happens: events and runs.
-         * @description Server-sent events, from now on: `event` (an EventInfo) for each event as it is stored and as it is dispatched, `run` (a RunInfo) for each change to a run, and `lagged` when this client fell behind and missed some (reload what it shows). A comment every 15 seconds keeps the connection open. The stream is live only: a client that reconnects reloads its lists rather than resuming.
+         * @description Server-sent events, from now on: `event` (an EventInfo) for each event as it is stored and as it is dispatched, `run` (a RunInfo) for each change to a run, `udl.changed` (a change notice: workspace, kind, resource) when a drawn record changes, and `lagged` when this client fell behind and missed some (reload what it shows). A comment every 15 seconds keeps the connection open. The stream is live only: a client that reconnects reloads its lists rather than resuming.
          */
         get: operations["events_stream"];
         put?: never;
@@ -3377,7 +3377,10 @@ export interface paths {
         /**
          * What the references in a text point at (45.22): each one resolved against udl and
          * @description What the references in a text point at (45.22): each one resolved against udl and
-         *     GitHub, in the order asked; one that is missing is left out.
+         *     GitHub, in the order asked; one that is missing is left out. Records are read once for
+         *     the whole call, GitHub's answers are cached for a few minutes and a call spends only a
+         *     few requests, and a caller who may read only part of a project sees only what hangs on
+         *     a task they may read.
          */
         post: operations["orch_references"];
         delete?: never;
@@ -13934,6 +13937,12 @@ export interface components {
          * @description What the references in a text point at (45.22).
          */
         References: {
+            /**
+             * Later
+             * @description The references not looked up this time (the budget, the time or a failure): they may be
+             *     asked again.
+             */
+            later?: string[];
             /** @description The project the text is in. */
             project: components["schemas"]["Name"];
             /**

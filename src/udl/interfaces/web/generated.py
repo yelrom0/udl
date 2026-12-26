@@ -31,6 +31,7 @@ from udl.core.operations import (
     route,
 )
 from udl.core.schemas import model_schema
+from udl.db.changes import drawn_kinds_for
 from udl.errors import PluginError
 from udl.plugins.registry import INTEGRATIONS, PluginInfo, PluginRegistry
 from udl.plugins.settings import is_file_only, is_secret, settings_model_of
@@ -157,6 +158,8 @@ class GeneratedPlugin(_Frozen):
     section: Literal["main", "settings"] = "main"
     """Where the page sits in the drawer: the main menu (the default) or the Settings list
     (45.7). The four hub pages are settings pages."""
+    kinds: list[str] = Field(default_factory=list[str])
+    """The record kinds a generated page for this plugin follows live (45.30)."""
 
 
 class GeneratedUI(_Frozen):
@@ -188,6 +191,7 @@ def _of_udl(ops: OperationRegistry) -> GeneratedPlugin:
         title="udl",
         summary="udl's own operations: the ones no plugin adds.",
         operations=[GeneratedOperation.of(op) for op in ops.in_namespace(None)],
+        kinds=drawn_kinds_for("udl"),
     )
 
 
@@ -314,6 +318,7 @@ def _of_plugin(info: PluginInfo, cls: type[object], ops: OperationRegistry) -> G
         event_types=_event_types(cls),
         problems=_guidance_problems(cls, [op.name for op in found]),
         area=info.name,
+        kinds=drawn_kinds_for(info.name),
     )
 
 

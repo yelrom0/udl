@@ -14,6 +14,7 @@ chat's own.
 """
 
 # System Imports
+import asyncio
 from collections.abc import AsyncGenerator, AsyncIterable
 from contextlib import aclosing
 from typing import Annotated
@@ -29,9 +30,12 @@ from udl.automations.bus import BusNotice, NoticeKind
 from udl.automations.models import EventInfo, RunInfo
 from udl.core.contracts import PermissionService
 from udl.core.operations import Touches
+from udl.db.changes import DRAWN, ChangeNotice
 from udl.errors import DoesNotExist
 from udl.interfaces.api.deps import ServiceDep
 from udl.interfaces.streams import guarded_stream, stream_permission
+from udl.people.grants import readable
+from udl.people.principals import current_principal
 
 router = APIRouter(tags=["events"])
 
@@ -95,10 +99,11 @@ async def chat_stream_resource(request: Request, service: PermissionService) -> 
     operation_id="events_stream",
     summary="What happens, as it happens: events and runs.",
     description="Server-sent events, from now on: `event` (an EventInfo) for each event as it "
-    "is stored and as it is dispatched, `run` (a RunInfo) for each change to a run, and "
-    "`lagged` when this client fell behind and missed some (reload what it shows). A comment "
-    "every 15 seconds keeps the connection open. The stream is live only: a client that "
-    "reconnects reloads its lists rather than resuming.",
+    "is stored and as it is dispatched, `run` (a RunInfo) for each change to a run, "
+    "`udl.changed` (a change notice: workspace, kind, resource) when a drawn record changes, "
+    "and `lagged` when this client fell behind and missed some (reload what it shows). A "
+    "comment every 15 seconds keeps the connection open. The stream is live only: a client "
+    "that reconnects reloads its lists rather than resuming.",
     dependencies=[Depends(stream_permission("events.read"))],
 )
 async def events_stream(
@@ -109,10 +114,22 @@ async def events_stream(
     ] = "*",
     runs: Annotated[bool, Query(description="Send the runs' changes too.")] = True,
 ) -> AsyncIterable[ServerSentEvent]:
-    async def notices() -> AsyncGenerator[ServerSentEvent]:
-        async with aclosing(service.bus.notices(types=types, runs=runs)) as found:
+    bus_found = service.bus.notices(types=types, runs=runs)
+
+    async def events_and_runs() -> AsyncGenerator[ServerSentEvent]:
+        async with aclosing(bus_found) as found:
             async for notice in found:
                 yield _sent(notice)
+
+    async def changes() -> AsyncGenerator[ServerSentEvent]:
+        async with aclosing(service.db.changes.notices()) as found:
+            async for notice in found:
+                if await _may_hear(request, service, notice):
+                    yield ServerSentEvent(event="udl.changed", data=notice)
+
+    async def notices() -> AsyncGenerator[ServerSentEvent]:
+        async for sent in _merged(events_and_runs(), changes()):
+            yield sent
 
     async for sent in guarded_stream(request, service, "events.read", notices()):
         yield sent
@@ -178,6 +195,57 @@ async def orch_chat_stream(
         request, service, "orch.read", notices(), resource_for=chat_stream_resource
     ):
         yield sent
+
+
+async def _may_hear(request: Request, service: ServiceDep, notice: ChangeNotice) -> bool:
+    """Whether the stream's caller may read the resource a change notice names."""
+    kind = DRAWN.get(notice.kind)
+    if kind is None:
+        return False
+    who = current_principal.get()
+    target = service
+    current = service.workspace or "default"
+    if notice.workspace != current:
+        workspaces = getattr(request.app.state, "workspace_services", None)
+        if workspaces is None:
+            return False
+        cached = workspaces.cached(notice.workspace)
+        if cached is None:
+            return False
+        target = cached
+    found = await readable(who, kind.permission, service=target)
+    return found.allows(notice.resource)
+
+
+async def _merged(*sources: AsyncGenerator[ServerSentEvent]) -> AsyncGenerator[ServerSentEvent]:
+    """The items of several streams, in the order they arrive; stops when all have ended."""
+    queue: asyncio.Queue[ServerSentEvent | None] = asyncio.Queue()
+
+    async def pump(source: AsyncGenerator[ServerSentEvent]) -> None:
+        try:
+            async with aclosing(source) as found:
+                async for item in found:
+                    await queue.put(item)
+        finally:
+            await queue.put(None)
+
+    tasks = [asyncio.create_task(pump(source)) for source in sources]
+    # (Let the sources start and register their subscriptions before the response's headers go
+    # out: a test reads the bus's listener count as soon as the stream opens.)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    try:
+        done = 0
+        while done < len(tasks):
+            item = await queue.get()
+            if item is None:
+                done += 1
+            else:
+                yield item
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _sent(notice: BusNotice) -> ServerSentEvent:

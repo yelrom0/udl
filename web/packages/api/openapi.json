@@ -16305,6 +16305,14 @@
         "additionalProperties": false,
         "description": "What the references in a text point at (45.22).",
         "properties": {
+          "later": {
+            "description": "The references not looked up this time (the budget, the time or a failure): they may be\nasked again.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Later",
+            "type": "array"
+          },
           "project": {
             "$ref": "#/components/schemas/Name",
             "description": "The project the text is in."
@@ -16335,8 +16343,10 @@
           "refs": {
             "description": "The reference texts found in the text, in order.",
             "items": {
+              "maxLength": 500,
               "type": "string"
             },
+            "maxItems": 200,
             "title": "Refs",
             "type": "array"
           },
@@ -28287,7 +28297,7 @@
     },
     "/events/stream": {
       "get": {
-        "description": "Server-sent events, from now on: `event` (an EventInfo) for each event as it is stored and as it is dispatched, `run` (a RunInfo) for each change to a run, and `lagged` when this client fell behind and missed some (reload what it shows). A comment every 15 seconds keeps the connection open. The stream is live only: a client that reconnects reloads its lists rather than resuming.",
+        "description": "Server-sent events, from now on: `event` (an EventInfo) for each event as it is stored and as it is dispatched, `run` (a RunInfo) for each change to a run, `udl.changed` (a change notice: workspace, kind, resource) when a drawn record changes, and `lagged` when this client fell behind and missed some (reload what it shows). A comment every 15 seconds keeps the connection open. The stream is live only: a client that reconnects reloads its lists rather than resuming.",
         "operationId": "events_stream",
         "parameters": [
           {
@@ -41838,7 +41848,7 @@
     },
     "/plugins/orch/references": {
       "post": {
-        "description": "What the references in a text point at (45.22): each one resolved against udl and\nGitHub, in the order asked; one that is missing is left out.",
+        "description": "What the references in a text point at (45.22): each one resolved against udl and\nGitHub, in the order asked; one that is missing is left out. Records are read once for\nthe whole call, GitHub's answers are cached for a few minutes and a call spends only a\nfew requests, and a caller who may read only part of a project sees only what hangs on\na task they may read.",
         "operationId": "orch_references",
         "requestBody": {
           "content": {

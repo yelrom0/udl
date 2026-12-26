@@ -395,23 +395,28 @@ class EventBus:
         """Tell the listeners a run was queued or changed (the runner does, at each step)."""
         self._notify(BusNotice(NoticeKind.RUN, run=run))
 
-    async def notices(self, types: str = "*", runs: bool = True) -> AsyncGenerator[BusNotice]:
+    def notices(self, types: str = "*", runs: bool = True) -> AsyncGenerator[BusNotice]:
         """What happens from now on: the events whose type `types` (a glob) matches, as they
         are stored and dispatched, and (with `runs`) their runs as they change, in order. A
         listener that falls behind loses the oldest and hears a LAGGED notice."""
         listener = _Listener(types=types, runs=runs)
         self._listeners.append(listener)
-        try:
-            while True:
-                await listener.woken.wait()
-                listener.woken.clear()
-                if listener.lagged:
-                    listener.lagged = False
-                    yield BusNotice(NoticeKind.LAGGED)
-                while listener.queue:
-                    yield listener.queue.popleft()
-        finally:
-            self._listeners.remove(listener)
+
+        async def found() -> AsyncGenerator[BusNotice]:
+            try:
+                while True:
+                    await listener.woken.wait()
+                    listener.woken.clear()
+                    if listener.lagged:
+                        listener.lagged = False
+                        yield BusNotice(NoticeKind.LAGGED)
+                    while listener.queue:
+                        yield listener.queue.popleft()
+            finally:
+                if listener in self._listeners:
+                    self._listeners.remove(listener)
+
+        return found()
 
     def _tell(self, event: EventRecord) -> None:
         """Tell the listeners `event` was stored."""

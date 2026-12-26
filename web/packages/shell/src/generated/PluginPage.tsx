@@ -87,6 +87,7 @@ export function PluginPage({
 							api={api}
 							groupOrder={guidance.groupOrder}
 							registry={registry}
+							kinds={plugin.kinds ?? []}
 						/>
 					)}
 					{tab === "settings" && <SettingsTab plugin={page} api={api} registry={registry} />}

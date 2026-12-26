@@ -1,0 +1,170 @@
+"""
+--------------
+- test_changes.py -
+--------------
+
+The change feed: coalesced notices, closed listeners and what a written record maps to.
+"""
+
+# System Imports
+import asyncio
+from datetime import UTC, datetime
+
+# Package Imports
+import pytest
+
+# Local Imports
+from support.clock import FakeClock
+from udl.config import DBConnectionConfig, DBSettings, WritePolicy
+from udl.db.changes import DRAWN, UNDRAWN, ChangeFeed, ChangeNotice, change_resource
+from udl.db.manager import DBManager
+from udl.plugins.apps.orch.records import Feature, Project, Task
+from udl.plugins.databases.memory import MemoryDatabase
+from udl.plugins.registry import DATABASES, PluginRegistry
+
+
+def make_manager() -> DBManager:
+    registry = PluginRegistry()
+    registry.register(DATABASES, MemoryDatabase)
+    settings = DBSettings(
+        connections=[DBConnectionConfig(name="memory", plugin="memory", url="memory://")],
+        write_policy=WritePolicy.PRIMARY,
+    )
+    return DBManager(settings, registry, clock=FakeClock(datetime(2026, 1, 2, tzinfo=UTC)))
+
+
+async def test_the_same_notice_is_coalesced_and_delivered_once() -> None:
+    feed = ChangeFeed(coalesce=0.02)
+    heard: list[ChangeNotice] = []
+
+    async def listen() -> None:
+        async for notice in feed.notices():
+            heard.append(notice)
+
+    task = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    feed.publish(ChangeNotice(workspace="default", kind="orch_task", resource="feature:P/F"))
+    feed.publish(ChangeNotice(workspace="default", kind="orch_task", resource="feature:P/F"))
+    await asyncio.sleep(0.06)
+    feed.close()
+    await asyncio.wait_for(task, 1)
+
+    assert heard == [ChangeNotice(workspace="default", kind="orch_task", resource="feature:P/F")]
+
+
+async def test_closing_wakes_a_waiting_listener() -> None:
+    feed = ChangeFeed()
+    done = asyncio.Event()
+
+    async def listen() -> None:
+        async for _ in feed.notices():
+            pass
+        done.set()
+
+    task = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    feed.close()
+    await asyncio.wait_for(task, 1)
+
+    assert done.is_set()
+
+
+async def test_every_kind_is_either_drawn_or_undrawn_with_a_reason() -> None:
+    known = set(_all_kinds())
+
+    assert not (set(DRAWN) & set(UNDRAWN))
+    assert known - set(DRAWN) - set(UNDRAWN) == set()
+    assert all(reason.strip() for reason in UNDRAWN.values())
+
+
+def _all_kinds() -> list[str]:
+    from udl.db.records import RECORD_KINDS
+
+    return sorted(RECORD_KINDS)
+
+
+async def test_a_saved_record_announces_its_resource_and_no_content() -> None:
+    manager = make_manager()
+    await manager.connect()
+    heard: list[ChangeNotice] = []
+
+    async def listen() -> None:
+        async for notice in manager.changes.notices():
+            heard.append(notice)
+
+    task = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    await manager.upsert_record(Project(name="P", title="Project"))
+    await manager.upsert_record(Feature(project="P", key="F", title="Feature"))
+    await manager.upsert_record(Task(project="P", feature="F", key="T", title="Task"))
+    await asyncio.sleep(0.25)
+    manager.changes.close()
+    await asyncio.wait_for(task, 1)
+    await manager.close()
+
+    assert [(n.kind, n.resource) for n in heard] == [
+        ("orch_project", "project:P"),
+        ("orch_feature", "feature:P/F"),
+        ("orch_task", "feature:P/F"),
+    ]
+    assert all("Project" not in n.model_dump_json() for n in heard)
+
+
+async def test_a_deleted_record_announces_its_resource() -> None:
+    manager = make_manager()
+    await manager.connect()
+    heard: list[ChangeNotice] = []
+
+    async def listen() -> None:
+        async for notice in manager.changes.notices():
+            heard.append(notice)
+
+    task = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    task_record = await manager.upsert_record(Task(project="P", feature="F", key="T", title="Task"))
+    await asyncio.sleep(0.25)
+    await manager.delete_record(type(task_record), task_record.id)
+    await asyncio.sleep(0.25)
+    manager.changes.close()
+    await asyncio.wait_for(task, 1)
+    await manager.close()
+
+    assert [(n.kind, n.resource) for n in heard] == [
+        ("orch_task", "feature:P/F"),
+        ("orch_task", "feature:P/F"),
+    ]
+
+
+async def test_an_undrawn_record_announces_nothing() -> None:
+    manager = make_manager()
+    await manager.connect()
+    heard: list[ChangeNotice] = []
+
+    async def listen() -> None:
+        async for notice in manager.changes.notices():
+            heard.append(notice)
+
+    task = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    from udl.plugins.apps.orch.records import Counter
+
+    await manager.upsert_record(Counter(project="P", prefix="c"))
+    await asyncio.sleep(0.25)
+    manager.changes.close()
+    await asyncio.wait_for(task, 1)
+    await manager.close()
+
+    assert heard == []
+
+
+async def test_change_resource_for_a_task_is_its_feature() -> None:
+    manager = make_manager()
+    await manager.connect()
+    record = Task(project="P", feature="F", key="T", title="Task")
+    assert await change_resource(manager, record) == "feature:P/F"
+    await manager.close()
+
+
+@pytest.mark.parametrize("kind", sorted(DRAWN))
+def test_every_drawn_kind_has_a_resource_mapper(kind: str) -> None:
+    assert DRAWN[kind].resource is not None

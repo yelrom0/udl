@@ -22,6 +22,7 @@ from udl.clock import Clock, SystemClock
 
 # Local Imports
 from udl.config import DBConnectionConfig, DBSettings, ReadPolicy, WritePolicy
+from udl.db.changes import DRAWN, ChangeFeed, ChangeNotice, change_resource
 from udl.db.models import (
     DownloadQuery,
     DownloadRecord,
@@ -111,6 +112,11 @@ class DBManager:
         # The primary first, then in priority order.
         self._writers = sorted(writers, key=lambda name: (name != self._primary, names.index(name)))
         self._live: set[str] = set()
+        self.workspace: str = "default"
+        """The workspace whose pages hear of this manager's changes."""
+        self.changes = ChangeFeed()
+        """The change notices of this manager's writes, for live pages."""
+        self._owns_changes = True
 
     @property
     def connections(self) -> list[DBConnectionConfig]:
@@ -186,8 +192,16 @@ class DBManager:
                     await self._databases[name].close()
             raise
 
+    def share_changes(self, feed: ChangeFeed, workspace: str) -> None:
+        """Use `feed` for this manager's change notices (a workspace hub's shared feed)."""
+        self.changes = feed
+        self.workspace = workspace
+        self._owns_changes = False
+
     async def close(self) -> None:
         self._live.clear()
+        if self._owns_changes:
+            self.changes.close()
         for database in self._databases.values():
             await database.close()
 
@@ -432,7 +446,7 @@ class DBManager:
         now = self._clock.now()
         stamped = record.model_copy(update={"created_at": now, "updated_at": now})
         try:
-            return await self._record_write(type(record), lambda db: db.upsert_record(stamped))
+            saved = await self._record_write(type(record), lambda db: db.upsert_record(stamped))
         except DuplicateKey as e:
             if type(record).append_only:
                 raise Conflict(
@@ -440,6 +454,8 @@ class DBManager:
                     hint="Write a new entry instead of storing an existing one again.",
                 ) from e
             raise
+        await self._changed(saved)
+        return saved
 
     async def update_record(self, record: Record) -> bool:
         """Replace a record only when it is still stored, stamped with the clock's time in
@@ -459,7 +475,10 @@ class DBManager:
         now = self._clock.now()
         stamped = record.model_copy(update={"updated_at": now})
         if type(record).scope is RecordScope.RUNTIME:
-            return await self._on_primary(lambda db: db.update_record(stamped))
+            updated = await self._on_primary(lambda db: db.update_record(stamped))
+            if updated:
+                await self._changed(stamped)
+            return updated
         lead, *others = self._writing()
         try:
             updated = await self._databases[lead].update_record(stamped)
@@ -472,6 +491,7 @@ class DBManager:
                 await self._databases[name].upsert_record(stamped)
             except Exception as e:  # noqa: BLE001 - only the leading connection's failure is fatal
                 self._failed(name, e, fatal=False)
+        await self._changed(stamped)
         return True
 
     async def upsert_records[R: Record](self, records: Sequence[R]) -> list[R]:
@@ -495,7 +515,9 @@ class DBManager:
             record.model_copy(update={"created_at": now, "updated_at": now}) for record in records
         ]
         try:
-            return await self._record_write(type(records[0]), lambda db: db.upsert_records(stamped))
+            saved = await self._record_write(
+                type(records[0]), lambda db: db.upsert_records(stamped)
+            )
         except DuplicateKey as e:
             if type(records[0]).append_only:
                 raise Conflict(
@@ -503,6 +525,9 @@ class DBManager:
                     hint="Write new entries instead.",
                 ) from e
             raise
+        for record in saved:
+            await self._changed(record)
+        return saved
 
     async def swap_record[R: Record](self, old: R, new: R) -> bool:
         """Replace `old` with `new` only if the stored record still has `old`'s id, created_at
@@ -520,7 +545,10 @@ class DBManager:
         now = self._clock.now()
         updated_at = now if now > old.updated_at else old.updated_at + timedelta(microseconds=1)
         stamped = new.model_copy(update={"created_at": old.created_at, "updated_at": updated_at})
-        return await self._record_write(type(old), lambda db: db.swap_record(old, stamped))
+        swapped = await self._record_write(type(old), lambda db: db.swap_record(old, stamped))
+        if swapped:
+            await self._changed(stamped)
+        return swapped
 
     async def delete_record(self, kind: type[Record], record_id: UUID) -> bool:
         if kind.append_only:
@@ -528,7 +556,11 @@ class DBManager:
                 "Audit entries are append-only and cannot be deleted",
                 hint="Entries expire only when their keep_until time has passed.",
             )
-        return await self._record_write(kind, lambda db: db.delete_record(kind, record_id))
+        old = await self.get_record(kind, record_id) if kind.kind in DRAWN else None
+        deleted = await self._record_write(kind, lambda db: db.delete_record(kind, record_id))
+        if deleted and old is not None:
+            await self._changed(old)
+        return deleted
 
     async def prune_records(self, kind: type[Record], before: datetime) -> int:
         if kind.append_only:
@@ -536,7 +568,22 @@ class DBManager:
                 "Audit entries are append-only and cannot be pruned by record age",
                 hint="Entries expire only when their keep_until time has passed.",
             )
-        return await self._record_write(kind, lambda db: db.prune_records(kind, before))
+        old = await self.list_records(kind, RecordQuery(until=before)) if kind.kind in DRAWN else []
+        deleted = await self._record_write(kind, lambda db: db.prune_records(kind, before))
+        if deleted:
+            for record in old:
+                await self._changed(record)
+        return deleted
+
+    async def _changed(self, record: Record) -> None:
+        """Tell live pages a committed write happened, with no content."""
+        if record.kind not in DRAWN:
+            return
+        resource = await change_resource(self, record)
+        if resource is not None:
+            self.changes.publish(
+                ChangeNotice(workspace=self.workspace, kind=record.kind, resource=resource)
+            )
 
     async def _record_write[T](
         self, kind: type[Record], write: Callable[[DatabasePlugin], Awaitable[T]]
