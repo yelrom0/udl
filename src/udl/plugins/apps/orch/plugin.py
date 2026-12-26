@@ -2912,23 +2912,40 @@ class Orch(AppPlugin[OrchSettings]):
             if assigned:
                 running[ref] = running.get(ref, 0) + len(assigned)
 
+        known_keys = set(keys)
         for value in sorted(missing):
             ref = models_seen.model_ref(value)
-            for kind, query in (
-                (stored.AgentSession, RecordQuery(where={"model": value}, limit=1)),
-                (stored.AgentSession, RecordQuery(where={"switched_from": value}, limit=1)),
-                (stored.Chat, RecordQuery(where={"model": value}, limit=1)),
-            ):
-                found = await self.records.list(kind, query)
-                for one in found:
-                    touch(ref, one.updated_at)
-            if (ref.name, ref.provider) != (value, ""):
-                found = await self.records.list(
-                    stored.Chat,
-                    RecordQuery(where={"model": ref.name, "provider": ref.provider}, limit=1),
+            found_sessions: list[stored.AgentSession] = []
+            for field in ("model", "switched_from"):
+                found_sessions.extend(
+                    await self.records.list(
+                        stored.AgentSession, RecordQuery(where={field: value}, limit=50)
+                    )
                 )
-                for one in found:
-                    touch(ref, one.updated_at)
+            new_keys = {one.task for one in found_sessions if one.task} - known_keys
+            if new_keys:
+                named_more = await self.records.list(
+                    stored.Task, RecordQuery(among={"key": frozenset(new_keys)})
+                )
+                known_keys.update(new_keys)
+                for task in named_more:
+                    by_task[(task.project, task.key)] = task
+            for session in found_sessions:
+                if _session_task_shown(session, by_task, visibility) is not None:
+                    touch(ref, session.updated_at)
+            chat_queries = [RecordQuery(where={"model": value}, limit=50)]
+            if (ref.name, ref.provider) != (value, ""):
+                chat_queries.append(
+                    RecordQuery(where={"model": ref.name, "provider": ref.provider}, limit=50)
+                )
+            for query in chat_queries:
+                for chat in await self.records.list(stored.Chat, query):
+                    if (
+                        _chat_visible(chat, who)
+                        and chat.model
+                        and models_seen.chat_ref(chat.model, chat.provider) == ref
+                    ):
+                        touch(ref, chat.updated_at)
 
         rows = [
             ModelInUse(

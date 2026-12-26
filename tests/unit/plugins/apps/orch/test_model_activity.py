@@ -590,6 +590,92 @@ async def test_models_in_use_finds_last_used_of_an_agent_model_outside_the_newes
     assert by_model[("anthropic", "claude-sonnet")].last_used == old.updated_at
 
 
+async def test_models_in_use_last_used_checks_visibility_like_the_rows(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        UDLService(
+            settings(tmp_path), registry=registry, workspace="acme", hub_db=hub, clock=clock
+        ) as running,
+    ):
+        records = AppRecords(running.db)
+        projects = ProjectRecords(records)
+        await projects.save_project(Project(name="mine", title="Mine"))
+        await projects.save_project(Project(name="other", title="Other"))
+        features = FeatureRecords(records)
+        for project in ("mine", "other"):
+            await features.save_feature(Feature(project=project, key="1", title=project))
+            await TaskRecords(records).save_task(
+                Task(project=project, feature="1", key="1.1", title=f"{project} task", state=OPEN)
+            )
+        await AgentRecords(records).save_agent(
+            Agent(
+                name="old-model-agent",
+                title="old-model-agent",
+                runner="fake",
+                model="anthropic/claude-sonnet",
+            )
+        )
+        visible = await add_session(
+            running,
+            project="mine",
+            task="1.1",
+            agent="old-model-agent",
+            model="anthropic/claude-sonnet",
+        )
+        await clock.advance(timedelta(minutes=1))
+        await add_session(
+            running,
+            project="other",
+            task="1.1",
+            agent="hidden-agent",
+            model="anthropic/claude-sonnet",
+        )
+        await clock.advance(timedelta(minutes=1))
+        await records.save(
+            Chat(
+                owner="user:owner",
+                runner="fake",
+                model="anthropic/claude-sonnet",
+                state=SessionState.ENDED,
+            )
+        )
+        await clock.advance(timedelta(minutes=1))
+        for index in range(60):
+            await add_session(
+                running,
+                project="mine",
+                task="1.1",
+                agent=f"busy-{index}",
+                model="openrouter/deepseek/x",
+            )
+        user = await hub.upsert_record(
+            User(handle="gina", display_name="Gina", status=UserStatus.ACTIVE)
+        )
+        await hub.upsert_record(Membership(user="gina", workspace="acme", role=Role.GUEST))
+        await running.db.upsert_record(
+            ProjectMember(project="mine", user="gina", role=ProjectRole.VIEWER)
+        )
+        token = current_principal.set(
+            Principal(
+                kind=PrincipalKind.USER,
+                name=user.handle,
+                user_id=user.id,
+                workspace="acme",
+                role="guest",
+            )
+        )
+        try:
+            found = await running.call("orch_models_in_use", {})
+        finally:
+            current_principal.reset(token)
+        assert isinstance(found, ModelsInUse)
+        by_model = {(one.provider, one.name): one for one in found.models}
+        assert by_model[("anthropic", "claude-sonnet")].last_used == visible.updated_at
+
+
 def hub_settings() -> HubSettings:
     return HubSettings.model_validate(
         {
