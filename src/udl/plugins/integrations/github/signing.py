@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from pydantic import AwareDatetime, BaseModel, ValidationError
+from pydantic import AwareDatetime, BaseModel
 
 if TYPE_CHECKING:
     from udl.clock import Clock
@@ -54,7 +54,7 @@ class _StoredKey(BaseModel):
 def _load(text: str) -> _StoredKey:
     try:
         return _StoredKey.model_validate(json.loads(text))
-    except ValueError, ValidationError:
+    except ValueError:
         from udl.errors import PluginFailed
 
         raise PluginFailed("The signing key kept for this account cannot be read") from None

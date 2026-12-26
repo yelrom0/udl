@@ -277,7 +277,7 @@ async def test_an_allowed_call_reads_no_more_than_before_33_15(
         }
     finally:
         current_principal.reset(token)
-    assert counts == {"get_feature": 22, "list_tasks": 8, "get_agent": 15}
+    assert counts == {"get_feature": 20, "list_tasks": 7, "get_agent": 15}
 
 
 async def test_a_missing_thing_in_a_hidden_project_is_refused_like_a_hidden_one(

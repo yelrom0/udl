@@ -43,7 +43,13 @@ from udl.errors import DoesNotExist, DuplicateKey, NotAllowed, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
-from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE, require_confirmed
+from udl.interfaces.web.sessions import (
+    CSRF_HEADER,
+    CSRF_VALUE,
+    DEVICE_WAITING_COOKIE,
+    SESSION_COOKIE,
+    require_confirmed,
+)
 from udl.people.ai_setup import NO_PUBLIC_ADDRESS
 from udl.people.credentials import consume_totp as real_consume_totp
 from udl.people.principals import Principal, PrincipalKind
@@ -61,6 +67,7 @@ from udl.people.records import (
     UserStatus,
 )
 from udl.people.sessions import hash_session_token
+from udl.people.tokens import AccessTokens
 from udl.plugins.secrets.base import SecretRef
 
 KEY = "s3cret"
@@ -72,13 +79,22 @@ RECOVERY = "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"
 TOTP_REF = SecretRef.of("hub", "auth", "alice", "totp")
 
 
-def hub_settings(*, max_failures: int = 10, public_url: str | None = ORIGIN) -> HubSettings:
+def hub_settings(
+    *,
+    max_failures: int = 10,
+    max_address_failures: int = 100,
+    public_url: str | None = ORIGIN,
+) -> HubSettings:
     return HubSettings.model_validate(
         {
             "enabled": True,
             "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
             "public_url": public_url,
-            "auth": {"max_failures": max_failures, "lockout": "15m"},
+            "auth": {
+                "max_failures": max_failures,
+                "max_address_failures": max_address_failures,
+                "lockout": "15m",
+            },
         }
     )
 
@@ -130,6 +146,7 @@ async def hub_client(
     tmp_path: Path,
     *,
     max_failures: int = 10,
+    max_address_failures: int = 100,
     admin: bool = True,
     public_url: str | None = ORIGIN,
 ) -> AsyncGenerator[tuple[httpx.AsyncClient, DBManager, Harness, FakeClock, FastAPI]]:
@@ -138,7 +155,11 @@ async def hub_client(
         tmp_path,
         clock=clock,
         api=APISettings(api_key=SecretStr(KEY)),
-        hub=hub_settings(max_failures=max_failures, public_url=public_url),
+        hub=hub_settings(
+            max_failures=max_failures,
+            max_address_failures=max_address_failures,
+            public_url=public_url,
+        ),
         web=WebSettings(enabled=True),
     )
     app = create_app(harness.settings, make_service=harness.service)
@@ -2085,6 +2106,8 @@ async def test_every_changing_account_route_is_guarded_or_exempt(tmp_path: Path)
     async with hub_client(tmp_path) as (_client, _hub, _harness, _clock, app):
         guarded = {
             "/auth/account/password",
+            "/auth/account/password/setup",
+            "/auth/account/password/confirm",
             "/auth/account/totp/setup",
             "/auth/account/totp/confirm",
             "/auth/account/tokens",
@@ -2093,6 +2116,7 @@ async def test_every_changing_account_route_is_guarded_or_exempt(tmp_path: Path)
             "/auth/account/passkeys/{credential_id}",
             "/auth/passkeys/register/options",
             "/auth/passkeys/register/verify",
+            "/auth/device/approve",
         }
         exempt = {
             "/auth/account/confirm/options",
@@ -2101,11 +2125,18 @@ async def test_every_changing_account_route_is_guarded_or_exempt(tmp_path: Path)
             "/auth/account/sessions/{session_id}",
             "/auth/passkeys/sign-in/options",
             "/auth/passkeys/sign-in/verify",
+            "/auth/device/start",
+            "/auth/device/status",
+            "/auth/device/inspect",
         }
         seen: set[str] = set()
         for route in app.router.routes:
             path = getattr(route, "path", "")
-            if not (path.startswith("/auth/account") or path.startswith("/auth/passkeys")):
+            if not (
+                path.startswith("/auth/account")
+                or path.startswith("/auth/passkeys")
+                or path.startswith("/auth/device")
+            ):
                 continue
             if not any(
                 str(one) in {"POST", "PUT", "PATCH", "DELETE"}
@@ -2282,6 +2313,8 @@ async def test_a_confirmation_that_cannot_be_stored_is_refused(
 async def test_every_guarded_route_checks_confirmation_before_the_body(tmp_path: Path) -> None:
     guarded = [
         ("POST", "/auth/account/password"),
+        ("POST", "/auth/account/password/setup"),
+        ("POST", "/auth/account/password/confirm"),
         ("POST", "/auth/account/totp/setup"),
         ("POST", "/auth/account/totp/confirm"),
         ("POST", "/auth/account/tokens"),
@@ -2592,3 +2625,1185 @@ async def test_a_personal_token_cannot_set_up_a_security_key(tmp_path: Path) -> 
             headers={"Authorization": f"Bearer {token}"},
         )
         assert refused.status_code in {401, 403}, refused.text
+
+
+async def passkey_person(
+    client: httpx.AsyncClient,
+    hub: DBManager,
+    auth: SoftAuthenticator,
+    *,
+    handle: str = "bob",
+) -> tuple[User, str]:
+    """A person with only a passkey, signed in: their record and session cookie."""
+    user = await hub.upsert_record(
+        User(
+            handle=handle,
+            display_name=handle.title(),
+            email=f"{handle}@example.com",
+            status=UserStatus.ACTIVE,
+            hub_admin=False,
+        )
+    )
+    await hub.upsert_record(Membership(user=handle, workspace="default", role=Role.MEMBER))
+    options = await client.post(
+        "/auth/passkeys/register/options", json={"user": handle}, headers=HEADERS
+    )
+    assert options.status_code == 200, options.text
+    verified = await client.post(
+        "/auth/passkeys/register/verify",
+        json={"user": handle, "credential": auth.register(options.json()), "name": "Laptop"},
+        headers=HEADERS,
+    )
+    assert verified.status_code == 200, verified.text
+    signed_in = await passkey_sign_in(client, auth, handle)
+    cookie = session_cookie(signed_in)
+    client.cookies.clear()
+    return user, cookie
+
+
+async def passkey_sign_in(
+    client: httpx.AsyncClient, auth: SoftAuthenticator, handle: str
+) -> httpx.Response:
+    options = await client.post("/auth/passkeys/sign-in/options", json={"user": handle})
+    assert options.status_code == 200, options.text
+    return await client.post(
+        "/auth/passkeys/sign-in/verify",
+        json={"credential": auth.authenticate(options.json())},
+    )
+
+
+async def test_a_passkey_only_person_adds_a_password_and_authenticator_in_one_go(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        second = await passkey_sign_in(client, auth, "bob")
+        assert second.status_code == 200, second.text
+        second_cookie = session_cookie(second)
+        client.cookies.clear()
+        before = await client.get("/auth/account", headers=write_headers(cookie))
+        assert before.status_code == 200, before.text
+        assert before.json()["has_password"] is False
+        assert before.json()["totp"] == {"configured": False, "confirmed": False}
+        assert len(before.json()["passkeys"]) == 1
+        assert len(before.json()["sessions"]) == 2
+
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        assert secret != ""
+        assert "recovery_codes" not in started.json()
+        # Nothing is stored before the first code is right.
+        assert (
+            await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})) == []
+        )
+        assert await hub.list_records(TotpCredential, RecordQuery(where={"user_id": bob.id})) == []
+
+        new_password = "a brand new password"  # noqa: S105
+        await clock.advance(timedelta(seconds=30))
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": new_password, "code": totp(secret, at=clock.now())},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        body = confirmed.json()
+        assert body["added"] is True
+        codes = body["recovery_codes"]
+        assert len(codes) == 10
+        after = await client.get("/auth/account", headers=write_headers(cookie))
+        assert after.status_code == 200, after.text
+        account = after.json()
+        assert account["has_password"] is True
+        assert account["totp"] == {"configured": True, "confirmed": True}
+        assert account["recovery_codes_left"] == 10
+        assert len(account["passkeys"]) == 1
+        assert len(account["sessions"]) == 2
+        # The other session that was there stays signed in.
+        still = await client.get("/auth/account", headers=write_headers(second_cookie))
+        assert still.status_code == 200, still.text
+        [credential] = await hub.list_records(
+            PasswordCredential, RecordQuery(where={"user_id": bob.id})
+        )
+        assert credential.hash != new_password
+        assert credential.hash.startswith("$argon2")
+
+        # Sign in with the new password and a code from the authenticator app.
+        await clock.advance(timedelta(seconds=30))
+        signed_in = await client.post(
+            "/auth/sign-in",
+            json={"user": "bob", "password": new_password, "code": totp(secret, at=clock.now())},
+        )
+        assert signed_in.status_code == 200, signed_in.text
+        # And with one of the recovery codes.
+        await clock.advance(timedelta(seconds=30))
+        recovered = await client.post(
+            "/auth/sign-in",
+            json={"user": "bob", "password": new_password, "code": codes[0]},
+        )
+        assert recovered.status_code == 200, recovered.text
+
+
+async def test_adding_a_password_leaves_the_person_a_notice_of_their_own_change(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": totp(secret, at=clock.now())},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        notices = await hub.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+        [notice] = [one for one in notices if one.what is AccessNoticeKind.PASSWORD_ADDED]
+        assert notice.by == "bob"
+        listed = await client.get("/hub/notices", headers=write_headers(cookie))
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["unseen"] >= 1
+        [listed_notice] = [
+            one for one in listed.json()["notices"] if one["what"] == "password_added"
+        ]
+        assert listed_notice["seen"] is False
+        seen = await client.post("/hub/notices/seen", headers=write_headers(cookie))
+        assert seen.status_code == 200, seen.text
+        cleared = await client.get("/hub/notices", headers=write_headers(cookie))
+        assert all(one["seen"] for one in cleared.json()["notices"])
+
+
+async def test_adding_a_password_stores_nothing_until_the_code_is_right(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        code = totp(secret, at=clock.now())
+        wrong = "000000" if code != "000000" else "111111"
+        refused = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": wrong},
+            headers=write_headers(cookie),
+        )
+        assert refused.status_code == 401, refused.text
+        assert "not valid" in refused.text
+        weak = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "short", "code": code},
+            headers=write_headers(cookie),
+        )
+        assert weak.status_code == 400, weak.text
+        assert "at least 8 characters" in weak.text
+        assert (
+            await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})) == []
+        )
+        assert await hub.list_records(TotpCredential, RecordQuery(where={"user_id": bob.id})) == []
+        account = await client.get("/auth/account", headers=write_headers(cookie))
+        assert account.status_code == 200, account.text
+        assert account.json()["has_password"] is False
+        assert account.json()["totp"] == {"configured": False, "confirmed": False}
+        # A wrong code does not use up the right one: the same code still confirms.
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": code},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 200, confirmed.text
+
+
+async def test_an_expired_password_setup_stores_nothing_and_a_new_one_replaces_it(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        first = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert first.status_code == 200, first.text
+        await clock.advance(timedelta(seconds=30))
+        first_code = totp(first.json()["secret"], at=clock.now())
+        second = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert second.status_code == 200, second.text
+        second_secret = second.json()["secret"]
+        assert second_secret != first.json()["secret"]
+        # The earlier setup's secret no longer works.
+        stale = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": first_code},
+            headers=write_headers(cookie),
+        )
+        assert stale.status_code == 401, stale.text
+        # A setup left longer than its lifetime expires and stores nothing (confirming it's
+        # you again with the passkey, since a confirmation also lasts only ten minutes).
+        await clock.advance(timedelta(minutes=16))
+        confirm_options = await client.post(
+            "/auth/account/confirm/options", json={}, headers=write_headers(cookie)
+        )
+        assert confirm_options.status_code == 200, confirm_options.text
+        confirmed_again = await client.post(
+            "/auth/account/confirm",
+            json={"credential": auth.authenticate(confirm_options.json()["passkey"])},
+            headers=write_headers(cookie),
+        )
+        assert confirmed_again.status_code == 200, confirmed_again.text
+        expired = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": totp(second_secret, at=clock.now())},
+            headers=write_headers(cookie),
+        )
+        assert expired.status_code == 404, expired.text
+        assert "expired" in expired.text.lower()
+        assert (
+            await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})) == []
+        )
+        assert await hub.list_records(TotpCredential, RecordQuery(where={"user_id": bob.id})) == []
+
+
+async def test_adding_a_password_is_refused_when_the_account_has_one(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, clock, _app):
+        cookie = session_cookie(await sign_in(client, clock))
+        client.cookies.clear()
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 403, started.text
+        assert "already has a password" in started.text
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "another password", "code": "123456"},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 403, confirmed.text
+        assert "already has a password" in confirmed.text
+        # The old password still works.
+        await clock.advance(timedelta(seconds=30))
+        old = await sign_in(client, clock)
+        assert old.status_code == 200, old.text
+
+
+async def test_adding_a_password_is_refused_for_tokens_agents_and_the_api_key(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        personal = (
+            await AccessTokens(hub, clock=clock).issue(
+                "bob", "laptop", scopes=["admin"], workspaces=None
+            )
+        ).token
+        agent = "udl_agent_not-a-real-token"
+        for path in ("/auth/account/password/setup", "/auth/account/password/confirm"):
+            body: dict[str, object] = (
+                {}
+                if path.endswith("/setup")
+                else {"password": "a brand new password", "code": "123456"}
+            )
+            for token in (personal, agent):
+                with_cookie = await client.post(
+                    path,
+                    json=body,
+                    headers={**write_headers(cookie), "Authorization": f"Bearer {token}"},
+                )
+                assert with_cookie.status_code == 403, (path, token, with_cookie.text)
+                assert "token" in with_cookie.text.lower()
+                bare = await client.post(
+                    path,
+                    json=body,
+                    headers={"Authorization": f"Bearer {token}", "Origin": ORIGIN},
+                )
+                assert bare.status_code == 403, (path, token, bare.text)
+            by_key = await client.post(path, json=body, headers={**HEADERS, "Origin": ORIGIN})
+            assert by_key.status_code == 401, (path, by_key.text)
+            anonymous = await client.post(path, json=body, headers={"Origin": ORIGIN})
+            assert anonymous.status_code == 401, (path, anonymous.text)
+        assert (
+            await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})) == []
+        )
+        assert await hub.list_records(TotpCredential, RecordQuery(where={"user_id": bob.id})) == []
+
+
+async def test_the_audit_log_says_a_password_was_added_and_nothing_of_it(tmp_path: Path) -> None:
+    from udl.audit.log import AuditLog
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        turned_on = await client.post("/hub/audit", json={"enabled": True}, headers=HEADERS)
+        assert turned_on.status_code == 200, turned_on.text
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        password = "the password to keep out of the audit log"  # noqa: S105
+        await clock.advance(timedelta(seconds=30))
+        code = totp(secret, at=clock.now())
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": password, "code": code},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        codes = confirmed.json()["recovery_codes"]
+        entries = await AuditLog(hub, "hub").entries()
+    added = [one for one in entries if one.action == "account.password_added"]
+    assert len(added) == 1
+    entry = added[0]
+    assert entry.actor == "user:bob"
+    assert entry.target is not None
+    assert entry.target.kind == "user"
+    assert entry.target.key == "bob"
+    assert entry.request == {}
+    text = entry.model_dump_json()
+    for value in (password, secret, code, *codes):
+        assert value not in text
+
+
+async def test_the_audit_log_leaves_out_adding_a_password_when_changes_are_off(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.log import AuditLog
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        turned_on = await client.post("/hub/audit", json={"enabled": True}, headers=HEADERS)
+        assert turned_on.status_code == 200, turned_on.text
+        choices = await client.post("/hub/audit/choices", json={"changes": False}, headers=HEADERS)
+        assert choices.status_code == 200, choices.text
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": totp(secret, at=clock.now())},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        entries = await AuditLog(hub, "hub").entries()
+    assert not [one for one in entries if one.action == "account.password_added"]
+
+
+async def test_two_password_additions_at_the_same_moment_store_one_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time as clock_time
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        code = totp(secret, at=clock.now())
+
+        def slow_hash(password: str) -> str:
+            clock_time.sleep(0.3)
+            return hash_password(password)
+
+        monkeypatch.setattr("udl.interfaces.web.people.hash_password", slow_hash)
+        first, second = await asyncio.gather(
+            client.post(
+                "/auth/account/password/confirm",
+                json={"password": "a brand new password", "code": code},
+                headers=write_headers(cookie),
+            ),
+            client.post(
+                "/auth/account/password/confirm",
+                json={"password": "another brand new password", "code": code},
+                headers=write_headers(cookie),
+            ),
+        )
+        assert sorted([first.status_code, second.status_code]) == [200, 404], (
+            first.text,
+            second.text,
+        )
+        records = await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id}))
+        assert len(records) == 1
+
+
+async def test_a_password_addition_that_cannot_be_stored_can_be_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        code = totp(secret, at=clock.now())
+        original = hub.upsert_records
+        failed = False
+
+        async def failing(records: list[Record]) -> list[Record]:
+            nonlocal failed
+            if not failed and any(isinstance(record, PasswordCredential) for record in records):
+                failed = True
+                raise RuntimeError("the store failed")
+            return await original(records)
+
+        monkeypatch.setattr(hub, "upsert_records", failing)
+        with pytest.raises(RuntimeError):
+            await client.post(
+                "/auth/account/password/confirm",
+                json={"password": "a brand new password", "code": code},
+                headers=write_headers(cookie),
+            )
+        assert (
+            await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})) == []
+        )
+        assert await hub.list_records(TotpCredential, RecordQuery(where={"user_id": bob.id})) == []
+        retry = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": code},
+            headers=write_headers(cookie),
+        )
+        assert retry.status_code == 200, retry.text
+        assert (
+            len(await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})))
+            == 1
+        )
+
+
+FIREFOX_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0"
+
+
+def waiting_cookie(answer: httpx.Response) -> str:
+    for header in answer.headers.get_list("set-cookie"):
+        if header.startswith(f"{DEVICE_WAITING_COOKIE}="):
+            value = header.split(";", 1)[0].split("=", 1)[1]
+            assert "HttpOnly" in header
+            assert "Secure" in header
+            assert "SameSite=strict" in header or "samesite=strict" in header
+            assert "Path=/auth/device" in header
+            return value
+    raise AssertionError(
+        f"no {DEVICE_WAITING_COOKIE} cookie in {answer.headers.get_list('set-cookie')}"
+    )
+
+
+async def start_device_sign_in(
+    client: httpx.AsyncClient, *, user_agent: str = FIREFOX_UA
+) -> dict[str, str]:
+    started = await client.post(
+        "/auth/device/start",
+        json={},
+        headers={"Origin": ORIGIN, "User-Agent": user_agent},
+    )
+    assert started.status_code == 200, started.text
+    body = started.json()
+    waiting = waiting_cookie(started)
+    client.cookies.clear()
+    assert waiting not in started.text
+    return {
+        "link": body["link"],
+        "code": body["code"],
+        "number": body["number"],
+        "expires_at": body["expires_at"],
+        "url": body["url"],
+        "waiting": waiting,
+    }
+
+
+async def device_status(client: httpx.AsyncClient, waiting: str) -> httpx.Response:
+    return await client.post(
+        "/auth/device/status",
+        json={},
+        headers={"Origin": ORIGIN, "Cookie": f"{DEVICE_WAITING_COOKIE}={waiting}"},
+    )
+
+
+async def test_sign_in_with_another_device_from_start_to_finish(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, code = started["link"], started["code"]
+        waiting, number = started["waiting"], started["number"]
+        assert len(link) >= 32
+        assert len(waiting) >= 32
+        assert waiting != link
+        assert len(code) == 9
+        assert code[4] == "-"
+        assert len(number) == 2
+        assert number.isdigit()
+        assert started["url"] == f"{ORIGIN}/ui/another-device#{link}"
+        assert started["expires_at"] == (clock.now() + timedelta(minutes=5)).isoformat()
+        assert (await device_status(client, waiting)).json() == {"state": "pending"}
+        assert (
+            len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 1
+        )
+
+        # The signed-in device inspects the link: it sees which browser asks, from where and
+        # when, and three numbers (not which one is the waiting browser's).
+        inspected = await client.post(
+            "/auth/device/inspect", json={"link": link}, headers=write_headers(cookie)
+        )
+        assert inspected.status_code == 200, inspected.text
+        found = inspected.json()
+        assert set(found) == {"browser", "address", "asked_at", "expires_at", "numbers"}
+        assert found["browser"] == "Firefox on Linux"
+        assert found["address"] == "127.0.0.1"
+        assert found["expires_at"] == started["expires_at"]
+        assert found["asked_at"] == clock.now().isoformat()
+        assert len(found["numbers"]) == 3
+        assert len(set(found["numbers"])) == 3
+        assert all(len(one) == 2 and one.isdigit() for one in found["numbers"])
+        assert number in found["numbers"]
+        # Opening the link alone approves nothing.
+        assert (await device_status(client, waiting)).json() == {"state": "pending"}
+        assert (
+            len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 1
+        )
+
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": link, "number": number},
+            headers=write_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json() == {
+            "approved": True,
+            "browser": "Firefox on Linux",
+            "address": "127.0.0.1",
+        }
+        claimed = await device_status(client, waiting)
+        assert claimed.status_code == 200, claimed.text
+        assert claimed.json() == {"state": "signed_in", "user": "bob"}
+        cookie_a = session_cookie(claimed)
+        client.cookies.clear()
+        account = await client.get("/auth/account", headers=write_headers(cookie_a))
+        assert account.status_code == 200, account.text
+        sessions = account.json()["sessions"]
+        assert len(sessions) == 2
+        [new_session] = [one for one in sessions if one["user_agent"] == "Firefox on Linux"]
+        assert new_session["ip"] == "127.0.0.1"
+        assert new_session["current"] is True
+        assert new_session["signed_in_with"] == "another_device"
+        records = await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))
+        [record] = [one for one in records if one.user_agent == "Firefox on Linux"]
+        assert record.signed_in_with == "another_device"
+        notices = await client.get("/hub/notices", headers=write_headers(cookie_a))
+        assert notices.status_code == 200, notices.text
+        listed = notices.json()
+        assert listed["unseen"] >= 1
+        [notice] = [one for one in listed["notices"] if one["what"] == "signed_in_elsewhere"]
+        assert notice["by"] == "Firefox on Linux"
+        assert notice["seen"] is False
+        seen = await client.post("/hub/notices/seen", headers=write_headers(cookie_a))
+        assert seen.status_code == 200, seen.text
+        assert seen.json()["unseen"] == 0
+        cleared = await client.get("/hub/notices", headers=write_headers(cookie_a))
+        assert all(one["seen"] for one in cleared.json()["notices"])
+
+
+async def test_sign_in_with_another_device_by_typing_the_code(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        waiting, code = started["waiting"], started["code"]
+        typed = f" {code.lower().replace('-', ' ')} "
+        inspected = await client.post(
+            "/auth/device/inspect", json={"code": typed}, headers=write_headers(cookie)
+        )
+        assert inspected.status_code == 200, inspected.text
+        found = inspected.json()
+        assert found["browser"] == "Firefox on Linux"
+        assert "numbers" not in found
+        approved = await client.post(
+            "/auth/device/approve", json={"code": typed}, headers=write_headers(cookie)
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["approved"] is True
+        claimed = await device_status(client, waiting)
+        assert claimed.status_code == 200, claimed.text
+        assert claimed.json() == {"state": "signed_in", "user": "bob"}
+
+
+async def test_a_device_sign_in_code_expires_after_five_minutes(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, code, waiting, number = (
+            started["link"],
+            started["code"],
+            started["waiting"],
+            started["number"],
+        )
+        await clock.advance(timedelta(minutes=5, seconds=1))
+        for path, body in (
+            ("/auth/device/inspect", {"link": link}),
+            ("/auth/device/approve", {"link": link, "number": number}),
+            ("/auth/device/inspect", {"code": code}),
+            ("/auth/device/approve", {"code": code}),
+        ):
+            refused = await client.post(path, json=body, headers=write_headers(cookie))
+            assert refused.status_code == 404, (path, refused.text)
+        assert (await device_status(client, waiting)).status_code == 404
+
+
+async def test_a_device_sign_in_code_works_once(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        waiting, code = started["waiting"], started["code"]
+        first = await client.post(
+            "/auth/device/approve", json={"code": code}, headers=write_headers(cookie)
+        )
+        assert first.status_code == 200, first.text
+        again = await client.post(
+            "/auth/device/approve", json={"code": code}, headers=write_headers(cookie)
+        )
+        assert again.status_code == 404, again.text
+        claimed = await device_status(client, waiting)
+        assert claimed.status_code == 200, claimed.text
+        reused = await device_status(client, waiting)
+        assert reused.status_code == 404, reused.text
+        assert (
+            len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 2
+        )
+
+
+async def test_a_refused_device_sign_in_creates_no_session(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, waiting = started["link"], started["waiting"]
+        denied = await client.post(
+            "/auth/device/approve",
+            json={"link": link, "allow": False},
+            headers=write_headers(cookie),
+        )
+        assert denied.status_code == 200, denied.text
+        assert denied.json() == {"approved": False}
+        ended = await device_status(client, waiting)
+        assert ended.status_code == 200, ended.text
+        assert ended.json() == {
+            "state": "refused",
+            "message": "The sign-in was refused on the other device.",
+        }
+        assert (await device_status(client, waiting)).status_code == 404
+        assert (
+            len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 1
+        )
+
+
+async def test_wrong_device_sign_in_codes_are_limited_like_passwords(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path, max_failures=3) as (client, hub, _harness, clock, _app):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        code = started["code"]
+        wrong = "AAAA-AAAA" if code != "AAAA-AAAA" else "BBBB-BBBB"
+        for _ in range(3):
+            refused = await client.post(
+                "/auth/device/inspect", json={"code": wrong}, headers=write_headers(cookie)
+            )
+            assert refused.status_code == 401, refused.text
+            assert code not in refused.text
+        locked = await client.post(
+            "/auth/device/inspect", json={"code": code}, headers=write_headers(cookie)
+        )
+        assert locked.status_code == 429, locked.text
+        locked_approve = await client.post(
+            "/auth/device/approve", json={"code": code}, headers=write_headers(cookie)
+        )
+        assert locked_approve.status_code == 429, locked_approve.text
+        # Another person from the same address is not locked by bob's failures: the count is
+        # per person too.
+        signed_in = await sign_in(client, clock)
+        assert signed_in.status_code == 200, signed_in.text
+        alice_cookie = session_cookie(signed_in)
+        client.cookies.clear()
+        allowed = await client.post(
+            "/auth/device/inspect", json={"code": code}, headers=write_headers(alice_cookie)
+        )
+        assert allowed.status_code == 200, allowed.text
+        assert (await device_status(client, started["waiting"])).status_code == 200
+
+
+async def test_a_disabled_person_cannot_sign_in_with_another_device(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, number, waiting = started["link"], started["number"], started["waiting"]
+        await hub.upsert_record(bob.model_copy(update={"status": UserStatus.DISABLED}))
+        refused = await client.post(
+            "/auth/device/approve",
+            json={"link": link, "number": number},
+            headers=write_headers(cookie),
+        )
+        assert refused.status_code == 401, refused.text
+        sessions = await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))
+        assert not [one for one in sessions if one.signed_in_with == "another_device"]
+        assert (await device_status(client, waiting)).json() == {"state": "pending"}
+
+
+async def test_a_person_disabled_after_approval_cannot_be_signed_in(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, number, waiting = started["link"], started["number"], started["waiting"]
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": link, "number": number},
+            headers=write_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        await hub.upsert_record(bob.model_copy(update={"status": UserStatus.DISABLED}))
+        refused = await device_status(client, waiting)
+        assert refused.status_code == 401, refused.text
+        assert (
+            len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 1
+        )
+
+
+async def test_two_device_sign_in_polls_at_once_create_one_session(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, number, waiting = started["link"], started["number"], started["waiting"]
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": link, "number": number},
+            headers=write_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        first, second = await asyncio.gather(
+            device_status(client, waiting), device_status(client, waiting)
+        )
+        assert sorted([first.status_code, second.status_code]) == [200, 404], (
+            first.text,
+            second.text,
+        )
+        assert (
+            len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 2
+        )
+
+
+async def test_a_device_sign_in_link_cannot_check_its_status(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, number, waiting = started["link"], started["number"], started["waiting"]
+        assert (await device_status(client, link)).status_code == 404
+        body = await client.post(
+            "/auth/device/status", json={"link": link}, headers={"Origin": ORIGIN}
+        )
+        assert body.status_code == 404
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": link, "number": number},
+            headers=write_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        assert (await device_status(client, link)).status_code == 404
+        body_after = await client.post(
+            "/auth/device/status", json={"link": link}, headers={"Origin": ORIGIN}
+        )
+        assert body_after.status_code == 404
+        assert (await device_status(client, waiting)).json() == {
+            "state": "signed_in",
+            "user": "bob",
+        }
+        assert (
+            len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 2
+        )
+
+
+async def test_a_device_sign_in_waiting_secret_cannot_be_used_to_inspect_or_approve(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        waiting = started["waiting"]
+        for path in ("/auth/device/inspect", "/auth/device/approve"):
+            for body in ({"link": waiting}, {"waiting": waiting}, {}):
+                refused = await client.post(path, json=body, headers=write_headers(cookie))
+                assert refused.status_code in (400, 404), (path, body, refused.text)
+            with_waiting_cookie = await client.post(
+                path,
+                json={},
+                headers={
+                    **write_headers(cookie),
+                    "Cookie": f"{SESSION_COOKIE}={cookie}; {DEVICE_WAITING_COOKIE}={waiting}",
+                },
+            )
+            assert with_waiting_cookie.status_code in (400, 404), with_waiting_cookie.text
+        assert (await device_status(client, waiting)).json() == {"state": "pending"}
+        assert (
+            len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 1
+        )
+
+
+async def test_another_browser_without_the_waiting_cookie_gets_nothing(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, number, waiting = started["link"], started["number"], started["waiting"]
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": link, "number": number},
+            headers=write_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        without = await client.post("/auth/device/status", json={}, headers={"Origin": ORIGIN})
+        assert without.status_code == 404
+        other = await device_status(client, "not-the-waiting-secret")
+        assert other.status_code == 404
+        assert (await device_status(client, waiting)).json()["state"] == "signed_in"
+
+
+async def test_a_wrong_number_ends_the_device_sign_in_request(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, number, waiting = started["link"], started["number"], started["waiting"]
+        inspected = await client.post(
+            "/auth/device/inspect", json={"link": link}, headers=write_headers(cookie)
+        )
+        assert inspected.status_code == 200, inspected.text
+        numbers = inspected.json()["numbers"]
+        wrong = next(one for one in numbers if one != number)
+        refused = await client.post(
+            "/auth/device/approve",
+            json={"link": link, "number": wrong},
+            headers=write_headers(cookie),
+        )
+        assert refused.status_code == 401, refused.text
+        assert "number" in refused.text.lower()
+        ended = await device_status(client, waiting)
+        assert ended.status_code == 200, ended.text
+        assert ended.json() == {
+            "state": "refused",
+            "message": "The sign-in was refused on the other device.",
+        }
+        assert (await device_status(client, waiting)).status_code == 404
+        again = await client.post(
+            "/auth/device/approve",
+            json={"link": link, "number": number},
+            headers=write_headers(cookie),
+        )
+        assert again.status_code == 404
+        assert (
+            len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 1
+        )
+
+
+async def test_starting_device_sign_ins_is_limited_per_address(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, _clock, _app):
+        for _ in range(5):
+            await start_device_sign_in(client)
+        refused = await client.post(
+            "/auth/device/start",
+            json={},
+            headers={"Origin": ORIGIN, "User-Agent": FIREFOX_UA},
+        )
+        assert refused.status_code == 429, refused.text
+        assert len(refused.json()["message"]) > 0
+        assert refused.json()["message"] != "Too many sign-in attempts: try again later"
+
+
+async def test_starting_device_sign_ins_is_limited_in_all(tmp_path: Path) -> None:
+    async with hub_client(tmp_path) as (_client, _hub, _harness, _clock, app):
+        for index in range(100):
+            address = f"10.0.0.{index + 1}"
+            transport = httpx.ASGITransport(app=app, client=(address, 1234))
+            async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as one:
+                for _ in range(5):
+                    started = await one.post(
+                        "/auth/device/start",
+                        json={},
+                        headers={"Origin": ORIGIN, "User-Agent": FIREFOX_UA},
+                    )
+                    assert started.status_code == 200, (address, started.text)
+        transport = httpx.ASGITransport(app=app, client=("10.0.1.1", 1234))
+        async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as one:
+            refused = await one.post(
+                "/auth/device/start",
+                json={},
+                headers={"Origin": ORIGIN, "User-Agent": FIREFOX_UA},
+            )
+            assert refused.status_code == 429, refused.text
+            assert len(refused.json()["message"]) > 0
+
+
+async def test_wrong_device_sign_in_codes_count_per_address(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path, max_failures=100, max_address_failures=3) as (
+        client,
+        hub,
+        _harness,
+        _clock,
+        _app,
+    ):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        _carol, carol_cookie = await passkey_person(client, hub, authenticator(), handle="carol")
+        started = await start_device_sign_in(client)
+        code = started["code"]
+        wrong = "AAAA-AAAA" if code != "AAAA-AAAA" else "BBBB-BBBB"
+        for _ in range(3):
+            refused = await client.post(
+                "/auth/device/inspect", json={"code": wrong}, headers=write_headers(cookie)
+            )
+            assert refused.status_code == 401, refused.text
+        # The address is locked for another signed-in person too.
+        locked = await client.post(
+            "/auth/device/inspect", json={"code": code}, headers=write_headers(carol_cookie)
+        )
+        assert locked.status_code == 429, locked.text
+
+
+async def test_an_approval_is_not_good_after_the_approving_session_ends(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        sessions = await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))
+        assert len(sessions) == 1
+        approver_session = sessions[0]
+        started = await start_device_sign_in(client)
+        link, number, waiting = started["link"], started["number"], started["waiting"]
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": link, "number": number},
+            headers=write_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        ended = await client.delete(
+            f"/auth/account/sessions/{approver_session.id}", headers=write_headers(cookie)
+        )
+        assert ended.status_code == 200, ended.text
+        refused = await device_status(client, waiting)
+        assert refused.status_code == 401, refused.text
+        assert (
+            len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 0
+        )
+
+
+async def test_device_sign_in_is_refused_for_tokens_agents_and_the_api_key(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, number = started["link"], started["number"]
+        personal = (
+            await AccessTokens(hub, clock=clock).issue(
+                "bob", "laptop", scopes=["admin"], workspaces=None
+            )
+        ).token
+        agent = "udl_agent_not-a-real-token"
+        for path in ("/auth/device/inspect", "/auth/device/approve"):
+            for bearer in (personal, agent):
+                with_cookie = await client.post(
+                    path,
+                    json={"link": link, "number": number},
+                    headers={**write_headers(cookie), "Authorization": f"Bearer {bearer}"},
+                )
+                assert with_cookie.status_code == 403, (path, bearer, with_cookie.text)
+                assert "token" in with_cookie.text.lower()
+                bare = await client.post(
+                    path,
+                    json={"link": link, "number": number},
+                    headers={"Authorization": f"Bearer {bearer}", "Origin": ORIGIN},
+                )
+                assert bare.status_code == 403, (path, bare.text)
+            by_key = await client.post(
+                path, json={"link": link, "number": number}, headers={**HEADERS, "Origin": ORIGIN}
+            )
+            assert by_key.status_code == 401, (path, by_key.text)
+            anonymous = await client.post(
+                path, json={"link": link, "number": number}, headers={"Origin": ORIGIN}
+            )
+            assert anonymous.status_code == 401, (path, anonymous.text)
+
+
+async def test_the_audit_log_names_the_person_for_a_device_sign_in_and_never_the_code(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.log import AuditLog
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        turned_on = await client.post("/hub/audit", json={"enabled": True}, headers=HEADERS)
+        assert turned_on.status_code == 200, turned_on.text
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, code, waiting, number = (
+            started["link"],
+            started["code"],
+            started["waiting"],
+            started["number"],
+        )
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": link, "number": number},
+            headers=write_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        entries = await AuditLog(hub, "hub").entries()
+    signed_in = [one for one in entries if one.action == "account.signed_in_with_device"]
+    assert len(signed_in) == 1
+    entry = signed_in[0]
+    assert entry.actor == "user:bob"
+    assert entry.target is not None
+    assert entry.target.kind == "user"
+    assert entry.target.key == "bob"
+    assert entry.request == {}
+    text = entry.model_dump_json()
+    for value in (link, waiting, code, code.replace("-", "")):
+        assert value not in text
+
+
+async def test_the_audit_log_leaves_out_device_sign_in_when_sign_ins_are_off(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.log import AuditLog
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        turned_on = await client.post("/hub/audit", json={"enabled": True}, headers=HEADERS)
+        assert turned_on.status_code == 200, turned_on.text
+        choices = await client.post("/hub/audit/choices", json={"sign_ins": False}, headers=HEADERS)
+        assert choices.status_code == 200, choices.text
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": started["link"], "number": started["number"]},
+            headers=write_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        entries = await AuditLog(hub, "hub").entries()
+    assert not [one for one in entries if one.action == "account.signed_in_with_device"]
+
+
+async def test_every_look_shows_the_same_three_numbers(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, number = started["link"], started["number"]
+        looks: list[list[str]] = []
+        for _ in range(3):
+            inspected = await client.post(
+                "/auth/device/inspect", json={"link": link}, headers=write_headers(cookie)
+            )
+            assert inspected.status_code == 200, inspected.text
+            looks.append(inspected.json()["numbers"])
+        assert looks[0] == looks[1] == looks[2]
+        assert len(set(looks[0])) == 3
+        assert number in looks[0]
+
+
+async def test_two_people_approving_at_once_approve_once_and_audit_once(tmp_path: Path) -> None:
+    from udl.audit.log import AuditLog
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        turned_on = await client.post("/hub/audit", json={"enabled": True}, headers=HEADERS)
+        assert turned_on.status_code == 200, turned_on.text
+        _bob, bob_cookie = await passkey_person(client, hub, auth)
+        signed_in = await sign_in(client, clock)
+        assert signed_in.status_code == 200, signed_in.text
+        alice_cookie = session_cookie(signed_in)
+        client.cookies.clear()
+        started = await start_device_sign_in(client)
+        link, number = started["link"], started["number"]
+        first, second = await asyncio.gather(
+            client.post(
+                "/auth/device/approve",
+                json={"link": link, "number": number},
+                headers=write_headers(bob_cookie),
+            ),
+            client.post(
+                "/auth/device/approve",
+                json={"link": link, "number": number},
+                headers=write_headers(alice_cookie),
+            ),
+        )
+        assert sorted([first.status_code, second.status_code]) == [200, 404], (
+            first.text,
+            second.text,
+        )
+        entries = await AuditLog(hub, "hub").entries()
+        signed = [one for one in entries if one.action == "account.signed_in_with_device"]
+        assert len(signed) == 1
+        claimed = await device_status(client, started["waiting"])
+        assert claimed.status_code == 200, claimed.text
+        assert claimed.json()["state"] == "signed_in"
+        records = await hub.list_records(PersonSession, RecordQuery())
+        assert len([one for one in records if one.signed_in_with == "another_device"]) == 1
+
+
+async def test_starting_again_from_the_same_browser_replaces_its_waiting_request(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, _clock, _app):
+        first = await start_device_sign_in(client)
+        waiting = first["waiting"]
+        for _ in range(5):
+            started = await client.post(
+                "/auth/device/start",
+                json={},
+                headers={
+                    "Origin": ORIGIN,
+                    "User-Agent": FIREFOX_UA,
+                    "Cookie": f"{DEVICE_WAITING_COOKIE}={waiting}",
+                },
+            )
+            assert started.status_code == 200, started.text
+            waiting = waiting_cookie(started)
+        assert (await device_status(client, first["waiting"])).status_code == 404
+        assert (await device_status(client, waiting)).json() == {"state": "pending"}
+        # Replacing the browser's own request does not free a place for another browser
+        # from the same address beyond the limit.
+        for _ in range(4):
+            await start_device_sign_in(client)
+        refused = await client.post(
+            "/auth/device/start",
+            json={},
+            headers={"Origin": ORIGIN, "User-Agent": FIREFOX_UA},
+        )
+        assert refused.status_code == 429, refused.text
