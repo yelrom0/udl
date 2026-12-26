@@ -17,6 +17,16 @@ const ROW = {
 	cost: 0.12,
 };
 
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	let reject!: (reason: unknown) => void;
+	const promise = new Promise<T>((yes, no) => {
+		resolve = yes;
+		reject = no;
+	});
+	return { promise, resolve, reject };
+}
+
 function props(ctx: ReturnType<typeof fakeCtx>["ctx"], over: Record<string, unknown> = {}) {
 	return {
 		ctx,
@@ -114,6 +124,66 @@ describe("a model's activity page", () => {
 		await waitFor(() => expect(screen.getByText("Page 50")).toBeTruthy());
 		expect(calls[1]).toMatchObject({ offset: 50 });
 	});
+
+	it("a changed filter starts again at the first page", async () => {
+		const calls: Record<string, unknown>[] = [];
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
+			calls.push(request);
+			const offset = typeof request.offset === "number" ? request.offset : 0;
+			return {
+				now: [],
+				recent: [{ ...ROW, key: `task-${offset}`, title: `Page ${offset}` }],
+				total: 120,
+			};
+		});
+		const view = render(<ModelActivity {...props(fake.ctx)} />);
+		await waitFor(() => expect(screen.getByText("Page 0")).toBeTruthy());
+		fireEvent.click(screen.getByRole("button", { name: "Next" }));
+		await waitFor(() => expect(screen.getByText("Page 50")).toBeTruthy());
+		view.rerender(<ModelActivity {...props(fake.ctx, { kind: "task" })} />);
+		await waitFor(() => expect(calls[calls.length - 1]).toMatchObject({ kind: "task", offset: 0 }));
+		fireEvent.click(screen.getByRole("button", { name: "Next" }));
+		await waitFor(() =>
+			expect(calls[calls.length - 1]).toMatchObject({ kind: "task", offset: 50 }),
+		);
+	});
+
+	it("shows every kind, a row with no key or end, and a chat with no title", async () => {
+		const fake = fakeCtx((name) =>
+			name === "orch_list_projects"
+				? { projects: [{ name: "udl", title: "UDL" }] }
+				: {
+						now: [],
+						recent: [
+							{
+								...ROW,
+								kind: "comment",
+								key: "",
+								title: "A comment",
+								project: "",
+								agent: "",
+								end: "",
+								turns: 1,
+								tokens: 0,
+								cost: null,
+							},
+							{ ...ROW, kind: "other", key: "29.9", title: "Other kind", end: "" },
+							{ ...ROW, kind: "chat", key: "chat-9", title: "", end: "" },
+						],
+						total: 3,
+					},
+		);
+		render(<ModelActivity {...props(fake.ctx)} />);
+		await waitFor(() => expect(screen.getByText("A comment")).toBeTruthy());
+		expect(screen.getByText("Comment")).toBeTruthy();
+		expect(screen.getByText("Other kind")).toBeTruthy();
+		expect(screen.getByText("other")).toBeTruthy();
+		expect(screen.getByText("chat-9")).toBeTruthy();
+		expect(screen.getByText("1 call")).toBeTruthy();
+	});
 });
 
 describe("the models in use table", () => {
@@ -152,5 +222,39 @@ describe("the models in use table", () => {
 		});
 		render(<ModelsInUse ctx={fake.ctx} modelHref={() => "#"} />);
 		expect(await screen.findByText("the orchestrator is not installed")).toBeTruthy();
+	});
+
+	it("says reading first, and a model with no last use shows a dash", async () => {
+		const pending = deferred<{
+			models: { provider: string; name: string; running: number; last_used: string }[];
+		}>();
+		const fake = fakeCtx((name) => (name === "orch_models_in_use" ? pending.promise : null));
+		render(<ModelsInUse ctx={fake.ctx} modelHref={() => "#"} />);
+		expect(await screen.findByText("Reading the models in use…")).toBeTruthy();
+		pending.resolve({
+			models: [{ provider: "openrouter", name: "m", running: 0, last_used: "" }],
+		});
+		expect(await screen.findByRole("link", { name: "m" })).toBeTruthy();
+		expect(screen.getByText("–")).toBeTruthy();
+	});
+
+	it("a read that finishes after unmount changes nothing", async () => {
+		const pending = deferred<{ models: never[] }>();
+		const fake = fakeCtx((name) => (name === "orch_models_in_use" ? pending.promise : null));
+		const view = render(<ModelsInUse ctx={fake.ctx} modelHref={() => "#"} />);
+		view.unmount();
+		pending.resolve({ models: [] });
+		await Promise.resolve();
+		await Promise.resolve();
+	});
+
+	it("a failed read after unmount changes nothing", async () => {
+		const pending = deferred<{ models: never[] }>();
+		const fake = fakeCtx((name) => (name === "orch_models_in_use" ? pending.promise : null));
+		const view = render(<ModelsInUse ctx={fake.ctx} modelHref={() => "#"} />);
+		view.unmount();
+		pending.reject(new Error("gone"));
+		await Promise.resolve();
+		await Promise.resolve();
 	});
 });
