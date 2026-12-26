@@ -182,6 +182,15 @@ def session_cookie(answer: httpx.Response) -> str:
     raise AssertionError(f"no {SESSION_COOKIE} cookie in {answer.headers.get_list('set-cookie')}")
 
 
+def named_session_cookie(answer: httpx.Response) -> tuple[str, str]:
+    """The session cookie's name and value: `__Host-` prefixed when the hub is on HTTPS."""
+    for header in answer.headers.get_list("set-cookie"):
+        name, _, rest = header.partition("=")
+        if name in (SESSION_COOKIE, f"__Host-{SESSION_COOKIE}"):
+            return name, rest.split(";", 1)[0]
+    raise AssertionError(f"no session cookie in {answer.headers.get_list('set-cookie')}")
+
+
 async def sign_in(
     client: httpx.AsyncClient,
     clock: FakeClock,
@@ -3096,18 +3105,40 @@ async def test_a_password_addition_that_cannot_be_stored_can_be_tried_again(
 FIREFOX_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0"
 
 
-def waiting_cookie(answer: httpx.Response) -> str:
-    for header in answer.headers.get_list("set-cookie"):
-        if header.startswith(f"{DEVICE_WAITING_COOKIE}="):
-            value = header.split(";", 1)[0].split("=", 1)[1]
-            assert "HttpOnly" in header
-            assert "Secure" in header
-            assert "SameSite=strict" in header or "samesite=strict" in header
-            assert "Path=/auth/device" in header
-            return value
+def waiting_cookie_headers(answer: httpx.Response) -> list[str]:
+    return [
+        header
+        for header in answer.headers.get_list("set-cookie")
+        if header.startswith(f"{DEVICE_WAITING_COOKIE}=")
+    ]
+
+
+def waiting_cookie(answer: httpx.Response, *, secure: bool = False) -> str:
+    for header in waiting_cookie_headers(answer):
+        value = header.split(";", 1)[0].split("=", 1)[1]
+        assert "HttpOnly" in header
+        assert ("Secure" in header) is secure
+        assert "SameSite=strict" in header or "samesite=strict" in header
+        assert "Path=/auth/device" in header
+        return value
     raise AssertionError(
         f"no {DEVICE_WAITING_COOKIE} cookie in {answer.headers.get_list('set-cookie')}"
     )
+
+
+def cleared_waiting_cookie(answer: httpx.Response, *, secure: bool = False) -> None:
+    headers = waiting_cookie_headers(answer)
+    assert headers, (
+        f"no cleared {DEVICE_WAITING_COOKIE} cookie in {answer.headers.get_list('set-cookie')}"
+    )
+    header = headers[0]
+    assert header.split(";", 1)[0] in (
+        f"{DEVICE_WAITING_COOKIE}=",
+        f'{DEVICE_WAITING_COOKIE}=""',
+    )
+    assert "Max-Age=0" in header or "max-age=0" in header
+    assert ("Secure" in header) is secure
+    assert "Path=/auth/device" in header
 
 
 async def start_device_sign_in(
@@ -3133,12 +3164,60 @@ async def start_device_sign_in(
     }
 
 
-async def device_status(client: httpx.AsyncClient, waiting: str) -> httpx.Response:
+async def device_status(
+    client: httpx.AsyncClient, waiting: str, *, origin: str = ORIGIN
+) -> httpx.Response:
     return await client.post(
         "/auth/device/status",
         json={},
-        headers={"Origin": ORIGIN, "Cookie": f"{DEVICE_WAITING_COOKIE}={waiting}"},
+        headers={
+            "Origin": origin,
+            "Cookie": f"{DEVICE_WAITING_COOKIE}={waiting}",
+            "User-Agent": FIREFOX_UA,
+        },
     )
+
+
+async def test_the_waiting_cookie_is_secure_only_over_https(tmp_path: Path) -> None:
+    for public_url, origin, secure, folder in (
+        (ORIGIN, ORIGIN, False, "http"),
+        ("https://hub.example", "https://hub.example", True, "https"),
+    ):
+        home = tmp_path / folder
+        home.mkdir()
+        async with hub_client(home, public_url=public_url) as (
+            client,
+            _hub,
+            _harness,
+            clock,
+            _app,
+        ):
+            signed = await sign_in(client, clock)
+            assert signed.status_code == 200, signed.text
+            session_name, cookie = named_session_cookie(signed)
+            client.cookies.clear()
+            started = await client.post(
+                "/auth/device/start",
+                json={},
+                headers={"Origin": origin, "User-Agent": FIREFOX_UA},
+            )
+            assert started.status_code == 200, started.text
+            waiting = waiting_cookie(started, secure=secure)
+            assert started.json()["url"].startswith(f"{origin}/ui/another-device#")
+            denied = await client.post(
+                "/auth/device/approve",
+                json={"link": started.json()["link"], "allow": False},
+                headers={
+                    "Cookie": f"{session_name}={cookie}",
+                    CSRF_HEADER: CSRF_VALUE,
+                    "Origin": origin,
+                },
+            )
+            assert denied.status_code == 200, denied.text
+            refused = await device_status(client, waiting, origin=origin)
+            assert refused.status_code == 200, refused.text
+            assert refused.json()["state"] == "refused"
+            cleared_waiting_cookie(refused, secure=secure)
 
 
 async def test_sign_in_with_another_device_from_start_to_finish(tmp_path: Path) -> None:

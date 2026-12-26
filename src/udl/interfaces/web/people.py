@@ -57,6 +57,7 @@ from udl.interfaces.web.sessions import (
     clear_session_cookie,
     client_of,
     current_workspace_name,
+    is_https,
     renew_session_cookie,
     require_confirmed,
     set_person_session_cookie,
@@ -1721,7 +1722,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             path="/auth/device",
             httponly=True,
             samesite="strict",
-            secure=True,
+            secure=is_https(settings),
         )
 
     async def device_start(request: Request) -> Response:
@@ -1784,7 +1785,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             max_age=int(DEVICE_SIGN_IN_LIFETIME.total_seconds()),
             httponly=True,
             samesite="strict",
-            secure=True,
+            secure=is_https(settings),
             path="/auth/device",
         )
         return response
