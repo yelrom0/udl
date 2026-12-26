@@ -942,15 +942,20 @@ async def test_a_folder_through_a_link_is_refused_and_left_alone(
     _use_home(monkeypatch, tmp_path)
     script_claude(hosts.shell("local"))
     target = tmp_path / "target"
-    target.mkdir()
     base = tmp_path / ".local" / "share" / "udl" / "sign-ins" / "claude-code"
     base.mkdir(parents=True)
     link = base / "s-12345678"
     link.symlink_to(target, target_is_directory=True)
-    monkeypatch.setattr(secrets_module, "token_hex", lambda _n: "12345678")
+
+    def _token_hex(_size: int) -> str:
+        return "12345678"
+
+    monkeypatch.setattr(secrets_module, "token_hex", _token_hex)
     with pytest.raises(NotAllowed, match="link"):
-        await hosts.harnesses._make_folder(host("local"), hosts.shell("local"), str(link))
-    assert list(await asyncio.to_thread(lambda: list(target.iterdir()))) == []
+        await hosts.harnesses.add_sign_in(
+            AddSignInRequest(host="local", runner="claude-code", name="Work")
+        )
+    assert not target.exists()
 
 
 async def test_rename_follows_sessions_and_remove_refuses_a_running_one(

@@ -13,6 +13,7 @@ import pytest
 # Local Imports
 from support.engine import settings
 from support.orch import orch_registry
+from support.runners import FakeRunner
 from udl.core.operations import Operation, OperationRegistry
 from udl.core.service import UDLService
 from udl.hub.config import HubSettings
@@ -46,8 +47,9 @@ from udl.plugins.apps.orch.records import (
     Task,
     TaskRecords,
 )
-from udl.plugins.registry import PluginRegistry
+from udl.plugins.registry import RUNNERS, PluginRegistry
 from udl.plugins.runners.base import SessionRef
+from udl.plugins.runners.records import SignIn
 
 FORBIDDEN = (
     "other",
@@ -73,6 +75,7 @@ def _operations() -> list[Operation]:
 @pytest.fixture
 async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, UUID]]:
     registry = orch_registry()
+    registry.register(RUNNERS, FakeRunner)
     hub = HubSettings.model_validate(
         {
             "enabled": True,
@@ -84,6 +87,16 @@ async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, UUID]]:
         UDLService(settings(tmp_path), registry=registry, workspace="acme", hub_db=hub_db) as one,
     ):
         records = AppRecords(one.db)
+        await one.hosts.get("local")
+        await records.save(
+            SignIn(
+                machine="local",
+                harness="fake",
+                name="Mine",
+                folder="~/.local/share/udl/sign-ins/fake/Mine",
+                signed_in=True,
+            )
+        )
         projects = ProjectRecords(records)
         await projects.save_project(
             Project(name="udl", title="Mine", merge=MergePolicy.HUMAN, rules="Rules.")
@@ -163,6 +176,11 @@ async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, UUID]]:
                 statements=[
                     Statement(effect="allow", permissions=("*",), resources=("feature:udl/26",)),
                     Statement(effect="allow", permissions=("*",), resources=("agent:*",)),
+                    Statement(
+                        effect="allow",
+                        permissions=("*",),
+                        resources=("sign_in:local/fake/Mine",),
+                    ),
                     Statement(effect="allow", permissions=("*",), resources=("project:udl",)),
                     Statement(effect="deny", permissions=("*",), resources=("feature:udl/27",)),
                 ],

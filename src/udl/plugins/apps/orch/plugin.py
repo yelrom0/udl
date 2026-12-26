@@ -1287,7 +1287,10 @@ def _set_agent_resource(request: BaseModel) -> Touches:
 
 async def _sign_ins_anywhere_resource(service: PermissionService, request: BaseModel) -> str:
     """Listing sign-ins: the operation filters its own answer to what the caller may read."""
-    del service, request
+    del service
+    host = getattr(request, "host", None)
+    if isinstance(host, str) and host:
+        return f"sign_in:{host}/*/*"
     return ANYWHERE
 
 
@@ -1297,8 +1300,9 @@ async def _sign_in_resource(service: PermissionService, request: BaseModel) -> s
     host = getattr(request, "host", None)
     runner = getattr(request, "runner", None)
     name = getattr(request, "sign_in", None) or getattr(request, "name", None) or "Default"
-    if isinstance(host, str) and host and isinstance(runner, str) and runner:
-        return f"sign_in:{host}/{runner}/{name}"
+    if isinstance(host, str) and host:
+        runner_part = runner if isinstance(runner, str) and runner else "*"
+        return f"sign_in:{host}/{runner_part}/{name}"
     return WORKSPACE
 
 
