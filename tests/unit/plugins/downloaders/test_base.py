@@ -27,6 +27,7 @@ from pydantic import JsonValue, SecretStr, ValidationError
 
 # Local Imports
 from support.downloaders import FakeDownloader, FakeMedia, FakeOptions, Lookup
+from udl import process
 from udl.errors import (
     AuthRequired,
     Cancelled,
@@ -548,6 +549,57 @@ async def test_cancelling_the_task_cancels_the_token_and_the_coroutine() -> None
         await task
     assert token.cancelled
     assert cleaned_up
+
+
+async def test_cancellable_waits_for_a_download_that_takes_three_seconds_to_tidy_up() -> None:
+    token = CancelToken()
+    started = asyncio.Event()
+    cleaned = asyncio.Event()
+
+    async def slow_cleanup() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await asyncio.sleep(3)
+            cleaned.set()
+
+    task = asyncio.create_task(cancellable(slow_cleanup(), token, interval=0.01))
+    await started.wait()
+    token.cancel()
+
+    with pytest.raises(Cancelled):
+        await task
+    assert cleaned.is_set()
+
+
+async def test_cancellable_does_not_wait_for_cleanup_that_never_ends(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token = CancelToken()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stuck() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await release.wait()
+
+    task = asyncio.create_task(cancellable(stuck(), token, interval=0.01, grace=0.05))
+    await started.wait()
+    token.cancel()
+    start = time.monotonic()
+
+    with pytest.raises(Cancelled):
+        await task
+    assert time.monotonic() - start < 1
+    assert "still cleaning up" in caplog.text
+    assert len(process._BACKGROUND) == 1  # pyright: ignore[reportPrivateUsage]
+    release.set()
+    await asyncio.sleep(0.01)
+    assert len(process._BACKGROUND) == 0  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_cancellable_with_a_cancelled_token_never_starts() -> None:

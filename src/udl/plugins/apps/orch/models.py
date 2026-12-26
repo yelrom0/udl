@@ -32,6 +32,7 @@ from pydantic import (
     StringConstraints,
     computed_field,
     field_validator,
+    model_validator,
 )
 
 # Local Imports
@@ -60,6 +61,7 @@ __all__ = [
     "QUEUED",
     "READY",
     "REF_MARKS",
+    "REPORT_MAX_BYTES",
     "ROLE",
     "STATE",
     "STATE_MARK",
@@ -71,6 +73,7 @@ __all__ = [
     "AddLinkRequest",
     "AddNoteRequest",
     "AgentLine",
+    "AgentReportInfo",
     "AgentRole",
     "AgentStatus",
     "AnswerRequest",
@@ -83,6 +86,7 @@ __all__ = [
     "CloseQuestionRequest",
     "DeleteProjectRequest",
     "DeleteRepoRequest",
+    "DeleteReportRequest",
     "DropActionRequest",
     "EscalateRequest",
     "Estimate",
@@ -166,6 +170,10 @@ __all__ = [
     "ReorderQueueRequest",
     "ReplyRequest",
     "Repo",
+    "ReportRequest",
+    "ReportText",
+    "Reports",
+    "ReportsRequest",
     "ReviewVerdict",
     "Role",
     "SeriesPoint",
@@ -2737,3 +2745,115 @@ class AddNoteRequest(_Model):
     """What kind of note it is (not `system`: that is udl's own)."""
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""
+
+
+# ---------------------------------------------------------------------------------------------
+# Agent reports (45.33)
+# ---------------------------------------------------------------------------------------------
+
+REPORT_MAX_BYTES: Final = 16 * 1024
+"""What a supervisor's report may be, in UTF-8 bytes."""
+
+
+def _report_size(text: str) -> str:
+    """Refuse a report over `REPORT_MAX_BYTES` bytes."""
+    if len(text.encode("utf-8")) > REPORT_MAX_BYTES:
+        raise ValueError(f"is over {REPORT_MAX_BYTES} bytes (16 KiB)")
+    return text
+
+
+ReportText = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=REPORT_MAX_BYTES),
+    AfterValidator(_report_size),
+]
+"""A report's text: markdown, 1 to 16 KiB."""
+
+
+def period_ordered(period_from: datetime | None, period_to: datetime | None) -> None:
+    """Refuse a period whose end is before its start."""
+    if period_from is not None and period_to is not None and period_from > period_to:
+        raise ValueError("period_from is after period_to")
+
+
+class AgentReportInfo(_Model):
+    """A supervisor's report as an operation answers it (45.33)."""
+
+    id: UUID
+    """Its id."""
+    project: Name
+    """The project it is about."""
+    author: str = ""
+    """Who wrote it: an agent's name, or `user:<handle>`."""
+    agent: Name | None = None
+    """The agent that wrote it, when an agent did."""
+    session: UUID | None = None
+    """The session the agent wrote it in, when it has one."""
+    text: ReportText
+    """What it says, as markdown."""
+    period_from: AwareDatetime | None = None
+    """The start of the period it covers."""
+    period_to: AwareDatetime | None = None
+    """The end of the period it covers."""
+    at: AwareDatetime
+    """When it was written."""
+
+    @model_validator(mode="after")
+    def _check_period(self) -> Self:
+        period_ordered(self.period_from, self.period_to)
+        return self
+
+
+class ReportRequest(_Model):
+    """Writing a supervisor's report (45.33)."""
+
+    text: ReportText
+    """What it says, as markdown (1 to 16 KiB)."""
+    period_from: AwareDatetime | None = None
+    """The start of the period it covers."""
+    period_to: AwareDatetime | None = None
+    """The end of the period it covers."""
+    session: UUID | None = None
+    """The agent's session, when it writes from one."""
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+
+    @model_validator(mode="after")
+    def _check_period(self) -> Self:
+        period_ordered(self.period_from, self.period_to)
+        return self
+
+
+class ReportsRequest(_Model):
+    """Asking for supervisor reports, newest first, in pages (45.33)."""
+
+    project: Name | None = None
+    """The project they are of (None: every project the caller may read)."""
+    limit: Annotated[PositiveInt, Field(le=100)] = 50
+    """How many to list at most (at most 100)."""
+    offset: NonNegativeInt = 0
+    """How many to skip first."""
+    until: AwareDatetime | None = None
+    """Only reports whose `at` is before this time (the end of a local day)."""
+
+
+class Reports(_Model):
+    """Supervisor reports, newest first (45.33)."""
+
+    project: Name | None = None
+    """The project asked for, or None for every project."""
+    reports: list[AgentReportInfo] = Field(default_factory=list[AgentReportInfo])
+    """The page of reports, newest first."""
+    total: NonNegativeInt = 0
+    """How many reports there are in all, before the page."""
+    newer: NonNegativeInt = 0
+    """How many reports are newer than `until` (0 without `until`)."""
+    oldest_at: AwareDatetime | None = None
+    """The oldest report's time, for a date field's first day."""
+
+
+class DeleteReportRequest(_Model):
+    """Deleting a supervisor's report (45.33)."""
+
+    id: UUID
+    """The report's id."""

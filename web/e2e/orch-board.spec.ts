@@ -40,8 +40,8 @@ interface Seeded {
 async function seed(page: Page, run: string): Promise<Seeded & { readonly title: string }> {
 	// (A page first: a write says where it comes from, and that is the server's own address.)
 	await gotoWorkspace(page, "/ui/");
-	const feature = `e2e-${run}`;
-	const agent = `fake-${run}`;
+	const feature = `e2e-board-${run}`;
+	const agent = `fake-board-${run}`;
 	const task = `${feature}.1`;
 	const title = `A thing worth doing ${run}`;
 	// (The one project the e2e server's other specs seed too: a second one would make "the only
