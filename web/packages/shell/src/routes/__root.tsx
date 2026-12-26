@@ -86,7 +86,8 @@ export const Route = createRootRoute({
 			path !== "/login" &&
 			path !== "/pair" &&
 			path !== "/invite" &&
-			path !== "/reset"
+			path !== "/reset" &&
+			path !== "/another-device"
 		) {
 			if (path === "/authorize" || path === "/device") {
 				const next = `/ui${location.pathname}${location.searchStr}`;
@@ -194,7 +195,8 @@ function Layout() {
 			path !== "/pair" &&
 			path !== "/login" &&
 			path !== "/invite" &&
-			path !== "/reset"
+			path !== "/reset" &&
+			path !== "/another-device"
 		) {
 			if (path === "/authorize" || path === "/device") {
 				const next = `${window.location.pathname}${window.location.search}`;
@@ -268,9 +270,9 @@ function Layout() {
 		return <Outlet />;
 	}
 
-	// (OAuth's consent and device pages are standalone like the login page: any person may allow
-	// a program, not only a hub admin.)
-	if (path === "/authorize" || path === "/device") {
+	// (OAuth's consent and device pages, and approving another browser's sign-in, are standalone
+	// like the login page: any person may allow a program or another device.)
+	if (path === "/authorize" || path === "/device" || path === "/another-device") {
 		return <Outlet />;
 	}
 
