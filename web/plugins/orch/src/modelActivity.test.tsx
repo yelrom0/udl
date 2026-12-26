@@ -43,6 +43,31 @@ describe("a model's activity page", () => {
 		expect(screen.getByText("It has not worked on anything yet.")).toBeTruthy();
 	});
 
+	it("says nothing is running or worked on only after the answer", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
+			return new Promise<never>(() => {});
+		});
+		render(<ModelActivity {...props(fake.ctx)} />);
+		expect(screen.queryByText("Nothing is running on this model now.")).toBeNull();
+		expect(screen.queryByText("It has not worked on anything yet.")).toBeNull();
+	});
+
+	it("does not say nothing is running or worked on beside a failed read", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
+			throw new Error("the orchestrator is not installed");
+		});
+		render(<ModelActivity {...props(fake.ctx)} />);
+		expect(await screen.findByText("the orchestrator is not installed")).toBeTruthy();
+		expect(screen.queryByText("Nothing is running on this model now.")).toBeNull();
+		expect(screen.queryByText("It has not worked on anything yet.")).toBeNull();
+	});
+
 	it("shows the rows with tokens and cost, and no comment kind in the menu", async () => {
 		const fake = fakeCtx((name) =>
 			name === "orch_list_projects"
