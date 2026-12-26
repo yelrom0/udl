@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
 import { beforeEach, describe, expect, it } from "vitest";
+import { createStore } from "zustand/vanilla";
 import { BoardPage } from "./board/board";
 import { InboxPage } from "./inbox/inbox";
 import { ActionsPageView, MergePageView } from "./merge/page";
@@ -352,6 +353,121 @@ describe("the bell, the question page and their links (45.12)", () => {
 		});
 		expect(screen.getByText("Nothing waits on a person.")).toBeTruthy();
 		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
+	});
+
+	it("draws the shared list to a new reader and reads again behind it", async () => {
+		let lists = 0;
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				lists += 1;
+				return lists === 1
+					? {
+							projects: [
+								{ name: "one", title: "One" },
+								{ name: "two", title: "Two" },
+							],
+						}
+					: {
+							projects: [
+								{ name: "three", title: "Three" },
+								{ name: "four", title: "Four" },
+							],
+						};
+			}
+			if (name === "orch_inbox") {
+				return emptyInbox(String(request.project ?? ""));
+			}
+			return {};
+		});
+		const { ProjectMenu } = await import("./ProjectMenu");
+		const first = render(<ProjectMenu ctx={fake.ctx} />);
+		await waitFor(() => expect(screen.getByRole("button", { name: "one" })).toBeTruthy());
+		first.unmount();
+		const second = render(<ProjectMenu ctx={fake.ctx} />);
+		// (The old list is drawn at once; the new read comes behind it.)
+		expect(screen.getByRole("button", { name: "one" })).toBeTruthy();
+		await waitFor(() => expect(screen.queryByRole("button", { name: "one" })).toBeNull());
+		expect(screen.getByRole("button")).toBeTruthy();
+		expect(lists).toBe(2);
+		second.unmount();
+	});
+
+	it("drops the project list when the person changes", async () => {
+		let lists = 0;
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				lists += 1;
+				return lists === 1
+					? {
+							projects: [
+								{ name: "one", title: "One" },
+								{ name: "two", title: "Two" },
+							],
+						}
+					: {
+							projects: [
+								{ name: "three", title: "Three" },
+								{ name: "four", title: "Four" },
+							],
+						};
+			}
+			if (name === "orch_inbox") {
+				return emptyInbox(String(request.project ?? ""));
+			}
+			return {};
+		});
+		const person = createStore(() => ({ id: "alice" as string | null }));
+		Object.assign(fake.ctx.stores, {
+			person: {
+				getState: () => person.getState(),
+				subscribe: (listener: (state: { id: string | null }) => void) => person.subscribe(listener),
+			},
+		});
+		const { ProjectMenu } = await import("./ProjectMenu");
+		const view = render(<ProjectMenu ctx={fake.ctx} />);
+		await waitFor(() => expect(screen.getByRole("button", { name: "one" })).toBeTruthy());
+		person.setState({ id: "bob" });
+		await waitFor(() => expect(screen.queryByRole("button", { name: "one" })).toBeNull());
+		expect(screen.getByRole("button")).toBeTruthy();
+		expect(lists).toBe(2);
+		view.unmount();
+	});
+
+	it("drops the project list when the workspace changes", async () => {
+		let lists = 0;
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				lists += 1;
+				return lists === 1
+					? {
+							projects: [
+								{ name: "one", title: "One" },
+								{ name: "two", title: "Two" },
+							],
+						}
+					: {
+							projects: [
+								{ name: "three", title: "Three" },
+								{ name: "four", title: "Four" },
+							],
+						};
+			}
+			if (name === "orch_inbox") {
+				return emptyInbox(String(request.project ?? ""));
+			}
+			return {};
+		});
+		window.history.replaceState({}, "", "/ui/w/a/board");
+		const { ProjectMenu } = await import("./ProjectMenu");
+		const view = render(<ProjectMenu ctx={fake.ctx} />);
+		await waitFor(() => expect(screen.getByRole("button", { name: "one" })).toBeTruthy());
+		window.history.replaceState({}, "", "/ui/w/b/board");
+		view.rerender(<ProjectMenu ctx={fake.ctx} />);
+		await waitFor(() => expect(screen.queryByRole("button", { name: "one" })).toBeNull());
+		expect(screen.getByRole("button")).toBeTruthy();
+		expect(lists).toBe(2);
+		view.unmount();
+		window.history.replaceState({}, "", "/");
 	});
 
 	it("shares one project list across the page, the menu, the bell, the chat and the widget", async () => {
