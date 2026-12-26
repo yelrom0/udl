@@ -4336,15 +4336,21 @@ class Orch(AppPlugin[OrchSettings]):
         *,
         since: datetime | None = None,
     ) -> list[MergeRow | None]:
-        """Every task's merge row, with the links, notes and reviews read once per kind for the
-        whole project (45.15). `since` keeps only notes stored since then (the merge list's 14
-        days); the promotion list passes none."""
+        """The merge rows worth making, with the links, notes and reviews read once per kind for
+        the whole project (45.15). Merged and done rows older than `since` are dropped by the
+        caller, so they are not made and their notes are not read: only the rows that will show
+        are. `tasks` (all of them) is still handed along for what a task needs."""
+        shown = [
+            one
+            for one in tasks
+            if one.state not in (MERGED, DONE) or since is None or one.updated_at >= since
+        ]
         links: dict[str, list[stored.Link]] = {}
         for link in await stored.LinkRecords(self.records).for_project(project.name):
             if link.owner_kind == OwnerKind.TASK:
                 links.setdefault(link.owner, []).append(link)
         notes = await stored.NoteRecords(self.records).for_owners(
-            OwnerKind.TASK, [task.id for task in tasks], since=since
+            OwnerKind.TASK, [task.id for task in shown if task.state in (MERGED, DONE)]
         )
         reviews: dict[str, list[stored.Review]] = {}
         for review in await stored.ReviewRecords(self.records).for_project(project.name):
@@ -4361,7 +4367,7 @@ class Orch(AppPlugin[OrchSettings]):
                         notes=notes.get(one.id, []),
                         reviews=reviews.get(one.key, []),
                     )
-                    for one in tasks
+                    for one in shown
                 )
             )
         )

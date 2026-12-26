@@ -2460,20 +2460,22 @@ class NoteRecords:
         self,
         owner_kind: OwnerKind,
         owners: Collection[UUID],
-        *,
-        since: AwareDatetime | None = None,
     ) -> dict[UUID, list[Note]]:
-        """The notes on each of `owners`, oldest first, in one read (45.15: one read for the
-        whole merge list). Every owner is in the answer, with an empty list when it has none.
-        `since` keeps only notes stored at that time or later (the merge list's 14 days)."""
+        """The notes on each of `owners`, oldest first, in one read per 1,000 owners (45.15: one
+        read for the whole merge list, asking only for those owners' notes). Every owner is in
+        the answer, with an empty list when it has none."""
         wanted = set(owners)
-        found = await self._records.list(
-            Note, RecordQuery(where={"owner_kind": owner_kind.value}, since=since)
-        )
         grouped: dict[UUID, list[Note]] = {owner: [] for owner in wanted}
-        for note in found:
-            if note.owner in wanted:
-                grouped[note.owner].append(note)
+        ordered = sorted(wanted)
+        for start in range(0, len(ordered), 1_000):
+            lot = frozenset(ordered[start : start + 1_000])
+            found = await self._records.list(
+                Note,
+                RecordQuery(where={"owner_kind": owner_kind.value}, among={"owner": lot}),
+            )
+            for note in found:
+                if note.owner in wanted:
+                    grouped[note.owner].append(note)
         for notes in grouped.values():
             notes.sort(key=lambda note: (note.at, note.created_at))
         return grouped
