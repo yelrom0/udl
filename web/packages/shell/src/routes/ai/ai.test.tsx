@@ -119,7 +119,7 @@ beforeEach(() => {
 	registerPlugins([]);
 	setGenerated(null, null);
 	plugins.setState({ counts: {}, loaded: true });
-	new QuietEventSource();
+	new QuietEventSource("/ui/events");
 });
 
 afterEach(() => {

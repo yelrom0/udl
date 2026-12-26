@@ -22,7 +22,7 @@ from support.engine import settings
 from support.orch import orch_registry
 from udl.core.service import UDLService
 from udl.db.records import Record, RecordQuery
-from udl.errors import NotAllowed
+from udl.errors import DoesNotExist
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -482,7 +482,7 @@ async def test_a_guest_sees_only_their_project_s_activity(
         )
         try:
             found = await running.call("orch_model_activity", {"model": "openrouter/deepseek/x"})
-            with pytest.raises(NotAllowed):
+            with pytest.raises(DoesNotExist):
                 await running.call(
                     "orch_model_activity",
                     {"model": "openrouter/deepseek/x", "project": "other"},

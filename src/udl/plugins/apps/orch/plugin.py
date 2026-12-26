@@ -2209,7 +2209,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "model_activity",
                 title="One model's activity",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(
                     path=("orch", "models", "show"),
                     arguments=("model",),
@@ -2640,6 +2640,8 @@ class Orch(AppPlugin[OrchSettings]):
         the recent tasks, chats and comment answers that used it, newest first. Never a
         transcript, a prompt or an answer: only each row's title and its link."""
         service = self._permission_service()
+        if request.project is not None:
+            await self._project_for_read(request.project, await self._read_filter())
         visibility = await _visibility_for(service)
         ref = models_seen.model_ref(request.model, request.provider)
         sessions = await self.records.list(stored.AgentSession, RecordQuery())
