@@ -329,7 +329,9 @@ class DBManager:
         self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(lambda db: db.count_records(kind, query))
-        live = [connection.name for connection in self._connections if connection.name in self._live]
+        live = [
+            connection.name for connection in self._connections if connection.name in self._live
+        ]
         if len(live) == 1:
             name = live[0]
             try:
