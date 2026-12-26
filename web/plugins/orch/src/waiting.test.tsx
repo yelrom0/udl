@@ -1,0 +1,254 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Bell } from "./bell";
+import { fakeCtx } from "./testing/fake";
+import {
+	openWorkspace,
+	sortWaiting,
+	type WaitingLine,
+	waitingHref,
+	waitingLinesOf,
+} from "./waiting";
+
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	window.history.replaceState(null, "", "/");
+});
+
+describe("waiting lines and links", () => {
+	it("reads the open workspace from the address, decoding it, defaulting when none", () => {
+		window.history.replaceState(null, "", "/ui/w/team-a/p/orch/board");
+		expect(openWorkspace()).toBe("team-a");
+		window.history.replaceState(null, "", "/ui/w/a%20b/");
+		expect(openWorkspace()).toBe("a b");
+		window.history.replaceState(null, "", "/ui/w/%zz/");
+		expect(openWorkspace()).toBe("%zz");
+		window.history.replaceState(null, "", "/ui/");
+		expect(openWorkspace()).toBe("default");
+	});
+
+	it("keeps only lines with a kind and a key, and defaults what is missing", () => {
+		const lines = waitingLinesOf("alpha", {
+			lines: [
+				{ kind: "question", key: "Q-1", title: "T", project: "p" },
+				{ kind: "", key: "Q-2" },
+				{ kind: "action" },
+				{ kind: "merge", key: "1.1", task: "1.1", since: "2026-12-26T00:00:00Z", blocking: true },
+				"nonsense",
+			],
+		});
+		expect(lines).toHaveLength(2);
+		expect(lines[0]).toMatchObject({
+			workspace: "alpha",
+			key: "Q-1",
+			blocking: false,
+			since: null,
+			task: null,
+		});
+		expect(lines[1]).toMatchObject({ task: "1.1", blocking: true });
+		expect(waitingLinesOf("alpha", {})).toEqual([]);
+	});
+
+	it("sorts blocking first, then newest, with no date last", () => {
+		const make = (key: string, blocking: boolean, since: string | null): WaitingLine => ({
+			workspace: "alpha",
+			kind: "question",
+			key,
+			title: key,
+			project: "p",
+			blocking,
+			since,
+			task: null,
+		});
+		const sorted = sortWaiting([
+			make("old", false, "2026-12-25T00:00:00Z"),
+			make("none", false, null),
+			make("bad", false, "not-a-date"),
+			make("new", false, "2026-12-26T00:00:00Z"),
+			make("blocked-old", true, "2026-12-24T00:00:00Z"),
+			make("blocked-new", true, "2026-12-25T12:00:00Z"),
+		]);
+		expect(sorted.map((one) => one.key)).toEqual([
+			"blocked-new",
+			"blocked-old",
+			"new",
+			"old",
+			"none",
+			"bad",
+		]);
+	});
+
+	it("builds each line's page address in its workspace", () => {
+		const base: WaitingLine = {
+			workspace: "beta",
+			kind: "question",
+			key: "Q-1",
+			title: "T",
+			project: "p",
+			blocking: false,
+			since: null,
+			task: null,
+		};
+		expect(waitingHref(base)).toBe("/ui/w/beta/p/orch/questions/Q-1");
+		expect(waitingHref({ ...base, kind: "merge", task: "1.1" })).toBe(
+			"/ui/w/beta/p/orch/merge#merge-1.1",
+		);
+		expect(waitingHref({ ...base, kind: "merge", task: null })).toBe("/ui/w/beta/p/orch/merge");
+		expect(waitingHref({ ...base, kind: "action", task: "1.1" })).toBe(
+			"/ui/w/beta/p/orch/tasks/1.1",
+		);
+		expect(waitingHref({ ...base, kind: "action", task: null })).toBe("/ui/w/beta/p/orch/actions");
+	});
+});
+
+describe("the waiting read", () => {
+	it("falls back to the open workspace when the workspace list cannot be read", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("no", { status: 503 })),
+		);
+		const fake = fakeCtx(async () => ({ lines: [] }));
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_waiting")).toBe(true);
+		});
+		expect(fake.calls.find((one) => one.name === "orch_waiting")?.workspace).toBe("default");
+
+		cleanup();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Promise.reject(new Error("offline"))),
+		);
+		const other = fakeCtx(async () => ({ lines: [] }));
+		render(<Bell ctx={other.ctx} />);
+		await waitFor(() => {
+			expect(other.calls.some((one) => one.name === "orch_waiting")).toBe(true);
+		});
+	});
+
+	it("takes only string names from the workspace list, and falls back when it is empty or malformed", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () => new Response(JSON.stringify({ workspaces: ["alpha", 7] }), { status: 200 }),
+			),
+		);
+		const fake = fakeCtx(async () => ({ lines: [] }));
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting")).toHaveLength(1);
+		});
+		expect(fake.calls.find((one) => one.name === "orch_waiting")?.workspace).toBe("alpha");
+
+		cleanup();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: "nope" }), { status: 200 })),
+		);
+		const other = fakeCtx(async () => ({ lines: [] }));
+		render(<Bell ctx={other.ctx} />);
+		await waitFor(() => {
+			expect(other.calls.some((one) => one.name === "orch_waiting")).toBe(true);
+		});
+	});
+
+	it("shows only the workspace when a line has no project, and drops the query from 'more' too", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ workspaces: ["alpha", "beta"] }), { status: 200 }),
+			),
+		);
+		const lines = Array.from({ length: 31 }, (_, index) => ({
+			kind: "action",
+			key: `A-${index + 1}`,
+			title: `Action ${index + 1}`,
+			project: "",
+			since: `2026-12-26T00:${String(index).padStart(2, "0")}:00Z`,
+		}));
+		const fake = fakeCtx(async () => ({ lines }));
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_waiting")).toBe(true);
+		});
+		fireEvent.click(screen.getByLabelText("62 things wait on you"));
+		const first = screen.getAllByRole("link")[0];
+		expect(first?.textContent).toContain("alpha");
+		expect(first?.textContent).not.toContain("›");
+		expect(screen.getByRole("link", { name: "and 32 more" }).getAttribute("href")).toBe(
+			"/ui/w/alpha/p/orch/inbox",
+		);
+	});
+
+	it("stops without an answer when the page goes while a read is in flight", async () => {
+		let release = () => {};
+		const waiting = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				await waiting;
+				return new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 });
+			}),
+		);
+		const fake = fakeCtx(async () => ({ lines: [] }));
+		const view = render(<Bell ctx={fake.ctx} />);
+		view.unmount();
+		release();
+		await act(async () => {
+			await Promise.resolve();
+		});
+	});
+
+	it("reads all when an event arrives before the workspace list is known", async () => {
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				await gate;
+				return new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 });
+			}),
+		);
+		const fake = fakeCtx(async () => ({ lines: [] }));
+		render(<Bell ctx={fake.ctx} />);
+		await act(async () => {
+			fake.emit("orch.question.asked");
+			release();
+		});
+		await waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_waiting")).toBe(true);
+		});
+	});
+
+	it("asks every workspace again every 60 s while visible, and not while hidden", async () => {
+		vi.useFakeTimers();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 })),
+		);
+		const fake = fakeCtx(async () => ({ lines: [] }));
+		render(<Bell ctx={fake.ctx} />);
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(1);
+		});
+		const before = fake.calls.filter((one) => one.name === "orch_waiting").length;
+		expect(before).toBeGreaterThan(0);
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(60_000);
+		});
+		const after = fake.calls.filter((one) => one.name === "orch_waiting").length;
+		expect(after).toBeGreaterThan(before);
+		Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(60_000);
+		});
+		expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBe(after);
+		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+	});
+});

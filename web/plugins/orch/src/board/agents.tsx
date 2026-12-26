@@ -177,7 +177,10 @@ export function AgentsPane({
 				<p className="text-error text-xs">{partErrors.agents}</p>
 			)}
 			{!(arrived?.agents ?? true) ? (
-				<div aria-label="Reading the agents" className="min-h-24 rounded-xl bg-base-200/50" />
+				<output
+					aria-label="Reading the agents"
+					className="min-h-24 rounded-xl bg-base-200/50 block"
+				/>
 			) : agents.length === 0 ? (
 				<p className="text-xs opacity-60">No agents yet.</p>
 			) : (

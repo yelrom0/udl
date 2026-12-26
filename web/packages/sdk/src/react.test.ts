@@ -24,6 +24,7 @@ const context: UIContext = {
 	toast: () => {},
 	confirm: async () => true,
 	call: async () => null,
+	callIn: async () => null,
 	events: { subscribe: () => () => {} },
 	theme: { mode: "light", name: "udl", tokens: {}, onChange: () => () => {} },
 	stores: {},

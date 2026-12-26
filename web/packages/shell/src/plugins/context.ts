@@ -101,6 +101,8 @@ export function contextOf({ info, navigate }: ContextOptions): UIContext {
 		api,
 		call: (name: string, request?: JsonObject): Promise<JsonValue> =>
 			callOperation(name, request ?? {}),
+		callIn: (workspace: string, name: string, request?: JsonObject): Promise<JsonValue> =>
+			callOperation(name, request ?? {}, undefined, workspace),
 		events: eventsOf(),
 		get theme() {
 			return themeOf();

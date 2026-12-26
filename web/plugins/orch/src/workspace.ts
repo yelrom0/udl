@@ -38,3 +38,9 @@ export function workspaceHref(path: string): string {
 	}
 	return path.replace(/^\/ui(?=\/)/, `/ui/w/${encodeURIComponent(workspace)}`);
 }
+
+/** The page's address for `path` (like `/p/orch/merge`) in a named workspace (a link to another
+ * one, 45.17). */
+export function workspaceHrefIn(workspace: string, path: string): string {
+	return `/ui/w/${encodeURIComponent(workspace)}${path}`;
+}

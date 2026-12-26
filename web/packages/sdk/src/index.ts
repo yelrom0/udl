@@ -85,6 +85,10 @@ export type UIContext = {
 	/** Calls any operation by name: what an operation a plugin's plugin adds is reached by.
 	 * A failed call throws an error carrying udl's `status` and `info` (`code`, `message`, `hint`). */
 	call(name: string, request?: JsonObject): Promise<JsonValue>;
+	/** Calls any operation in another workspace the person may open: the request carries that
+	 * workspace's `X-UDL-Workspace`, never the one the page is showing. Only for a workspace
+	 * `/session/workspaces` names; the server checks the person may open it all the same. */
+	callIn(workspace: string, name: string, request?: JsonObject): Promise<JsonValue>;
 	/** The shared live connection. */
 	events: EventSource;
 	theme: Theme;

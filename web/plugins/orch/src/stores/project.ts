@@ -32,9 +32,14 @@ export function selectedProject(): string {
 	}
 }
 
-/** Choose a project for this workspace (an empty name forgets the choice). */
-export function chooseProject(name: string): void {
-	const key = scopedKey(KEY);
+/** The key a workspace's chosen project is kept under (`default` keeps the plain key). */
+function projectKey(workspace: string | null): string {
+	return workspace === null || workspace === "default" ? KEY : `${KEY}:${workspace}`;
+}
+
+/** Choose a project for a named workspace (the one a link is about to open, 45.17). */
+export function chooseProjectIn(workspace: string, name: string): void {
+	const key = projectKey(workspace);
 	try {
 		if (name === "") {
 			localStorage.removeItem(key);
@@ -49,6 +54,20 @@ export function chooseProject(name: string): void {
 	for (const listener of listeners) {
 		listener();
 	}
+}
+
+/** Choose a project for this workspace (an empty name forgets the choice). */
+export function chooseProject(name: string): void {
+	const here = /^\/ui\/w\/([^/]+)/.exec(window.location.pathname)?.[1];
+	let workspace: string | null = null;
+	if (here !== undefined) {
+		try {
+			workspace = decodeURIComponent(here);
+		} catch {
+			workspace = here;
+		}
+	}
+	chooseProjectIn(workspace ?? "default", name);
 }
 
 /** Be told when the chosen project changes; the answer stops it. */

@@ -12,7 +12,7 @@ interface Listener {
 /** A fake `UIContext`: its calls recorded, and its events publishable, for a store's tests. */
 export interface Fake {
 	ctx: UIContext;
-	readonly calls: { name: string; request: JsonObject }[];
+	readonly calls: { name: string; request: JsonObject; workspace?: string }[];
 	/** Where a page navigated to, in order (a filter written into the URL). */
 	navigations: string[];
 	/** What a page said in a toast, in order (a refusal, and why). */
@@ -58,7 +58,7 @@ export function matches(filter: string | JsonObject, event: JsonObject): boolean
 
 /** A fake context whose `call` answers through `answer`, and whose events a test publishes. */
 export function fakeCtx(answer: Answer): Fake {
-	const calls: { name: string; request: JsonObject }[] = [];
+	const calls: { name: string; request: JsonObject; workspace?: string }[] = [];
 	const kept = new Set<Listener>();
 	const fake: Fake = {
 		// (Filled in below, so the context's own callbacks can push onto these.)
@@ -98,6 +98,11 @@ export function fakeCtx(answer: Answer): Fake {
 				return { projects: [{ name: "udl", title: "UDL" }] };
 			}
 			return value;
+		},
+		callIn: async (workspace, name, request) => {
+			const body = request ?? {};
+			calls.push({ name, request: body, workspace });
+			return answer(name, body);
 		},
 		events: {
 			subscribe(filter, callback) {

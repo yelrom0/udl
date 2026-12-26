@@ -164,7 +164,10 @@ function FeatureBlock({
 				)}
 				<div className="mt-2 flex min-h-12 flex-col gap-2">
 					{!tasksArrived ? (
-						<div aria-label="Reading the tasks" className="min-h-10 rounded-lg bg-base-200/50" />
+						<output
+							aria-label="Reading the tasks"
+							className="min-h-10 rounded-lg bg-base-200/50 block"
+						/>
 					) : mine.length === 0 ? (
 						<p className="text-xs opacity-60">No tasks match.</p>
 					) : (
@@ -245,7 +248,10 @@ export function FeaturesPane({
 			{partErrors?.tasks !== undefined && <p className="text-error text-xs">{partErrors.tasks}</p>}
 			{partErrors?.merge !== undefined && <p className="text-error text-xs">{partErrors.merge}</p>}
 			{!featuresArrived ? (
-				<div aria-label="Reading the features" className="min-h-24 rounded-xl bg-base-200/50" />
+				<output
+					aria-label="Reading the features"
+					className="min-h-24 rounded-xl bg-base-200/50 block"
+				/>
 			) : (
 				features.map((feature) => (
 					<FeatureBlock

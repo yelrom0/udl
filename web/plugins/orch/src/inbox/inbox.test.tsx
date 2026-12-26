@@ -141,7 +141,7 @@ function given(
 async function drawn(answers: (JsonValue | Promise<JsonValue>)[] = [inbox()]): Promise<void> {
 	render(<InboxPage {...given(answers)} />);
 	await waitFor(() => {
-		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
+		expect(screen.queryByRole("navigation", { name: "Contents" })).not.toBeNull();
 	});
 }
 
