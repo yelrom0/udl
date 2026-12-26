@@ -601,7 +601,7 @@ export interface OpenTask {
 	readonly project: string;
 	readonly key: string;
 	readonly title: string;
-	/** `working`, `waiting` or `set_aside`. */
+	/** `working`, `waiting`, `set_aside` or `idle`. */
 	readonly state: string;
 	readonly waits_for: WaitFor | null;
 	readonly since: string | null;

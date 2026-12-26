@@ -172,7 +172,7 @@ export function agentStore(ctx: UIContext, name: string): Loaded<AgentState> {
 				orNone(ctx.call("orch_usage", { agent: name })),
 				...projects.map(async (project) => {
 					const [found, pulls, rates] = await Promise.all([
-						orNone(ctx.call("orch_list_tasks", { project })),
+						orNone(ctx.call("orch_list_tasks", { project, brief: true })),
 						orNone(ctx.call("orch_merge_list", { project })),
 						orNone(ctx.call("orch_progress", { project })),
 					]);

@@ -248,6 +248,37 @@ async def test_a_stop_error_is_logged_and_the_caller_is_still_cancelled(
     assert own_tasks() == set()
 
 
+async def test_cancelling_during_a_failing_token_stop_logs_the_stop_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    original = _stop
+
+    async def failing_stop(
+        process: asyncio.subprocess.Process, grace: float, *, group: bool = False
+    ) -> None:
+        await original(process, grace, group=group)
+        raise RuntimeError("stop failed")
+
+    monkeypatch.setattr("udl.process._stop", failing_stop)
+    token = CancelToken()
+    marker, pid_file = tmp_path / "started", tmp_path / "pid"
+    task = asyncio.create_task(
+        run_process(ignores_terminate(marker, pid_file), cancel=token, interval=0.05, grace=0.3)
+    )
+    await asyncio.to_thread(wait_for, marker)
+
+    with caplog.at_level(logging.WARNING, logger="udl.process"):
+        token.cancel()
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert caplog.text.count("stop failed") == 1
+    assert not await asyncio.to_thread(running, pid_file.read_text())
+    assert own_tasks() == set()
+
+
 def closes_its_output(marker: Path, pid_file: Path) -> list[str]:
     """A program that writes its pid, closes its stdout and stderr, and runs on: its output is all
     read, so what is left of run_process is waiting for it to end."""

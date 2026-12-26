@@ -813,3 +813,110 @@ async def test_a_small_entry_does_not_say_credential_was_turned_off(
         assert marker not in view.model_dump_json()
     finally:
         await service.close()
+
+
+@pytest.mark.parametrize("shape", ["prefix+1", "full"])
+async def test_a_personal_token_longer_than_its_prefix_is_masked_everywhere(
+    tmp_path: Path, shape: str
+) -> None:
+    from udl.people.tokens import PREFIX_LENGTH
+
+    prefix = "udl_pat_" + "b" * (PREFIX_LENGTH - len("udl_pat_"))
+    marker = prefix + "c" if shape == "prefix+1" else prefix + "c" * 40
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+        who = Principal(kind=PrincipalKind.AGENT, name="bot", credential=marker)
+        choices = AuditChoices(reads=True, ai_reads=True, **dict.fromkeys(DETAILS, True))
+        origin = current_origin.set(RequestOrigin(request_id=marker))
+
+        class Ask(BaseModel):
+            note: str
+
+        class Answer(BaseModel):
+            text: str
+
+        op = service.operations.get("get_config")
+        try:
+            await audit_call(
+                state=service.audit_state,
+                db=service.db,
+                log_name="hub",
+                audit=service.settings.audit,
+                enabled=True,
+                clock=service.clock,
+                op=op,
+                who=who,
+                request=Ask(note=marker),
+                result=Answer(text=marker),
+                error=None,
+                workspace="default",
+                secret_store=service.secrets,
+                choices=choices,
+            )
+            await audit_mcp_connected(
+                state=service.audit_state,
+                db=service.db,
+                log_name="hub",
+                audit=service.settings.audit,
+                enabled=True,
+                clock=service.clock,
+                who=Principal(kind=PrincipalKind.DEVICE, name="laptop", credential=marker),
+                client={"note": marker},
+                secret_store=service.secrets,
+                choices=choices,
+            )
+        finally:
+            current_origin.reset(origin)
+        entries = [
+            one
+            for one in await AuditLog(service.db, "hub").entries()
+            if one.action in {"get_config", "mcp.connected"}
+        ]
+        assert len(entries) == 2
+        for entry in entries:
+            assert marker not in entry.model_dump_json()
+            assert entry.credential == MASK
+            if entry.asked:
+                asked = await load_content(service.db, "hub", entry.asked)
+                assert marker not in str(asked)
+                assert MASK in str(asked)
+            if entry.answered:
+                answered = await load_content(service.db, "hub", entry.answered)
+                assert marker not in str(answered)
+    finally:
+        await service.close()
+
+
+async def test_credential_choice_off_records_no_credential(tmp_path: Path) -> None:
+    from udl.people.tokens import PREFIX_LENGTH
+
+    prefix = "udl_pat_" + "d" * (PREFIX_LENGTH - len("udl_pat_"))
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+    try:
+        who = Principal(kind=PrincipalKind.USER, name="alice", credential=prefix)
+        choices = AuditChoices(reads=True, **{name: name != "credential" for name in DETAILS})
+        op = service.operations.get("get_config")
+        await audit_call(
+            state=service.audit_state,
+            db=service.db,
+            log_name="hub",
+            audit=service.settings.audit,
+            enabled=True,
+            clock=service.clock,
+            op=op,
+            who=who,
+            request={},
+            result=None,
+            error=None,
+            workspace="default",
+            secret_store=service.secrets,
+            choices=choices,
+        )
+        entries = list(await AuditLog(service.db, "hub").entries())
+        assert entries[-1].credential is None
+    finally:
+        await service.close()
