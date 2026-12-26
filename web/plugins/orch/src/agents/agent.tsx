@@ -348,6 +348,9 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 											{usageLineOf(usage)}
 										</p>
 									)}
+									{usage.sign_in !== undefined && usage.sign_in !== "Default" && (
+										<p className="text-xs opacity-70">{`Sign-in: ${usage.sign_in}`}</p>
+									)}
 									{usageWordsOf(usage).map((words) => (
 										<p className="text-xs opacity-70" key={words}>
 											{words}

@@ -55,7 +55,7 @@ from pydantic import JsonValue, SecretStr
 from udl.clock import Clock, pause
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
-from udl.errors import DoesNotExist, PluginError, UDLError
+from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError
 from udl.hosts.models import HostRequest
 from udl.hosts.shell import unit_name
 from udl.interfaces.security import credentialless_is_owner
@@ -94,6 +94,7 @@ from udl.plugins.apps.orch.models import (
     as_shape,
 )
 from udl.plugins.apps.orch.settings import OrchSettings
+from udl.plugins.apps.orch.sign_ins import next_sign_in, sign_in_for_new, sign_ins_of
 from udl.plugins.apps.orch.tokens import issue_token, secret_ref
 from udl.plugins.runners.base import (
     McpEndpoint,
@@ -1103,10 +1104,9 @@ class Dispatcher:
                                 task.id, "limit", at=self._clock.now()
                             )
                         if sign_wait is not None and sign_wait != session.limited_until:
-                            return await stored.SessionRecords(self._records).save_session(
+                            session = await stored.SessionRecords(self._records).save_session(
                                 session.model_copy(update={"limited_until": sign_wait})
                             )
-                        return None
                 recent = await self._recent_switches(agent, session.task)
                 if len(recent) > len(agent.fallbacks) + 1:
                     until = (
@@ -1408,41 +1408,19 @@ class Dispatcher:
 
     def _sign_ins_of(self, agent: stored.Agent) -> list[str]:
         """The sign-ins an agent may use, in order (`Default` when none is named)."""
-        return list(agent.sign_ins) or ["Default"]
+        return sign_ins_of(agent)
 
     async def _sign_in_for_new(self, agent: stored.Agent) -> tuple[str | None, datetime | None]:
         """The first sign-in for a new session that is not out of quota, or None and the
         earliest time one is back (62.12)."""
-        now = self._clock.now()
-        waits: list[datetime] = []
-        for name in self._sign_ins_of(agent):
-            until = self._harnesses.limited_until(agent.host, agent.runner, name)
-            if until is None or until <= now:
-                return name, None
-            waits.append(until)
-        return None, min(waits) if waits else None
+        return sign_in_for_new(self._harnesses, self._clock, agent)
 
     async def _next_sign_in(
         self, agent: stored.Agent, current: str
     ) -> tuple[str | None, datetime | None]:
         """The sign-in a session should use now: `current` while it is not out of quota, the
         next usable one when it is, or None and the earliest time one is back (62.12)."""
-        now = self._clock.now()
-        names = self._sign_ins_of(agent)
-        if current not in names:
-            return None, None  # (missing: the turn says so rather than falling back silently)
-        current_until = self._harnesses.limited_until(agent.host, agent.runner, current)
-        if current_until is None or current_until <= now:
-            return current, None
-        waits = [current_until]
-        for name in names:
-            if name == current:
-                continue
-            until = self._harnesses.limited_until(agent.host, agent.runner, name)
-            if until is None or until <= now:
-                return name, None
-            waits.append(until)
-        return None, min(waits)
+        return next_sign_in(self._harnesses, self._clock, agent, current)
 
     async def _session_for(
         self,
@@ -1480,6 +1458,17 @@ class Dispatcher:
             chosen_sign_in, _ = await self._sign_in_for_new(agent)
             if chosen_sign_in is None:
                 return None
+        from udl.plugins.apps.orch import reading as orch_reading
+
+        agent_principal = await orch_reading.principal_for(self._service, self._records, agent.name)
+        if not await orch_reading.may_use_sign_in(
+            self._service, agent_principal, agent.host, agent.runner, chosen_sign_in
+        ):
+            raise NotAllowed(
+                f"The agent {agent.name!r} may not use the sign-in {chosen_sign_in!r} for "
+                f"{agent.runner} on {agent.host}",
+                hint="Ask a workspace admin for access to it, or choose another sign-in.",
+            )
         if end_current and current is not None:
             if task.task_kind in ("review", "merge"):
                 await self._end(agent, current)
@@ -1744,8 +1733,23 @@ class Dispatcher:
         current_sign_in = session.sign_in or "Default"
         sign_ins = self._sign_ins_of(agent)
         if len(sign_ins) > 1 and current_sign_in in sign_ins:
-            next_sign_in, sign_wait = await self._next_sign_in(agent, current_sign_in)
-            if next_sign_in is None:
+            next_sign_in_name, sign_wait = await self._next_sign_in(agent, current_sign_in)
+            if next_sign_in_name is not None and next_sign_in_name != current_sign_in:
+                made, note = await self._switch_sign_in(agent, task, session, next_sign_in_name)
+                if made is None or note is None:
+                    return session, None, False
+                return made, note, True
+            if next_sign_in_name is None:
+                current = session.model or agent.model
+                picked = await self._choose_model(agent, current_model=current)
+                if isinstance(picked, models.Use) and picked.model != current:
+                    made, note = await self._switch(agent, task, session)
+                    if made is None or note is None:
+                        return session, None, False
+                    return made, note, True
+                wait_until = sign_wait
+                if wait_until is None and isinstance(picked, models.Wait):
+                    wait_until = picked.until
                 sessions = stored.SessionRecords(self._records)
                 found = await sessions.session(session.id)
                 if found is not None and found.state not in (
@@ -1754,7 +1758,7 @@ class Dispatcher:
                 ):
                     await sessions.save_session(
                         found.model_copy(
-                            update={"state": SessionState.LIMITED, "limited_until": sign_wait}
+                            update={"state": SessionState.LIMITED, "limited_until": wait_until}
                         )
                     )
                 task_row = await self._task_of(session)
@@ -1763,11 +1767,6 @@ class Dispatcher:
                         task_row.id, "limit", at=self._clock.now()
                     )
                 return session, None, False
-            if next_sign_in != current_sign_in:
-                made, note = await self._switch_sign_in(agent, task, session, next_sign_in)
-                if made is None or note is None:
-                    return session, None, False
-                return made, note, True
         current = session.model or agent.model
         picked = await self._choose_model(agent, current_model=current)
         if isinstance(picked, models.Wait):
@@ -2580,29 +2579,14 @@ class Turns:
 
     def _sign_ins_of(self, agent: stored.Agent) -> list[str]:
         """The sign-ins an agent may use, in order (`Default` when none is named)."""
-        return list(agent.sign_ins) or ["Default"]
+        return sign_ins_of(agent)
 
     async def _next_sign_in(
         self, agent: stored.Agent, current: str
     ) -> tuple[str | None, datetime | None]:
         """The sign-in a session should use now: `current` while it is not out of quota, the
         next usable one when it is, or None and the earliest time one is back (62.12)."""
-        now = self._clock.now()
-        names = self._sign_ins_of(agent)
-        if current not in names:
-            return None, None
-        current_until = self._harnesses.limited_until(agent.host, agent.runner, current)
-        if current_until is None or current_until <= now:
-            return current, None
-        waits = [current_until]
-        for name in names:
-            if name == current:
-                continue
-            until = self._harnesses.limited_until(agent.host, agent.runner, name)
-            if until is None or until <= now:
-                return name, None
-            waits.append(until)
-        return None, min(waits)
+        return next_sign_in(self._harnesses, self._clock, agent, current)
 
     async def one(
         self, agent: stored.Agent, session: stored.AgentSession, prompt: str, *, wait: bool = True
@@ -2782,37 +2766,28 @@ class Turns:
                 until if until is not None else now + agent.fallback_retry,
                 current_sign_in,
             )
+            sign_wait: datetime | None = None
             if len(sign_ins) > 1 and current_sign_in in sign_ins:
                 next_sign_in, sign_wait = await self._next_sign_in(agent, current_sign_in)
                 if next_sign_in is not None and next_sign_in != current_sign_in:
                     return Outcome.SWITCH
                 if next_sign_in is None:
-                    wait_until = sign_wait
-                    self._harnesses.limited(agent.host, agent.runner, wait_until, current_sign_in)
-                    session = (
-                        await self._saved(
-                            current,
-                            state=SessionState.LIMITED,
-                            limited_until=wait_until,
-                            limits=current.limits + 1,
-                        )
-                        or current
+                    await stored.ModelOutageRecords(self._records).record(
+                        agent.name,
+                        current_model,
+                        until=sign_wait if sign_wait is not None else now + agent.fallback_retry,
+                        why=why,
+                        since=now,
                     )
-                    await self.live(
-                        "orch.agent.limited",
-                        {
-                            "agent": session.agent,
-                            "session": str(session.id),
-                            "until": wait_until.isoformat() if wait_until is not None else None,
-                        },
-                        dedupe=f"{session.id}:{session.limits}",
-                    )
-                    return Outcome.LIMITED
             picked = await self._choose_for(agent, current)
             if isinstance(picked, models.Use) and picked.model != current_model:
                 return Outcome.SWITCH
-            wait_until = picked.until if isinstance(picked, models.Wait) else until
-            self._harnesses.limited(agent.host, agent.runner, wait_until, current_sign_in)
+            if sign_wait is not None:
+                wait_until = sign_wait
+            else:
+                wait_until = picked.until if isinstance(picked, models.Wait) else until
+            if sign_wait is None:
+                self._harnesses.limited(agent.host, agent.runner, wait_until, current_sign_in)
             session = (
                 await self._saved(
                     current,

@@ -116,6 +116,8 @@ class _Status(BaseModel):
     logged_in: bool = Field(default=False, alias="loggedIn")
     email: str | None = None
     subscription_type: str | None = Field(default=None, alias="subscriptionType")
+    auth_method: str | None = Field(default=None, alias="authMethod")
+    api_key_source: str | None = Field(default=None, alias="apiKeySource")
 
 
 class _Item(BaseModel):
@@ -566,6 +568,8 @@ def _health(version: str, status: str, problems: list[str]) -> RunnerHealth:
         account=said.email,
         plan=said.subscription_type,
         detail=said.subscription_type,
+        auth_method=said.auth_method,
+        api_key_source=said.api_key_source,
         guards=True,
         problems=problems,
     )

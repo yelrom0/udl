@@ -492,6 +492,13 @@ class Chats:
         if request.runner is None:  # (validated by StartChatRequest)
             raise NotAllowed("Name a harness runner or an AI provider")
         sign_in = request.sign_in or await self._last_sign_in(owner, request.host, request.runner)
+        if not await reading.sign_in_allowed(
+            self._service, self._records, owner, request.host, request.runner, sign_in
+        ):
+            raise NotAllowed(
+                f"You may not use the sign-in {sign_in!r} for {request.runner} on {request.host}",
+                hint="Ask a workspace admin for access to it, or choose another sign-in.",
+            )
         runner = await self._harnesses.runner(request.host, request.runner, sign_in)
         directory = request.directory
         temporary = False
@@ -585,7 +592,14 @@ class Chats:
         if not matching:
             return "Default"
         matching.sort(key=lambda chat: (chat.updated_at, chat.created_at), reverse=True)
-        return matching[0].sign_in
+        name = matching[0].sign_in
+        if name == "Default":
+            return name
+        try:
+            await self._harnesses.sign_in_record(host, runner, name)
+        except DoesNotExist:
+            return "Default"
+        return name
 
     def _temp_folder(self) -> Path:
         """An empty folder of the chat's own under udl's temporary folder (66.3)."""

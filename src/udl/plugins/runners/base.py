@@ -364,6 +364,10 @@ class RunnerHealth(_Model):
     """What the harness's own doctor says is wrong, when it says anything."""
     detail: str | None = None
     """Anything else worth showing (a missing sign-in's hint)."""
+    auth_method: str | None = None
+    """How it signed in, when the harness says (e.g. `console`)."""
+    api_key_source: str | None = None
+    """Where its API key comes from, when it says (empty for a sign-in without a key)."""
     capabilities: list[str] = Field(default_factory=lambda: list[str]())
     """What the harness can do beyond a turn (`several_sign_ins`, 62.12)."""
 

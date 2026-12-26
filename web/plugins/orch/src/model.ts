@@ -661,6 +661,8 @@ export interface FreeUsage {
 export interface AgentUsage {
 	readonly agent: string;
 	readonly runner: string;
+	/** The sign-in its current session uses (62.12). */
+	readonly sign_in?: string;
 	readonly model: string;
 	readonly paid: KeyUsage | null;
 	readonly free: FreeUsage | null;

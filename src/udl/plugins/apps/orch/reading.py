@@ -67,6 +67,34 @@ async def principal_for(service: Any, records: Any, who: str) -> PeoplePrincipal
     )
 
 
+def sign_in_resource(host: str, runner: str, name: str) -> str:
+    """The permission resource of one sign-in (62.12)."""
+    return f"sign_in:{host}/{runner}/{name}"
+
+
+async def may_use_sign_in(
+    service: Any, principal: PeoplePrincipal | None, host: str, runner: str, name: str
+) -> bool:
+    """Whether `principal` may use the sign-in `name` on `host`/`runner` now (62.12)."""
+    if principal is None:
+        return False
+    from udl.people.grants import readable as readable_filter
+
+    try:
+        filter_ = await readable_filter(principal, "orch.read", service=service)
+    except Exception:  # noqa: BLE001 - (a person gone is no longer allowed)
+        return False
+    return filter_.allows(sign_in_resource(host, runner, name))
+
+
+async def sign_in_allowed(
+    service: Any, records: Any, who: str, host: str, runner: str, name: str
+) -> bool:
+    """Whether `who` (a person or agent) may use the sign-in now (62.12)."""
+    principal = await principal_for(service, records, who)
+    return await may_use_sign_in(service, principal, host, runner, name)
+
+
 async def readable(service: Any, principal: PeoplePrincipal | None, project: str) -> bool:
     """Whether `principal` may read `project` now."""
     if principal is None:

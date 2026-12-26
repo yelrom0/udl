@@ -138,6 +138,8 @@ class AgentUsage(BaseModel):
     """The agent it is of."""
     runner: Name
     """The runner it runs."""
+    sign_in: str = "Default"
+    """The sign-in its current session uses (62.12)."""
     model: str = ""
     """The model it runs (empty: its runner's default)."""
     paid: KeyUsage | None = None
@@ -262,7 +264,19 @@ async def usage_of(
     since = clock.now().astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     counts = await _counts(sessions, agent, since)
     limited = await _limited_until(sessions, agent, clock)
-    return await _row(agent, health, clock, counts, account_today, limited, connection, allowance)
+    current = await sessions.current_or_waiting(agent.name)
+    sign_in = current.sign_in if current is not None else "Default"
+    return await _row(
+        agent,
+        health,
+        clock,
+        counts,
+        account_today,
+        limited,
+        connection,
+        allowance,
+        sign_in=sign_in,
+    )
 
 
 async def usage_of_all(
@@ -301,6 +315,8 @@ async def usage_of_all(
     for (one, counted), found in zip(counts, sessions_by_agent, strict=True):
         own = health if health_for is None else health_for.get(provider_of(one.model), health)
         limited = await _limited_until(sessions, one, clock, agent_sessions=found)
+        current = sessions.current_or_waiting_in(found)
+        sign_in = current.sign_in if current is not None else "Default"
         account_today = per_account.get(provider_of(one.model)) if _is_free(one.model) else None
         connection = (
             "" if connection_for is None else connection_for.get(provider_of(one.model), "")
@@ -315,6 +331,7 @@ async def usage_of_all(
                 limited,
                 connection,
                 None if allowance_for is None else allowance_for.get(one.name),
+                sign_in=sign_in,
             )
         )
     return out
@@ -402,6 +419,8 @@ async def _row(
     limited: datetime | None,
     connection: str = "",
     allowance: int | None = None,
+    *,
+    sign_in: str = "Default",
 ) -> AgentUsage:
     """One agent's row from its counts: the paid key, or the free allowance (the account's
     `left`), plus its own turns and its session's limit.
@@ -433,6 +452,7 @@ async def _row(
     return AgentUsage(
         agent=agent.name,
         runner=agent.runner,
+        sign_in=sign_in,
         model=agent.model,
         paid=key,
         free=free,

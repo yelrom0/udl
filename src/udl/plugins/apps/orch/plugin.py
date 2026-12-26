@@ -2854,22 +2854,31 @@ class Orch(AppPlugin[OrchSettings]):
             names = list(request.sign_ins or [])
             if len(set(names)) != len(names):
                 raise NotAllowed("sign_ins may not repeat a sign-in")
-            if "Default" in names:
-                raise NotAllowed(
-                    "'Default' is the harness's present sign-in, not a named one",
-                    hint="Leave sign_ins empty to use Default, or name added sign-ins.",
-                )
             check_host = request.host or (found.host if found is not None else "local")
             check_runner = request.runner or (found.runner if found is not None else None)
+            caller = principals.current_principal.get()
             if check_runner is not None:
+                from udl.plugins.apps.orch import reading as orch_reading
+
                 for sign_in in names:
-                    try:
-                        await self.harnesses.sign_in_record(check_host, check_runner, sign_in)
-                    except DoesNotExist as error:
+                    if sign_in != "Default":
+                        try:
+                            await self.harnesses.sign_in_record(check_host, check_runner, sign_in)
+                        except DoesNotExist as error:
+                            raise NotAllowed(
+                                f"There is no sign-in {sign_in!r} for {check_runner} on "
+                                f"{check_host}",
+                                hint="Add it first with orch_add_sign_in, or use Default.",
+                            ) from error
+                    if caller is not None and not await orch_reading.may_use_sign_in(
+                        self.service, caller, check_host, check_runner, sign_in
+                    ):
                         raise NotAllowed(
-                            f"There is no sign-in {sign_in!r} for {check_runner} on {check_host}",
-                            hint="Add it first with orch_add_sign_in, or use Default.",
-                        ) from error
+                            f"You may not use the sign-in {sign_in!r} for {check_runner} on "
+                            f"{check_host}",
+                            hint="Ask a workspace admin for access to it, or choose another "
+                            "sign-in.",
+                        )
             given["sign_ins"] = names
         if found is None:
             if request.title is None or request.runner is None:

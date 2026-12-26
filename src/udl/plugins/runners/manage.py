@@ -687,6 +687,32 @@ class Harnesses:
         """The app records where sign-ins are kept."""
         return AppRecords(self._service.db)
 
+    async def _sign_in_in_use(self, host: str, runner: str, name: str) -> bool:
+        """Whether a running session or chat is using this sign-in (62.12)."""
+        from udl.plugins.apps.orch import records as orch_records
+        from udl.plugins.apps.orch.agents import SessionState
+
+        if self.running(host, runner, name) > 0:
+            return True
+        active = {SessionState.STARTING, SessionState.RUNNING}
+        agents = {
+            agent.name
+            for agent in await self._records().list(orch_records.Agent)
+            if agent.host == host and agent.runner == runner
+        }
+        for session in await self._records().list(orch_records.AgentSession):
+            if session.agent in agents and session.sign_in == name and session.state in active:
+                return True
+        for chat in await self._records().list(orch_records.Chat):
+            if (
+                chat.host == host
+                and chat.runner == runner
+                and chat.sign_in == name
+                and chat.state in active
+            ):
+                return True
+        return False
+
     async def _sign_in_records(self, host: str, runner: str) -> list[SignIn]:
         """Every named sign-in of one harness on one machine."""
         found = await self._records().list(
@@ -749,26 +775,59 @@ class Harnesses:
         return folder
 
     async def _make_folder(self, found: Host, shell: HostShell, folder: str) -> None:
-        """Make a sign-in's folder, mode 0700."""
+        """Make a sign-in's folder, mode 0700 from the start (never through a link)."""
         if found.transport is HostTransport.LOCAL:
 
             def make() -> None:
                 path = Path(folder)
-                path.mkdir(parents=True, exist_ok=True)
-                path.chmod(0o700)
+                parts = path.parts
+                current = Path(parts[0])
+                for part in parts[1:]:
+                    current = current / part
+                    if current.is_symlink():
+                        raise NotAllowed(f"Refusing to make {folder!r}: {current} is a link")
+                    if current.exists():
+                        if not current.is_dir():
+                            raise NotAllowed(
+                                f"Refusing to make {folder!r}: {current} is not a folder"
+                            )
+                        continue
+                    current.mkdir(mode=0o700)
 
             await asyncio.to_thread(make)
             return
         await shell.run(
-            ["sh", "-c", 'umask 077; mkdir -p -- "$1" && chmod 700 -- "$1"', "sh", folder]
+            [
+                "sh",
+                "-c",
+                'if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then exit 1; fi; '
+                'umask 077; mkdir -p -- "$1"',
+                "sh",
+                folder,
+            ]
         )
 
     async def _move_folder(self, found: Host, shell: HostShell, old: str, new: str) -> None:
-        """Move a sign-in's folder to its new name."""
+        """Move a sign-in's folder to its new name (never through a link)."""
         if found.transport is HostTransport.LOCAL:
-            await asyncio.to_thread(Path(old).rename, new)
+
+            def move() -> None:
+                if Path(old).is_symlink() or Path(new).is_symlink():
+                    raise NotAllowed("Refusing to move a sign-in folder that is a link")
+                Path(old).rename(new)
+
+            await asyncio.to_thread(move)
             return
-        await shell.run(["sh", "-c", 'mv -- "$1" "$2"', "sh", old, new])
+        await shell.run(
+            [
+                "sh",
+                "-c",
+                'if [ -L "$1" ] || [ -L "$2" ]; then exit 1; fi; mv -- "$1" "$2"',
+                "sh",
+                old,
+                new,
+            ]
+        )
 
     async def _remove_folder(self, found: Host, shell: HostShell, folder: str) -> None:
         """Remove a sign-in's folder (only under udl's sign-ins folder)."""
@@ -776,9 +835,33 @@ class Harnesses:
         if marker not in folder or ".." in Path(folder).parts:
             raise NotAllowed(f"Refusing to remove {folder!r}: not a udl sign-in folder")
         if found.transport is HostTransport.LOCAL:
-            await asyncio.to_thread(shutil.rmtree, folder, True)
+
+            def remove() -> None:
+                path = Path(folder)
+                if path.is_symlink():
+                    raise NotAllowed(f"Refusing to remove {folder!r}: it is a link")
+                if not path.exists():
+                    return
+                if not path.is_dir():
+                    raise NotAllowed(f"Refusing to remove {folder!r}: not a folder")
+                try:
+                    shutil.rmtree(path)
+                except OSError as error:
+                    raise PluginError(
+                        f"Could not remove the sign-in's folder {folder!r}: {error}"
+                    ) from error
+
+            await asyncio.to_thread(remove)
             return
-        await shell.run(["sh", "-c", 'rm -rf -- "$1"', "sh", folder])
+        await shell.run(
+            [
+                "sh",
+                "-c",
+                'if [ -L "$1" ]; then exit 42; fi; rm -rf -- "$1"',
+                "sh",
+                folder,
+            ]
+        )
 
     async def _refresh_sign_in(self, record: SignIn) -> SignIn:
         """Ask the harness about one named sign-in and keep what it says on the record."""
@@ -893,8 +976,6 @@ class Harnesses:
             registry=self._service.registry,
         )
         filter_ = ResourceFilter(statements, "orch.read")
-        if filter_.may_see("workspace"):
-            return None
         host_names = (
             list(hosts)
             if hosts is not None
@@ -909,7 +990,7 @@ class Harnesses:
                     *[r.name for r in await self._sign_in_records(host, runner)],
                 ]:
                     resource = f"sign_in:{host}/{runner}/{name}"
-                    if filter_.may_see(resource):
+                    if filter_.allows(resource):
                         allowed.add(resource)
         return frozenset(allowed)
 
@@ -950,6 +1031,23 @@ class Harnesses:
                 f"{request.host}",
                 hint="Pick another name, or sign in to it.",
             )
+        if request.runner == "claude-code":
+            try:
+                default_runner = await self.runner(request.host, request.runner)
+                health = await self._health(request.host, request.runner, default_runner, "Default")
+            except _ASK_FAILED:
+                health = None
+            if (
+                health is not None
+                and health.signed_in
+                and health.auth_method == "console"
+                and not health.api_key_source
+            ):
+                raise NotAllowed(
+                    "Claude Code's Console sign-in without an API key cannot be kept apart from "
+                    "another sign-in",
+                    hint="Use a Claude subscription sign-in, or set an API key for Console.",
+                )
         found = await self._service.hosts.get(request.host)
         shell = self._service.hosts.shell_of(found)
         home = await self._home(found, shell)
@@ -1006,10 +1104,21 @@ class Harnesses:
         from udl.plugins.apps.orch import records as orch_records
 
         agents = await self._records().list(orch_records.Agent)
+        renamed_agents: set[str] = set()
         for agent in agents:
+            if agent.host != request.host or agent.runner != request.runner:
+                continue
             if request.name in agent.sign_ins:
+                renamed_agents.add(agent.name)
                 names = [request.new_name if one == request.name else one for one in agent.sign_ins]
                 await self._records().save(agent.model_copy(update={"sign_ins": names}))
+        if renamed_agents:
+            sessions = await self._records().list(orch_records.AgentSession)
+            for session in sessions:
+                if session.agent in renamed_agents and session.sign_in == request.name:
+                    await self._records().save(
+                        session.model_copy(update={"sign_in": request.new_name})
+                    )
         chats = await self._records().list(orch_records.Chat)
         for chat in chats:
             if (
@@ -1055,6 +1164,11 @@ class Harnesses:
                 f"The sign-in {request.name!r} is used by " + ", ".join(agents),
                 hint="Change those agents to another sign-in first, or pass force to remove it "
                 "anyway.",
+            )
+        if await self._sign_in_in_use(request.host, request.runner, request.name):
+            raise NotAllowed(
+                f"The sign-in {request.name!r} is in use by a running session or chat",
+                hint="Stop it first; a running session cannot be moved to another sign-in.",
             )
         found = await self._service.hosts.get(request.host)
         shell = self._service.hosts.shell_of(found)
