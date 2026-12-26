@@ -3770,6 +3770,9 @@ async def test_two_people_approving_at_once_approve_once_and_audit_once(tmp_path
         entries = await AuditLog(hub, "hub").entries()
         signed = [one for one in entries if one.action == "account.signed_in_with_device"]
         assert len(signed) == 1
+        claimed = await device_status(client, started["waiting"])
+        assert claimed.status_code == 200, claimed.text
+        assert claimed.json()["state"] == "signed_in"
         records = await hub.list_records(PersonSession, RecordQuery())
         assert len([one for one in records if one.signed_in_with == "another_device"]) == 1
 
