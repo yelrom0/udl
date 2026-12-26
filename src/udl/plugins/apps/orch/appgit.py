@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 from udl.config import data_dir
 from udl.errors import ConfigError, NotAllowed, PluginFailed
 from udl.plugins.integrations.base import ConnectMethod
+from udl.plugins.integrations.github.client import web_base
 
 if TYPE_CHECKING:
     from datetime import timedelta
@@ -97,8 +98,6 @@ def bare_path(service: UDLService, repo: RepoLike) -> Path:
 
 async def app_url(service: UDLService, repo: RepoLike) -> str:
     """The web address of `repo`, from the account's api_url (never from origin)."""
-    from urllib.parse import urlsplit
-
     from udl.plugins.integrations.github.plugin import GitHubIntegration, GitHubOptions
 
     account = await service.accounts.get(repo.account)
@@ -109,14 +108,7 @@ async def app_url(service: UDLService, repo: RepoLike) -> str:
     api = "https://api.github.com"
     if isinstance(options, GitHubOptions) and options.api_url:
         api = str(options.api_url).rstrip("/")
-    if api == "https://api.github.com":
-        base = "https://github.com"
-    elif api.endswith("/api/v3"):
-        base = api[: -len("/api/v3")]
-    else:
-        parts = urlsplit(api)
-        base = f"{parts.scheme}://{parts.netloc}"
-    return f"{base}/{repo.github}.git"
+    return f"{web_base(api)}/{repo.github}.git"
 
 
 def _bare_env() -> dict[str, str]:
@@ -402,14 +394,16 @@ async def fetch_to_host(
             within=within,
             url=url,
         )
-        known = [
+        known_lines = [
             line.strip()
             async for line in _lines(
                 shell.stream(
                     [
                         "sh",
                         "-c",
-                        _UNSET_GIT + _SAFE_GIT + ' -C "$1" for-each-ref --format="%(objectname)" '
+                        _UNSET_GIT
+                        + _SAFE_GIT
+                        + ' -C "$1" for-each-ref --format="%(objectname) %(refname)" '
                         "refs/remotes/origin/",
                         "sh",
                         checkout,
@@ -419,6 +413,12 @@ async def fetch_to_host(
                 )
             )
         ]
+        known = [line.split(" ", 1)[0] for line in known_lines if " " in line]
+        known_refs = {
+            line.split(" ", 1)[1]
+            for line in known_lines
+            if " " in line and line.split(" ", 1)[1] != "refs/remotes/origin/HEAD"
+        }
         candidates = [line for line in known if hex_sha.match(line)]
         negatives: list[str] = []
         if candidates:
@@ -475,12 +475,18 @@ async def fetch_to_host(
                 )
             )
         ]
-        refs = "\n".join(
+        wanted_refs = {
+            f"refs/remotes/origin/{line.split(' ', 1)[0].removeprefix('refs/heads/')}"
+            for line in heads
+            if " " in line
+        }
+        refs = [
             f"update refs/remotes/origin/{line.split(' ', 1)[0].removeprefix('refs/heads/')} "
             f"{line.split(' ', 1)[1]}"
             for line in heads
             if " " in line
-        )
+        ]
+        stale = [f"delete {ref}" for ref in sorted(known_refs - wanted_refs)]
         if data:
             await shell.run(
                 ["sh", "-c", _HOST_FETCH, "sh", checkout],
@@ -488,11 +494,11 @@ async def fetch_to_host(
                 stdin=data.encode("ascii"),
                 within=within,
             )
-        if refs:
+        if refs or stale:
             await shell.run(
                 ["sh", "-c", _HOST_REFS, "sh", checkout],
                 env=_bare_env(),
-                stdin=(refs + "\n").encode("ascii"),
+                stdin=("\n".join([*refs, *stale]) + "\n").encode("ascii"),
                 within=within,
             )
 

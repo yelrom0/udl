@@ -28,6 +28,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import ClassVar, Final, Literal, Protocol
+from urllib.parse import urlsplit
 
 # Package Imports
 import httpx
@@ -75,6 +76,7 @@ __all__ = [
     "new_client",
     "rate_limit_of",
     "user_agent",
+    "web_base",
 ]
 
 log = logging.getLogger(__name__)
@@ -143,6 +145,17 @@ class _CheckRuns(BaseModel):
 
 _OBJECT: Final = TypeAdapter[dict[str, JsonValue]](dict[str, JsonValue])
 _ANY_JSON: Final = TypeAdapter[JsonValue](JsonValue)
+
+
+def web_base(api_url: str | None) -> str:
+    """The web address of the GitHub server an account's API is on (never from a remote)."""
+    api = (api_url or DEFAULT_API_URL).rstrip("/")
+    if api == DEFAULT_API_URL:
+        return "https://github.com"
+    if api.endswith("/api/v3"):
+        return api[: -len("/api/v3")]
+    parts = urlsplit(api)
+    return f"{parts.scheme}://{parts.netloc}"
 
 
 def repo_name(repo: str) -> str:
