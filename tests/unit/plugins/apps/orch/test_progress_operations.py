@@ -164,9 +164,9 @@ def test_orch_offers_the_progress_operations() -> None:
         narrow="orch.review_all",
         resource=project_resource,
     )
-    assert offered["estimate"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, narrow="orch.review_all", resource=project_resource
-    )
+    assert offered["estimate"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
+    ) == OperationHints(read_only=True, narrow="orch.review_all", resource=project_resource)
     assert offered["progress"].request is ProgressRequest
     assert offered["progress"].response is Progress
     assert offered["estimate"].request is EstimateRequest
