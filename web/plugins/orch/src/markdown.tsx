@@ -75,107 +75,131 @@ export function specHeadings(text: string): readonly Entry[] {
 	return headingsOf(markdownOf(text, "spec"));
 }
 
-/** One top-level part of a markdown answer: HTML to draw, or a code block with a copy button. */
-type Piece =
-	| { readonly id: string; readonly kind: "html"; readonly html: string }
-	| { readonly id: string; readonly kind: "code"; readonly text: string };
-
-/** Split sanitised HTML into its top-level parts, keeping each code block's text whole (45.20). */
-function piecesOf(html: string): readonly Piece[] {
+/**
+ * Add the scroll wrapper and, when the browser can copy, a copy button around every code block
+ * (45.20) — at any depth, so a block inside a numbered step or a quote has one too. The button
+ * is our own markup, added after DOMPurify has run, never taken from the text.
+ */
+function withCodeButtons(html: string, canCopy: boolean): string {
 	const page = new DOMParser().parseFromString(html, "text/html");
-	const pieces: Piece[] = [];
-	for (const node of [...page.body.childNodes]) {
-		const id = `piece-${pieces.length}`;
-		if (node instanceof Element && node.tagName === "PRE") {
-			const code = node.querySelector("code");
-			pieces.push({ id, kind: "code", text: code?.textContent ?? node.textContent ?? "" });
+	for (const claimed of page.querySelectorAll("[data-copy-code]")) {
+		claimed.removeAttribute("data-copy-code");
+	}
+	for (const pre of page.querySelectorAll("pre")) {
+		const wrapper = page.createElement("div");
+		wrapper.className = "code-block relative min-w-0 max-w-full";
+		pre.className = "overflow-x-auto rounded-lg bg-base-200 p-3 text-xs";
+		pre.replaceWith(wrapper);
+		wrapper.appendChild(pre);
+		if (!canCopy) {
 			continue;
 		}
-		const holder = page.createElement("div");
-		holder.appendChild(node.cloneNode(true));
-		pieces.push({ id, kind: "html", html: holder.innerHTML });
+		const button = page.createElement("button");
+		button.type = "button";
+		button.className = "btn btn-xs btn-ghost absolute right-2 top-2";
+		button.setAttribute("aria-label", "Copy code block");
+		button.setAttribute("data-copy-code", "");
+		button.textContent = "Copy";
+		wrapper.appendChild(button);
 	}
-	return pieces;
-}
-
-/** A code block, with a copy button when the browser gives one (45.20). */
-function CodeBlock({ text }: { readonly text: string }) {
-	const [copied, setCopied] = useState(false);
-	const timer = useRef<number | null>(null);
-	useEffect(
-		() => () => {
-			if (timer.current !== null) {
-				window.clearTimeout(timer.current);
-			}
-		},
-		[],
-	);
-	const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
-	const canCopy = typeof clipboard?.writeText === "function";
-	const copy = async (): Promise<void> => {
-		if (clipboard === undefined) {
-			return;
-		}
-		try {
-			await clipboard.writeText(text);
-		} catch {
-			return;
-		}
-		setCopied(true);
-		if (timer.current !== null) {
-			window.clearTimeout(timer.current);
-		}
-		timer.current = window.setTimeout(() => {
-			setCopied(false);
-			timer.current = null;
-		}, 1500);
-	};
-	return (
-		<div className="relative min-w-0 max-w-full">
-			<pre className="overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">
-				<code className="font-mono">{text}</code>
-			</pre>
-			{canCopy && (
-				<button
-					aria-label={copied ? "Copied" : "Copy code block"}
-					className="btn btn-xs btn-ghost absolute right-2 top-2"
-					onClick={() => {
-						void copy();
-					}}
-					type="button"
-				>
-					{copied ? "Copied" : "Copy"}
-				</button>
-			)}
-			<output aria-live="polite" className="sr-only">
-				{copied ? "Copied" : ""}
-			</output>
-		</div>
-	);
+	return page.body.innerHTML;
 }
 
 /**
  * Markdown, drawn (29.2): an agent's spec, note or question is text it wrote, so it is
  * sanitised before it is drawn — no script, no handler, no inline style — and its links open in
- * a new tab. A code block gets a copy button (45.20).
+ * a new tab. Every code block gets a copy button (45.20), at any depth.
  */
 export function Markdown({ text, prefix }: MarkdownProps) {
 	const html = useMemo(() => markdownOf(text, prefix), [text, prefix]);
-	const pieces = useMemo(() => piecesOf(html), [html]);
+	const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+	const canCopy = typeof clipboard?.writeText === "function";
+	const shown = useMemo(() => withCodeButtons(html, canCopy), [html, canCopy]);
+	const container = useRef<HTMLDivElement | null>(null);
+	const timers = useRef(new Map<HTMLButtonElement, number>());
+	const announceTimer = useRef<number | null>(null);
+	const [announcement, setAnnouncement] = useState("");
+	useEffect(
+		() => () => {
+			for (const timer of timers.current.values()) {
+				window.clearTimeout(timer);
+			}
+			timers.current.clear();
+			if (announceTimer.current !== null) {
+				window.clearTimeout(announceTimer.current);
+			}
+		},
+		[],
+	);
+	useEffect(() => {
+		const element = container.current;
+		if (element === null) {
+			return;
+		}
+		const handle = (event: Event): void => {
+			if (!(event.target instanceof Element)) {
+				return;
+			}
+			const button = event.target.closest("button[data-copy-code]");
+			if (!(button instanceof HTMLButtonElement)) {
+				return;
+			}
+			const block = button.parentElement?.querySelector("pre");
+			if (block === null || block === undefined) {
+				return;
+			}
+			const writing = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+			if (writing === undefined) {
+				return;
+			}
+			void (async () => {
+				try {
+					await writing.writeText(block.textContent ?? "");
+				} catch {
+					return;
+				}
+				button.textContent = "Copied";
+				button.setAttribute("aria-label", "Copied");
+				const previous = timers.current.get(button);
+				if (previous !== undefined) {
+					window.clearTimeout(previous);
+				}
+				timers.current.set(
+					button,
+					window.setTimeout(() => {
+						button.textContent = "Copy";
+						button.setAttribute("aria-label", "Copy code block");
+						timers.current.delete(button);
+					}, 1500),
+				);
+				setAnnouncement("Copied");
+				if (announceTimer.current !== null) {
+					window.clearTimeout(announceTimer.current);
+				}
+				announceTimer.current = window.setTimeout(() => {
+					setAnnouncement("");
+					announceTimer.current = null;
+				}, 1500);
+			})();
+		};
+		element.addEventListener("click", handle);
+		return () => {
+			element.removeEventListener("click", handle);
+		};
+	}, []);
 	return (
-		<div className="flex min-w-0 flex-col gap-2 text-sm [&_a]:link [&_code]:font-mono [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:text-lg [&_h2]:font-semibold [&_ul]:list-disc [&_ul]:pl-5">
-			{pieces.map((piece) =>
-				piece.kind === "code" ? (
-					<CodeBlock key={piece.id} text={piece.text} />
-				) : (
-					<div
-						className="contents"
-						// biome-ignore lint/security/noDangerouslySetInnerHtml: (sanitised by DOMPurify, above.)
-						dangerouslySetInnerHTML={{ __html: piece.html }}
-						key={piece.id}
-					/>
-				),
-			)}
+		<div
+			className="flex min-w-0 flex-col gap-2 text-sm [&_a]:link [&_code]:font-mono [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:text-lg [&_h2]:font-semibold [&_ul]:list-disc [&_ul]:pl-5"
+			ref={container}
+		>
+			<div
+				className="contents"
+				// biome-ignore lint/security/noDangerouslySetInnerHtml: (sanitised by DOMPurify, above.)
+				dangerouslySetInnerHTML={{ __html: shown }}
+			/>
+			<output aria-live="polite" className="sr-only">
+				{announcement}
+			</output>
 		</div>
 	);
 }
