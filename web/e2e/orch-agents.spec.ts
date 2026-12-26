@@ -434,7 +434,7 @@ test("a new agent may be made like another, and says who made it, at 360 (62.14)
 	page,
 }, testInfo) => {
 	const name = run(testInfo);
-	const { agent } = await seed(page, name);
+	const { agent } = await seed(page, name, 5);
 	const made = `liked-${name}`;
 	await page.setViewportSize({ width: 360, height: 800 });
 	await gotoWorkspace(page, "/ui/p/orch/agents");
@@ -449,7 +449,7 @@ test("a new agent may be made like another, and says who made it, at 360 (62.14)
 		timeout: 15_000,
 	});
 	await gotoWorkspace(page, `/ui/p/orch/agents/${made}`);
-	await expect(page.locator(".udl-plugin-slot")).toContainText("made by");
+	await expect(page.locator(".udl-plugin-slot").last()).toContainText("made by");
 	const width = await page.evaluate(() => document.documentElement.scrollWidth);
 	expect(width).toBeLessThanOrEqual(360);
 });
