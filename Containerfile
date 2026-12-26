@@ -40,14 +40,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/data \
     XDG_CONFIG_HOME=/data \
     XDG_DATA_HOME=/data
-# The SSH client only (no server, no git): from Debian's snapshot at a fixed date, by exact
-# version, checked by the archive's own keyring. No package list or cache stays in the image.
+# The SSH client and git (no SSH server): from Debian's snapshot at a fixed date, by exact
+# version, checked by the archive's own keyring. python:3.14-slim already has CA certificates,
+# and git brings git-remote-https for HTTPS. No package list or cache stays in the image.
 RUN echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261201T000000Z/ trixie main" > /etc/apt/sources.list \
     && rm -f /etc/apt/sources.list.d/* \
     && apt-get update -o Acquire::Languages=none \
-    && apt-get install --no-install-recommends -y openssh-client=1:10.0p1-7+deb13u4 \
+    && apt-get install --no-install-recommends -y openssh-client=1:10.0p1-7+deb13u4 git=1:2.47.3-0+deb13u1 \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/* \
-    && ssh -V
+    && ssh -V \
+    && git --version
 # A fixed uid/gid: restored files keep their owner, so the number must never change.
 RUN groupadd --gid 10001 udl \
     && useradd --uid 10001 --gid 10001 --home-dir /data --no-create-home --shell /usr/sbin/nologin udl \
