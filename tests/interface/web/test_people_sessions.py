@@ -3399,6 +3399,58 @@ async def test_a_refused_device_sign_in_creates_no_session(tmp_path: Path) -> No
         )
 
 
+async def test_wrong_device_code_answers_alike_with_or_without_a_waiting_request(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path, max_failures=100) as (client, hub, _harness, _clock, _app):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        empty = await client.post(
+            "/auth/device/inspect", json={"code": "AAAA-AAAA"}, headers=write_headers(cookie)
+        )
+        empty_approve = await client.post(
+            "/auth/device/approve", json={"code": "AAAA-AAAA"}, headers=write_headers(cookie)
+        )
+        started = await start_device_sign_in(client)
+        wrong = "AAAA-AAAA" if started["code"] != "AAAA-AAAA" else "BBBB-BBBB"
+        waiting = await client.post(
+            "/auth/device/inspect", json={"code": wrong}, headers=write_headers(cookie)
+        )
+        waiting_approve = await client.post(
+            "/auth/device/approve", json={"code": wrong}, headers=write_headers(cookie)
+        )
+        assert (
+            empty.status_code
+            == waiting.status_code
+            == empty_approve.status_code
+            == waiting_approve.status_code
+            == 401
+        )
+        assert empty.json() == waiting.json() == empty_approve.json() == waiting_approve.json()
+        assert empty.json()["code"] == "unauthorized"
+        assert empty.json()["message"] == "That code is not right"
+
+
+async def test_wrong_device_codes_are_counted_when_no_request_waits(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path, max_failures=3) as (client, hub, _harness, _clock, _app):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        for _ in range(3):
+            refused = await client.post(
+                "/auth/device/inspect", json={"code": "AAAA-AAAA"}, headers=write_headers(cookie)
+            )
+            assert refused.status_code == 401, refused.text
+        locked = await client.post(
+            "/auth/device/inspect", json={"code": "AAAA-AAAA"}, headers=write_headers(cookie)
+        )
+        assert locked.status_code == 429, locked.text
+        started = await start_device_sign_in(client)
+        locked_good = await client.post(
+            "/auth/device/inspect", json={"code": started["code"]}, headers=write_headers(cookie)
+        )
+        assert locked_good.status_code == 429, locked_good.text
+
+
 async def test_wrong_device_sign_in_codes_are_limited_like_passwords(tmp_path: Path) -> None:
     auth = authenticator()
     async with hub_client(tmp_path, max_failures=3) as (client, hub, _harness, clock, _app):

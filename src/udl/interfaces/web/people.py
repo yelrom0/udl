@@ -602,9 +602,6 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             if pending is None:
                 raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
             return pending, True
-        prune_device_sign_ins()
-        if not device_sign_ins:
-            raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
         async with lockout.attempt(user.handle, client) as attempt:
             found = pending_by_code(body.code or "")
             if found is None:
