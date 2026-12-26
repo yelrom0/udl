@@ -58,8 +58,7 @@ def choose_encoding(header: str | None) -> str | None:
                     quality = float(value)
                 except ValueError:
                     quality = 0.0
-        if quality > 0:
-            weights[name] = quality
+        weights[name] = quality if quality > 0 else 0.0
     choices: list[tuple[float, int, str]] = []
     for encoding, rank in (("zstd", 1), ("gzip", 0)):
         quality = weights.get(encoding, weights.get("*"))
@@ -205,10 +204,16 @@ def _sender(send: Send, scope: Scope, encoding: str | None) -> Send:
             status = int(message["status"])
             headers = list(message.get("headers", []))
             if status == 304:
-                if encoding is not None and _get_header(headers, b"etag") is not None:
-                    etag = _get_header(headers, b"etag") or ""
-                    _set_header(headers, b"etag", _encode_etag(etag, encoding).encode("latin-1"))
-                    _vary(headers)
+                etag = _get_header(headers, b"etag")
+                if etag is not None:
+                    sent = Headers(scope=scope).get("if-none-match")
+                    if sent is not None:
+                        for candidate in (one.strip() for one in sent.split(",")):
+                            if _normalise_if_none_match(candidate) == etag:
+                                _set_header(headers, b"etag", candidate.encode("latin-1"))
+                                break
+                    if encoding is not None:
+                        _vary(headers)
                 started = True
                 await send({**message, "headers": headers})
                 return
