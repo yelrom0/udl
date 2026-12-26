@@ -10,12 +10,18 @@ secret_env must reach the program's environment without ever appearing in the co
 
 # System Imports
 import asyncio
+import contextlib
+import gc
 import json
+import os
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+import warnings
+from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
 
@@ -449,6 +455,118 @@ async def test_a_stream_is_stopped_and_killed_when_a_program_ignores_the_ask(
     assert calls[-1][1] is True
     # (The stream ended, so the process is gone: a later run works.)
     assert (await shell.run([sys.executable, "-c", "print('after')"])).stdout.strip() == "after"
+
+
+async def test_a_stream_cancelled_while_its_program_starts_leaves_no_pipe_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = asyncio.create_subprocess_exec
+    started, release = asyncio.Event(), asyncio.Event()
+    created: list[asyncio.subprocess.Process] = []
+
+    async def slow_start(
+        program: str,
+        *args: str,
+        stdin: int | None = None,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        env: Mapping[str, str] | None = None,
+        cwd: str | Path | None = None,
+        start_new_session: bool = False,
+    ) -> asyncio.subprocess.Process:
+        process = await real(
+            program,
+            *args,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            env=env,
+            cwd=cwd,
+            start_new_session=start_new_session,
+        )
+        created.append(process)
+        started.set()
+        await release.wait()
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", slow_start)
+    shell = local()
+
+    async def consume() -> None:
+        async for _ in shell.stream([sys.executable, "-c", "import time; time.sleep(30)"]):
+            pass
+
+    task = asyncio.create_task(consume())
+    await started.wait()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        gc.collect()
+    ended = bool(created) and created[0].returncode is not None
+    for process in created:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    assert ended
+    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
+
+
+async def test_a_stream_cancelled_while_reading_stops_and_closes_its_pipes() -> None:
+    shell = local()
+    seen = asyncio.Event()
+
+    async def consume() -> None:
+        async for _ in shell.stream(
+            [sys.executable, "-c", "import time; print('hi', flush=True); time.sleep(30)"]
+        ):
+            seen.set()
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(seen.wait(), 5)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        gc.collect()
+    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
+
+
+async def test_a_stream_cancelled_while_its_program_is_stopped_still_ends_it(
+    tmp_path: Path,
+) -> None:
+    shell = local()
+    seen = asyncio.Event()
+    pid_file = tmp_path / "pid"
+    stubborn = (
+        f"import os, pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); "
+        "print('started', flush=True); time.sleep(30)"
+    )
+
+    async def consume() -> None:
+        async for _ in shell.stream([sys.executable, "-c", stubborn]):
+            seen.set()
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(seen.wait(), 5)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        gc.collect()
+    if pid_file.exists():
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
 
 
 async def test_an_interaction_reads_nothing_when_nothing_is_printed() -> None:
