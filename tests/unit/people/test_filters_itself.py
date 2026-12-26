@@ -233,6 +233,8 @@ async def test_every_filtering_operation_hides_what_the_caller_cannot_read(
                 request = {"model": "fake-model"}
             elif op.name == "orch_progress":
                 request = {"project": "udl"}
+            elif op.name == "orch_references":
+                request = {"project": "udl", "refs": ["26"]}
             try:
                 answer = await one.call(op.name, request)
             except Exception as failure:  # noqa: BLE001 - a refusal is not a leak
