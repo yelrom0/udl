@@ -6082,8 +6082,9 @@ describe("signing in with another device", () => {
 			}
 			return answer(200, EMPTY);
 		});
-		draw("/ui/another-device#tok-abc");
+		const router = draw("/ui/another-device#tok-abc");
 		expect(await screen.findByText(/Sign in to udl on this device first/)).toBeTruthy();
+		expect(screen.getByText(/type the code here or scan the link again/)).toBeTruthy();
 		expect(window.location.hash).toBe("");
 		const kept = [
 			...Array.from({ length: localStorage.length }, (_, at) =>
@@ -6095,6 +6096,9 @@ describe("signing in with another device", () => {
 		];
 		expect(kept.some((value) => (value ?? "").includes("tok-abc"))).toBe(false);
 		expect(calls.filter((call) => call.path.startsWith("/auth/device")).length).toBe(0);
+		fireEvent.click(screen.getByRole("link", { name: "Sign in" }));
+		await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+		expect(router.state.location.search).toEqual({ next: "/ui/another-device" });
 	});
 
 	it("offers signing in another device from the account page", async () => {
