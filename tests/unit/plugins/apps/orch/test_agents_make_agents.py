@@ -22,6 +22,7 @@ from support.orch import orch_registry
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
+from udl.db.records import Record, RecordQuery
 from udl.errors import NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
@@ -816,6 +817,272 @@ async def test_editing_without_like_is_bounded_by_the_agent_own_record(
     assert made.max_nudges == 1
 
 
+async def test_a_bound_agent_maker_cannot_use_a_subordinate_with_higher_limits_as_like(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await _user(hub, "alice")
+    await _allow_making(hub, "user:alice")
+    maker = await _agent(
+        service,
+        "maker",
+        owner="alice",
+        role=AgentRole.MANAGER,
+        access=["agent-supervisor", "agent-makes-agents"],
+        max_open_tasks=2,
+        max_nudges=1,
+    )
+    await _agent(
+        service,
+        "helper",
+        owner="alice",
+        manager="maker",
+        made_by="agent:maker",
+        max_open_tasks=5,
+        max_nudges=4,
+    )
+    who = Principal(
+        kind=PrincipalKind.AGENT,
+        name="maker",
+        role="manager",
+        roles=tuple(maker.access_roles()),
+        on_behalf_of=Principal(kind=PrincipalKind.USER, name="alice"),
+    )
+    with pytest.raises(NotAllowed, match=r"max_open_tasks.*2"):
+        await _call_as(
+            service,
+            who,
+            "orch_set_agent",
+            {"name": "made", "title": "Made", "like": "helper"},
+        )
+    with pytest.raises(NotAllowed, match=r"max_nudges.*1"):
+        await _call_as(
+            service,
+            who,
+            "orch_set_agent",
+            {"name": "made", "title": "Made", "like": "helper", "max_open_tasks": 2},
+        )
+    made = await _call_as(
+        service,
+        who,
+        "orch_set_agent",
+        {"name": "made", "title": "Made", "like": "helper", "max_open_tasks": 2, "max_nudges": 1},
+    )
+    assert isinstance(made, AgentShape)
+    assert made.max_open_tasks == 2
+    assert made.max_nudges == 1
+
+
+async def test_limits_are_the_smallest_of_the_maker_and_every_maker_above_it(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await _user(hub, "alice")
+    await _allow_making(hub, "user:alice")
+    await _agent(
+        service,
+        "top",
+        owner="alice",
+        role=AgentRole.MANAGER,
+        access=["agent-supervisor", "agent-makes-agents"],
+        max_open_tasks=2,
+        max_nudges=1,
+    )
+    await _agent(
+        service,
+        "middle",
+        owner="alice",
+        role=AgentRole.MANAGER,
+        access=["agent-supervisor", "agent-makes-agents"],
+        manager="top",
+        made_by="agent:top",
+        max_open_tasks=4,
+        max_nudges=3,
+    )
+    low = await _agent(
+        service,
+        "low",
+        owner="alice",
+        role=AgentRole.MANAGER,
+        access=["agent-supervisor", "agent-makes-agents"],
+        manager="middle",
+        made_by="agent:middle",
+        max_open_tasks=7,
+        max_nudges=5,
+    )
+    who = Principal(
+        kind=PrincipalKind.AGENT,
+        name="low",
+        role="manager",
+        roles=tuple(low.access_roles()),
+        on_behalf_of=Principal(kind=PrincipalKind.USER, name="alice"),
+    )
+    with pytest.raises(NotAllowed, match=r"max_open_tasks.*2"):
+        await _call_as(
+            service,
+            who,
+            "orch_set_agent",
+            {"name": "h", "title": "H", "like": "low", "max_open_tasks": 3, "max_nudges": 1},
+        )
+    with pytest.raises(NotAllowed, match=r"max_nudges.*1"):
+        await _call_as(
+            service,
+            who,
+            "orch_set_agent",
+            {"name": "h", "title": "H", "like": "low", "max_open_tasks": 2, "max_nudges": 2},
+        )
+    made = await _call_as(
+        service,
+        who,
+        "orch_set_agent",
+        {"name": "h", "title": "H", "like": "low", "max_open_tasks": 2, "max_nudges": 1},
+    )
+    assert isinstance(made, AgentShape)
+    assert made.max_open_tasks == 2
+    assert made.max_nudges == 1
+
+
+async def test_a_maker_cannot_raise_its_own_agents_limits_above_its_own(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await _user(hub, "alice")
+    await _allow_making(hub, "user:alice")
+    maker = await _agent(
+        service,
+        "maker",
+        owner="alice",
+        role=AgentRole.MANAGER,
+        access=["agent-supervisor", "agent-makes-agents"],
+        max_open_tasks=2,
+        max_nudges=1,
+    )
+    who = Principal(
+        kind=PrincipalKind.AGENT,
+        name="maker",
+        role="manager",
+        roles=tuple(maker.access_roles()),
+        on_behalf_of=Principal(kind=PrincipalKind.USER, name="alice"),
+    )
+    made = await _call_as(
+        service, who, "orch_set_agent", {"name": "helper", "title": "Helper", "like": "maker"}
+    )
+    assert isinstance(made, AgentShape)
+    with pytest.raises(NotAllowed, match=r"max_open_tasks.*2"):
+        await _call_as(service, who, "orch_set_agent", {"name": "helper", "max_open_tasks": 3})
+    with pytest.raises(NotAllowed, match=r"max_nudges.*1"):
+        await _call_as(service, who, "orch_set_agent", {"name": "helper", "max_nudges": 2})
+    kept = await _call_as(
+        service,
+        who,
+        "orch_set_agent",
+        {"name": "helper", "max_open_tasks": 1, "max_nudges": 1},
+    )
+    assert isinstance(kept, AgentShape)
+    assert kept.max_open_tasks == 1
+    assert kept.max_nudges == 1
+
+
+async def test_a_bound_maker_keeps_enabled_and_paused_as_asked(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await _user(hub, "alice")
+    await _allow_making(hub, "user:alice")
+    await _agent(service, "mine", owner="alice")
+    who = Principal(kind=PrincipalKind.USER, name="alice")
+    made = await _call_as(
+        service,
+        who,
+        "orch_set_agent",
+        {"name": "off", "title": "Off", "like": "mine", "enabled": False, "paused": True},
+    )
+    assert isinstance(made, AgentShape)
+    assert made.enabled is False
+    assert made.paused is True
+    default = await _call_as(
+        service, who, "orch_set_agent", {"name": "on", "title": "On", "like": "mine"}
+    )
+    assert isinstance(default, AgentShape)
+    assert default.enabled is True
+    assert default.paused is False
+    edited = await _call_as(service, who, "orch_set_agent", {"name": "on", "paused": True})
+    assert isinstance(edited, AgentShape)
+    assert edited.enabled is True
+    assert edited.paused is True
+
+
+async def test_the_agent_list_reads_agents_once_and_control_walks_up(
+    hub_service: tuple[UDLService, DBManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, hub = hub_service
+    await _user(hub, "alice")
+    await _allow_making(hub, "user:alice")
+    maker = await _agent(
+        service,
+        "maker",
+        owner="alice",
+        role=AgentRole.MANAGER,
+        access=["agent-supervisor", "agent-makes-agents"],
+    )
+    await hub.upsert_record(
+        AccessRule(
+            workspace="acme",
+            subject="agent:maker",
+            statement=Statement(
+                effect="allow",
+                permissions=("orch.read", "orch.agents", "orch.work"),
+                resources=("workspace",),
+            ),
+            created_by="owner",
+        )
+    )
+    await _agent(
+        service,
+        "child",
+        owner="alice",
+        role=AgentRole.MANAGER,
+        manager="maker",
+        made_by="agent:maker",
+    )
+    await _agent(service, "grandchild", owner="alice", manager="child")
+    who = Principal(
+        kind=PrincipalKind.AGENT,
+        name="maker",
+        role="manager",
+        roles=tuple(maker.access_roles()),
+        on_behalf_of=Principal(kind=PrincipalKind.USER, name="alice"),
+    )
+
+    async def agent_reads(operation: str, request: Mapping[str, object]) -> tuple[int, int]:
+        calls = 0
+        records = 0
+        original = service.db.list_records
+
+        async def counting(kind: type[Record], query: RecordQuery) -> list[Record]:
+            nonlocal calls, records
+            found = await original(kind, query)
+            if kind is Agent:
+                calls += 1
+                records += len(found)
+            return list(found)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service.db, "list_records", counting)
+            await _call_as(service, who, operation, request)
+        return calls, records
+
+    first_list = await agent_reads("orch_list_agents", {})
+    first_pause = await agent_reads("orch_pause_agent", {"name": "grandchild"})
+    await _call_as(service, who, "orch_resume_agent", {"name": "grandchild"})
+    for number in range(27):
+        await _agent(service, f"extra{number}", owner="alice", manager="maker")
+    more_list = await agent_reads("orch_list_agents", {})
+    more_pause = await agent_reads("orch_pause_agent", {"name": "grandchild"})
+    assert first_list[0] == more_list[0] == 1
+    assert first_pause[1] == more_pause[1]
+
+
 async def test_person_projects_are_those_they_may_write_in(
     hub_service: tuple[UDLService, DBManager],
 ) -> None:
@@ -884,7 +1151,7 @@ async def test_person_projects_are_those_they_may_write_in(
     assert made.projects == ["one"]
 
 
-async def test_like_takes_only_how_it_runs_not_title_brief_or_projects(
+async def test_like_takes_brief_and_projects_from_the_example_but_not_title(
     hub_service: tuple[UDLService, DBManager],
 ) -> None:
     service, hub = hub_service
