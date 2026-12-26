@@ -614,6 +614,31 @@ async def _visibility_for(
     return _Visibility(False, statements, visible)
 
 
+def _session_task_shown(
+    session: stored.AgentSession,
+    by_task: dict[tuple[str, str], stored.Task],
+    visibility: _Visibility,
+) -> tuple[str, str] | None:
+    """The project and title of the task a session names, as this caller may see it. A session
+    with a project is checked on that project; one without a project finds its task by key only
+    when the key is in one project the caller may read, and only a full reader sees a key that
+    is ambiguous or in no task at all (then the key is the title, never a guessed one)."""
+    if session.project:
+        if not visibility.reads(session.project):
+            return None
+        task = by_task.get((session.project, session.task))
+        return session.project, task.title if task is not None else session.task
+    matches = [task for (_, key), task in by_task.items() if key == session.task]
+    if len(matches) == 1:
+        task = matches[0]
+        if not visibility.reads(task.project):
+            return None
+        return task.project, task.title
+    if not visibility.full:
+        return None
+    return "", session.task
+
+
 async def _visible_projects_for(
     service: PermissionService, projects: Sequence[stored.Project]
 ) -> list[stored.Project]:
@@ -1888,6 +1913,7 @@ class Orch(AppPlugin[OrchSettings]):
         chats = await self.records.list(stored.Chat, RecordQuery())
         tasks = await self.records.list(stored.Task, RecordQuery())
         agents = await stored.AgentRecords(self.records).agents()
+        by_task = {(one.project, one.key): one for one in tasks}
         who = _caller()
 
         running: dict[models_seen.ModelRef, int] = {}
@@ -1932,8 +1958,7 @@ class Orch(AppPlugin[OrchSettings]):
                 running[ref] = running.get(ref, 0) + len(opens)
 
         for session in sessions:
-            project = session.project
-            if project and not visibility.reads(project):
+            if _session_task_shown(session, by_task, visibility) is None:
                 continue
             for value in (session.model, session.switched_from):
                 if value:
@@ -2045,17 +2070,10 @@ class Orch(AppPlugin[OrchSettings]):
         recent: list[ModelActivityRow] = []
         if request.kind in (None, "task"):
             for session in sessions:
-                project = session.project
-                if request.project is not None and project != request.project:
+                shown = _session_task_shown(session, by_task, visibility)
+                if shown is None:
                     continue
-                if project and not visibility.reads(project):
-                    continue
-                task = by_task.get((project, session.task))
-                if task is None and not project:
-                    task = next(
-                        (one for (_, key), one in by_task.items() if key == session.task), None
-                    )
-                shown_project = task.project if task is not None else project
+                shown_project, shown_title = shown
                 if request.project is not None and shown_project != request.project:
                     continue
                 if (shown_project, session.task) in now_keys:
@@ -2076,7 +2094,7 @@ class Orch(AppPlugin[OrchSettings]):
                     recent.append(
                         ModelActivityRow(
                             kind="task",
-                            title=task.title if task is not None else session.task,
+                            title=shown_title,
                             project=shown_project,
                             key=session.task,
                             agent=session.agent,

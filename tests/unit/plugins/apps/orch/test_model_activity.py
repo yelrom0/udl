@@ -494,3 +494,93 @@ async def test_a_guest_sees_only_their_project_s_activity(
             ("task", "mine task"),
             ("chat", "Gina's chat"),
         }
+
+
+async def test_a_session_without_a_project_shows_only_a_task_the_reader_may_read(
+    tmp_path: Path,
+) -> None:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        UDLService(settings(tmp_path), registry=registry, workspace="acme", hub_db=hub) as running,
+    ):
+        records = AppRecords(running.db)
+        projects = ProjectRecords(records)
+        await projects.save_project(Project(name="mine", title="Mine"))
+        await projects.save_project(Project(name="other", title="Other"))
+        features = FeatureRecords(records)
+        tasks = TaskRecords(records)
+        for project in ("mine", "other"):
+            await features.save_feature(Feature(project=project, key="1", title=project))
+        await tasks.save_task(
+            Task(project="mine", feature="1", key="1.1", title="mine task", state=OPEN)
+        )
+        await tasks.save_task(
+            Task(project="other", feature="1", key="1.1", title="other task", state=OPEN)
+        )
+        await tasks.save_task(
+            Task(project="other", feature="1", key="2.2", title="other only", state=OPEN)
+        )
+        await tasks.save_task(
+            Task(project="mine", feature="1", key="3.3", title="mine only", state=OPEN)
+        )
+        await add_session(running, project="", task="1.1", agent="ambig", model="openrouter/ambig")
+        await add_session(
+            running, project="", task="2.2", agent="other-only", model="openrouter/other"
+        )
+        await add_session(
+            running, project="", task="3.3", agent="mine-only", model="openrouter/mine"
+        )
+        await add_session(running, project="", task="9.9", agent="none", model="openrouter/none")
+
+        owner_token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+        try:
+            owner_ambig = await running.call("orch_model_activity", {"model": "openrouter/ambig"})
+            owner_other = await running.call("orch_model_activity", {"model": "openrouter/other"})
+            owner_none = await running.call("orch_model_activity", {"model": "openrouter/none"})
+            owner_models = await running.call("orch_models_in_use", {})
+        finally:
+            current_principal.reset(owner_token)
+        assert isinstance(owner_ambig, ModelActivity)
+        assert [(row.title, row.project) for row in owner_ambig.recent] == [("1.1", "")]
+        assert isinstance(owner_other, ModelActivity)
+        assert [(row.title, row.project) for row in owner_other.recent] == [("other only", "other")]
+        assert isinstance(owner_none, ModelActivity)
+        assert [(row.title, row.project) for row in owner_none.recent] == [("9.9", "")]
+        assert isinstance(owner_models, ModelsInUse)
+        assert {one.name for one in owner_models.models} == {"ambig", "other", "mine", "none"}
+
+        user = await hub.upsert_record(
+            User(handle="gina", display_name="Gina", status=UserStatus.ACTIVE)
+        )
+        await hub.upsert_record(Membership(user="gina", workspace="acme", role=Role.GUEST))
+        await running.db.upsert_record(
+            ProjectMember(project="mine", user="gina", role=ProjectRole.VIEWER)
+        )
+        token = current_principal.set(
+            Principal(
+                kind=PrincipalKind.USER,
+                name=user.handle,
+                user_id=user.id,
+                workspace="acme",
+                role="guest",
+            )
+        )
+        try:
+            ambig = await running.call("orch_model_activity", {"model": "openrouter/ambig"})
+            other = await running.call("orch_model_activity", {"model": "openrouter/other"})
+            mine = await running.call("orch_model_activity", {"model": "openrouter/mine"})
+            none = await running.call("orch_model_activity", {"model": "openrouter/none"})
+            models = await running.call("orch_models_in_use", {})
+        finally:
+            current_principal.reset(token)
+        assert isinstance(ambig, ModelActivity)
+        assert ambig.recent == []
+        assert isinstance(other, ModelActivity)
+        assert other.recent == []
+        assert isinstance(mine, ModelActivity)
+        assert [(row.title, row.project) for row in mine.recent] == [("mine only", "mine")]
+        assert isinstance(none, ModelActivity)
+        assert none.recent == []
+        assert isinstance(models, ModelsInUse)
+        assert {one.name for one in models.models} == {"mine"}

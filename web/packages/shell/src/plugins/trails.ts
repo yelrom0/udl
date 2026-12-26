@@ -52,6 +52,7 @@ export const SHELL_TRAILS: Readonly<Record<string, ShellTrail>> = {
 	"/accounts": underSettings("/accounts"),
 	"/actions": top("/actions"),
 	"/ai": top("/ai"),
+	"/ai/models/$provider/$": { title: "", crumbs: [] },
 	"/chains": top("/chains"),
 	"/downloads": top("/downloads"),
 	"/events": top("/events"),
@@ -65,5 +66,23 @@ export const SHELL_TRAILS: Readonly<Record<string, ShellTrail>> = {
 
 /** The trail for a shell page at `path`, or null when it is not one of the shell's own. */
 export function shellTrail(path: string): ShellTrail | null {
-	return SHELL_TRAILS[path] ?? null;
+	const found = SHELL_TRAILS[path];
+	if (found !== undefined) {
+		return found;
+	}
+	const model = /^\/ai\/models\/[^/]+\/(.+)$/.exec(path);
+	if (model !== null) {
+		const encoded = model[1] ?? "";
+		let name = encoded;
+		try {
+			name = decodeURIComponent(encoded);
+		} catch {
+			// (A malformed escape is shown as written.)
+		}
+		return {
+			title: name,
+			crumbs: [{ label: titleOf("/ai"), href: "/ai" }, { label: name }],
+		};
+	}
+	return null;
 }

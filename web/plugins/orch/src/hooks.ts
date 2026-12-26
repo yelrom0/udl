@@ -15,6 +15,11 @@ import {
 import { type FeatureState, featureStore } from "./stores/feature";
 import { type InboxState, inboxStore, type Loaded } from "./stores/inbox";
 import { openKept, peekKept, setKeptWorkspace, warmKept } from "./stores/kept";
+import {
+	type ModelActivityState,
+	modelActivityStore,
+	NO_MODEL_ACTIVITY,
+} from "./stores/modelActivity";
 import { type ProgressState, progressStore } from "./stores/progress";
 import {
 	chooseProject,
@@ -394,6 +399,39 @@ export function useAgents(ctx: UIContext): Refreshable<AgentsState> {
 		[],
 	);
 	return useLoaded(ctx, make, NO_AGENTS, AGENTS_KEPT_KEY);
+}
+
+/** The kept key of a model's page: everything that changes what it shows. */
+export function modelActivityKeptKey(
+	provider: string,
+	name: string,
+	kind: string,
+	project: string,
+	offset: number,
+): string {
+	return `model:${provider}:${name}:${kind}:${project}:${offset}`;
+}
+
+/** One model's activity (20.12), kept across visits while the tab is open. */
+export function useModelActivity(
+	ctx: UIContext,
+	provider: string,
+	name: string,
+	kind: string,
+	project: string,
+	offset: number,
+): Refreshable<ModelActivityState> {
+	const make = useCallback(
+		(inner: UIContext, start?: ModelActivityState) =>
+			modelActivityStore(inner, provider, name, kind, project, offset, start),
+		[provider, name, kind, project, offset],
+	);
+	return useLoaded(
+		ctx,
+		make,
+		NO_MODEL_ACTIVITY,
+		modelActivityKeptKey(provider, name, kind, project, offset),
+	);
 }
 
 /** One agent, its queue and its project's rates (29.6). */

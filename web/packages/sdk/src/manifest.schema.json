@@ -100,6 +100,14 @@
 					"title": "Aimodel",
 					"type": "array"
 				},
+				"aiModels": {
+					"description": "What it draws in the \"In use\" part of the AI page (20.12).",
+					"items": {
+						"type": "string"
+					},
+					"title": "Aimodels",
+					"type": "array"
+				},
 				"operationViews": {
 					"description": "The operations whose panel it replaces (a mount of its own).",
 					"items": {

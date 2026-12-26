@@ -6,11 +6,11 @@
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
-import { PluginSlot } from "../../../../plugins/slot";
+import { useEffect } from "react";
 import { shellRegistry } from "../../../../plugins/shell";
+import { PluginSlot } from "../../../../plugins/slot";
 import { usePlugins } from "../../../../stores/plugins";
-import { basePath } from "../../../../workspace";
+import { rememberTitle } from "../../../../stores/visited";
 
 interface ModelSearch {
 	readonly kind: string;
@@ -33,44 +33,26 @@ function decoded(value: string): string {
 	}
 }
 
-function putSearch(kind: string, project: string): void {
-	const query = new URLSearchParams();
-	if (kind !== "") {
-		query.set("kind", kind);
-	}
-	if (project !== "") {
-		query.set("project", project);
-	}
-	const said = query.toString();
-	window.history.replaceState(
-		null,
-		"",
-		`${window.location.pathname}${said === "" ? "" : `?${said}`}`,
-	);
-}
-
 function ModelPage() {
 	const params = Route.useParams();
-	const initial = Route.useSearch();
+	const search = Route.useSearch();
+	const navigate = Route.useNavigate();
 	const manifests = usePlugins();
 	const provider = params.provider === "-" ? "" : decoded(params.provider);
 	const name = decoded(params._splat ?? "");
-	const [kind, setKind] = useState(initial.kind);
-	const [project, setProject] = useState(initial.project);
+	const kind = search.kind ?? "";
+	const project = search.project ?? "";
 	const hasPlugin = (() => {
 		void manifests;
 		return shellRegistry.point("aiModel").every().length > 0;
 	})();
 
+	useEffect(() => {
+		rememberTitle(name);
+	}, [name]);
+
 	return (
 		<section className="my-6 flex flex-col gap-4">
-			<nav aria-label="Breadcrumb" className="text-sm opacity-70">
-				<a className="link" href={`${basePath()}/ai`}>
-					AI
-				</a>
-				<span aria-hidden="true"> › </span>
-				<span className="font-mono">{name}</span>
-			</nav>
 			<h1 className="text-2xl font-bold font-mono">{name}</h1>
 			{provider !== "" && <p className="text-sm opacity-70">{provider}</p>}
 			{hasPlugin ? (
@@ -82,9 +64,10 @@ function ModelPage() {
 						kind,
 						project,
 						onFilter: (next) => {
-							setKind(next.kind);
-							setProject(next.project);
-							putSearch(next.kind, next.project);
+							void navigate({
+								search: { kind: next.kind, project: next.project },
+								replace: true,
+							});
 						},
 					}}
 				/>

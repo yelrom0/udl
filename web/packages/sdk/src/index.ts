@@ -266,6 +266,13 @@ export type AIModelProps = {
 	onFilter(filters: { kind: string; project: string }): void;
 };
 
+/** What a plugin draws in the "In use" part of the AI page (20.12): the models in use, with
+ * the address of each model's page given by the shell. */
+export type AIModelsProps = {
+	/** The address of a model's page (provider and name). */
+	modelHref(provider: string, name: string): string;
+};
+
 /** What a UI plugin's entry exports: its contributions, by point. */
 export type UIPluginSpec = {
 	routes?: Record<string, Mount<RouteProps>>;
@@ -281,6 +288,8 @@ export type UIPluginSpec = {
 	header?: Record<string, Mount<HeaderProps>>;
 	/** What it draws on a model's page (20.12), by its key: what the model worked on. */
 	aiModel?: Record<string, Mount<AIModelProps>>;
+	/** What it draws in the "In use" part of the AI page (20.12), by its key. */
+	aiModels?: Record<string, Mount<AIModelsProps>>;
 	/** The operations whose panel it replaces (its manifest's `operationViews`, 24.7). */
 	operationViews?: Record<string, Mount<OperationViewProps>>;
 	/** The operations whose result it draws (its manifest's `resultViews`, a `*` prefix too). */

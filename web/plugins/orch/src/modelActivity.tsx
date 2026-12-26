@@ -2,46 +2,39 @@
  * What one model has worked on (20.12): the open tasks of agents whose current model it is
  * ("Now"), and the recent tasks, chats and comment answers that used it ("Recently"). Only
  * titles, links and counts are shown — never a transcript, a prompt or an answer.
+ *
+ * The models in use are drawn beside it, by this plugin, through the `aiModels` point, so the
+ * shell knows nothing of the orchestrator.
  */
 
-import type { AIModelProps, JsonValue } from "@udl/ui-sdk";
+import type { AIModelProps, AIModelsProps, JsonValue } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useState } from "react";
-import { KeyLink } from "./keyLink";
+import { counted } from "./format";
+import { useModelActivity, useReading } from "./hooks";
+import { ago } from "./inbox/ago";
 import { asArray, asNumber, asObject, asText, messageOf } from "./json";
+import { KeyLink } from "./keyLink";
 import { rememberChat } from "./stores/chat";
+import type { ActivityRow as Row } from "./stores/modelActivity";
+import { useProjectList } from "./stores/project";
 import { workspaceHref } from "./workspace";
 
-interface Row {
-	readonly kind: string;
-	readonly title: string;
-	readonly project: string;
-	readonly key: string;
-	readonly agent: string;
-	readonly state: string;
-	readonly start: string;
-	readonly end: string;
-	readonly turns: number;
-	readonly tokens: number;
-	readonly cost: number | null;
+interface UsedModel {
+	readonly provider: string;
+	readonly name: string;
+	readonly running: number;
+	readonly last_used: string | null;
 }
 
-function rowsOf(value: JsonValue | undefined): Row[] {
-	return asArray(value).map((one) => {
+function usedModels(value: JsonValue | undefined): UsedModel[] {
+	return asArray(asObject(value).models).map((one) => {
 		const row = asObject(one);
-		const cost = row.cost;
 		return {
-			kind: asText(row.kind),
-			title: asText(row.title),
-			project: asText(row.project),
-			key: asText(row.key),
-			agent: asText(row.agent),
-			state: asText(row.state),
-			start: asText(row.start),
-			end: asText(row.end),
-			turns: asNumber(row.turns),
-			tokens: asNumber(row.tokens),
-			cost: typeof cost === "number" ? cost : typeof cost === "string" ? Number(cost) : null,
+			provider: asText(row.provider),
+			name: asText(row.name),
+			running: asNumber(row.running),
+			last_used: asText(row.last_used) === "" ? null : asText(row.last_used),
 		};
 	});
 }
@@ -57,31 +50,6 @@ function kindWord(kind: string): string {
 		default:
 			return kind;
 	}
-}
-
-function ago(at: string): string {
-	const then = new Date(at);
-	if (Number.isNaN(then.getTime())) {
-		return at;
-	}
-	const seconds = (then.getTime() - Date.now()) / 1000;
-	const steps: readonly (readonly [number, Intl.RelativeTimeFormatUnit])[] = [
-		[60, "second"],
-		[60, "minute"],
-		[24, "hour"],
-		[7, "day"],
-		[4.35, "week"],
-		[12, "month"],
-	];
-	const said = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
-	let value = seconds;
-	for (const [size, unit] of steps) {
-		if (Math.abs(value) < size) {
-			return Math.abs(value) < 1 ? "just now" : said.format(Math.round(value), unit);
-		}
-		value /= size;
-	}
-	return said.format(Math.round(value), "year");
 }
 
 function RowLink({ row }: { readonly row: Row }) {
@@ -127,69 +95,30 @@ function ActivityRow({ row }: { readonly row: Row }) {
 			<span className="ml-auto text-xs opacity-60">
 				{`${row.turns} ${row.turns === 1 ? "call" : "calls"}`}
 			</span>
+			{row.tokens > 0 && (
+				<span className="text-xs opacity-60">{`${counted(row.tokens)} tokens`}</span>
+			)}
+			{row.cost !== null && <span className="text-xs opacity-60">{`$${row.cost.toFixed(2)}`}</span>}
 		</li>
 	);
 }
 
-/** The model's activity: filters, Now, Recently (50 a page), and a way to the next page. */
-export const ModelActivity: Component<AIModelProps> = ({ ctx, provider, name, kind, project, onFilter }) => {
-	const [now, setNow] = useState<readonly Row[]>([]);
-	const [recent, setRecent] = useState<readonly Row[]>([]);
-	const [total, setTotal] = useState(0);
-	const [offset, setOffset] = useState(0);
-	const [loading, setLoading] = useState(true);
+/** The models in use (20.12), drawn on the AI page: running now and last used, each linking to
+ * its model's page. */
+export const ModelsInUse: Component<AIModelsProps> = ({ ctx, modelHref }) => {
+	const [used, setUsed] = useState<readonly UsedModel[]>([]);
+	const [loaded, setLoaded] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [tick, setTick] = useState(0);
-
-	useEffect(() => {
-		setOffset(0);
-	}, [kind, project, provider, name]);
-
-	useEffect(() => {
-		const stopSession = ctx.events.subscribe("orch.session.*", () => {
-			setTick((one) => one + 1);
-		});
-		const stopTask = ctx.events.subscribe("orch.task.changed", () => {
-			setTick((one) => one + 1);
-		});
-		const stopChat = ctx.events.subscribe("orch.chat.*", () => {
-			setTick((one) => one + 1);
-		});
-		return () => {
-			stopSession();
-			stopTask();
-			stopChat();
-		};
-	}, [ctx]);
+	const reading = useReading(!loaded && error === null);
 
 	useEffect(() => {
 		let live = true;
-		setLoading(true);
-		setError(null);
-		const request: Record<string, string | number> = {
-			model: name,
-			limit: 50,
-			offset,
-		};
-		if (provider !== "") {
-			request.provider = provider;
-		}
-		if (kind !== "") {
-			request.kind = kind;
-		}
-		if (project !== "") {
-			request.project = project;
-		}
 		void ctx
-			.call("orch_model_activity", request)
+			.call("orch_models_in_use", {})
 			.then((answer) => {
-				if (!live) {
-					return;
+				if (live) {
+					setUsed(usedModels(answer));
 				}
-				const said = asObject(answer);
-				setNow(rowsOf(said.now));
-				setRecent(rowsOf(said.recent));
-				setTotal(asNumber(said.total, asArray(said.recent).length));
 			})
 			.catch((failure: unknown) => {
 				if (live) {
@@ -198,13 +127,72 @@ export const ModelActivity: Component<AIModelProps> = ({ ctx, provider, name, ki
 			})
 			.finally(() => {
 				if (live) {
-					setLoading(false);
+					setLoaded(true);
 				}
 			});
 		return () => {
 			live = false;
 		};
-	}, [ctx, provider, name, kind, project, offset, tick]);
+	}, [ctx]);
+
+	if (error !== null) {
+		return <p className="text-error">{error}</p>;
+	}
+	if (reading) {
+		return <p className="opacity-70">Reading the models in use…</p>;
+	}
+	if (used.length === 0) {
+		return null;
+	}
+	return (
+		<section className="flex flex-col gap-1">
+			<h2 className="text-xl font-semibold">In use</h2>
+			<table className="table table-sm">
+				<thead>
+					<tr>
+						<th>Model</th>
+						<th>Provider</th>
+						<th>Running now</th>
+						<th>Last used</th>
+					</tr>
+				</thead>
+				<tbody>
+					{used.map((one) => (
+						<tr key={`${one.provider}\u0000${one.name}`}>
+							<td>
+								<a className="link font-mono" href={modelHref(one.provider, one.name)}>
+									{one.name}
+								</a>
+							</td>
+							<td>{one.provider}</td>
+							<td>{one.running}</td>
+							<td>{one.last_used === null ? "–" : ago(one.last_used)}</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</section>
+	);
+};
+
+/** The model's activity: filters, Now, Recently (50 a page), and a way to the next page. */
+export const ModelActivity: Component<AIModelProps> = ({
+	ctx,
+	provider,
+	name,
+	kind,
+	project,
+	onFilter,
+}) => {
+	const filter = `${provider}\u0000${name}\u0000${kind}\u0000${project}`;
+	const [page, setPage] = useState({ filter, offset: 0 });
+	const offset = page.filter === filter ? page.offset : 0;
+	const setOffset = (change: (one: number) => number) => {
+		setPage((one) => ({ filter, offset: change(one.filter === filter ? one.offset : 0) }));
+	};
+	const { projects } = useProjectList(ctx, true);
+	const state = useModelActivity(ctx, provider, name, kind, project, offset);
+	const reading = useReading(!state.loaded && state.error === null);
 
 	return (
 		<section className="flex flex-col gap-4">
@@ -221,33 +209,35 @@ export const ModelActivity: Component<AIModelProps> = ({ ctx, provider, name, ki
 						<option value="">All kinds</option>
 						<option value="task">Tasks</option>
 						<option value="chat">Chats</option>
-						<option value="comment">Comments</option>
 					</select>
 				</label>
 				<label className="flex flex-col text-xs">
 					<span className="opacity-70">Project</span>
-					<input
-						className="input input-sm"
+					<select
+						className="select select-sm"
 						onChange={(event) => {
 							onFilter({ kind, project: event.target.value });
 						}}
-						placeholder="Every project"
-						type="text"
 						value={project}
-					/>
+					>
+						<option value="">Every project</option>
+						{projects.map((one) => (
+							<option key={one.name} value={one.name}>
+								{one.title}
+							</option>
+						))}
+					</select>
 				</label>
 			</div>
-			{error !== null && <p className="text-error">{error}</p>}
-			{loading && now.length === 0 && recent.length === 0 && (
-				<p className="opacity-70">Reading what it worked on…</p>
-			)}
+			{state.error !== null && <p className="text-error">{state.error}</p>}
+			{reading && <p className="opacity-70">Reading what it worked on…</p>}
 			<section className="flex flex-col gap-2">
 				<h2 className="text-lg font-semibold">Now</h2>
-				{now.length === 0 ? (
+				{state.now.length === 0 ? (
 					<p className="text-sm opacity-70">Nothing is running on this model now.</p>
 				) : (
 					<ul aria-label="Now" className="flex flex-col gap-1">
-						{now.map((row) => (
+						{state.now.map((row) => (
 							<ActivityRow key={`${row.kind}:${row.key}:${row.start}`} row={row} />
 						))}
 					</ul>
@@ -255,16 +245,16 @@ export const ModelActivity: Component<AIModelProps> = ({ ctx, provider, name, ki
 			</section>
 			<section className="flex flex-col gap-2">
 				<h2 className="text-lg font-semibold">Recently</h2>
-				{recent.length === 0 ? (
+				{state.recent.length === 0 ? (
 					<p className="text-sm opacity-70">It has not worked on anything yet.</p>
 				) : (
 					<ul aria-label="Recently" className="flex flex-col gap-1">
-						{recent.map((row) => (
+						{state.recent.map((row) => (
 							<ActivityRow key={`${row.kind}:${row.key}:${row.end || row.start}`} row={row} />
 						))}
 					</ul>
 				)}
-				{total > 50 && (
+				{state.total > 50 && (
 					<div className="flex items-center gap-2 text-xs">
 						<button
 							className="btn btn-xs btn-ghost"
@@ -277,11 +267,11 @@ export const ModelActivity: Component<AIModelProps> = ({ ctx, provider, name, ki
 							Previous
 						</button>
 						<span className="opacity-60">
-							{`${offset + 1}–${Math.min(offset + 50, total)} of ${total}`}
+							{`${offset + 1}–${Math.min(offset + 50, state.total)} of ${state.total}`}
 						</span>
 						<button
 							className="btn btn-xs btn-ghost"
-							disabled={offset + 50 >= total}
+							disabled={offset + 50 >= state.total}
 							onClick={() => {
 								setOffset((one) => one + 50);
 							}}

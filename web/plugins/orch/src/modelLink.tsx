@@ -16,13 +16,13 @@ export function modelParts(model: string, provider = ""): { provider: string; na
 	return { provider: "", name: model };
 }
 
-/** Where a model's own page is. */
+/** Where a model's own page is: under `/ui`, in the open workspace, each part of the name
+ * encoded for itself (never `%2F`). */
 export function modelHref(model: string, provider = ""): string {
 	const parts = modelParts(model, provider);
 	const first = parts.provider === "" ? "-" : parts.provider;
-	return workspaceHref(
-		`/ai/models/${encodeURIComponent(first)}/${encodeURIComponent(parts.name)}`,
-	);
+	const name = parts.name.split("/").map(encodeURIComponent).join("/");
+	return workspaceHref(`/ui/ai/models/${encodeURIComponent(first)}/${name}`);
 }
 
 export interface ModelLinkProps {

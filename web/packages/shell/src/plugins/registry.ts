@@ -8,9 +8,10 @@
  */
 
 import type {
-	AIModelProps,
 	AccountSetupProps,
 	ActionEditorProps,
+	AIModelProps,
+	AIModelsProps,
 	EventViewProps,
 	FieldWidgetProps,
 	FilterEditorProps,
@@ -40,6 +41,8 @@ export interface Points {
 	header: HeaderProps;
 	/** 20.12: what a model has worked on, drawn on its AI page. */
 	aiModel: AIModelProps;
+	/** 20.12: the models in use, drawn on the AI page. */
+	aiModels: AIModelsProps;
 	/** 24.7: what replaces part of the page udl generates. */
 	operationViews: OperationViewProps;
 	resultViews: ResultViewProps;
@@ -61,6 +64,7 @@ export const POINTS: readonly Point[] = [
 	"panels",
 	"header",
 	"aiModel",
+	"aiModels",
 	"operationViews",
 	"resultViews",
 	"fieldWidgets",
@@ -135,6 +139,7 @@ const KEYS: { [Q in Point]: (props: Points[Q], lookup?: string) => { key: string
 		panels: (_props, lookup) => ({ key: lookup ?? "" }),
 		header: (_props, lookup) => ({ key: lookup ?? "" }),
 		aiModel: (_props, lookup) => ({ key: lookup ?? "" }),
+		aiModels: (_props, lookup) => ({ key: lookup ?? "" }),
 	};
 
 /** The type of the event an event view is drawn for (its `type`). */
@@ -229,6 +234,7 @@ export class Registry {
 		panels: new Contributions<PanelProps>(),
 		header: new Contributions<HeaderProps>(),
 		aiModel: new Contributions<AIModelProps>(),
+		aiModels: new Contributions<AIModelsProps>(),
 		operationViews: new Contributions<OperationViewProps>(),
 		resultViews: new Contributions<ResultViewProps>(),
 		fieldWidgets: new Contributions<FieldWidgetProps>(),
