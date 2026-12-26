@@ -720,6 +720,8 @@ def _session_task_shown(
         if not visibility.reads(session.project):
             return None
         task = by_task.get((session.project, session.task))
+        if task is not None and not visibility.reads_task(task):
+            return None
         return session.project, task.title if task is not None else session.task
     matches = [task for (_, key), task in by_task.items() if key == session.task]
     if len(matches) == 1:
@@ -2607,6 +2609,7 @@ class Orch(AppPlugin[OrchSettings]):
                 if one.assignee == agent.name
                 and one.state == IN_PROGRESS
                 and (not one.project or visibility.reads(one.project))
+                and visibility.reads_task(one)
             ]
             if assigned:
                 opens = await self._open_tasks(agent, assigned)
@@ -2651,10 +2654,12 @@ class Orch(AppPlugin[OrchSettings]):
         who = _caller()
         by_task = {(one.project, one.key): one for one in tasks}
 
-        def visible_project(project: str) -> bool:
-            if request.project is not None and project != request.project:
+        def visible_task(task: stored.Task) -> bool:
+            if request.project is not None and task.project != request.project:
                 return False
-            return not project or visibility.reads(project)
+            if task.project and not visibility.reads(task.project):
+                return False
+            return visibility.reads_task(task)
 
         by_agent: dict[str, list[stored.AgentSession]] = {}
         for session in sessions:
@@ -2680,15 +2685,13 @@ class Orch(AppPlugin[OrchSettings]):
                 assigned = [
                     one
                     for one in tasks
-                    if one.assignee == agent.name
-                    and one.state == IN_PROGRESS
-                    and visible_project(one.project)
+                    if one.assignee == agent.name and one.state == IN_PROGRESS and visible_task(one)
                 ]
                 for open_task in await self._open_tasks(agent, assigned):
-                    if not visible_project(open_task.project):
+                    task = by_task[(open_task.project, open_task.key)]
+                    if not visible_task(task):
                         continue
                     now_keys.add((open_task.project, open_task.key))
-                    task = by_task.get((open_task.project, open_task.key))
                     match = next(
                         (
                             one
@@ -2712,7 +2715,7 @@ class Orch(AppPlugin[OrchSettings]):
                     now_rows.append(
                         ModelActivityRow(
                             kind="task",
-                            title=task.title if task is not None else open_task.title,
+                            title=task.title,
                             project=open_task.project,
                             key=open_task.key,
                             agent=agent.name,
