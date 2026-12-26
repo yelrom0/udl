@@ -205,9 +205,7 @@ class Reporting:
                 )
             ),
             features=[
-                self._feature(
-                    feature, tasks, history, rates, spreads, hours_a_day, agents, remaining
-                )
+                self._feature(feature, tasks, rates, spreads, hours_a_day, agents, remaining)
                 for feature in features
             ],
             models=self._model_rows(samples, rates, agents),
@@ -371,7 +369,6 @@ class Reporting:
         self,
         feature: Feature,
         tasks: Sequence[Task],
-        history: Mapping[UUID, Sequence[StateChange]],
         rates: Rates,
         spreads: Spreads,
         hours_a_day: Mapping[str, float],
@@ -665,15 +662,6 @@ def moved_at(changes: Sequence[StateChange]) -> datetime | None:
     """When a task merged, by its history: the move's time, or None — a plan imported as merged
     writes no move, so when it merged is not known (and its hours are not known either: it is in
     no series' merge, no recent list and no rate)."""
-    return _when(changes, MERGED)
-
-
-def merged_at(task: Task, changes: Sequence[StateChange]) -> datetime | None:
-    """When a task merged for a feature's count: its move's time, or — for one imported as merged
-    or done — when it was last written, since a plan's `[x]` is what says so. Only a feature's
-    points read it this way: what a merge cost, and when, is what its history says."""
-    if task.state in (MERGED, DONE):
-        return _when(changes, MERGED) or task.updated_at
     return _when(changes, MERGED)
 
 
