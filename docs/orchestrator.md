@@ -363,7 +363,9 @@ keeps in the secret store. It can only sign commits, nothing else. Add its publi
 under Settings → SSH and GPG keys → New SSH key, choosing **Signing Key** as the key type (not
 "Authentication Key"); commits then show as **Verified** on GitHub when the committer's address is
 one of that account's. Set `sign_commits` on a repository (`true` or `false`) to choose whether udl
-signs that repository's pushed commits; it is on by default when the account has a key.
+signs that repository's pushed commits; it is on by default when the account has a key. When
+it signs, udl sets `extensions.worktreeConfig = true` in the checkout's shared config and turns
+`commit.gpgsign` off in the task's worktree only, so the person's own checkout keeps its setting.
 
 An `op://` reference needs a vault udl may read: `[secrets.onepassword] vaults`.
 
