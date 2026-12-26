@@ -2134,12 +2134,12 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "stop_mention",
                 title="Stop a mention's answer",
-                hints=OperationHints(idempotent=True),
+                hints=OperationHints(idempotent=True, resource=project_resource),
             ),
             cls.operation(
                 "retry_mention",
                 title="Try a failed or stopped mention again",
-                hints=OperationHints(idempotent=True),
+                hints=OperationHints(idempotent=True, resource=project_resource),
             ),
             cls.operation(
                 "report",
@@ -4841,48 +4841,46 @@ class Orch(AppPlugin[OrchSettings]):
         return (await self._note_infos([note]))[0]
 
     async def stop_mention(self, request: StopMentionRequest) -> MentionRunInfo:
-        """Stop a mention's answer: it is marked stopped and its token stops working."""
+        """Stop a waiting or answering mention's answer: it is marked stopped and its token
+        stops working. Anyone who may write in the run's project may stop it (an answer costs
+        money); an answered, failed or stopped run is left as it is."""
         runs = stored.MentionRunRecords(self.records)
         found = await runs.get(request.run)
         if found is None:
             raise DoesNotExist(f"There is no mention run {request.run}")
+        read = await self._read_filter()
+        if not read.allows(f"project:{found.project}"):
+            raise DoesNotExist(f"There is no mention run {request.run}")
         if self._mentions is not None:
             stopped = await self._mentions.stop(found)
         else:
-            stopped = found.model_copy(
-                update={
-                    "state": MentionState.STOPPED,
-                    "ended_at": self.clock.now(),
-                    "error": "",
-                }
+            stopped = await mentions.stop_run(
+                runs,
+                stored.MentionTokenRecords(self.records),
+                found,
+                self.clock.now(),
             )
-            await runs.save(stopped)
         return mentions.mention_run_info(stopped)
 
     async def retry_mention(self, request: RetryMentionRequest) -> MentionRunInfo:
-        """Put a failed or stopped mention run back in the queue."""
+        """Put a failed or stopped mention run back in the queue, dropping any token it had.
+        Only the person who asked may try a mention again; an answered, waiting or answering
+        run is left as it is."""
         runs = stored.MentionRunRecords(self.records)
         found = await runs.get(request.run)
         if found is None:
+            raise DoesNotExist(f"There is no mention run {request.run}")
+        read = await self._read_filter()
+        if not read.allows(f"project:{found.project}"):
             raise DoesNotExist(f"There is no mention run {request.run}")
         if _by(_caller()).who != found.asked_by:
             raise NotAllowed("Only the person who asked may try a mention again")
         if self._mentions is not None:
             retried = await self._mentions.retry(found)
         else:
-            retried = found.model_copy(
-                update={
-                    "state": MentionState.WAITING,
-                    "error": "",
-                    "ended_at": None,
-                    "answered_at": None,
-                    "answer_note": None,
-                    "tokens_in": None,
-                    "tokens_out": None,
-                    "cost_usd": None,
-                }
+            retried = await mentions.retry_run(
+                runs, stored.MentionTokenRecords(self.records), found
             )
-            await runs.save(retried)
         return mentions.mention_run_info(retried)
 
     async def _note_infos(self, notes: Sequence[stored.Note]) -> list[NoteInfo]:

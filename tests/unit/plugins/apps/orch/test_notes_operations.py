@@ -504,3 +504,55 @@ async def test_a_remote_runner_is_not_offered_without_hub_url_and_says_why(
     listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
     assert listed.models == []
     assert any("hub_url" in reason and "other" in reason for reason in listed.not_offered)
+
+
+async def test_stop_and_retry_follow_the_state_rules_without_a_worker(
+    service: UDLService,
+) -> None:
+    from uuid import uuid4
+
+    from udl.plugins.apps.base import AppRecords
+    from udl.plugins.apps.orch.models import Mention, MentionState
+    from udl.plugins.apps.orch.records import MentionRun, MentionRunRecords, MentionTokenRecords
+
+    runs = MentionRunRecords(AppRecords(service.db))
+    tokens = MentionTokenRecords(AppRecords(service.db))
+
+    def run(state: MentionState, **extra: Any) -> MentionRun:
+        return MentionRun(
+            project="udl",
+            note=uuid4(),
+            owner_kind=OwnerKind.TASK,
+            owner=uuid4(),
+            owner_key="26.1",
+            model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
+            name="Opus",
+            asked_by="user:owner",
+            state=state,
+            **extra,
+        )
+
+    answer_note = uuid4()
+    answered = await runs.add(run(MentionState.ANSWERED, answer_note=answer_note))
+    await tokens.issue(answered, "udl_chat_answered")
+    stopped = await service.call("orch_stop_mention", {"run": str(answered.id)})
+    assert stopped.state is MentionState.ANSWERED
+    assert stopped.answer_note == answer_note
+    retried = await service.call("orch_retry_mention", {"run": str(answered.id)})
+    assert retried.state is MentionState.ANSWERED
+    assert retried.answer_note == answer_note
+    assert len(await tokens.for_run(answered.id)) == 1
+
+    waiting = await runs.add(run(MentionState.WAITING))
+    await tokens.issue(waiting, "udl_chat_waiting")
+    stopped = await service.call("orch_stop_mention", {"run": str(waiting.id)})
+    assert stopped.state is MentionState.STOPPED
+    assert await tokens.for_run(waiting.id) == []
+
+    failed = await runs.add(run(MentionState.FAILED, error="it broke"))
+    await tokens.issue(failed, "udl_chat_failed")
+    retried = await service.call("orch_retry_mention", {"run": str(failed.id)})
+    assert retried.state is MentionState.WAITING
+    assert retried.error == ""
+    assert retried.answer_note is None
+    assert await tokens.for_run(failed.id) == []
