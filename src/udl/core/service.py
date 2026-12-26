@@ -1791,7 +1791,6 @@ class UDLService:
         "test_subscription",
         title="Test a subscription",
         hints=OperationHints(read_only=True),
-        ui=UISpec(view="form"),
         cli=CLISpec(path=("subs", "test"), arguments=("name",)),
         api=APISpec(method="POST", path="/subscriptions/test"),
     )
@@ -3227,7 +3226,7 @@ async def _call_statements(
     )
 
 
-def operation_workspace(service: PermissionService) -> str | None:
+def operation_workspace(service: UDLService | PermissionService) -> str | None:
     """The workspace whose statements apply to an operation call: the service's own, or
     `default` on a standalone node (which has no hub and no workspace name). On a hub an
     app's own service without a workspace belongs to no workspace and has no workspace's

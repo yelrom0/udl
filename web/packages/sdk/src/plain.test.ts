@@ -30,6 +30,7 @@ const context: UIContext = {
 	navigate: () => {},
 	lastAddress: () => null,
 	cameFrom: () => null,
+	remember: () => {},
 	setNavCount: () => {},
 	toast: () => {},
 	confirm: async () => true,
@@ -44,6 +45,11 @@ const context: UIContext = {
 	},
 	stores: {},
 };
+
+const { remember: _remember, ...withoutRemember } = context;
+// @ts-expect-error -- remember is required: the shell always gives it.
+const incomplete: UIContext = withoutRemember;
+void incomplete;
 
 describe("a plain-DOM mount", () => {
 	it("draws, updates and unmounts, as the contract says", () => {

@@ -31,7 +31,7 @@
 			"actions",
 			"guards"
 		],
-		"widgets": [{ "slot": "dashboard", "id": "orch" }],
+		"widgets": [{ "slot": "dashboard-top", "id": "latest" }, { "slot": "dashboard", "id": "orch" }],
 		"panels": [{ "id": "chat", "title": "Chat", "icon": "message-square", "shortcut": "Ctrl+J" }],
 		"header": [
 			{ "id": "project", "title": "Project", "place": "start" },

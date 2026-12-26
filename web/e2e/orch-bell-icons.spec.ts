@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
@@ -115,7 +116,7 @@ async function expectInside(page: Page, panelName: string): Promise<void> {
 
 test("both icons' pop-outs keep long text inside the window at computer and phone width, in both themes", async ({
 	page,
-}, testInfo) => {
+}) => {
 	await mockWaiting(page, longLines);
 	for (const width of [1280, 360]) {
 		await page.setViewportSize({ width, height: width === 360 ? 800 : 900 });
@@ -130,25 +131,66 @@ test("both icons' pop-outs keep long text inside the window at computer and phon
 
 		await openPopout(page, /5 things wait on you/, "What waits on you");
 		await expectInside(page, "What waits on you");
-		await expect(page.getByText(LONG_TITLE)).toHaveAttribute("title", LONG_TITLE);
+		const longTitle = page.getByText(LONG_TITLE);
+		await expect(longTitle).toHaveAttribute("title", LONG_TITLE);
+		const titleBox = await longTitle.evaluate((element) => {
+			const style = getComputedStyle(element);
+			const rect = element.getBoundingClientRect();
+			return {
+				height: rect.height,
+				lineHeight: Number.parseFloat(style.lineHeight),
+				scrollWidth: element.scrollWidth,
+				clientWidth: element.clientWidth,
+			};
+		});
+		expect(titleBox.height).toBeLessThanOrEqual(titleBox.lineHeight * 2 + 2);
+		expect(titleBox.height).toBeGreaterThan(titleBox.lineHeight * 1.5);
+		expect(titleBox.scrollWidth).toBeLessThanOrEqual(titleBox.clientWidth + 1);
+		const longPath = page.getByText(LONG_PATH);
+		const pathBox = await longPath.evaluate((element) => {
+			const style = getComputedStyle(element);
+			const rect = element.getBoundingClientRect();
+			return {
+				height: rect.height,
+				lineHeight: Number.parseFloat(style.lineHeight),
+				scrollWidth: element.scrollWidth,
+				clientWidth: element.clientWidth,
+			};
+		});
+		expect(pathBox.height).toBeLessThanOrEqual(pathBox.lineHeight * 2 + 2);
+		expect(pathBox.height).toBeGreaterThan(pathBox.lineHeight * 1.5);
+		expect(pathBox.scrollWidth).toBeLessThanOrEqual(pathBox.clientWidth + 1);
 		await expect(page.getByText("broken couldn't be read")).toBeVisible();
-		if (process.env.UDL_E2E_SHOTS !== undefined) {
-			await page.screenshot({
-				path: `${process.env.UDL_E2E_SHOTS}/45.17-bell-${width}-${theme}-${testInfo.project.name}.png`,
-			});
+		const shots = process.env.UDL_E2E_SHOTS?.trim();
+		if (shots) {
+			mkdirSync(shots, { recursive: true });
+			await page.screenshot({ path: `${shots}/45.17-final-bell-${width}-${theme}.png` });
 		}
 
 		await openPopout(page, /3 questions wait for an answer/, "Questions");
 		await expectInside(page, "Questions");
 		await expect(page.getByRole("link", { name: "All questions" })).toBeVisible();
-		if (process.env.UDL_E2E_SHOTS !== undefined) {
-			await page.screenshot({
-				path: `${process.env.UDL_E2E_SHOTS}/45.17-bell-${width}-${theme}-questions.png`,
-			});
+		if (shots) {
+			await page.screenshot({ path: `${shots}/45.17-final-questions-${width}-${theme}.png` });
 		}
 		await page.keyboard.press("Escape");
 		await expect(page.getByRole("dialog")).toHaveCount(0);
 	}
+});
+
+test("following a line closes the pop-out and does not put the focus back on its button", async ({
+	page,
+}) => {
+	await mockWaiting(page, longLines);
+	await gotoWorkspace(page, "/ui/");
+	const button = page.getByRole("button", { name: "5 things wait on you" });
+	await button.click();
+	const panel = page.getByRole("dialog", { name: "What waits on you" });
+	await expect(panel).toBeVisible();
+	await panel.getByRole("link", { name: "The inbox" }).click();
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	const focused = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+	expect(focused).not.toBe("5 things wait on you");
 });
 
 test("the header's height does not move when the numbers change from zero to 120", async ({

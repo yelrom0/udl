@@ -220,7 +220,11 @@ describe("the bell across workspaces", () => {
 			expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
 		});
 		fireEvent.click(screen.getByLabelText("Nothing waits on you"));
-		expect(screen.getByText("Nothing waits on you", { selector: "li" })).toBeTruthy();
+		expect(screen.getByText("Nothing waits on you", { selector: "p" })).toBeTruthy();
+		expect(screen.queryByText("Nothing waits on you", { selector: "li" })).toBeNull();
+		fireEvent.click(screen.getByLabelText("No questions wait for an answer"));
+		expect(screen.getByText("No questions wait for an answer", { selector: "p" })).toBeTruthy();
+		expect(screen.queryByText("No questions wait for an answer", { selector: "li" })).toBeNull();
 	});
 
 	it("draws a title with markup as text", async () => {
@@ -373,6 +377,37 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		expect(screen.getAllByText("99+")).toHaveLength(2);
 	});
 
+	it("counts mention answers and links a task's answer to the task", async () => {
+		const fake = withWorkspaces(["alpha"], () => [
+			{ kind: "question", key: "Q-1", title: "A question", project: "udl" },
+			{
+				kind: "answer",
+				key: "29.1",
+				title: "Opus answered on 29.1",
+				project: "udl",
+				owner_kind: "task",
+			},
+			{
+				kind: "answer",
+				key: "Q-1",
+				title: "Sonnet answered on Q-1",
+				project: "udl",
+				owner_kind: "question",
+			},
+		]);
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByLabelText("3 things wait on you")).toBeTruthy();
+		});
+		fireEvent.click(screen.getByLabelText("3 things wait on you"));
+		const links = screen.getAllByRole("link");
+		expect(links.some((one) => one.textContent?.includes("Opus answered on 29.1"))).toBe(true);
+		expect(links.some((one) => one.getAttribute("href") === "/ui/w/alpha/p/orch/tasks/29.1")).toBe(
+			true,
+		);
+		expect(screen.getByText(/Sonnet answered on Q-1/)).toBeTruthy();
+	});
+
 	it("opens the questions pop-out with only questions, blocking first, and All questions for the chosen project", async () => {
 		localStorage.setItem("udl.orch.project", "p3");
 		const fake = withWorkspaces(["alpha"], () => [
@@ -404,10 +439,14 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		expect(links[1]?.textContent).toContain("Newest question");
 		expect(links[0]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-block");
 		expect(links[0]?.textContent).toContain("p3");
-		fireEvent.click(links[0] as HTMLAnchorElement);
-		expect(localStorage.getItem("udl.orch.project:alpha")).toBe("p3");
 		expect(screen.getByRole("link", { name: "All questions" }).getAttribute("href")).toBe(
 			"/ui/w/default/p/orch/questions?project=p3",
+		);
+		fireEvent.click(links[0] as HTMLAnchorElement);
+		expect(localStorage.getItem("udl.orch.project:alpha")).toBe("p3");
+		expect(screen.queryByRole("link", { name: "All questions" })).toBeNull();
+		expect(document.activeElement).not.toBe(
+			screen.getByLabelText("2 questions wait for an answer"),
 		);
 	});
 

@@ -343,6 +343,14 @@ async def statements_for(
     The last owner of a workspace is never denied by a rule or a custom role. Any other kind
     gets nothing.
     """
+    if principal.read_only_project is not None:
+        return (
+            Statement(
+                effect="allow",
+                permissions=("orch.read",),
+                resources=(f"project:{principal.read_only_project}",),
+            ),
+        )
     cache = _CALL_CACHE.get()
     key = _cache_key(principal, workspace, hub, db, registry, now)
     if cache is not None:
@@ -364,16 +372,6 @@ async def _statements_for(
     registry: PluginRegistry | None = None,
     now: datetime | None = None,
 ) -> tuple[Statement, ...]:
-    if principal.read_only_project is not None:
-        from udl.people.policy import Statement
-
-        return (
-            Statement(
-                effect="allow",
-                permissions=("orch.read",),
-                resources=(f"project:{principal.read_only_project}",),
-            ),
-        )
     if principal.kind is PrincipalKind.AGENT:
         # (57.4: what an agent holds itself: its access roles and the custom roles, bindings and
         # rules of `agent:<name>` and its groups. Its owner's ceiling is checked beside this.)

@@ -74,6 +74,7 @@ from udl.plugins.integrations.github import signing
 from udl.process import ProcessResult
 
 __all__ = [
+    "GateCapped",
     "GateLane",
     "Worktree",
     "check_checks",

@@ -33,9 +33,10 @@ export function KeyLink({ kind, label, title, project }: KeyLinkProps) {
 	const titled = title !== undefined && title !== "" ? title : null;
 	const page = PAGES[kind];
 	const encoded = encodeURIComponent(label);
-	const path = workspaceHref(
-		kind === "action" ? `/ui/p/orch/${page}` : `/ui/p/orch/${page}/${encoded}`,
-	);
+	const path =
+		kind === "action"
+			? workspaceHref(`/ui/p/orch/${page}`)
+			: workspaceHref(`/ui/p/orch/${page}/${encoded}`);
 	const query = project !== undefined ? projectQuery(project) : "";
 	const hash = kind === "action" ? `#${encoded}` : "";
 	const href = `${path}${query}${hash}`;
