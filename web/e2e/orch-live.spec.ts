@@ -77,10 +77,16 @@ test("finishing a to-do and answering a question drop the header's numbers in an
 	expect(countOf(await labelWith(other, "question"))).toBe(qaBefore);
 
 	await gotoWorkspace(page, "/ui/p/orch/questions");
-	const questionRow = page.locator("li").filter({ has: page.getByRole("link", { name: title }) });
+	const beingAsked = page.getByRole("region", { name: "Being asked" });
+	const questionRow = beingAsked
+		.locator("li")
+		.filter({ has: page.getByRole("link", { name: title }) });
 	await expect(questionRow).toBeVisible();
 	await questionRow.getByRole("button", { name: "Yes" }).click();
-	await expect(page.getByRole("region", { name: "Being asked" })).toHaveCount(0);
+	await expect(beingAsked.getByRole("link", { name: title })).toHaveCount(0);
+	await expect(
+		page.getByRole("region", { name: "Answered" }).getByRole("link", { name: title }),
+	).toBeVisible();
 
 	await expect.poll(async () => countOf(await labelWith(other, "question"))).toBe(qaBefore - 1);
 	await expect.poll(async () => countOf(await labelWith(other, "wait"))).toBe(bellBefore - 2);

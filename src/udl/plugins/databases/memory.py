@@ -153,13 +153,13 @@ class MemoryDatabase(DatabasePlugin):
         record = self._of(kind).get(record_id)
         return _copy(kind, record) if record is not None else None
 
-    async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
+    def _matching(self, kind: type[Record], query: RecordQuery) -> list[Record]:
         where = kind.where(query.where)
         among = kind.among(query.among)
         if any(not options for options in among.values()):
             return []
         before = kind.before(query.before)
-        found = [
+        return [
             record
             for record in self._of(kind).values()
             if all(getattr(record, name) == value for name, value in where.items())
@@ -171,6 +171,9 @@ class MemoryDatabase(DatabasePlugin):
             and (query.since is None or record.created_at >= query.since)
             and (query.until is None or record.created_at < query.until)
         ]
+
+    async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
+        found = self._matching(kind, query)
         field = query.order_field(kind)
         if field is None:
             found.sort(key=newest_first, reverse=True)
@@ -184,6 +187,22 @@ class MemoryDatabase(DatabasePlugin):
                 reverse=True,
             )
         return [_copy(kind, record) for record in query.page(found)]
+
+    async def count_records[R: Record](self, kind: type[R], query: RecordQuery) -> int:
+        return len(self._matching(kind, query))
+
+    async def record_ids(self, kind: type[Record], query: RecordQuery) -> set[UUID]:
+        return {record.id for record in self._matching(kind, query)}
+
+    async def oldest_record_at[R: Record](
+        self, kind: type[R], query: RecordQuery, field: str
+    ) -> datetime | None:
+        values = [
+            value
+            for record in self._matching(kind, query)
+            if (value := getattr(record, field)) is not None
+        ]
+        return min(values) if values else None
 
     async def upsert_record[R: Record](self, record: R) -> R:
         kind = type(record)

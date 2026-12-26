@@ -45,12 +45,13 @@ interface Seeded {
 }
 
 /** A project, a feature, an agent and one task nothing waits on: enough for a suggestion. */
-async function seed(page: Page, run: string): Promise<Seeded> {
+async function seed(page: Page, run: string): Promise<Seeded & { readonly title: string }> {
 	// (A page first: a write says where it comes from, and that is the server's own address.)
 	await gotoWorkspace(page, "/ui/");
 	const feature = `e2e-${run}`;
 	const agent = `fake-${run}`;
 	const task = `${feature}.1`;
+	const title = `A thing worth doing ${run}`;
 	// (The one project the e2e server's other specs seed too: a second one would make "the only
 	// project" ambiguous for every operation that leaves it out.)
 	await call(page, "set_project", { name: "udl", title: "udl" });
@@ -66,31 +67,33 @@ async function seed(page: Page, run: string): Promise<Seeded> {
 		project: "udl",
 		key: task,
 		feature,
-		title: "A thing worth doing",
+		title,
 	});
-	return { agent, task };
+	return { agent, task, title };
 }
 
 test("a suggestion dragged onto an agent is assigned to it (29.4)", async ({ page }, testInfo) => {
-	const { agent, task } = await seed(page, run(testInfo));
+	const { agent, task, title } = await seed(page, run(testInfo));
 
-	await gotoWorkspace(page, "/ui/p/orch/board");
+	// (The text filter keeps this run's suggestion alone: other specs' tasks are in the same
+	// project, and the board shows only its ten best suggestions.)
+	await gotoWorkspace(page, `/ui/p/orch/board?text=${encodeURIComponent(title)}`);
 
 	// (Its three panes: the feature with its bar, the agent's column, and what is suggested.)
 	await expect(named(page, "Features")).toBeVisible();
 	await expect(named(page, agent)).toBeVisible();
 	await expect(named(page, "Suggested")).toBeVisible();
-	await expect(named(page, "Suggested").getByText("A thing worth doing")).toBeVisible();
+	await expect(named(page, "Suggested").getByText(title)).toBeVisible();
 
 	// (A drag carries the suggestion; the column is what takes it.)
-	await named(page, `Suggested: ${task} A thing worth doing`).dispatchEvent("dragstart");
+	await named(page, `Suggested: ${task} ${title}`).dispatchEvent("dragstart");
 	await named(page, agent).dispatchEvent("drop");
 
 	// (The board is read again, and the queue it draws is udl's: the task is the agent's now.)
 	await expect(named(page, agent).locator(`[data-task="${task}"]`)).toBeVisible({
 		timeout: 15_000,
 	});
-	await expect(named(page, `${task} A thing worth doing`)).toContainText("queued");
+	await expect(named(page, `${task} ${title}`)).toContainText("queued");
 });
 
 test("the board's filters are in the URL, and the page is given them (29.4)", async ({
