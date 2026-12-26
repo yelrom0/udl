@@ -3962,6 +3962,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/waiting": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What waits on the person in this workspace (45.17), across every project they may
+         * @description What waits on the person in this workspace (45.17), across every project they may
+         *     see: the open questions to people, the actions due, and the pulls ready to merge, by
+         *     the inbox's own rule for `who=me`. It reads: nothing changes, and the reads do not grow
+         *     with the projects or tasks.
+         *
+         *     (A merge line says "ready" only as far as udl knows: no pull is fetched here, so a pull
+         *     the inbox shows under "coming" — its checks still running — may still be listed here.)
+         */
+        post: operations["orch_waiting"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/{name}/settings": {
         parameters: {
             query?: never;
@@ -17407,6 +17433,25 @@ export interface components {
             wait_for: components["schemas"]["CssSelector"];
         };
         /**
+         * Waiting
+         * @description What waits on the person in this workspace (45.17), across every project they may see:
+         *     the open questions to people, the actions due, and the pulls ready to merge, by the inbox's
+         *     own rule for `who=me`. It reads: nothing changes.
+         */
+        Waiting: {
+            /**
+             * Lines
+             * @description The lines, blocking questions first and then newest first.
+             */
+            lines?: components["schemas"]["WaitingLine"][];
+            /**
+             * Updated At
+             * Format: date-time
+             * @description When this was read.
+             */
+            updated_at: string;
+        };
+        /**
          * WaitingChallenge
          * @description A site whose URLs wait for a person to pass its anti-bot check.
          */
@@ -17433,6 +17478,50 @@ export interface components {
              * @description The URLs that wait for it.
              */
             urls: string[];
+        };
+        /**
+         * WaitingLine
+         * @description One thing that waits on the person, in a workspace (45.17): a question asked of people,
+         *     an action due, a pull ready to merge, or an unseen answer to a mention (66.2).
+         */
+        WaitingLine: {
+            /**
+             * Blocking
+             * @description Whether it blocks an agent (a blocking question).
+             * @default false
+             */
+            blocking: boolean;
+            /**
+             * Key
+             * @description Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull).
+             */
+            key: string;
+            /**
+             * Kind
+             * @description Which list it is from: an open question, a To action item, a pull Ready to merge, or an
+             *     unseen mention answer.
+             * @enum {string}
+             */
+            kind: "question" | "action" | "merge" | "answer";
+            /** @description What an answered mention's item is (66.2): a task, feature, question or action. */
+            owner_kind?: components["schemas"]["OwnerKind"] | null;
+            /** @description The project it is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Since
+             * @description When it began to wait: asked, added, or moved to ready.
+             */
+            since?: string | null;
+            /**
+             * Task
+             * @description The task it is about, when it is about one (an action's or a pull's task).
+             */
+            task?: string | null;
+            /**
+             * Title
+             * @description What it is, in a line.
+             */
+            title: string;
         };
         /**
          * WatcherState
@@ -32761,6 +32850,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_waiting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Waiting"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
                 };
             };
             /** @description Service Unavailable */

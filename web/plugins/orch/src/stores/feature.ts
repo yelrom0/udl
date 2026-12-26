@@ -101,7 +101,7 @@ export function featureStore(
 								error: messageOf(error),
 								refused: true,
 							}
-						: { ...was, error: messageOf(error), refused: was.refused },
+						: { ...was, error: messageOf(error) },
 				);
 			}
 		},

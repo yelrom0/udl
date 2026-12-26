@@ -178,9 +178,8 @@ describe("the inbox (29.3)", () => {
 	it("asks without who first, then each click sends its who in a new store", async () => {
 		const fake = fakeCtx((_name, request) => inbox({ who: request.who ?? "me" }));
 		render(<InboxPage path="inbox" params={{}} search={{}} ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
-		});
+		// (Not "until Reading is gone": it comes only after 150 ms, so it is absent at first too.)
+		await screen.findByRole("region", { name: "Ready to merge" });
 
 		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
 			[{ project: "udl" }],
