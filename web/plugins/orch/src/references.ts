@@ -411,10 +411,13 @@ export function ownHref(url: string, fallbackProject: string): string | null {
 	const project = pieces[1] ?? fallbackProject;
 	const key = pieces.slice(2).join("/");
 	const encoded = encodeURIComponent(key);
-	const path = kind === "action" ? `/ui/p/orch/${page}` : `/ui/p/orch/${page}/${encoded}`;
+	const path =
+		kind === "action"
+			? workspaceHref(`/ui/p/orch/${page}`)
+			: workspaceHref(`/ui/p/orch/${page}/${encoded}`);
 	const query = project !== "" ? projectQuery(project) : "";
 	const hash = kind === "action" ? `#${encoded}` : "";
-	return `${workspaceHref(path)}${query}${hash}`;
+	return `${path}${query}${hash}`;
 }
 
 function anchorFor(reference: Reference, fallbackProject: string): HTMLAnchorElement {
