@@ -189,6 +189,93 @@ describe("pages kept while the tab is open", () => {
 		view.unmount();
 	});
 
+	it("a refused board stays empty when another part answers later, and a new read brings it back", async () => {
+		for (const refusedPart of ["features", "tasks"] as const) {
+			let refuse = true;
+			const fake = fakeCtx((name) => ANSWERS[name] as never);
+			const real = fake.ctx.call;
+			fake.ctx.call = async (call, request) => {
+				if (refuse && call === `orch_list_${refusedPart}`) {
+					throw Object.assign(new Error("no"), {
+						status: 403,
+						info: { code: "not_allowed", message: "no" },
+					});
+				}
+				if (refuse && call !== `orch_list_${refusedPart}`) {
+					// (The refused part is heard first; the rest answer after it.)
+					await settle();
+				}
+				return real(call, request);
+			};
+			const view = renderHook(() => useBoard(fake.ctx, "udl"));
+			await waitFor(() => expect(view.result.current.error).toBe("no"));
+			await settle();
+			expect(view.result.current.refused).toBe(true);
+			expect(view.result.current.features).toEqual([]);
+			expect(view.result.current.tasks).toEqual([]);
+			expect(view.result.current.agents).toEqual([]);
+			refuse = false;
+			await view.result.current.refresh();
+			await waitFor(() => expect(view.result.current.tasks).toHaveLength(1));
+			expect(view.result.current.refused).toBe(false);
+			expect(view.result.current.features).toHaveLength(1);
+			view.unmount();
+		}
+	});
+
+	it("keeps the refusal's message when another part fails with a network error afterwards", async () => {
+		for (const failedPart of ["agents", "features"] as const) {
+			let refuse = true;
+			const fake = fakeCtx((name) => ANSWERS[name] as never);
+			const real = fake.ctx.call;
+			fake.ctx.call = async (call, request) => {
+				if (refuse && call === "orch_list_tasks") {
+					throw Object.assign(new Error("no"), {
+						status: 403,
+						info: { code: "not_allowed", message: "no" },
+					});
+				}
+				if (refuse && call === `orch_list_${failedPart}`) {
+					// (The refused part is heard first; the network failure comes after it.)
+					await settle();
+					throw new Error("the network is down");
+				}
+				return real(call, request);
+			};
+			const view = renderHook(() => useBoard(fake.ctx, "udl"));
+			await waitFor(() => expect(view.result.current.refused).toBe(true));
+			await waitFor(() => expect(view.result.current.arrived[failedPart]).toBe(true));
+			expect(view.result.current.error).toBe("no");
+			view.unmount();
+		}
+	});
+
+	it("begins with the project it was asked for when the features fail", async () => {
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_features") {
+				throw new Error("the network is down");
+			}
+			if (name === "orch_assign") {
+				return { project: String(request.project) };
+			}
+			return ANSWERS[name] as never;
+		});
+		const view = renderHook(() => useBoard(fake.ctx, "udl"));
+		await waitFor(() => expect(view.result.current.error).toContain("the network is down"));
+		expect(view.result.current.project).toBe("udl");
+		const { assigned } = await import("./board/drops");
+		await assigned(
+			fake.ctx,
+			"29.2",
+			"deepseek-a",
+			view.result.current.project,
+			view.result.current.refresh,
+		);
+		const call = fake.calls.find((one) => one.name === "orch_assign");
+		expect(call?.request.project).toBe("udl");
+		view.unmount();
+	});
+
 	it("tells a refusal by its status alone, whatever class threw it", async () => {
 		const { isRefusal } = await import("./json");
 		class ForeignError extends Error {

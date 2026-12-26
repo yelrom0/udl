@@ -57,6 +57,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 	];
 	return (
 		<Page
+			ctx={ctx}
 			crumbs={taskCrumbs(key, task?.title ?? null, info?.feature ?? null)}
 			title={`Task ${key}`}
 		>
