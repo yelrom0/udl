@@ -57,22 +57,22 @@ def test_orch_offers_the_projects_operations() -> None:
     assert [name for name in offered if name in PROJECT_OPERATIONS] == PROJECT_OPERATIONS
     # (Reading a project changes nothing; setting one again replaces it; a delete is a delete.)
     assert offered["list_projects"].hints.model_copy(
-        update={"resource_async": None}
+        update={"resource_async": None, "resource_exists": None}
     ) == OperationHints(read_only=True, narrow="orch.review_all")
     assert offered["get_project"].hints.model_copy(
-        update={"resource_async": None}
+        update={"resource_async": None, "resource_exists": None}
     ) == OperationHints(read_only=True, narrow="orch.review_all")
     assert offered["set_project"].hints.model_copy(
-        update={"resource_async": None}
+        update={"resource_async": None, "resource_exists": None}
     ) == OperationHints(admin=True)
     assert offered["delete_project"].hints.model_copy(
-        update={"resource_async": None}
+        update={"resource_async": None, "resource_exists": None}
     ) == OperationHints(destructive=True, idempotent=True, admin=True)
-    assert offered["set_repo"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        admin=True, resource=project_resource
-    )
+    assert offered["set_repo"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
+    ) == OperationHints(admin=True, resource=project_resource)
     assert offered["delete_repo"].hints.model_copy(
-        update={"resource_async": None}
+        update={"resource_async": None, "resource_exists": None}
     ) == OperationHints(destructive=True, idempotent=True, admin=True, resource=project_resource)
     # (Every operation's request and answer are its own models, so the API and MCP have schemas.)
     assert offered["set_project"].request is SetProjectRequest
