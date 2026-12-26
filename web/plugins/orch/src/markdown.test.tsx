@@ -422,4 +422,108 @@ describe("<Markdown> formatted text (45.21)", () => {
 		const compact = render(<Markdown compact text={"Hello"} />);
 		expect(compact.container.querySelector(".udl-md-compact")).not.toBeNull();
 	});
+
+	it("names an unknown language by its first letter in capitals and frames a pre without code", () => {
+		clipboard({ writeText: vi.fn(async () => undefined) });
+		render(<Markdown text={"```ocaml\nlet x = 1\n```\n\n<pre>plain pre</pre>\n\n<code></code>"} />);
+		expect(screen.getByText("Ocaml")).toBeTruthy();
+		expect(screen.getByText("plain pre")).toBeTruthy();
+		expect(screen.getAllByRole("button", { name: "Copy code block" })).toHaveLength(2);
+		expect(document.querySelector(".udl-inline-copy")).toBeNull();
+	});
+
+	it("removes inputs that are not checkboxes", () => {
+		render(<Markdown text={'<input type="text" value="secret"><input type="checkbox" checked>'} />);
+		expect(screen.queryByRole("textbox")).toBeNull();
+		expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+	});
+
+	it("does not copy when the selection has no text", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"Run `make check` now."} />);
+		const code = screen.getByText("make check");
+		const original = window.getSelection;
+		window.getSelection = (() => ({
+			isCollapsed: false,
+			toString: () => "",
+			anchorNode: code.firstChild,
+			focusNode: code.firstChild,
+		})) as unknown as typeof window.getSelection;
+		try {
+			fireEvent.click(code);
+		} finally {
+			window.getSelection = original;
+		}
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("make check");
+		});
+	});
+
+	it("copies twice before the first reset clears its timer", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"Run `make check` now."} />);
+		const code = screen.getByText("make check");
+		fireEvent.click(code);
+		await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+		fireEvent.click(code);
+		await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+	});
+
+	it("does nothing when the clipboard goes away after the page is drawn", () => {
+		clipboard({ writeText: vi.fn(async () => undefined) });
+		render(<Markdown text={"Run `make check`.\n\n```bash\n$ make check\n```"} />);
+		clipboard(undefined);
+		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
+		fireEvent.click(screen.getByText("make check"));
+		expect(screen.queryByText("Copied")).toBeNull();
+	});
+
+	it("keeps quiet when copying is refused", async () => {
+		const writeText = vi.fn(async () => {
+			throw new Error("not allowed");
+		});
+		clipboard({ writeText });
+		render(<Markdown text={"Run `make check`.\n\n```bash\n$ make check\n```"} />);
+		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
+		fireEvent.click(screen.getByText("make check"));
+		await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+		expect(screen.getByRole("button", { name: "Copy code block" })).toBeTruthy();
+		expect(document.querySelector(".udl-inline-copied")).toBeNull();
+	});
+
+	it("ignores clicks and keys on things that are not copy controls", () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		const { container } = render(<Markdown text={"Hello `make check`"} />);
+		const code = screen.getByText("make check");
+		fireEvent.keyDown(code, { key: "a" });
+		const root = container.querySelector(".udl-md");
+		expect(root).not.toBeNull();
+		if (root !== null) {
+			fireEvent.keyDown(root, { key: "Enter" });
+		}
+		const text = code.firstChild;
+		expect(text).not.toBeNull();
+		text?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		text?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+		const stray = document.createElement("button");
+		stray.setAttribute("data-copy-code", "1");
+		root?.appendChild(stray);
+		fireEvent.click(stray);
+		expect(writeText).not.toHaveBeenCalled();
+	});
+
+	it("clears the inline copied mark after a moment", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"Run `make check` now."} />);
+		const code = screen.getByText("make check");
+		fireEvent.click(code);
+		await waitFor(() => expect(code.classList.contains("udl-inline-copied")).toBe(true));
+		await waitFor(() => expect(code.classList.contains("udl-inline-copied")).toBe(false), {
+			timeout: 3000,
+		});
+	});
 });
