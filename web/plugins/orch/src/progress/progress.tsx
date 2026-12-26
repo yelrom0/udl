@@ -507,36 +507,38 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 						{report.tasks != null && <TasksCard project={report.project} tasks={report.tasks} />}
 					</div>
 					<div className="grid gap-4 xl:grid-cols-3">
-						<div className="flex flex-col gap-4 xl:col-span-2">
+						<div className="flex min-w-0 flex-col gap-4 xl:col-span-2">
 							<Card aside={`project ${report.project}`} name="Burn-up" title="Burn-up">
 								{asTable ? (
-									<table aria-label="The burn-up as a table" className="table table-sm">
-										<thead>
-											<tr className="text-xs uppercase opacity-60">
-												<th>Day</th>
-												<th className="text-right">Merged</th>
-												<th className="text-right">Total</th>
-												<th className="text-right">Scope</th>
-											</tr>
-										</thead>
-										<tbody>
-											{report.series.map((one) => {
-												const total = numbersAt(report, mergedBefore, one.day).total;
-												return (
-													<tr key={one.day}>
-														<td>{longDayLabel(new Date(`${one.day}T00:00:00Z`))}</td>
-														<td className="whitespace-nowrap text-right tabular-nums">
-															{one.merged}
-														</td>
-														<td className="whitespace-nowrap text-right tabular-nums">{total}</td>
-														<td className="whitespace-nowrap text-right tabular-nums">
-															{one.points}
-														</td>
-													</tr>
-												);
-											})}
-										</tbody>
-									</table>
+									<div className="overflow-x-auto">
+										<table aria-label="The burn-up as a table" className="table table-sm">
+											<thead>
+												<tr className="text-xs uppercase opacity-60">
+													<th>Day</th>
+													<th className="text-right">Merged</th>
+													<th className="text-right">Total</th>
+													<th className="text-right">Scope</th>
+												</tr>
+											</thead>
+											<tbody>
+												{report.series.map((one) => {
+													const total = numbersAt(report, mergedBefore, one.day).total;
+													return (
+														<tr key={one.day}>
+															<td>{longDayLabel(new Date(`${one.day}T00:00:00Z`))}</td>
+															<td className="whitespace-nowrap text-right tabular-nums">
+																{one.merged}
+															</td>
+															<td className="whitespace-nowrap text-right tabular-nums">{total}</td>
+															<td className="whitespace-nowrap text-right tabular-nums">
+																{one.points}
+															</td>
+														</tr>
+													);
+												})}
+											</tbody>
+										</table>
+									</div>
 								) : (
 									<BurnUp
 										baseline={mergedBefore}
@@ -586,26 +588,28 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 								{report.recent.length === 0 ? (
 									<Said>Nothing sized has merged yet.</Said>
 								) : (
-									<table className="table table-sm">
-										<thead>
-											<tr className="text-xs uppercase opacity-60">
-												<th className="w-full">Task</th>
-												<th className="whitespace-nowrap">Size</th>
-												<th className="whitespace-nowrap text-right">Est.</th>
-												<th className="whitespace-nowrap text-right">Actual</th>
-												<th className="whitespace-nowrap text-right">Ratio</th>
-											</tr>
-										</thead>
-										<tbody>
-											{report.recent.map((one) => (
-												<RecentRow key={one.key} task={one} />
-											))}
-										</tbody>
-									</table>
+									<div className="overflow-x-auto">
+										<table className="table table-sm">
+											<thead>
+												<tr className="text-xs uppercase opacity-60">
+													<th className="w-full">Task</th>
+													<th className="whitespace-nowrap">Size</th>
+													<th className="whitespace-nowrap text-right">Est.</th>
+													<th className="whitespace-nowrap text-right">Actual</th>
+													<th className="whitespace-nowrap text-right">Ratio</th>
+												</tr>
+											</thead>
+											<tbody>
+												{report.recent.map((one) => (
+													<RecentRow key={one.key} task={one} />
+												))}
+											</tbody>
+										</table>
+									</div>
 								)}
 							</Card>
 						</div>
-						<div className="flex flex-col gap-4">
+						<div className="flex min-w-0 flex-col gap-4">
 							<Card aside="points merged" name="By feature" title="By feature">
 								{report.features.length === 0 ? (
 									<Said>No feature has points yet.</Said>
@@ -621,27 +625,29 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 								{report.models.length === 0 ? (
 									<Said>Nothing has been learned yet.</Said>
 								) : (
-									<table className="table table-sm">
-										<thead>
-											<tr className="text-xs uppercase opacity-60">
-												<th>Model</th>
-												<th className="text-right">H/pt</th>
-												{["S", "M", "L", "XL"].map((size) => (
-													<th
-														className="hidden whitespace-nowrap text-right sm:table-cell"
-														key={size}
-													>
-														{size}
-													</th>
+									<div className="overflow-x-auto">
+										<table className="table table-sm">
+											<thead>
+												<tr className="text-xs uppercase opacity-60">
+													<th>Model</th>
+													<th className="text-right">H/pt</th>
+													{["S", "M", "L", "XL"].map((size) => (
+														<th
+															className="hidden whitespace-nowrap text-right sm:table-cell"
+															key={size}
+														>
+															{size}
+														</th>
+													))}
+												</tr>
+											</thead>
+											<tbody>
+												{report.models.map((one) => (
+													<ModelRowView key={`${one.model}:${one.runner}`} row={one} />
 												))}
-											</tr>
-										</thead>
-										<tbody>
-											{report.models.map((one) => (
-												<ModelRowView key={`${one.model}:${one.runner}`} row={one} />
-											))}
-										</tbody>
-									</table>
+											</tbody>
+										</table>
+									</div>
 								)}
 								<p className="text-xs opacity-60">
 									Sizes are 1, 3, 5 and 8 points. Hours per point are learned per model from its
