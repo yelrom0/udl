@@ -188,6 +188,19 @@ describe("the shell", () => {
 		expect(signOutButton.getAttribute("title")).toBe("Sign out");
 	});
 
+	it("draws the logo as the header's link to the dashboard (45.25)", async () => {
+		udl();
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+
+		const link = screen.getByRole("link", { name: "udl" });
+		expect(link.getAttribute("aria-label")).toBe("udl");
+		const logo = link.querySelector('svg[role="img"][aria-label="udl"]');
+		expect(logo).not.toBeNull();
+		expect(logo?.querySelector("path")?.getAttribute("fill")).toBe("currentColor");
+		expect(link.textContent?.trim()).toBe("");
+	});
+
 	it("puts theme and Sign out at the menu's foot on a narrow page, and in the header on a wide one, each once (45.10)", async () => {
 		viewportIsWide(false);
 		udl();
@@ -303,6 +316,30 @@ describe("the shell", () => {
 		}
 	});
 
+	it("keeps a visited address under its workspace base, and a crumb goes back to it (45.14)", async () => {
+		udl();
+		window.history.replaceState({}, "", "/ui/w/acme/settings?tab=2");
+		const router = createRouter({
+			routeTree,
+			basepath: "/ui/w/acme",
+			history: createMemoryHistory({ initialEntries: ["/ui/w/acme/settings?tab=2"] }),
+		});
+		onNavigate(routerNavigation(router.history, "/ui/w/acme"));
+		render(<RouterProvider router={router} />);
+		await waitFor(() => {
+			const entries = JSON.parse(sessionStorage.getItem("udl.visited") ?? "[]") as {
+				address?: string;
+			}[];
+			expect(entries.some((one) => one.address === "/ui/w/acme/settings?tab=2")).toBe(true);
+		});
+		await act(async () => {
+			await router.navigate({ to: "/accounts" });
+		});
+		const crumbs = await screen.findByRole("navigation", { name: "Breadcrumb" });
+		const settings = within(crumbs).getByRole("link", { name: "Settings" });
+		expect(settings.getAttribute("href")).toBe("/ui/w/acme/settings?tab=2");
+	});
+
 	it("draws an old settings address inside Settings (45.7)", async () => {
 		udl();
 		draw("/ui/plugins");
@@ -404,7 +441,10 @@ describe("the shell", () => {
 		udl({ signedIn: false });
 		draw("/ui/downloads");
 
-		expect(await screen.findByRole("heading", { level: 1, name: "udl" })).toBeTruthy();
+		const heading = await screen.findByRole("heading", { level: 1, name: "udl" });
+		expect(heading).toBeTruthy();
+		expect(heading.querySelector('svg[role="img"][aria-label="udl"]')).not.toBeNull();
+		expect(heading.textContent?.trim()).toBe("");
 		expect(screen.getByText("This browser isn't paired with udl yet.")).toBeTruthy();
 		expect(screen.getByText("udl web open")).toBeTruthy();
 		expect(screen.getByText("udl web pair")).toBeTruthy();

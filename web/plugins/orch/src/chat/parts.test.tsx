@@ -238,6 +238,20 @@ describe("the transcript", () => {
 		expect(within(line as HTMLElement).getByText("Still running.")).toBeTruthy();
 	});
 
+	it("draws the model's answer as markdown and not as a warning", () => {
+		render(
+			<Transcript
+				chat={chat({
+					events: [{ kind: "text_delta", text: "**Bold** answer\n\n- one\n- two" }],
+				})}
+			/>,
+		);
+
+		expect(screen.getByText("Bold").tagName).toBe("STRONG");
+		expect(screen.getAllByRole("listitem")).toHaveLength(2);
+		expect(document.querySelector(".text-warning")).toBeNull();
+	});
+
 	it("draws a tool that failed as one that failed", () => {
 		render(
 			<Transcript

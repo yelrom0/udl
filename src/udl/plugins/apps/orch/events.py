@@ -26,6 +26,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from udl.automations.events import EventType
 
 __all__ = [
+    "ACTION_DROPPED",
+    "ACTION_FINISHED",
     "ACTION_NEEDED",
     "AGENT_IDLE",
     "GATE_ENDED",
@@ -35,8 +37,11 @@ __all__ = [
     "MODEL_SWITCHED",
     "QUESTION_ANSWERED",
     "QUESTION_ASKED",
+    "QUESTION_CLOSED",
     "TASK_BLOCKED",
     "TASK_CHANGED",
+    "ActionDropped",
+    "ActionFinished",
     "ActionNeeded",
     "AgentIdle",
     "GateEnded",
@@ -46,6 +51,7 @@ __all__ = [
     "ModelSwitched",
     "QuestionAnswered",
     "QuestionAsked",
+    "QuestionClosed",
     "TaskBlocked",
     "TaskChanged",
 ]
@@ -142,6 +148,39 @@ class QuestionAnswered(_Model):
     """Who answered it: an agent's name, or `user:<handle>`."""
     answer: str = ""
     """What the answer says."""
+
+
+class QuestionClosed(_Model):
+    """A question was closed without an answer (28.1, 45.17)."""
+
+    project: str
+    """The project the question is in."""
+    question: str
+    """The question, by key."""
+    by: str = ""
+    """Who closed it: an agent's name, or `user:<handle>`."""
+
+
+class ActionFinished(_Model):
+    """A person finished an action (28.2, 45.17)."""
+
+    project: str
+    """The project the action is in."""
+    action: str
+    """The action, by key (`A-1`)."""
+    by: str = ""
+    """Who finished it: an agent's name, or `user:<handle>`."""
+
+
+class ActionDropped(_Model):
+    """A person dropped an action (28.2, 45.17)."""
+
+    project: str
+    """The project the action is in."""
+    action: str
+    """The action, by key (`A-1`)."""
+    by: str = ""
+    """Who dropped it: an agent's name, or `user:<handle>`."""
 
 
 class ActionNeeded(_Model):
@@ -329,6 +368,36 @@ QUESTION_ANSWERED: Final = EventType(
     source="orch",
 )
 """What orch publishes when a question is answered (28.1, 28.5)."""
+
+QUESTION_CLOSED: Final = EventType(
+    name="orch.question.closed",
+    data=QuestionClosed,
+    summary="A question was closed without an answer",
+    example=QuestionClosed(project="udl", question="Q-1", by="user:claude"),
+    subject=lambda event: f"Question {event.question} closed by {event.by or 'someone'}",
+    source="orch",
+)
+"""What orch publishes when a question is closed (28.1, 45.17)."""
+
+ACTION_FINISHED: Final = EventType(
+    name="orch.action.finished",
+    data=ActionFinished,
+    summary="A person finished an action",
+    example=ActionFinished(project="udl", action="A-1", by="user:claude"),
+    subject=lambda event: f"Action {event.action} finished by {event.by or 'someone'}",
+    source="orch",
+)
+"""What orch publishes when a person's action is finished (28.2, 45.17)."""
+
+ACTION_DROPPED: Final = EventType(
+    name="orch.action.dropped",
+    data=ActionDropped,
+    summary="A person dropped an action",
+    example=ActionDropped(project="udl", action="A-1", by="user:claude"),
+    subject=lambda event: f"Action {event.action} dropped by {event.by or 'someone'}",
+    source="orch",
+)
+"""What orch publishes when a person's action is dropped (28.2, 45.17)."""
 
 ACTION_NEEDED: Final = EventType(
     name="orch.action.needed",

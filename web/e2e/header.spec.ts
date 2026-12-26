@@ -340,7 +340,7 @@ test("a phone reads the header in order, opens the menu by keyboard, and finds t
 	await expect(page.getByRole("button", { name: /wait(s)? on you/ })).toBeVisible();
 	await page.locator("body").focus();
 	const names: string[] = [];
-	for (let step = 0; step < 6; step += 1) {
+	for (let step = 0; step < 7; step += 1) {
 		await page.keyboard.press("Tab");
 		names.push(await activeName(page));
 	}
@@ -350,12 +350,15 @@ test("a phone reads the header in order, opens the menu by keyboard, and finds t
 		"udl",
 		expect.stringContaining("Changes"),
 		expect.stringMatching(/wait(s)? on you/),
+		expect.stringMatching(/questions? wait(s)? for an answer|No questions wait/),
 		"Hello panel",
 	]);
 	await page.keyboard.press("Tab");
 	expect(await activeName(page)).toBe("Chat");
 	await page.keyboard.press("Shift+Tab");
 	expect(await activeName(page)).toBe("Hello panel");
+	await page.keyboard.press("Shift+Tab");
+	expect(await activeName(page)).toMatch(/questions? wait(s)? for an answer|No questions wait/);
 	await page.keyboard.press("Shift+Tab");
 	expect(await activeName(page)).toMatch(/wait(s)? on you/);
 });
@@ -376,6 +379,11 @@ test("every header part has its name and a tooltip, and the live dot keeps its w
 	const bell = page.getByRole("button", { name: /wait(s)? on you/ });
 	await expect(bell).toHaveAttribute("title", expect.stringMatching(/wait(s)? on you/));
 	await expect(bell).toHaveAttribute("aria-label", expect.stringMatching(/wait(s)? on you/));
+	const questions = page.getByRole("button", {
+		name: /questions? wait(s)? for an answer|No questions wait/,
+	});
+	await expect(questions).toHaveAttribute("title", expect.stringMatching(/question/));
+	await expect(questions).toHaveAttribute("aria-label", expect.stringMatching(/question/));
 	const signOut = page.getByRole("button", { name: "Sign out" });
 	await expect(signOut).toHaveAttribute("title", "Sign out");
 	await expect(signOut).toHaveAttribute("aria-label", "Sign out");

@@ -298,7 +298,7 @@ class Task(Record):
     Its `state` is set only by `orch.transitions.move()`: no code path writes it directly."""
 
     kind = "orch_task"
-    indexed = ("project", "feature", "key", "assignee", "position")
+    indexed = ("project", "feature", "key", "state", "assignee", "position")
     unique = (("project", "key"),)
 
     project: Name

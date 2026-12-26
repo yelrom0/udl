@@ -703,6 +703,7 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "orch_delete_agent": False,
         "orch_pause_agent": False,
         "orch_resume_agent": False,
+        "orch_waiting": False,
         "orch_get_session": False,
         "orch_stop_session": False,
         "orch_send": False,

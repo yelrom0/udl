@@ -146,6 +146,15 @@ async function draw(
 	}
 	const wrapper = div(root, "udl-plugin");
 	wrapper.dataset.theme = theme;
+	// (Every plugin draws in the shell's font: its own Tailwind base sets the system font on
+	// `:host`, so the wrapper carries the stack and the utility class's variable.)
+	const fontSans = getComputedStyle(document.documentElement)
+		.getPropertyValue("--font-sans")
+		.trim();
+	if (fontSans !== "") {
+		wrapper.style.setProperty("--font-sans", fontSans);
+	}
+	wrapper.style.fontFamily = "var(--font-sans)";
 	for (const [name, value] of Object.entries(tokens)) {
 		wrapper.style.setProperty(name, value);
 	}

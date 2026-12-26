@@ -52,6 +52,18 @@ describe("a plugin's context", () => {
 		vi.unstubAllGlobals();
 	});
 
+	it("calls an operation in another workspace with its header", async () => {
+		const fetch = vi.fn(async () => new Response(JSON.stringify({ lines: [] }), { status: 200 }));
+		vi.stubGlobal("fetch", fetch);
+
+		await context().callIn("beta", "orch_waiting", {});
+
+		expect(fetch).toHaveBeenCalledWith("/plugins/orch/waiting", expect.anything());
+		const init = (fetch.mock.calls[0] as unknown as [string, RequestInit])[1];
+		expect(new Headers(init.headers).get("X-UDL-Workspace")).toBe("beta");
+		vi.unstubAllGlobals();
+	});
+
 	it("hands the events the page's connection brings to a listener that asked", () => {
 		const heard = vi.fn();
 		context().events.subscribe("gmail.*", heard);

@@ -360,12 +360,12 @@ Every change is an event, so a subscription or an action can answer it:
 | Event | When |
 | --- | --- |
 | `orch.task.changed`, `orch.task.blocked`, `orch.task.ready`, `orch.task.merged` | A task moved, was blocked, was found ready, was merged |
-| `orch.question.asked`, `orch.question.answered` | An agent asked, and an answer was given |
+| `orch.question.asked`, `orch.question.answered`, `orch.question.closed` | An agent asked, an answer was given, and a question was closed |
 | `orch.session.started`, `orch.session.event`, `orch.session.ended`, `orch.session.failed` | A session's turn |
 | `orch.agent.changed`, `orch.agent.idle`, `orch.agent.limited` | An agent was made or paused, went idle, ran out of quota |
 | `orch.chat.started`, `orch.chat.event`, `orch.chat.permission`, `orch.chat.answered`, `orch.chat.ended`, `orch.chat.failed` | A chat, and what its harness asked |
 | `orch.host.unhealthy`, `orch.host.healthy` | A host's health changed |
-| `orch.action.needed`, `orch.link.changed`, `orch.project.changed`, `orch.checkout.behind`, `orch.usage.low`, `orch.usage.out` | The rest: what a person has to do, and what udl noticed |
+| `orch.action.needed`, `orch.action.finished`, `orch.action.dropped`, `orch.link.changed`, `orch.project.changed`, `orch.checkout.behind`, `orch.usage.low`, `orch.usage.out` | The rest: what a person has to do (and has done or dropped), and what udl noticed |
 
 ```sh
 udl events list --type orch.task.ready   # what udl published, newest first
