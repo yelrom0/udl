@@ -5885,7 +5885,7 @@ describe("signing in with another device", () => {
 			}
 			return answer(200, EMPTY);
 		});
-		draw("/ui/another-device");
+		draw("/ui/another-device#link-abc");
 		expect(await screen.findByText("Firefox on Linux")).toBeTruthy();
 		expect(screen.getByText("203.0.113.9")).toBeTruthy();
 		expect(
@@ -6032,7 +6032,7 @@ describe("signing in with another device", () => {
 			}
 			return answer(200, EMPTY);
 		});
-		draw("/ui/another-device");
+		draw("/ui/another-device#link-abc");
 		fireEvent.click(await screen.findByRole("button", { name: "17" }));
 		expect(await screen.findByRole("alert")).toHaveProperty(
 			"textContent",
@@ -6082,8 +6082,18 @@ describe("signing in with another device", () => {
 			}
 			return answer(200, EMPTY);
 		});
-		draw("/ui/another-device");
+		draw("/ui/another-device#tok-abc");
 		expect(await screen.findByText(/Sign in to udl on this device first/)).toBeTruthy();
+		expect(window.location.hash).toBe("");
+		const kept = [
+			...Array.from({ length: localStorage.length }, (_, at) =>
+				localStorage.getItem(localStorage.key(at) ?? ""),
+			),
+			...Array.from({ length: sessionStorage.length }, (_, at) =>
+				sessionStorage.getItem(sessionStorage.key(at) ?? ""),
+			),
+		];
+		expect(kept.some((value) => (value ?? "").includes("tok-abc"))).toBe(false);
 		expect(calls.filter((call) => call.path.startsWith("/auth/device")).length).toBe(0);
 	});
 

@@ -27,6 +27,23 @@ export function forgetAuthorizeRequest(): void {
 	pendingAuthorize = null;
 }
 
+/** The sign-in link's secret, kept in memory only between the root's beforeLoad and the page. */
+let pendingDeviceLink: string | null = null;
+
+export function rememberDeviceLink(link: string): void {
+	pendingDeviceLink = link;
+}
+
+export function takeDeviceLink(): string | null {
+	const link = pendingDeviceLink;
+	pendingDeviceLink = null;
+	return link;
+}
+
+export function forgetDeviceLink(): void {
+	pendingDeviceLink = null;
+}
+
 interface PeopleStore {
 	available: boolean | null;
 	oauthAvailable: boolean | null;

@@ -40,7 +40,13 @@ import {
 	settingsPages,
 	visiblePages,
 } from "../people/nav";
-import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
+import {
+	forgetAuthorizeRequest,
+	forgetDeviceLink,
+	rememberAuthorizeRequest,
+	rememberDeviceLink,
+	usePeople,
+} from "../people/store";
 import { shellTrail } from "../plugins/trails";
 import { BASE } from "../router";
 import { useLive } from "../stores/live";
@@ -71,13 +77,27 @@ export const Route = createRootRoute({
 			: location.pathname;
 		const path = withoutBase.replace(/^\/ui(?=\/)/, "") || "/";
 		const hash = window.location.hash.replace(/^#/, "");
-		if ((path === "/authorize" || path === "/device") && hash !== "") {
+		if (
+			(path === "/authorize" || path === "/device" || path === "/another-device") &&
+			hash !== ""
+		) {
 			window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
 			if (path === "/authorize") {
 				try {
 					rememberAuthorizeRequest(decodeURIComponent(hash));
 				} catch {
 					forgetAuthorizeRequest();
+				}
+			}
+			if (path === "/another-device") {
+				if (state === "signed-in") {
+					try {
+						rememberDeviceLink(decodeURIComponent(hash));
+					} catch {
+						forgetDeviceLink();
+					}
+				} else {
+					forgetDeviceLink();
 				}
 			}
 		}
