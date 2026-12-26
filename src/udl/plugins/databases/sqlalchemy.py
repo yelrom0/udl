@@ -1003,6 +1003,9 @@ class SQLAlchemyDatabase(DatabasePlugin):
 
     async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
         where = kind.where(query.where)
+        among = kind.among(query.among)
+        if any(not options for options in among.values()):
+            return []
         before = kind.before(query.before)
         table = await self._records_of(kind)
         field = query.order_field(kind)
@@ -1013,6 +1016,17 @@ class SQLAlchemyDatabase(DatabasePlugin):
         statement = sa.select(table).order_by(*ordering)
         for name, value in where.items():
             statement = statement.where(table.c[name] == _column_value(value))
+        for name, options in among.items():
+            values = [_column_value(one) for one in options]
+            if None in values:
+                rest = [one for one in values if one is not None]
+                statement = statement.where(
+                    sa.or_(table.c[name].is_(None), table.c[name].in_(rest))
+                    if rest
+                    else table.c[name].is_(None)
+                )
+            else:
+                statement = statement.where(table.c[name].in_(values))
         for name, value in before.items():
             statement = statement.where(table.c[name] < value)
         if query.since is not None:

@@ -1,6 +1,6 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { asArray, asNumber, asObject, asText, messageOf } from "../json";
+import { asArray, asNumber, asObject, asText, isRefusal, messageOf } from "../json";
 import { type FeatureInfo, featureInfoOf } from "../model";
 import type { Loaded } from "./inbox";
 import { coalesced, on, orNone } from "./once";
@@ -27,6 +27,7 @@ export interface FeatureState {
 	/** The pull open on each task, by its key. */
 	readonly pulls: Readonly<Record<string, OpenPull>>;
 	readonly error: string | null;
+	readonly refused: boolean;
 }
 
 /**
@@ -45,14 +46,22 @@ const WATCHED: readonly string[] = [
 ];
 
 /** A feature's page (29.5), read when the store is made and again when any of the above moves. */
-export function featureStore(ctx: UIContext, key: string): Loaded<FeatureState> {
-	const store = createStore<FeatureState>(() => ({
-		info: null,
-		points: { points: 0, merged: 0, forecast: null },
-		pace: 0,
-		pulls: {},
-		error: null,
-	}));
+export function featureStore(
+	ctx: UIContext,
+	key: string,
+	start?: FeatureState,
+): Loaded<FeatureState> {
+	const store = createStore<FeatureState>(
+		() =>
+			start ?? {
+				info: null,
+				points: { points: 0, merged: 0, forecast: null },
+				pace: 0,
+				pulls: {},
+				error: null,
+				refused: false,
+			},
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {
@@ -76,12 +85,24 @@ export function featureStore(ctx: UIContext, key: string): Loaded<FeatureState> 
 					pace: asNumber(asObject(progress).pace),
 					pulls: pullsOf(merge),
 					error: null,
+					refused: false,
 				});
 			}
 		},
 		(error) => {
 			if (!stopped) {
-				store.setState({ error: messageOf(error) });
+				store.setState((was) =>
+					isRefusal(error)
+						? {
+								info: null,
+								points: { points: 0, merged: 0, forecast: null },
+								pace: 0,
+								pulls: {},
+								error: messageOf(error),
+								refused: true,
+							}
+						: { ...was, error: messageOf(error), refused: was.refused },
+				);
 			}
 		},
 	);

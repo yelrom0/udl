@@ -143,9 +143,9 @@ async def test_status_waits_only_when_every_open_task_waits(service: UDLService)
 
     found = await service.call("orch_get_agent", {"name": "doer"})
     assert isinstance(found, AgentInfo)
-    # One task waits on the bot, the other has no session yet: not every open task waits.
-    assert [one.state for one in found.open] == ["waiting", "working"]
-    assert found.status is AgentStatus.WORKING
+    # One task waits on the bot, the other has no session: not every open task waits.
+    assert [one.state for one in found.open] == ["waiting", "idle"]
+    assert found.status is AgentStatus.IDLE
 
     second = await tasks.task("udl", "63.2")
     assert second is not None
@@ -154,3 +154,75 @@ async def test_status_waits_only_when_every_open_task_waits(service: UDLService)
     assert isinstance(found, AgentInfo)
     assert [one.state for one in found.open] == ["waiting", "waiting"]
     assert found.status is AgentStatus.WAITING
+
+
+async def test_a_running_session_makes_the_agent_working_while_another_task_waits(
+    service: UDLService, tmp_path: Path
+) -> None:
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    for key in ("63.1", "63.2"):
+        await tasks.import_task(
+            Task(
+                project="udl",
+                feature="63",
+                key=key,
+                title=key,
+                state=IN_PROGRESS,
+                assignee="doer",
+                position=0 if key == "63.1" else 1,
+            )
+        )
+    first = await tasks.task("udl", "63.1")
+    assert first is not None
+    await WaitRecords(records).opening(first.id, "bot", at=datetime(2026, 12, 25, tzinfo=UTC))
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent="doer",
+            project="udl",
+            task="63.2",
+            ref=SessionRef(runner="fake", id="s1", cwd=str(tmp_path), host="local"),
+            state=SessionState.RUNNING,
+        )
+    )
+
+    found = await service.call("orch_get_agent", {"name": "doer"})
+    assert isinstance(found, AgentInfo)
+    assert [one.state for one in found.open] == ["waiting", "working"]
+    assert found.status is AgentStatus.WORKING
+
+
+async def test_an_ended_session_leaves_its_open_task_idle(
+    service: UDLService, tmp_path: Path
+) -> None:
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    for key in ("63.1", "63.2"):
+        await tasks.import_task(
+            Task(
+                project="udl",
+                feature="63",
+                key=key,
+                title=key,
+                state=IN_PROGRESS,
+                assignee="doer",
+                position=0 if key == "63.1" else 1,
+            )
+        )
+    first = await tasks.task("udl", "63.1")
+    assert first is not None
+    await WaitRecords(records).opening(first.id, "bot", at=datetime(2026, 12, 25, tzinfo=UTC))
+    await SessionRecords(records).save_session(
+        AgentSession(
+            agent="doer",
+            project="udl",
+            task="63.2",
+            ref=SessionRef(runner="fake", id="s2", cwd=str(tmp_path), host="local"),
+            state=SessionState.ENDED,
+        )
+    )
+
+    found = await service.call("orch_get_agent", {"name": "doer"})
+    assert isinstance(found, AgentInfo)
+    assert [one.state for one in found.open] == ["waiting", "idle"]
+    assert found.status is AgentStatus.IDLE

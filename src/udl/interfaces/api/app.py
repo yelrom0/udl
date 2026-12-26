@@ -61,6 +61,7 @@ from udl.interfaces.api.docs import add_docs_routes
 from udl.interfaces.api.routes import accounts, chains, downloads, events, sites, system
 from udl.interfaces.api.stopping import StopRequests
 from udl.interfaces.body_limit import BodyLimit
+from udl.interfaces.compression import Compression
 from udl.interfaces.mcp.server import create_server
 from udl.interfaces.proxy import ForwardedHeaders
 from udl.interfaces.security import (
@@ -410,6 +411,7 @@ def create_app(
     if is_local(settings.api.host) or (settings.hub.enabled and public_host is not None):
         app.add_middleware(LocalHostsOnly, public_host=public_host)
     app.add_middleware(StopRequests, stopping=stopping)
+    app.add_middleware(Compression)
 
     async def caller_is_known(scope: Scope) -> bool:
         return await caller_known(settings, Request(scope), tokens=tokens, people=people)

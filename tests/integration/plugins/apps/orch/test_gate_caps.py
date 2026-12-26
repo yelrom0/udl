@@ -377,6 +377,18 @@ async def test_a_gate_stopped_at_its_memory_cap_pushes_nothing_and_says_so(
     assert app.opened == []
 
 
+async def test_a_killed_gate_that_was_not_oomed_is_an_ordinary_failure(
+    service: UDLService,
+) -> None:
+    shell = a_gate(
+        await service.hosts.shell("local"),
+        gate=ProcessResult(returncode=137, stdout="", stderr="", limits="enforced", oom=False),
+    )
+    with pytest.raises(NotAllowed, match="the gate failed with exit code 137") as failed:
+        await pushed(service, shell)
+    assert "memory cap" not in str(failed.value)
+
+
 async def test_a_gate_that_runs_past_its_time_is_stopped_and_says_so(
     service: UDLService, home: Path
 ) -> None:

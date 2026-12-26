@@ -28,6 +28,7 @@ describe("waitWords", () => {
 		);
 		expect(waitWords(task({ waits_for: "bot", since: null }), NOW)).toBe("the review");
 		expect(waitWords(task({ state: "working" }), NOW)).toBe("working");
+		expect(waitWords(task({ state: "idle" }), NOW)).toBe("not running");
 		expect(waitWords(task({ state: "set_aside", since: "2026-12-25T02:59:00Z" }), NOW)).toBe(
 			"set aside, 1 min",
 		);
