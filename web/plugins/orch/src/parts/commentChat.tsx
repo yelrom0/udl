@@ -499,7 +499,7 @@ export function CommentChat({
 									className="flex flex-col gap-1 rounded-lg border border-base-content/10 p-2"
 									key={key}
 								>
-									<Markdown text={block.text} />
+									<Markdown compact text={block.text} />
 									<div className="flex flex-wrap gap-1">
 										<button
 											className="btn btn-ghost btn-xs"

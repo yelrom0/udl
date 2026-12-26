@@ -130,3 +130,281 @@ describe("<Markdown>", () => {
 		});
 	});
 });
+
+describe("<Markdown> formatted text (45.21)", () => {
+	it("frames a command with a head and copies only the command, without the $", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"```bash\n$ udl status\n$ udl --help\n```"} />);
+
+		expect(screen.getByText("Command")).toBeTruthy();
+		const wrapper = document.querySelector(".udl-code-command");
+		expect(wrapper).not.toBeNull();
+		expect(wrapper?.querySelector(".udl-code-head")?.textContent).toContain("Command");
+		const button = screen.getByRole("button", { name: "Copy code block" });
+		expect(wrapper?.querySelector(".udl-code-head")?.contains(button)).toBe(true);
+		fireEvent.click(button);
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("udl status\nudl --help\n");
+		});
+	});
+
+	it("treats a block with no language and a leading $ as a command", () => {
+		render(<Markdown text={"```\n$ echo $HOME\n```"} />);
+
+		expect(screen.getByText("Command")).toBeTruthy();
+		expect(document.querySelector(".udl-code-command")).not.toBeNull();
+		expect(document.querySelector(".udl-code-prompt")).toBeNull();
+	});
+
+	it("draws a $ before a command that has none, but copies the command alone", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"```sh\nudl status\n```"} />);
+
+		expect(screen.getByText("Command")).toBeTruthy();
+		expect(document.querySelector(".udl-code-prompt")).not.toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("udl status\n");
+		});
+	});
+
+	it("copies several lines of a command exactly, trailing blanks included", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"```sh\ncd web  \npnpm build\n\n```"} />);
+
+		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("cd web  \npnpm build\n\n");
+		});
+	});
+
+	it("keeps $HOME inside a command as it is", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"```sh\necho $HOME\n```"} />);
+
+		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("echo $HOME\n");
+		});
+	});
+
+	it("copies only the $ lines of a console block, not the output", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"```console\n$ udl status\nudl is running\n$ udl orch list\n```"} />);
+
+		expect(screen.getByText("Command")).toBeTruthy();
+		expect(document.querySelector(".udl-code-console")).not.toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("udl status\nudl orch list\n");
+		});
+	});
+
+	it("names other code by its language, and calls code without one Code", () => {
+		const { unmount } = render(<Markdown text={"```python\nprint(1)\n```"} />);
+		expect(screen.getByText("Python")).toBeTruthy();
+		unmount();
+		const json = render(<Markdown text={"```json\n{}\n```"} />);
+		expect(screen.getByText("JSON")).toBeTruthy();
+		json.unmount();
+		render(<Markdown text={"```\nplain\n```"} />);
+		expect(screen.getByText("Code")).toBeTruthy();
+	});
+
+	it("colours diff lines and keeps the signs when copying", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"```diff\n-old line\n+new line\n context\n```"} />);
+
+		expect(screen.getByText("Diff")).toBeTruthy();
+		expect(document.querySelector(".udl-diff-del")?.textContent).toBe("-old line");
+		expect(document.querySelector(".udl-diff-add")?.textContent).toBe("+new line");
+		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("-old line\n+new line\n context\n");
+		});
+	});
+
+	it("gives a code block in a numbered list its own head and button", () => {
+		clipboard({ writeText: vi.fn(async () => undefined) });
+		render(
+			<Markdown
+				text={["1. Run this:", "", "   ```bash", "   $ make check", "   ```"].join("\n")}
+			/>,
+		);
+
+		expect(screen.getAllByRole("listitem")).toHaveLength(1);
+		expect(screen.getAllByText("Command")).toHaveLength(1);
+		expect(screen.getAllByRole("button", { name: "Copy code block" })).toHaveLength(1);
+	});
+
+	it("makes inline code a clickable copy with a ground and border class", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"Run `udl status` now."} />);
+
+		const code = screen.getByText("udl status");
+		expect(code.className).toContain("udl-inline-code");
+		expect(code.className).toContain("udl-inline-copy");
+		expect(code.getAttribute("role")).toBe("button");
+		expect(code.getAttribute("tabindex")).toBe("0");
+		fireEvent.click(code);
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("udl status");
+		});
+		expect(code.className).toContain("udl-inline-copied");
+		expect(screen.getByRole("status").textContent).toBe("Copied");
+	});
+
+	it("keeps a single-word inline code out of the tab order", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"The `main` branch."} />);
+
+		const code = screen.getByText("main");
+		expect(code.getAttribute("role")).toBeNull();
+		expect(code.getAttribute("tabindex")).toBeNull();
+		fireEvent.click(code);
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("main");
+		});
+	});
+
+	it("copies a multi-word inline code from the keyboard with Enter and Space", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"Run `make check` and `make fmt`."} />);
+
+		const first = screen.getByText("make check");
+		fireEvent.keyDown(first, { key: "Enter" });
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("make check");
+		});
+		const second = screen.getByText("make fmt");
+		fireEvent.keyDown(second, { key: " " });
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("make fmt");
+		});
+	});
+
+	it("does not copy when part of the inline code is selected", () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"Run `make check` now."} />);
+
+		const code = screen.getByText("make check");
+		const fakeSelection = {
+			isCollapsed: false,
+			toString: () => "make",
+			anchorNode: code.firstChild,
+			focusNode: code.firstChild,
+		};
+		const original = window.getSelection;
+		window.getSelection = (() => fakeSelection) as unknown as typeof window.getSelection;
+		try {
+			fireEvent.click(code);
+		} finally {
+			window.getSelection = original;
+		}
+		expect(writeText).not.toHaveBeenCalled();
+	});
+
+	it("keeps code inside a link a link, and copies nothing when clicked", () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"[`make check`](https://example.com/x)"} />);
+
+		const link = screen.getByRole("link", { name: "make check" });
+		expect(link.getAttribute("href")).toBe("https://example.com/x");
+		const code = link.querySelector("code");
+		expect(code).not.toBeNull();
+		expect(code?.getAttribute("role")).toBeNull();
+		expect(code?.className).not.toContain("udl-inline-copy");
+		if (code !== null) fireEvent.click(code);
+		expect(writeText).not.toHaveBeenCalled();
+	});
+
+	it("adds no copy controls at all without clipboard access, and keeps the text", () => {
+		clipboard(undefined);
+		render(<Markdown text={"Run `make check`.\n\n```bash\n$ make check\n```"} />);
+
+		expect(screen.queryByRole("button")).toBeNull();
+		expect(screen.getByText("make check").className).not.toContain("udl-inline-copy");
+		expect(screen.getByText("$ make check")).toBeTruthy();
+		expect(screen.getByText("Command")).toBeTruthy();
+	});
+
+	it("never lets the text bring its own button, classes, data or handlers", () => {
+		render(
+			<Markdown
+				text={
+					'<button onclick="alert(1)">evil</button><div class="udl-code-head" data-copy-code="1" onclick="alert(2)">fake</div>'
+				}
+			/>,
+		);
+
+		expect(screen.queryByRole("button")).toBeNull();
+		expect(screen.queryByText("evil")).toBeNull();
+		expect(document.querySelector("[data-copy-code]")).toBeNull();
+		expect(document.querySelector("[onclick]")).toBeNull();
+		expect(document.querySelector(".udl-code-head")).toBeNull();
+		expect(screen.getByText("fake").className).toBe("");
+	});
+
+	it("draws three levels of lists, tables, quotes, checkboxes, headings and rules by role", () => {
+		render(
+			<Markdown
+				text={[
+					"# One",
+					"## Two",
+					"### Three",
+					"",
+					"- a",
+					"  - b",
+					"    - c",
+					"",
+					"- [ ] todo",
+					"- [x] done",
+					"",
+					"> quoted",
+					"",
+					"| A | B |",
+					"| - | - |",
+					"| 1 | 2 |",
+					"",
+					"---",
+				].join("\n")}
+			/>,
+		);
+
+		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("One");
+		expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Two");
+		expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("Three");
+		expect(screen.getAllByRole("list")).toHaveLength(3);
+		expect(screen.getAllByRole("listitem")).toHaveLength(5);
+		const boxes = screen.getAllByRole("checkbox");
+		expect(boxes).toHaveLength(2);
+		expect((boxes[0] as HTMLInputElement).checked).toBe(false);
+		expect((boxes[1] as HTMLInputElement).checked).toBe(true);
+		expect(screen.getByRole("blockquote").textContent).toContain("quoted");
+		expect(screen.getByRole("table")).toBeTruthy();
+		expect(screen.getAllByRole("columnheader").map((one) => one.textContent)).toEqual(["A", "B"]);
+		expect(screen.getAllByRole("cell").map((one) => one.textContent)).toEqual(["1", "2"]);
+		expect(document.querySelector(".udl-table-wrap table")).not.toBeNull();
+		expect(screen.getByRole("separator")).toBeTruthy();
+	});
+
+	it("marks its root with the text-style class, compact when asked", () => {
+		const { container, unmount } = render(<Markdown text={"Hello"} />);
+		expect(container.querySelector(".udl-md")).not.toBeNull();
+		expect(container.querySelector(".udl-md-compact")).toBeNull();
+		unmount();
+		const compact = render(<Markdown compact text={"Hello"} />);
+		expect(compact.container.querySelector(".udl-md-compact")).not.toBeNull();
+	});
+});

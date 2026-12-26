@@ -693,7 +693,7 @@ export function Comments({
 				<span className="badge badge-ghost badge-xs">{note.note_kind}</span>
 				<span>{atOf(note.at)}</span>
 			</p>
-			<Markdown text={note.text} />
+			<Markdown compact text={note.text} />
 			{(note.runs ?? []).length > 0 && (
 				<section aria-label="Mention answers" className="flex flex-col">
 					{(note.runs ?? []).map(runLine)}

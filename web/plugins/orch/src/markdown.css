@@ -1,0 +1,385 @@
+/* Text drawn from markdown (45.21): one place for every kind of formatted text, built from
+   daisyUI's theme tokens so a later design language can change it. The shell's CSP forbids
+   inline styles, so every rule here is a class. */
+
+.udl-md {
+	--udl-md-text: var(--color-base-content, #18181b);
+	--udl-md-muted: color-mix(in oklab, var(--udl-md-text) 68%, transparent);
+	--udl-md-border: color-mix(in oklab, var(--udl-md-text) 18%, transparent);
+	--udl-md-soft: color-mix(in oklab, var(--udl-md-text) 6%, transparent);
+	--udl-md-code-bg: color-mix(in oklab, var(--udl-md-text) 7%, var(--color-base-100, #fff));
+	--udl-md-link: var(--color-primary, #422ad5);
+	--udl-md-command-bg: #0f172a;
+	--udl-md-command-head: #1e293b;
+	--udl-md-command-text: #e2e8f0;
+	--udl-md-command-border: #334155;
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
+	min-width: 0;
+	max-width: 75ch;
+	color: var(--udl-md-text);
+	font-size: 0.9375rem;
+	line-height: 1.6;
+	overflow-wrap: break-word;
+}
+
+.udl-md-compact {
+	gap: 0.5rem;
+	max-width: none;
+	font-size: 0.875rem;
+	line-height: 1.5;
+}
+
+.udl-md > *,
+.udl-md .contents > * {
+	min-width: 0;
+}
+
+.udl-md h1,
+.udl-md h2,
+.udl-md h3,
+.udl-md h4,
+.udl-md h5,
+.udl-md h6 {
+	margin: 0;
+	color: var(--udl-md-text);
+	font-weight: 600;
+	line-height: 1.3;
+}
+
+.udl-md h1 {
+	font-size: 1.25rem;
+}
+
+.udl-md h2 {
+	font-size: 1.125rem;
+}
+
+.udl-md h3 {
+	font-size: 1rem;
+}
+
+.udl-md h4 {
+	font-size: 0.9375rem;
+}
+
+.udl-md h5 {
+	font-size: 0.875rem;
+}
+
+.udl-md h6 {
+	font-size: 0.8125rem;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+
+.udl-md p {
+	margin: 0;
+}
+
+.udl-md p + p {
+	margin-top: 0.25rem;
+}
+
+.udl-md ul,
+.udl-md ol {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	margin: 0;
+	padding-left: 1.5rem;
+}
+
+.udl-md ul {
+	list-style: disc;
+}
+
+.udl-md ul ul {
+	list-style: circle;
+}
+
+.udl-md ul ul ul {
+	list-style: square;
+}
+
+.udl-md ol {
+	list-style: decimal;
+}
+
+.udl-md ol ol {
+	list-style: lower-alpha;
+}
+
+.udl-md ol ol ol {
+	list-style: lower-roman;
+}
+
+.udl-md li {
+	min-width: 0;
+}
+
+.udl-md li::marker {
+	color: var(--udl-md-muted);
+}
+
+.udl-md li > * + * {
+	margin-top: 0.35rem;
+}
+
+.udl-md li > p {
+	margin: 0;
+}
+
+.udl-md input[type="checkbox"] {
+	width: 0.9rem;
+	height: 0.9rem;
+	margin: 0 0.35rem 0 0;
+	vertical-align: -0.12em;
+	accent-color: var(--color-primary, #422ad5);
+}
+
+.udl-md blockquote {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+	margin: 0;
+	padding: 0.1rem 0 0.1rem 0.75rem;
+	border-left: 3px solid color-mix(in oklab, var(--udl-md-text) 28%, transparent);
+	color: var(--udl-md-muted);
+}
+
+.udl-md hr {
+	margin: 0.25rem 0;
+	border: 0;
+	border-top: 1px solid var(--udl-md-border);
+}
+
+.udl-md a {
+	color: var(--udl-md-link);
+	text-decoration: underline;
+	text-underline-offset: 0.15em;
+}
+
+.udl-md a:hover {
+	text-decoration-thickness: 2px;
+}
+
+.udl-md code {
+	font-family:
+		ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
+		monospace;
+}
+
+.udl-md code.udl-inline-code {
+	padding: 0.08em 0.32em;
+	border: 1px solid var(--udl-md-border);
+	border-radius: 0.3rem;
+	background: var(--udl-md-code-bg);
+	font-size: 0.875em;
+	white-space: break-spaces;
+	overflow-wrap: anywhere;
+	word-break: normal;
+}
+
+.udl-md code.udl-inline-copy {
+	position: relative;
+	cursor: pointer;
+}
+
+.udl-md code.udl-inline-copy:hover,
+.udl-md code.udl-inline-copy:focus-visible {
+	border-color: color-mix(in oklab, var(--udl-md-text) 38%, transparent);
+}
+
+.udl-md code.udl-inline-copy:focus-visible {
+	outline: 2px solid var(--udl-md-link);
+	outline-offset: 2px;
+}
+
+.udl-md code.udl-inline-copy:hover::after {
+	content: "⧉";
+	margin-left: 0.35em;
+	opacity: 0.65;
+	font-size: 0.8em;
+}
+
+.udl-md code.udl-inline-copied::after,
+.udl-md code.udl-inline-copied:hover::after {
+	content: "Copied";
+	margin-left: 0.35em;
+	color: var(--color-success, #00d390);
+	font-family: inherit;
+	font-size: 0.75em;
+	opacity: 1;
+}
+
+.udl-md .udl-code {
+	min-width: 0;
+	max-width: 100%;
+	overflow: hidden;
+	border: 1px solid var(--udl-md-border);
+	border-radius: 0.5rem;
+	background: var(--udl-md-code-bg);
+}
+
+.udl-md .udl-code-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	padding: 0.25rem 0.55rem;
+	border-bottom: 1px solid var(--udl-md-border);
+	background: var(--udl-md-soft);
+	color: var(--udl-md-muted);
+	font-size: 0.75rem;
+	line-height: 1.25rem;
+}
+
+.udl-md .udl-code-title {
+	font-family:
+		ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
+		monospace;
+	font-size: 0.72rem;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+}
+
+.udl-md .udl-copy-button {
+	padding: 0.05rem 0.45rem;
+	border: 1px solid var(--udl-md-border);
+	border-radius: 0.3rem;
+	background: transparent;
+	color: inherit;
+	font-size: 0.72rem;
+	line-height: 1.35;
+	cursor: pointer;
+}
+
+.udl-md .udl-copy-button:hover {
+	background: var(--udl-md-soft);
+}
+
+.udl-md .udl-copy-button:focus-visible {
+	outline: 2px solid var(--udl-md-link);
+	outline-offset: 2px;
+}
+
+.udl-md .udl-code-pre {
+	margin: 0;
+	padding: 0.75rem 0.85rem;
+	overflow-x: auto;
+	background: transparent;
+	color: var(--udl-md-text);
+	font-family:
+		ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
+		monospace;
+	font-size: 0.8125rem;
+	line-height: 1.55;
+	white-space: pre;
+}
+
+.udl-md .udl-code-pre code {
+	padding: 0;
+	border: 0;
+	background: transparent;
+	font-family: inherit;
+	font-size: inherit;
+	white-space: inherit;
+}
+
+.udl-md .udl-code-command {
+	border-color: var(--udl-md-command-border);
+	background: var(--udl-md-command-bg);
+	color: var(--udl-md-command-text);
+}
+
+.udl-md .udl-code-command .udl-code-head {
+	border-bottom-color: var(--udl-md-command-border);
+	background: var(--udl-md-command-head);
+	color: color-mix(in oklab, var(--udl-md-command-text) 78%, transparent);
+}
+
+.udl-md .udl-code-command .udl-code-pre {
+	color: var(--udl-md-command-text);
+}
+
+.udl-md .udl-code-command .udl-copy-button {
+	border-color: var(--udl-md-command-border);
+	color: var(--udl-md-command-text);
+}
+
+.udl-md .udl-code-command .udl-copy-button:hover {
+	background: color-mix(in oklab, var(--udl-md-command-text) 12%, transparent);
+}
+
+.udl-md .udl-code-prompt .udl-code-pre code::before {
+	content: "$ ";
+	color: color-mix(in oklab, var(--udl-md-command-text) 55%, transparent);
+	user-select: none;
+}
+
+.udl-md .udl-diff-add {
+	color: color-mix(in oklab, var(--color-success, #00d390) 72%, var(--udl-md-text));
+	background: color-mix(in oklab, var(--color-success, #00d390) 12%, transparent);
+}
+
+.udl-md .udl-diff-del {
+	color: color-mix(in oklab, var(--color-error, #ff627d) 72%, var(--udl-md-text));
+	background: color-mix(in oklab, var(--color-error, #ff627d) 12%, transparent);
+}
+
+.udl-md .udl-table-wrap {
+	max-width: 100%;
+	overflow-x: auto;
+	border: 1px solid var(--udl-md-border);
+	border-radius: 0.5rem;
+}
+
+.udl-md table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.875em;
+}
+
+.udl-md th,
+.udl-md td {
+	padding: 0.4rem 0.6rem;
+	border-bottom: 1px solid var(--udl-md-border);
+	text-align: left;
+	vertical-align: top;
+}
+
+.udl-md th {
+	background: var(--udl-md-soft);
+	font-weight: 600;
+}
+
+.udl-md tr:last-child td {
+	border-bottom: 0;
+}
+
+.udl-md-compact h1 {
+	font-size: 1.125rem;
+}
+
+.udl-md-compact h2 {
+	font-size: 1.0625rem;
+}
+
+.udl-md-compact h3 {
+	font-size: 0.96875rem;
+}
+
+.udl-md-compact .udl-code-pre {
+	padding: 0.55rem 0.65rem;
+	font-size: 0.78rem;
+}
+
+.udl-md-compact .udl-code-head {
+	padding: 0.15rem 0.45rem;
+}
+
+.udl-md-compact .udl-table-wrap {
+	border-radius: 0.4rem;
+}
