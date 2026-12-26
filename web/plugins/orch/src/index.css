@@ -4,7 +4,7 @@
    `data-theme` on the wrapper is the theme the page is showing.) */
 @import "tailwindcss" source(none);
 @source "./";
-@source "../../packages/ui/src";
+@source "../../../packages/ui/src";
 
 @plugin "daisyui" {
 	themes:
