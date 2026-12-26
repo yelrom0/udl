@@ -2829,10 +2829,12 @@ class ReportsRequest(_Model):
 
     project: Name | None = None
     """The project they are of (None: every project the caller may read)."""
-    limit: PositiveInt = 50
-    """How many to list at most."""
+    limit: Annotated[PositiveInt, Field(le=100)] = 50
+    """How many to list at most (at most 100)."""
     offset: NonNegativeInt = 0
     """How many to skip first."""
+    until: AwareDatetime | None = None
+    """Only reports whose `at` is before this time (the end of a local day)."""
 
 
 class Reports(_Model):
@@ -2844,6 +2846,10 @@ class Reports(_Model):
     """The page of reports, newest first."""
     total: NonNegativeInt = 0
     """How many reports there are in all, before the page."""
+    newer: NonNegativeInt = 0
+    """How many reports are newer than `until` (0 without `until`)."""
+    oldest_at: AwareDatetime | None = None
+    """The oldest report's time, for a date field's first day."""
 
 
 class DeleteReportRequest(_Model):

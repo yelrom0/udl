@@ -3949,17 +3949,39 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def reports(self, request: ReportsRequest) -> Reports:
         """Supervisor reports, newest first, in pages (45.33), for one project or for every
-        project the caller may read."""
+        project the caller may read (whole projects only)."""
         read = await self._read_filter()
+        known = await stored.ProjectRecords(self.records).projects()
         if request.project is not None:
-            await self._project_for_read(request.project, read)
-        found = await stored.ReportRecords(self.records).reports(project=request.project)
-        visible = [one for one in found if read.may_see(f"project:{one.project}")]
-        page = visible[request.offset : request.offset + request.limit]
+            if request.project not in {one.name for one in known} or not read.allows(
+                f"project:{request.project}"
+            ):
+                raise DoesNotExist(
+                    f"There is no project called {request.project!r}",
+                    hint="List the projects you may read.",
+                )
+            projects = frozenset({request.project})
+        else:
+            projects = frozenset(one.name for one in known if read.allows(f"project:{one.name}"))
+        reports = stored.ReportRecords(self.records)
+        total = await reports.count(projects=projects)
+        filtered = (
+            await reports.count(projects=projects, until=request.until)
+            if request.until is not None
+            else total
+        )
+        page = await reports.reports(
+            projects=projects,
+            until=request.until,
+            limit=request.limit,
+            offset=request.offset,
+        )
         return Reports(
             project=request.project,
             reports=[as_shape(AgentReportInfo, one) for one in page],
-            total=len(visible),
+            total=total,
+            newer=total - filtered if request.until is not None else 0,
+            oldest_at=await reports.oldest_at(projects=projects),
         )
 
     async def delete_report(self, request: DeleteReportRequest) -> Deleted:

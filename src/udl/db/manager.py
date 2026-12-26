@@ -324,6 +324,26 @@ class DBManager:
             )
         return query.page(ordered)
 
+    async def count_records[R: Record](self, kind: type[R], query: RecordQuery) -> int:
+        """How many records of `kind` match `query`, without reading their text."""
+        self._check_scope(kind)
+        if kind.scope is RecordScope.RUNTIME:
+            return await self._on_primary(lambda db: db.count_records(kind, query))
+        answers = await self._read(lambda db: db.count_records(kind, query))
+        return sum(answers)
+
+    async def oldest_record_at[R: Record](
+        self, kind: type[R], query: RecordQuery, field: str
+    ) -> datetime | None:
+        """The smallest `field` among the records of `kind` matching `query`, without reading
+        their text; None when none match."""
+        self._check_scope(kind)
+        if kind.scope is RecordScope.RUNTIME:
+            return await self._on_primary(lambda db: db.oldest_record_at(kind, query, field))
+        answers = await self._read(lambda db: db.oldest_record_at(kind, query, field))
+        found = [one for one in answers if one is not None]
+        return min(found) if found else None
+
     async def _on_primary[T](self, work: Callable[[DatabasePlugin], Awaitable[T]]) -> T:
         """`work` on the primary connection alone (a runtime's records are there)."""
         self._check_connected()

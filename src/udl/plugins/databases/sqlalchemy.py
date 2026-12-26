@@ -1001,41 +1001,72 @@ class SQLAlchemyDatabase(DatabasePlugin):
             row = (await conn.execute(sa.select(table).where(table.c.id == record_id))).first()
         return _record(kind, row) if row is not None else None
 
-    async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
+    def _record_conditions(
+        self, table: Table, kind: type[Record], query: RecordQuery
+    ) -> list[Any] | None:
         where = kind.where(query.where)
         among = kind.among(query.among)
         if any(not options for options in among.values()):
-            return []
+            return None
         before = kind.before(query.before)
-        table = await self._records_of(kind)
-        field = query.order_field(kind)
-        if field is None:
-            ordering = [table.c.created_at.desc(), table.c.id.desc()]
-        else:
-            ordering = [sa.desc(table.c[field]).nulls_last(), table.c.id.desc()]
-        statement = sa.select(table).order_by(*ordering)
+        conditions: list[Any] = []
         for name, value in where.items():
-            statement = statement.where(table.c[name] == _column_value(value))
+            conditions.append(table.c[name] == _column_value(value))
         for name, options in among.items():
             values = [_column_value(one) for one in options]
             if None in values:
                 rest = [one for one in values if one is not None]
-                statement = statement.where(
+                conditions.append(
                     sa.or_(table.c[name].is_(None), table.c[name].in_(rest))
                     if rest
                     else table.c[name].is_(None)
                 )
             else:
-                statement = statement.where(table.c[name].in_(values))
+                conditions.append(table.c[name].in_(values))
         for name, value in before.items():
-            statement = statement.where(table.c[name] < value)
+            conditions.append(table.c[name] < value)
         if query.since is not None:
-            statement = statement.where(table.c.created_at >= query.since)
+            conditions.append(table.c.created_at >= query.since)
         if query.until is not None:
-            statement = statement.where(table.c.created_at < query.until)
+            conditions.append(table.c.created_at < query.until)
+        return conditions
+
+    async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
+        table = await self._records_of(kind)
+        conditions = self._record_conditions(table, kind, query)
+        if conditions is None:
+            return []
+        field = query.order_field(kind)
+        if field is None:
+            ordering = [table.c.created_at.desc(), table.c.id.desc()]
+        else:
+            ordering = [sa.desc(table.c[field]).nulls_last(), table.c.id.desc()]
+        statement = sa.select(table).where(*conditions).order_by(*ordering)
         statement = statement.offset(query.offset).limit(query.limit)
         async with self._connection() as conn:
             return [_record(kind, row) for row in await conn.execute(statement)]
+
+    async def count_records[R: Record](self, kind: type[R], query: RecordQuery) -> int:
+        table = await self._records_of(kind)
+        conditions = self._record_conditions(table, kind, query)
+        if conditions is None:
+            return 0
+        statement = sa.select(sa.func.count()).select_from(table).where(*conditions)
+        async with self._connection() as conn:
+            value = (await conn.execute(statement)).scalar_one()
+        return int(value)
+
+    async def oldest_record_at[R: Record](
+        self, kind: type[R], query: RecordQuery, field: str
+    ) -> datetime | None:
+        table = await self._records_of(kind)
+        conditions = self._record_conditions(table, kind, query)
+        if conditions is None:
+            return None
+        statement = sa.select(sa.func.min(table.c[field])).select_from(table).where(*conditions)
+        async with self._connection() as conn:
+            value = (await conn.execute(statement)).scalar_one_or_none()
+        return value if isinstance(value, datetime) else None
 
     async def upsert_record[R: Record](self, record: R) -> R:
         return (await self.upsert_records([record]))[0]

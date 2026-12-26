@@ -5,7 +5,6 @@ import {
 	type TouchEvent,
 	useCallback,
 	useEffect,
-	useMemo,
 	useRef,
 	useState,
 } from "react";
@@ -24,30 +23,42 @@ export interface Report {
 	readonly at: string;
 }
 
+interface Page {
+	readonly reports: Report[];
+	readonly total: number;
+	readonly newer: number;
+	readonly oldestAt: string | null;
+}
+
 interface ReportsState {
 	readonly loaded: boolean;
 	readonly reports: readonly Report[];
 	readonly total: number;
+	readonly newer: number;
+	readonly oldestAt: string | null;
 	readonly index: number;
 	readonly newCount: number;
 	readonly error: string | null;
 	readonly refused: boolean;
+	readonly until: string | null;
+	readonly loadingOlder: boolean;
 }
 
 const NO_REPORTS: ReportsState = {
 	loaded: false,
 	reports: [],
 	total: 0,
+	newer: 0,
+	oldestAt: null,
 	index: 0,
 	newCount: 0,
 	error: null,
 	refused: false,
+	until: null,
+	loadingOlder: false,
 };
 
-function parseReports(value: JsonValue | undefined): {
-	reports: Report[];
-	total: number;
-} {
+function parseReports(value: JsonValue | undefined): Page {
 	const answer = asObject(value);
 	const reports: Report[] = [];
 	for (const item of asArray(answer.reports)) {
@@ -65,37 +76,29 @@ function parseReports(value: JsonValue | undefined): {
 		});
 	}
 	const stated = asNumber(answer.total, reports.length);
-	return { reports, total: Math.max(stated, reports.length) };
+	const oldest = asText(answer.oldest_at);
+	return {
+		reports,
+		total: Math.max(stated, reports.length),
+		newer: asNumber(answer.newer, 0),
+		oldestAt: oldest === "" ? null : oldest,
+	};
 }
 
-/** Read every page of reports for one project (or all readable projects). */
-async function readReports(
+/** Read one page of reports (newest first), with the server's count and oldest date. */
+async function readPage(
 	ctx: UIContext,
 	project: string,
-): Promise<{ reports: Report[]; total: number }> {
-	const all: Report[] = [];
-	const seen = new Set<string>();
-	let total = 0;
-	for (let page = 0; page < 100; page += 1) {
-		const request: JsonObject = { limit: 100, offset: all.length };
-		if (project !== "") {
-			request.project = project;
-		}
-		const parsed = parseReports(await ctx.call("orch_reports", request));
-		total = Math.max(total, parsed.total);
-		let added = false;
-		for (const one of parsed.reports) {
-			if (!seen.has(one.id)) {
-				seen.add(one.id);
-				all.push(one);
-				added = true;
-			}
-		}
-		if (!added || all.length >= total) {
-			break;
-		}
+	options: { limit: number; offset: number; until?: string | null },
+): Promise<Page> {
+	const request: JsonObject = { limit: options.limit, offset: options.offset };
+	if (project !== "") {
+		request.project = project;
 	}
-	return { reports: all, total: Math.max(total, all.length) };
+	if (options.until !== undefined && options.until !== null && options.until !== "") {
+		request.until = options.until;
+	}
+	return parseReports(await ctx.call("orch_reports", request));
 }
 
 function exactTime(at: string): string {
@@ -103,8 +106,26 @@ function exactTime(at: string): string {
 	return Number.isNaN(date.getTime()) ? at : date.toLocaleString();
 }
 
-function dayOf(at: string): string {
-	return at.slice(0, 10);
+function localDate(at: string | Date): string {
+	const date = typeof at === "string" ? new Date(at) : at;
+	if (Number.isNaN(date.getTime())) {
+		return "";
+	}
+	const month = String(date.getMonth() + 1).padStart(2, "0");
+	const day = String(date.getDate()).padStart(2, "0");
+	return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/** The end of a local day (exclusive), as UTC for the server's `until`. */
+function endOfLocalDay(day: string): string | null {
+	const [year, month, date] = day.split("-").map(Number);
+	if (year === undefined || month === undefined || date === undefined) {
+		return null;
+	}
+	if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(date)) {
+		return null;
+	}
+	return new Date(year, month - 1, date + 1, 0, 0, 0, 0).toISOString();
 }
 
 /** How many raw lines a cut summary shows before "Show all". */
@@ -116,100 +137,213 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 	const ready = page.loaded && page.error === null && !page.none;
 	const [state, setState] = useState<ReportsState>(NO_REPORTS);
 	const [showAll, setShowAll] = useState(false);
-	const [daysOpen, setDaysOpen] = useState(false);
+	const [day, setDay] = useState("");
+	const [, setTick] = useState(0);
 	const sequence = useRef(0);
+	const olderSequence = useRef(0);
 	const touchStart = useRef<{ x: number; y: number } | null>(null);
 
-	const load = useCallback(async () => {
+	const loadFirst = useCallback(
+		async (until: string | null) => {
+			sequence.current += 1;
+			olderSequence.current += 1;
+			const mine = sequence.current;
+			try {
+				const answer = await readPage(ctx, page.project, {
+					limit: 10,
+					offset: 0,
+					until,
+				});
+				if (mine !== sequence.current) {
+					return;
+				}
+				setState((was) => ({
+					...was,
+					loaded: true,
+					reports: answer.reports,
+					total: answer.total,
+					newer: answer.newer,
+					oldestAt: answer.oldestAt ?? was.oldestAt,
+					index: 0,
+					newCount: 0,
+					error: null,
+					refused: false,
+					until,
+					loadingOlder: false,
+				}));
+			} catch (error) {
+				if (mine !== sequence.current) {
+					return;
+				}
+				setState((was) =>
+					isRefusal(error)
+						? {
+								...was,
+								loaded: true,
+								reports: [],
+								total: 0,
+								newer: 0,
+								index: 0,
+								error: messageOf(error),
+								refused: true,
+								loadingOlder: false,
+							}
+						: {
+								...was,
+								loaded: true,
+								error: messageOf(error),
+								loadingOlder: false,
+							},
+				);
+			}
+		},
+		[ctx, page.project],
+	);
+
+	/** An event or a focus asks only for the newest ones again. */
+	const refreshNewest = useCallback(async () => {
 		sequence.current += 1;
-		const seq = sequence.current;
+		olderSequence.current += 1;
+		const mine = sequence.current;
 		try {
-			const { reports, total } = await readReports(ctx, page.project);
-			if (seq !== sequence.current) {
+			const answer = await readPage(ctx, page.project, { limit: 10, offset: 0 });
+			if (mine !== sequence.current) {
 				return;
 			}
 			setState((was) => {
 				if (!was.loaded) {
 					return {
+						...was,
 						loaded: true,
-						reports,
-						total,
+						reports: answer.reports,
+						total: answer.total,
+						newer: 0,
+						oldestAt: answer.oldestAt ?? was.oldestAt,
 						index: 0,
 						newCount: 0,
 						error: null,
 						refused: false,
+						loadingOlder: false,
 					};
 				}
-				if (was.index === 0) {
+				if (was.until !== null) {
+					const added = Math.max(0, answer.total - was.total);
 					return {
 						...was,
 						loaded: true,
-						reports,
-						total,
-						index: 0,
-						newCount: 0,
+						total: answer.total,
+						newer: was.newer + added,
+						oldestAt: answer.oldestAt ?? was.oldestAt,
+						newCount: was.newCount + added,
 						error: null,
 						refused: false,
 					};
 				}
-				const current = was.reports[was.index];
-				const found =
-					current === undefined ? -1 : reports.findIndex((one) => one.id === current.id);
-				let index: number;
-				if (found >= 0) {
-					index = found;
-				} else {
-					index = Math.min(was.index, Math.max(0, reports.length - 1));
-				}
+				const fresh = answer.reports;
+				const freshIds = new Set(fresh.map((one) => one.id));
+				const mergedAll = [...fresh, ...was.reports.filter((one) => !freshIds.has(one.id))];
+				const merged = mergedAll.slice(0, Math.max(answer.total, fresh.length));
 				const known = new Set(was.reports.map((one) => one.id));
-				const added = reports.slice(0, index).filter((one) => !known.has(one.id)).length;
+				const added = fresh.filter((one) => !known.has(one.id)).length;
+				const currentId = was.reports[was.index]?.id;
+				const found =
+					currentId === undefined ? -1 : merged.findIndex((one) => one.id === currentId);
+				const index =
+					was.index === 0
+						? 0
+						: found >= 0
+							? found
+							: Math.min(was.index, Math.max(0, merged.length - 1));
 				return {
 					...was,
 					loaded: true,
-					reports,
-					total,
+					reports: merged,
+					total: answer.total,
+					newer: 0,
+					oldestAt: answer.oldestAt ?? was.oldestAt,
 					index,
-					newCount: was.newCount + added,
+					newCount: index === 0 ? 0 : was.newCount + added,
 					error: null,
 					refused: false,
 				};
 			});
 		} catch (error) {
-			if (seq !== sequence.current) {
+			if (mine !== sequence.current) {
 				return;
 			}
 			setState((was) =>
 				isRefusal(error)
-					? {
-							...was,
-							loaded: true,
-							reports: [],
-							total: 0,
-							index: 0,
-							error: messageOf(error),
-							refused: true,
-						}
-					: {
-							...was,
-							loaded: true,
-							error: messageOf(error),
-						},
+					? { ...was, loaded: true, refused: true, error: messageOf(error) }
+					: { ...was, loaded: true, error: messageOf(error) },
 			);
 		}
 	}, [ctx, page.project]);
 
+	const loadMore = useCallback(async () => {
+		if (!state.loaded || state.loadingOlder || state.refused) {
+			return;
+		}
+		const filteredTotal = Math.max(0, state.total - state.newer);
+		if (state.reports.length >= filteredTotal) {
+			return;
+		}
+		olderSequence.current += 1;
+		const mine = olderSequence.current;
+		const until = state.until;
+		const offset = state.reports.length;
+		setState((was) => ({ ...was, loadingOlder: true }));
+		try {
+			const answer = await readPage(ctx, page.project, { limit: 10, offset, until });
+			if (mine !== olderSequence.current) {
+				return;
+			}
+			setState((was) => {
+				const known = new Set(was.reports.map((one) => one.id));
+				const more = answer.reports.filter((one) => !known.has(one.id));
+				return {
+					...was,
+					reports: [...was.reports, ...more],
+					total: answer.total,
+					oldestAt: answer.oldestAt ?? was.oldestAt,
+					error: null,
+					loadingOlder: false,
+				};
+			});
+		} catch (error) {
+			if (mine !== olderSequence.current) {
+				return;
+			}
+			setState((was) =>
+				isRefusal(error)
+					? { ...was, loaded: true, refused: true, error: messageOf(error), loadingOlder: false }
+					: { ...was, loaded: true, error: messageOf(error), loadingOlder: false },
+			);
+		}
+	}, [
+		ctx,
+		page.project,
+		state.loaded,
+		state.loadingOlder,
+		state.refused,
+		state.total,
+		state.newer,
+		state.reports.length,
+		state.until,
+	]);
+
 	useEffect(() => {
 		setState(NO_REPORTS);
 		setShowAll(false);
-		setDaysOpen(false);
+		setDay("");
 		if (!ready) {
 			return;
 		}
-		void load();
+		void loadFirst(null);
 		return () => {
 			sequence.current += 1;
+			olderSequence.current += 1;
 		};
-	}, [ready, load]);
+	}, [ready, loadFirst]);
 
 	useEffect(() => {
 		if (!ready) {
@@ -220,13 +354,13 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 			if (page.project !== "" && asText(data.project) !== page.project) {
 				return;
 			}
-			void load();
+			void refreshNewest();
 		});
 		const liveBack = whenLiveBack(ctx, () => {
-			void load();
+			void refreshNewest();
 		});
 		const focused = (): void => {
-			void load();
+			void refreshNewest();
 		};
 		window.addEventListener("focus", focused);
 		return () => {
@@ -234,20 +368,50 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 			liveBack();
 			window.removeEventListener("focus", focused);
 		};
-	}, [ctx, page.project, ready, load]);
+	}, [ctx, page.project, ready, refreshNewest]);
+
+	useEffect(() => {
+		if (!ready) {
+			return;
+		}
+		const timer = window.setInterval(() => {
+			setTick((was) => was + 1);
+		}, 60_000);
+		return () => {
+			window.clearInterval(timer);
+		};
+	}, [ready]);
+
+	useEffect(() => {
+		if (!state.loaded || state.refused || state.loadingOlder) {
+			return;
+		}
+		const filteredTotal = Math.max(0, state.total - state.newer);
+		if (state.index >= state.reports.length - 3 && state.reports.length < filteredTotal) {
+			void loadMore();
+		}
+	}, [
+		state.loaded,
+		state.refused,
+		state.loadingOlder,
+		state.index,
+		state.reports.length,
+		state.total,
+		state.newer,
+		loadMore,
+	]);
 
 	const count = state.reports.length;
 	const current = state.reports[state.index];
-	const days = useMemo(() => {
-		const seen: string[] = [];
-		for (const one of state.reports) {
-			const day = dayOf(one.at);
-			if (day !== "" && !seen.includes(day)) {
-				seen.push(day);
-			}
-		}
-		return seen;
-	}, [state.reports]);
+	const filteredTotal = Math.max(0, state.total - state.newer);
+	const base = state.until !== null ? state.newer : 0;
+	const position = base + state.index + 1;
+	const totalShown = Math.max(state.total, count);
+	const atNewest = state.until === null && state.index === 0;
+	const atOldest = count === 0 || state.index >= filteredTotal - 1;
+	const manyProjects = page.projects.length > 1;
+	const oldestDay = state.oldestAt === null ? "" : localDate(state.oldestAt);
+	const today = localDate(new Date());
 
 	const go = (next: number): void => {
 		if (count === 0) {
@@ -257,8 +421,30 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 		setState((was) => ({
 			...was,
 			index: clamped,
-			newCount: clamped === 0 ? 0 : was.newCount,
+			newCount: clamped === 0 && was.until === null ? 0 : was.newCount,
 		}));
+	};
+
+	const goNewest = (): void => {
+		setDay("");
+		setShowAll(false);
+		if (state.until === null && state.reports.length > 0) {
+			setState((was) => ({ ...was, index: 0, newCount: 0 }));
+			return;
+		}
+		void loadFirst(null);
+	};
+
+	const pickDay = (value: string): void => {
+		setDay(value);
+		if (value === "") {
+			void loadFirst(null);
+			return;
+		}
+		const until = endOfLocalDay(value);
+		if (until !== null) {
+			void loadFirst(until);
+		}
 	};
 
 	const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
@@ -287,6 +473,18 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 	const onTouchStart = (event: TouchEvent<HTMLElement>): void => {
 		const touch = event.touches[0];
 		touchStart.current = touch === undefined ? null : { x: touch.clientX, y: touch.clientY };
+		let node = event.target as HTMLElement | null;
+		while (node !== null && node !== event.currentTarget) {
+			const style = window.getComputedStyle(node);
+			if (
+				(style.overflowX === "auto" || style.overflowX === "scroll") &&
+				node.scrollWidth > node.clientWidth
+			) {
+				touchStart.current = null;
+				return;
+			}
+			node = node.parentElement;
+		}
 	};
 
 	const onTouchEnd = (event: TouchEvent<HTMLElement>): void => {
@@ -301,7 +499,7 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 		if (Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy)) {
 			return;
 		}
-		if (dx < 0) {
+		if (dx > 0) {
 			go(state.index + 1);
 		} else {
 			go(state.index - 1);
@@ -315,9 +513,6 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 	const lines = current === undefined ? [] : current.text.split("\n");
 	const over = lines.length > CUT_AFTER;
 	const shown = over && !showAll ? lines.slice(0, CUT_AFTER).join("\n") : (current?.text ?? "");
-	const manyProjects = page.projects.length > 1;
-	const atNewest = state.index === 0;
-	const atOldest = count === 0 || state.index >= count - 1;
 
 	return (
 		<section
@@ -327,26 +522,24 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 			onKeyDown={onKeyDown}
 			onTouchStart={onTouchStart}
 			onTouchEnd={onTouchEnd}
-			className="udl-card card-body w-full gap-3 p-4 focus:outline-none"
+			className="udl-card card-body w-full gap-3 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
 		>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<h2 className="card-title text-base">Latest</h2>
 				{count > 0 && (
 					<div className="flex flex-wrap items-center gap-1">
-						{!atNewest && (
-							<button
-								type="button"
-								className="btn btn-ghost btn-sm"
-								onClick={() => {
-									go(0);
-								}}
-							>
-								Newest
-								{state.newCount > 0 && (
-									<span className="badge badge-primary badge-sm ml-1">{`${state.newCount} new`}</span>
-								)}
-							</button>
-						)}
+						<span className="inline-flex min-w-28 items-center justify-end gap-1">
+							{!atNewest && (
+								<>
+									<button type="button" className="btn btn-ghost btn-sm" onClick={goNewest}>
+										Newest
+									</button>
+									{state.newCount > 0 && (
+										<span className="badge badge-primary badge-sm">{`${state.newCount} new`}</span>
+									)}
+								</>
+							)}
+						</span>
 						<button
 							type="button"
 							className="btn btn-ghost btn-sm"
@@ -357,70 +550,50 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 						>
 							Older
 						</button>
-						<span className="min-w-16 text-center text-sm opacity-70" aria-live="polite">
-							{`${state.index + 1} of ${Math.max(state.total, count)}`}
+						<span className="min-w-20 text-center text-sm opacity-70" aria-live="polite">
+							{`${position} of ${totalShown}`}
 						</span>
 						<button
 							type="button"
 							className="btn btn-ghost btn-sm"
-							disabled={atNewest}
+							disabled={state.index === 0}
 							onClick={() => {
 								go(state.index - 1);
 							}}
 						>
 							Newer
 						</button>
-						{days.length > 1 && (
-							<div className="dropdown dropdown-end">
-								<button
-									type="button"
-									className="btn btn-ghost btn-sm"
-									aria-haspopup="menu"
-									aria-expanded={daysOpen}
-									onClick={() => {
-										setDaysOpen((open) => !open);
+						{count > 0 && (
+							<label className="flex items-center gap-1 text-sm">
+								<span className="sr-only">Go to a day</span>
+								<input
+									type="date"
+									aria-label="Go to a day"
+									className="input input-bordered input-sm"
+									min={oldestDay === "" ? undefined : oldestDay}
+									max={today}
+									value={day}
+									onChange={(event) => {
+										pickDay(event.target.value);
 									}}
-								>
-									Days
-								</button>
-								{daysOpen && (
-									<div
-										role="menu"
-										aria-label="Days"
-										className="menu dropdown-content bg-base-200 rounded-box z-20 mt-2 max-h-64 w-44 overflow-y-auto p-1 shadow"
-									>
-										{days.map((day) => (
-											<button
-												key={day}
-												type="button"
-												role="menuitem"
-												className="btn btn-ghost btn-sm justify-start"
-												onClick={() => {
-													const found = state.reports.findIndex((one) => dayOf(one.at) === day);
-													if (found >= 0) {
-														go(found);
-													}
-													setDaysOpen(false);
-												}}
-											>
-												{day}
-											</button>
-										))}
-									</div>
-								)}
-							</div>
+								/>
+							</label>
 						)}
 					</div>
 				)}
 			</div>
-			{state.error !== null && <p className="text-sm text-error">{state.error}</p>}
-			{state.error === null && count === 0 && (
+			{state.error !== null && (
+				<p role="alert" className="text-sm text-error">
+					{state.error}
+				</p>
+			)}
+			{count === 0 && state.error === null && (
 				<p className="text-sm opacity-70">
 					No summary yet: the supervisor's report of what is going on will stand here.
 				</p>
 			)}
-			{state.error === null && current !== undefined && (
-				<article className="flex min-w-0 flex-col gap-2">
+			{current !== undefined && (
+				<article className="flex min-h-32 min-w-0 flex-col gap-2">
 					<div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs opacity-70">
 						<span className="font-semibold">{current.author}</span>
 						<time dateTime={current.at} title={exactTime(current.at)}>

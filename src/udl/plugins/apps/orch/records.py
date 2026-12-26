@@ -2590,24 +2590,58 @@ class ReportRecords:
         """The report with that id, or None when there is none."""
         return await self._records.get(AgentReport, report_id)
 
+    def _query(
+        self,
+        *,
+        project: str | None = None,
+        projects: frozenset[str] | None = None,
+        until: AwareDatetime | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> RecordQuery:
+        chosen = projects
+        if chosen is None and project is not None:
+            chosen = frozenset({project})
+        among = {"project": chosen} if chosen is not None else {}
+        before = {"at": until} if until is not None else {}
+        return RecordQuery(among=among, before=before, limit=limit, offset=offset)
+
     async def reports(
         self,
         *,
         project: str | None = None,
+        projects: frozenset[str] | None = None,
+        until: AwareDatetime | None = None,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[AgentReport]:
-        """Reports newest first (then by when stored, newest first), for `project` or all."""
-        where = {"project": project} if project is not None else None
-        found = await self._records.list(AgentReport, RecordQuery(where=where or {}))
-        ordered = sorted(
-            found,
-            key=lambda one: (one.at, one.created_at, str(one.id)),
-            reverse=True,
+        """Reports newest first (created_at), for `project`, `projects` or all, paged by the
+        database; `until` keeps those whose `at` is before it."""
+        query = self._query(
+            project=project, projects=projects, until=until, limit=limit, offset=offset
         )
-        if limit is None:
-            return ordered[offset:]
-        return ordered[offset : offset + limit]
+        return await self._records.list(AgentReport, query)
+
+    async def count(
+        self,
+        *,
+        project: str | None = None,
+        projects: frozenset[str] | None = None,
+        until: AwareDatetime | None = None,
+    ) -> int:
+        """How many reports match, counted in the database without reading their text."""
+        query = self._query(project=project, projects=projects, until=until)
+        return await self._records.count(AgentReport, query)
+
+    async def oldest_at(
+        self,
+        *,
+        project: str | None = None,
+        projects: frozenset[str] | None = None,
+    ) -> AwareDatetime | None:
+        """The oldest `at` among the reports, read in the database without their text."""
+        query = self._query(project=project, projects=projects)
+        return await self._records.oldest_at(AgentReport, query, "at")
 
     async def delete(self, report_id: UUID) -> bool:
         """Delete the report with that id. Returns whether there was one."""
