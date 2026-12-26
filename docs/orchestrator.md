@@ -249,7 +249,7 @@ An agent or automation given `orch.agents` may create and change agents
 (`udl orch agents set --name trial --like deepseek-a --title "…" --max-open-tasks 1`), within the rights
 it holds itself. Without `orch.admin` it is bound: it may only use `like` on itself, one below it
 or one it made, may hand on only roles, projects and powers it holds, cannot change the machine,
-harness, model connection or limits beyond the example's, and is counted against
+harness, model connection or limits beyond the example's or its own and every maker above it, and is counted against
 `agents_per_maker` together with every agent, chat or automation above it in the `made_by` chain.
 An agent cannot edit, pause, resume or delete itself. `made_by` records `user:HANDLE`,
 `agent:NAME`, `chat:…` or `automation:NAME`; a person's own agents are not counted. Deleting a
@@ -386,7 +386,9 @@ keeps in the secret store. It can only sign commits, nothing else. Add its publi
 under Settings → SSH and GPG keys → New SSH key, choosing **Signing Key** as the key type (not
 "Authentication Key"); commits then show as **Verified** on GitHub when the committer's address is
 one of that account's. Set `sign_commits` on a repository (`true` or `false`) to choose whether udl
-signs that repository's pushed commits; it is on by default when the account has a key.
+signs that repository's pushed commits; it is on by default when the account has a key. When
+it signs, udl sets `extensions.worktreeConfig = true` in the checkout's shared config and turns
+`commit.gpgsign` off in the task's worktree only, so the person's own checkout keeps its setting.
 
 An `op://` reference needs a vault udl may read: `[secrets.onepassword] vaults`.
 

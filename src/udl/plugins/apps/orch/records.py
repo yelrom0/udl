@@ -65,7 +65,6 @@ from udl.errors import (
     NotAllowed,
 )
 from udl.people.access_changes import notify_access_changed
-from udl.people.principals import Principal as PeoplePrincipal
 from udl.people.records import ProjectRole, UserHandle
 from udl.plugins.apps.base import AppRecords, watch_records
 from udl.plugins.apps.orch import names
@@ -983,7 +982,7 @@ class AgentSession(Record):
     that started it, on its host), so it is not synced; its transcript (SessionEvent) is."""
 
     kind = "orch_agent_session"
-    indexed = ("agent", "task", "state")
+    indexed = ("agent", "task", "state", "model", "switched_from")
     scope = RecordScope.RUNTIME
     sync = SyncRule.NEVER
 
@@ -1227,7 +1226,7 @@ class MentionRun(Record):
     failed or stopped. Its token is its own, read-only on the project."""
 
     kind = "orch_mention_run"
-    indexed = ("note", "asked_by", "owner", "state", "project", "owner_kind")
+    indexed = ("note", "asked_by", "owner", "state", "project", "owner_kind", "ended_at")
     scope = RecordScope.RUNTIME
     sync = SyncRule.NEVER
 
@@ -1249,8 +1248,6 @@ class MentionRun(Record):
     """Where its answer is."""
     asked_by: str = ""
     """Who wrote the note."""
-    asker: PeoplePrincipal | None = None
-    """Who asked, as a principal for checking access and reading tools."""
     started_at: AwareDatetime = Field(default_factory=utcnow)
     """When it was first queued."""
     answered_at: AwareDatetime | None = None
@@ -1324,7 +1321,7 @@ class Chat(Record):
     harness that can ask stop and ask udl."""
 
     kind = "orch_chat"
-    indexed = ("owner", "state")
+    indexed = ("owner", "state", "model")
     scope = RecordScope.RUNTIME
     sync = SyncRule.NEVER
 
@@ -2730,6 +2727,18 @@ class NoteRecords:
         """The note with that id, or None when there is none."""
         return await self._records.get(Note, note_id)
 
+    async def root(self, note: Note) -> UUID:
+        """The root of `note`'s thread (itself when it is not a reply)."""
+        current = note
+        seen: set[UUID] = {current.id}
+        while current.reply_to is not None and current.reply_to not in seen:
+            parent = await self.get(current.reply_to)
+            if parent is None:
+                break
+            seen.add(parent.id)
+            current = parent
+        return current.id
+
     async def for_owner(self, owner_kind: OwnerKind, owner: UUID) -> list[Note]:
         """Every note on the record `owner` of `owner_kind`, oldest first (then by when it was
         stored, so notes written in one tick keep their order)."""
@@ -3066,15 +3075,14 @@ class MentionRunRecords:
         return sorted(found, key=lambda one: (one.started_at, str(one.id)))
 
     async def for_notes(self, notes: Collection[UUID]) -> dict[UUID, list[MentionRun]]:
-        """Every run of the given notes, in one query, oldest first per note."""
+        """Every run of the given notes, in one indexed query, oldest first per note."""
         if not notes:
             return {}
         wanted = set(notes)
-        found = await self._records.list(MentionRun, RecordQuery())
+        found = await self._records.list(MentionRun, RecordQuery(among={"note": frozenset(wanted)}))
         grouped: dict[UUID, list[MentionRun]] = {note: [] for note in wanted}
         for one in found:
-            if one.note in wanted:
-                grouped[one.note].append(one)
+            grouped[one.note].append(one)
         return {
             note: sorted(runs, key=lambda one: (one.started_at, str(one.id)))
             for note, runs in grouped.items()
@@ -3090,21 +3098,43 @@ class MentionRunRecords:
 
     async def active(self) -> list[MentionRun]:
         """Every run that is waiting or answering, oldest first."""
-        found = await self._records.list(MentionRun, RecordQuery())
-        return sorted(
-            (one for one in found if one.state in (MentionState.WAITING, MentionState.ANSWERING)),
-            key=lambda one: (one.started_at, str(one.id)),
+        found = await self._records.list(
+            MentionRun,
+            RecordQuery(among={"state": frozenset({MentionState.WAITING, MentionState.ANSWERING})}),
         )
+        return sorted(found, key=lambda one: (one.started_at, str(one.id)))
+
+    async def prune(self, before: datetime) -> int:
+        """Delete the ended runs whose end was before `before`; returns how many."""
+        found = await self._records.list(MentionRun, RecordQuery(before={"ended_at": before}))
+        for one in found:
+            await self._records.delete(MentionRun, one.id)
+        return len(found)
 
     async def for_asker(self, asked_by: str) -> list[MentionRun]:
         """Every run asked by `asked_by`, newest first."""
         found = await self._records.list(MentionRun, RecordQuery(where={"asked_by": asked_by}))
         return sorted(found, key=lambda one: one.started_at, reverse=True)
 
-    async def answered_for(self, asked_by: str, limit: int = 50) -> list[MentionRun]:
-        """Answered runs asked by `asked_by`, newest first."""
-        found = await self._records.list(MentionRun, RecordQuery(where={"asked_by": asked_by}))
-        answered = [one for one in found if one.state is MentionState.ANSWERED]
+    async def answered_for(
+        self,
+        asked_by: str,
+        *,
+        project: str | None = None,
+        unseen: bool = False,
+        limit: int = 50,
+    ) -> list[MentionRun]:
+        """Answered runs asked by `asked_by`, newest first, capped after the filters."""
+        where: dict[str, object] = {"asked_by": asked_by}
+        if project is not None:
+            where["project"] = project
+        found = await self._records.list(MentionRun, RecordQuery(where=where))
+        answered = [
+            one
+            for one in found
+            if one.state is MentionState.ANSWERED
+            and (not unseen or (one.seen_at is None and one.answer_note is not None))
+        ]
         return sorted(answered, key=lambda one: one.answered_at or one.started_at, reverse=True)[
             :limit
         ]
@@ -3148,6 +3178,14 @@ class MentionTokenRecords:
         return bool(found)
 
 
+_CURRENT_SESSION_STATES = frozenset(
+    state.value for state in SessionState if state not in (SessionState.ENDED, SessionState.WAITING)
+)
+UNENDED_SESSION_STATES = frozenset(
+    state.value for state in SessionState if state is not SessionState.ENDED
+)
+
+
 class SessionRecords:
     """Where orch keeps its agents' sessions and their transcripts: the newest session first,
     the transcript in the order things happened."""
@@ -3171,14 +3209,22 @@ class SessionRecords:
     async def current(self, agent: str) -> AgentSession | None:
         """The session whose turn it is for `agent`: its newest one that is neither ended nor
         set aside, or None when it has none."""
-        for found in await self.sessions(agent):
-            if found.state not in (SessionState.ENDED, SessionState.WAITING):
-                return found
-        return None
+        found = await self._records.list(
+            AgentSession,
+            RecordQuery(
+                where={"agent": agent},
+                among={"state": frozenset(_CURRENT_SESSION_STATES)},
+                limit=1,
+            ),
+        )
+        return found[0] if found else None
 
     async def waiting(self, agent: str) -> list[AgentSession]:
         """The sessions of `agent` that are set aside (`WAITING`), newest first (63.3)."""
-        return [one for one in await self.sessions(agent) if one.state is SessionState.WAITING]
+        return await self._records.list(
+            AgentSession,
+            RecordQuery(where={"agent": agent, "state": SessionState.WAITING}),
+        )
 
     def current_or_waiting_in(self, found: Sequence[AgentSession]) -> AgentSession | None:
         """The session whose turn it is among `found` (newest first), or else the newest set-aside
@@ -3192,18 +3238,28 @@ class SessionRecords:
         return None
 
     async def current_or_waiting(self, agent: str) -> AgentSession | None:
-        """The session whose turn it is, or else the newest set-aside one (63.3), in one read."""
-        return self.current_or_waiting_in(await self.sessions(agent))
+        """The session whose turn it is, or else the newest set-aside one (63.3)."""
+        current = await self.current(agent)
+        if current is not None:
+            return current
+        found = await self._records.list(
+            AgentSession,
+            RecordQuery(where={"agent": agent, "state": SessionState.WAITING}, limit=1),
+        )
+        return found[0] if found else None
 
     async def of_task(self, agent: str, task: str, project: str) -> AgentSession | None:
         """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3).
         A session recorded before projects were kept (empty `project`) belongs to any."""
-        for one in await self.sessions(agent):
-            if (
-                one.task == task
-                and one.project in ("", project)
-                and one.state is not SessionState.ENDED
-            ):
+        found = await self._records.list(
+            AgentSession,
+            RecordQuery(
+                where={"agent": agent, "task": task},
+                among={"state": frozenset(UNENDED_SESSION_STATES)},
+            ),
+        )
+        for one in found:
+            if one.project in ("", project):
                 return one
         return None
 
