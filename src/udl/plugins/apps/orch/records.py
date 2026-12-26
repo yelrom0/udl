@@ -3007,10 +3007,25 @@ class MentionRunRecords:
         found = await self._records.list(MentionRun, RecordQuery(where={"asked_by": asked_by}))
         return sorted(found, key=lambda one: one.started_at, reverse=True)
 
-    async def answered_for(self, asked_by: str, limit: int = 50) -> list[MentionRun]:
-        """Answered runs asked by `asked_by`, newest first."""
-        found = await self._records.list(MentionRun, RecordQuery(where={"asked_by": asked_by}))
-        answered = [one for one in found if one.state is MentionState.ANSWERED]
+    async def answered_for(
+        self,
+        asked_by: str,
+        *,
+        project: str | None = None,
+        unseen: bool = False,
+        limit: int = 50,
+    ) -> list[MentionRun]:
+        """Answered runs asked by `asked_by`, newest first, capped after the filters."""
+        where: dict[str, object] = {"asked_by": asked_by}
+        if project is not None:
+            where["project"] = project
+        found = await self._records.list(MentionRun, RecordQuery(where=where))
+        answered = [
+            one
+            for one in found
+            if one.state is MentionState.ANSWERED
+            and (not unseen or (one.seen_at is None and one.answer_note is not None))
+        ]
         return sorted(answered, key=lambda one: one.answered_at or one.started_at, reverse=True)[
             :limit
         ]

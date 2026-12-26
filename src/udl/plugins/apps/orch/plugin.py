@@ -5992,9 +5992,9 @@ class Orch(AppPlugin[OrchSettings]):
             )
         answers: list[MentionAnswer] = []
         asked_by = _by(_caller()).name
-        for run in await stored.MentionRunRecords(self.records).answered_for(asked_by):
-            if run.project != project or run.seen_at is not None or run.answer_note is None:
-                continue
+        for run in await stored.MentionRunRecords(self.records).answered_for(
+            asked_by, project=project, unseen=True
+        ):
             answers.append(
                 MentionAnswer(
                     run=run.id,
@@ -6207,8 +6207,10 @@ class Orch(AppPlugin[OrchSettings]):
                 )
             )
         # (Unseen mention answers asked by this person (66.2): one read across their projects.)
-        for run in await stored.MentionRunRecords(self.records).answered_for(_by(_caller()).name):
-            if run.project not in visible or run.seen_at is not None or run.answer_note is None:
+        for run in await stored.MentionRunRecords(self.records).answered_for(
+            _by(_caller()).name, unseen=True
+        ):
+            if run.project not in visible:
                 continue
             answer_name = run.name or run.model.name or run.model.model
             answered_title = (
