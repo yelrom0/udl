@@ -1144,8 +1144,8 @@ export function agentInfoOf(value: JsonValue | undefined): AgentInfo {
 		current_model: asText(info.current_model),
 		switched_from: asText(info.switched_from),
 		outages: asArray(info.outages).map(modelOutageOf),
-		can_like: info.can_like === undefined ? true : info.can_like === true,
-		can_control: info.can_control === undefined ? true : info.can_control === true,
+		can_like: info.can_like === true,
+		can_control: info.can_control === true,
 	};
 }
 
@@ -1211,8 +1211,8 @@ export function agentsCapsOf(value: JsonValue | undefined): {
 } {
 	const one = asObject(value);
 	return {
-		canMake: one.can_make === undefined ? true : asFlag(one.can_make),
-		canAdmin: one.can_admin === undefined ? true : asFlag(one.can_admin),
+		canMake: asFlag(one.can_make),
+		canAdmin: asFlag(one.can_admin),
 	};
 }
 

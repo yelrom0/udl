@@ -30,7 +30,7 @@ from udl.people.principals import OWNER, Principal, PrincipalKind, current_princ
 from udl.people.records import AccessRule, Membership, Role, User, UserStatus
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import Agent as AgentShape
-from udl.plugins.apps.orch.agents import AgentInfo, AgentRole
+from udl.plugins.apps.orch.agents import AgentInfo, AgentRole, Agents
 from udl.plugins.apps.orch.records import Agent, AgentRecords
 from udl.plugins.apps.orch.settings import OrchSettings
 
@@ -351,6 +351,50 @@ async def test_a_member_with_the_right_makes_an_agent_like_one_of_its_own(
     assert made.owner == "alice"
     assert made.made_by == "user:alice"
     assert made.model == "openrouter/deepseek/deepseek-v4.1-flash"
+
+
+async def test_the_list_says_who_may_control_each_agent(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await _user(hub, "alice")
+    await _user(hub, "bob")
+    await _allow_making(hub, "user:alice")
+    await _agent(service, "mine", owner="alice")
+    await _agent(service, "bobs", owner="bob")
+    await hub.upsert_record(
+        AccessRule(
+            workspace="acme",
+            subject="agent:mine",
+            statement=Statement(
+                effect="allow",
+                permissions=("orch.read",),
+                resources=("workspace",),
+            ),
+            created_by="owner",
+        )
+    )
+    listed = await _call_as(
+        service, Principal(kind=PrincipalKind.USER, name="alice"), "orch_list_agents", {}
+    )
+    assert isinstance(listed, Agents)
+    by_name = {one.agent.name: one for one in listed.items}
+    assert by_name["mine"].can_control is True
+    assert by_name["bobs"].can_control is False
+    self_list = await _call_as(
+        service,
+        Principal(
+            kind=PrincipalKind.AGENT,
+            name="mine",
+            roles=("agent-worker",),
+            on_behalf_of=Principal(kind=PrincipalKind.USER, name="alice"),
+        ),
+        "orch_list_agents",
+        {},
+    )
+    assert isinstance(self_list, Agents)
+    self_by_name = {one.agent.name: one for one in self_list.items}
+    assert self_by_name["mine"].can_control is False
 
 
 async def test_an_example_one_may_not_use_does_not_say_whether_it_exists(

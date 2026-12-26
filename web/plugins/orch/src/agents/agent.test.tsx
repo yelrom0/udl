@@ -24,6 +24,7 @@ const ANSWERS: Record<string, unknown> = {
 			paused: false,
 		},
 		status: "working",
+		can_control: true,
 		session: {
 			id: "0b9a1f8e-0000-4000-8000-000000000001",
 			agent: "deepseek-a",

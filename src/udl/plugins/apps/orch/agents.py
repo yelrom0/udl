@@ -511,9 +511,9 @@ class AgentInfo(_Model):
     """The model it switched from, when its session is on another model (44.2)."""
     outages: list[ModelOutageShape] = Field(default_factory=list[ModelOutageShape])
     """The models that are out for it now, earliest back first (44.2)."""
-    can_like: bool = True
+    can_like: bool = False
     """Whether the caller may use this agent as `like` (62.14)."""
-    can_control: bool = True
+    can_control: bool = False
     """Whether the caller may pause, edit, delete or issue a token for this agent."""
 
 
@@ -541,9 +541,9 @@ class Agents(_Model):
     note: str = Field(default="", exclude=True)
     """A hint for the CLI, never part of the API's answer: when more than two gate jobs wait,
     it says so and points at `gates_per_host` (63.6)."""
-    can_make: bool = True
+    can_make: bool = False
     """Whether the caller may make or change agents (`orch.agents` on the workspace)."""
-    can_admin: bool = True
+    can_admin: bool = False
     """Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited)."""
 
 

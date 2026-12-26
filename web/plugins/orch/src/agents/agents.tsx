@@ -123,15 +123,17 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
 				{line !== "" && left !== null && (
 					<span className={`text-xs ${usageToneOf(left)}`}>{line}</span>
 				)}
-				<button
-					className="btn btn-xs btn-ghost"
-					onClick={() => {
-						onEdit(info.agent);
-					}}
-					type="button"
-				>
-					Edit
-				</button>
+				{info.can_control && (
+					<button
+						className="btn btn-xs btn-ghost"
+						onClick={() => {
+							onEdit(info.agent);
+						}}
+						type="button"
+					>
+						Edit
+					</button>
+				)}
 			</div>
 			{info.open.length > 0 && (
 				<div className="pl-4">

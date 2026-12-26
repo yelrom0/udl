@@ -7,11 +7,14 @@ import { AgentsPage } from "./agents";
  * humans. */
 const ANSWERS: Record<string, unknown> = {
 	orch_list_agents: {
+		can_make: true,
+		can_admin: true,
 		items: [
 			{
 				agent: { name: "top", title: "The top", role: "manager", manager: null },
 				status: "idle",
 				reports: ["boss"],
+				can_control: true,
 			},
 			{
 				agent: {
@@ -26,6 +29,7 @@ const ANSWERS: Record<string, unknown> = {
 				},
 				status: "idle",
 				reports: ["deepseek-a", "deepseek-b"],
+				can_control: true,
 			},
 			{
 				agent: {
@@ -41,6 +45,7 @@ const ANSWERS: Record<string, unknown> = {
 					brief: "You build udl.",
 				},
 				status: "working",
+				can_control: true,
 				session: { id: "s-1", agent: "deepseek-a", task: "29.6", state: "running" },
 				queue: [
 					{ key: "29.6", project: "udl", feature: "29", title: "The agents", state: "in_progress" },
@@ -50,11 +55,13 @@ const ANSWERS: Record<string, unknown> = {
 			{
 				agent: { name: "deepseek-b", title: "DeepSeek B", role: "implementer", manager: "boss" },
 				status: "idle",
+				can_control: true,
 				queue: [],
 			},
 			{
 				agent: { name: "ernie-c", title: "Ernie C", role: "implementer", manager: null },
 				status: "offline",
+				can_control: true,
 				queue: [],
 			},
 		],
@@ -928,22 +935,57 @@ describe("agents that make agents (62.14)", () => {
 		expect((form.getByLabelText("Model") as HTMLSelectElement).disabled).toBe(true);
 	});
 
+	it("shows Edit only for agents the caller may control", async () => {
+		const fake = fakeCtx((name) =>
+			name === "orch_list_agents"
+				? {
+						can_make: true,
+						can_admin: true,
+						items: [
+							{
+								agent: { name: "mine", title: "Mine", role: "implementer" },
+								status: "idle",
+								reports: [],
+								can_control: true,
+							},
+							{
+								agent: { name: "theirs", title: "Theirs", role: "implementer" },
+								status: "idle",
+								reports: [],
+								can_control: false,
+							},
+						],
+					}
+				: (ANSWERS[name] as never),
+		);
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+		const mine = within(screen.getByLabelText("mine"));
+		const theirs = within(screen.getByLabelText("theirs"));
+		expect(mine.getByRole("button", { name: "Edit" })).toBeTruthy();
+		expect(theirs.queryByRole("button", { name: "Edit" })).toBeNull();
+	});
+
 	it("offers only agents the caller may like, with Nobody as the empty choice", async () => {
 		const fake = fakeCtx((name) =>
 			name === "orch_list_agents"
 				? {
+						can_make: true,
+						can_admin: true,
 						items: [
 							{
 								agent: { name: "usable", title: "Usable", role: "implementer" },
 								status: "idle",
 								reports: [],
 								can_like: true,
+								can_control: true,
 							},
 							{
 								agent: { name: "hidden", title: "Hidden", role: "implementer" },
 								status: "idle",
 								reports: [],
 								can_like: false,
+								can_control: false,
 							},
 						],
 					}

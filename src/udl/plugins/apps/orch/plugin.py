@@ -17,7 +17,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -2344,7 +2344,8 @@ class Orch(AppPlugin[OrchSettings]):
         full = visibility.full
         statements = visibility.statements
         visible = set(visibility.projects)
-        found = await stored.AgentRecords(self.records).agents()
+        every = await stored.AgentRecords(self.records).agents()
+        found = list(every)
         if request.project is not None:
             found = [one for one in found if not one.projects or request.project in one.projects]
         elif not full:
@@ -2371,11 +2372,13 @@ class Orch(AppPlugin[OrchSettings]):
         free = await self._caller_is_free_maker()
         agent_maker_name, maker_handle = await self._maker_who()
         by_name = {one.name: one for one in found}
+        every_by_name = {one.name: one for one in every}
         for at, item in enumerate(items):
             usable = free or await self._may_use_example(
                 by_name[item.agent.name], agent_maker_name, maker_handle
             )
-            items[at] = item.model_copy(update={"can_like": usable})
+            control = self._can_control(by_name[item.agent.name], every, every_by_name)
+            items[at] = item.model_copy(update={"can_like": usable, "can_control": control})
         if not full:
             items = _redact_agent_list(
                 items,
@@ -3508,6 +3511,52 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="Set `owner` to an active member of the workspace.",
             )
 
+    def _can_control(
+        self,
+        agent: stored.Agent,
+        every: Sequence[stored.Agent],
+        by_name: Mapping[str, stored.Agent],
+    ) -> bool:
+        """Whether the caller may pause, edit, delete or issue a token for `agent`, worked out
+        from the agents already read (no read per agent). An agent never controls itself."""
+        who = _behind(_caller())
+        if who is None or who.is_owner or who.is_hub_admin:
+            return True
+        if who.is_agent:
+            if who.name == agent.name:
+                return False
+            if agent.made_by == f"agent:{who.name}":
+                maker = by_name.get(who.name)
+                if maker is not None and agent.owner == maker.owner:
+                    return True
+            children: dict[str, list[str]] = {}
+            for one in every:
+                if one.manager:
+                    children.setdefault(one.manager, []).append(one.name)
+            seen: set[str] = {who.name}
+            frontier = [who.name]
+            while frontier:
+                here = frontier.pop()
+                for child in children.get(here, []):
+                    if child in seen:
+                        continue
+                    if child == agent.name:
+                        return True
+                    seen.add(child)
+                    frontier.append(child)
+            return False
+        person = who
+        if who.kind is principals.PrincipalKind.CHAT:
+            person = _behind(who.on_behalf_of)
+        return bool(
+            person is not None
+            and (
+                person.is_owner
+                or person.is_hub_admin
+                or (person.kind is principals.PrincipalKind.USER and person.name == agent.owner)
+            )
+        )
+
     async def _may_control_agent(self, agent: stored.Agent) -> None:
         """Whether the caller may use `agent` (32.8): its owner, a hub admin, the server's
         owner, or an agent over itself or its reports (26.8, 27.8). Refuses anyone else, naming
@@ -3669,18 +3718,9 @@ class Orch(AppPlugin[OrchSettings]):
                 status = AgentStatus.WORKING
             elif open_tasks and all(one.state in ("waiting", "set_aside") for one in open_tasks):
                 status = AgentStatus.WAITING
-        try:
-            await self._may_control_agent(agent)
-            can_control = True
-        except NotAllowed:
-            can_control = False
-        who = _caller()
-        if (
-            who is not None
-            and who.kind is principals.PrincipalKind.AGENT
-            and who.name == agent.name
-        ):
-            can_control = False
+        every = await stored.AgentRecords(self.records).agents()
+        every_by_name = {one.name: one for one in every}
+        can_control = self._can_control(agent, every, every_by_name)
         return AgentInfo(
             agent=shape,
             can_control=can_control,
