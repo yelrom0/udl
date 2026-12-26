@@ -988,8 +988,6 @@ export interface ProgressReport {
 	readonly recent: readonly RecentTask[];
 	/** The median of actual ÷ estimated over them. */
 	readonly estimate_ratio: number;
-	/** The day's list, when one was asked for (null otherwise). */
-	readonly day: DayProgress | null;
 }
 
 /** One day's task, as `orch_progress` sends it. */
@@ -1005,15 +1003,13 @@ function dayTaskOf(value: JsonValue): DayTask {
 	};
 }
 
-/** A day's list, or null when none was asked for. */
-function dayProgressOf(value: JsonValue | undefined): DayProgress | null {
-	if (!isObject(value)) {
-		return null;
-	}
+/** A day's list, as `orch_progress_day` sends it (45.5). */
+export function dayProgressOf(value: JsonValue | undefined): DayProgress {
+	const one = asObject(value);
 	return {
-		day: asText(value.day),
-		points: asNumber(value.points),
-		tasks: asArray(value.tasks).map(dayTaskOf),
+		day: asText(one.day),
+		points: asNumber(one.points),
+		tasks: asArray(one.tasks).map(dayTaskOf),
 	};
 }
 
@@ -1031,7 +1027,6 @@ export function progressReportOf(value: JsonValue | undefined): ProgressReport {
 		models: asArray(progress.models).map(modelRowOf),
 		recent: asArray(progress.recent).map(recentTaskOf),
 		estimate_ratio: asNumber(progress.estimate_ratio),
-		day: dayProgressOf(progress.day),
 	};
 }
 

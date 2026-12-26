@@ -2542,8 +2542,6 @@ class Progress(_Model):
     """The last 20 merged, sized tasks."""
     estimate_ratio: float = 0.0
     """The median of actual ÷ estimated over them (how far the estimates are off)."""
-    day: DayProgress | None = None
-    """The tasks merged on the day asked for (None when no day was asked for)."""
 
 
 class ProgressRequest(_Model):
@@ -2555,8 +2553,15 @@ class ProgressRequest(_Model):
     """The day the series starts (None: thirty days before now; ignored when `all` is true)."""
     all: bool = False
     """Start the series at the earliest task day, not thirty days before now (ignores `since`)."""
-    day: date | None = None
-    """The day whose merged tasks to list (None: none)."""
+
+
+class ProgressDayRequest(_Model):
+    """Asking for the tasks merged on one day of a project (45.5)."""
+
+    project: Name
+    """The project."""
+    day: date
+    """The day whose merged tasks to list."""
 
 
 class Estimate(_Model):

@@ -16,6 +16,7 @@ make that the model's own rate, and the estimate of the queued task is six hours
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 # Package Imports
 import pytest
@@ -51,7 +52,7 @@ from udl.plugins.apps.orch.records import (
     TaskRecords,
 )
 
-PROGRESS_OPERATIONS: list[str] = ["progress", "estimate"]
+PROGRESS_OPERATIONS: list[str] = ["progress", "progress_day", "estimate"]
 
 NOW = datetime.now(UTC)
 """When the fixture's history ends: its merges are placed relative to now, so the seven-day pace
@@ -440,32 +441,59 @@ async def test_an_imported_merge_is_not_a_recent_task(service: UDLService) -> No
 
 
 async def test_a_day_lists_the_tasks_merged_that_day(service: UDLService) -> None:
-    found = await service.call("orch_progress", {"project": "udl", "day": TODAY.date().isoformat()})
+    found = await service.call(
+        "orch_progress_day", {"project": "udl", "day": TODAY.date().isoformat()}
+    )
 
-    assert isinstance(found, Progress)
-    assert isinstance(found.day, DayProgress)
-    assert found.day.day == TODAY.date()
-    assert found.day.points == 1
-    assert [one.key for one in found.day.tasks] == ["26.5"]
-    task = found.day.tasks[0]
+    assert isinstance(found, DayProgress)
+    assert found.day == TODAY.date()
+    assert found.points == 1
+    assert [one.key for one in found.tasks] == ["26.5"]
+    task = found.tasks[0]
     assert (task.title, task.feature, task.size, task.points) == ("Merged 4", "26", "S", 1)
     assert task.merged_at == merged_at(0)
 
 
 async def test_a_day_with_no_merges_has_an_empty_list(service: UDLService) -> None:
     empty = TODAY - timedelta(days=4)
-    found = await service.call("orch_progress", {"project": "udl", "day": empty.date().isoformat()})
+    found = await service.call(
+        "orch_progress_day", {"project": "udl", "day": empty.date().isoformat()}
+    )
 
-    assert isinstance(found, Progress)
-    assert isinstance(found.day, DayProgress)
-    assert (found.day.day, found.day.points, found.day.tasks) == (empty.date(), 0, [])
+    assert isinstance(found, DayProgress)
+    assert (found.day, found.points, found.tasks) == (empty.date(), 0, [])
 
 
-async def test_a_day_is_only_listed_when_it_is_asked_for(service: UDLService) -> None:
-    found = await service.call("orch_progress", {"project": "udl"})
+async def test_a_day_reads_only_that_day(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records = AppRecords(service.db)
+    await records.save_all(
+        [
+            Task(
+                project="udl",
+                feature="26",
+                key=f"26.9{index}",
+                title="Old finished",
+                size="S",
+                state=MERGED,
+            )
+            for index in range(5_000)
+        ]
+    )
+    list_calls = AsyncMock(wraps=service.db.list_records)
+    get_calls = AsyncMock(wraps=service.db.get_record)
+    monkeypatch.setattr(service.db, "list_records", list_calls)
+    monkeypatch.setattr(service.db, "get_record", get_calls)
 
-    assert isinstance(found, Progress)
-    assert found.day is None
+    found = await service.call(
+        "orch_progress_day", {"project": "udl", "day": TODAY.date().isoformat()}
+    )
+
+    assert isinstance(found, DayProgress)
+    assert [one.key for one in found.tasks] == ["26.5"]
+    assert list_calls.await_count <= 5
+    assert get_calls.await_count == 1
 
 
 async def test_an_unsized_task_merged_that_day_is_listed_with_no_size_and_no_points(
@@ -489,14 +517,15 @@ async def test_an_unsized_task_merged_that_day_is_listed_with_no_size_and_no_poi
         ]
     )
 
-    found = await service.call("orch_progress", {"project": "udl", "day": TODAY.date().isoformat()})
+    found = await service.call(
+        "orch_progress_day", {"project": "udl", "day": TODAY.date().isoformat()}
+    )
 
-    assert isinstance(found, Progress)
-    assert isinstance(found.day, DayProgress)
-    assert [one.key for one in found.day.tasks] == ["26.30", "26.5"]
-    by_key = {one.key: one for one in found.day.tasks}
+    assert isinstance(found, DayProgress)
+    assert [one.key for one in found.tasks] == ["26.30", "26.5"]
+    by_key = {one.key: one for one in found.tasks}
     assert (by_key["26.30"].size, by_key["26.30"].points) == (None, 0)
-    assert found.day.points == 1
+    assert found.points == 1
 
 
 async def test_all_starts_the_series_at_the_earliest_task_day(service: UDLService) -> None:
