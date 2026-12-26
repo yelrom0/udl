@@ -1328,7 +1328,9 @@ class Dispatcher:
         below = unfinished[0]
         if not below.branch or not await self._stackable(below):
             return None
-        return stack.stack_below(task, every, stack=True, stackable={below.key})
+        if not stack.fits_stack(task, every):
+            return None
+        return below
 
     async def _started(self, agent: stored.Agent, task: stored.Task) -> stored.Task:
         """`task` with its worktree made, and moved to `in_progress` if it was only queued."""
