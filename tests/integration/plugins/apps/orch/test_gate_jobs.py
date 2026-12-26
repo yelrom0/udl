@@ -4075,7 +4075,12 @@ async def test_a_tasks_last_push_answers_its_guards_and_output(
 
 
 async def test_a_guard_that_asks_for_a_container_never_runs_on_the_host(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    serving: None,
+    tmp_path: Path,
 ) -> None:
     marker = home / "ran"
     script = home / "should-not-run.sh"
@@ -4093,8 +4098,16 @@ async def test_a_guard_that_asks_for_a_container_never_runs_on_the_host(
         image="python:3.12",
     )
     await repos.save_repo(repo.model_copy(update={"guards": guards}))
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    for name in ("git", "sh"):
+        real = shutil.which(name)
+        assert real is not None
+        (folder / name).symlink_to(real)
     host = await service.hosts.get("local")
-    await service.db.upsert_record(host.model_copy(update={"container_engine": "podman"}))
+    await service.db.upsert_record(
+        host.model_copy(update={"container_engine": "podman", "env": {"PATH": str(folder)}})
+    )
 
     with pytest.raises(NotAllowed, match="podman"):
         await service.call("orch_run_checks", {"key": "F-1.1", "wait": True})
