@@ -32,6 +32,7 @@ from udl.config import DBConnectionConfig
 from udl.db.models import Site
 from udl.db.records import RECORD_KINDS, Record, RecordQuery
 from udl.errors import ConfigError, DatabaseError
+from udl.plugins.apps.orch.records import Task
 from udl.plugins.databases.mongodb import MongoDBPlugin
 from udl.plugins.registry import DATABASES, PluginRegistry
 from udl.plugins.requirements import RequirementKind
@@ -235,6 +236,32 @@ async def test_old_documents_are_filled_in_more_than_one_batch(
         )
 
     assert {record.id for record in found} == {record.id for record in records}
+
+
+async def test_an_old_task_gets_state_filled_and_found_in_mongodb(
+    mongodb_url: str,
+) -> None:
+    task = Task.example().model_copy(update={"state": "ready"})
+    with raw(mongodb_url) as client:
+        database = client.get_default_database()
+        document = task.model_dump(mode="json")
+        document["_id"] = document.pop("id")
+        database["record_orch_task"].insert_one(document)
+        database["filled_fields"].insert_one(
+            {
+                "_id": "orch_task",
+                "fields": ["project", "feature", "key", "assignee", "position"],
+            }
+        )
+
+    async with MongoDBPlugin(connection(mongodb_url)) as db:
+        found = await db.list_records(Task, RecordQuery(where={"state": "ready"}))
+        assert [one.id for one in found] == [task.id]
+
+    with raw(mongodb_url) as client:
+        filled = client.get_default_database()["filled_fields"].find_one({"_id": "orch_task"})
+        assert filled is not None
+        assert "state" in filled["fields"]
 
 
 async def test_a_field_another_udl_wrote_meanwhile_is_kept(

@@ -8,10 +8,10 @@ import { KeyLink } from "../keyLink";
 import {
 	asSize,
 	type DayProgress,
+	dayProgressOf,
 	type FeatureProgress,
 	type ModelRow,
 	progressBar,
-	progressReportOf,
 	progressWords,
 	type RecentTask,
 	STATES,
@@ -328,12 +328,12 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 		const request = ++dayRequest.current;
 		setDayError(null);
 		void ctx
-			.call("orch_progress", { project: wanted, day: chosen })
+			.call("orch_progress_day", { project: wanted, day: chosen })
 			.then((answer) => {
 				if (request !== dayRequest.current) {
 					return;
 				}
-				setDay(progressReportOf(answer).day);
+				setDay(dayProgressOf(answer));
 			})
 			.catch((reason: unknown) => {
 				if (request !== dayRequest.current) {

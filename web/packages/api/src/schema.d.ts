@@ -2449,6 +2449,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/delete_report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete a supervisor's report (45.33): its author or somebody who may write to its
+         * @description Delete a supervisor's report (45.33): its author or somebody who may write to its
+         *     project may do so.
+         */
+        post: operations["orch_delete_report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/drop_action": {
         parameters: {
             query?: never;
@@ -3251,6 +3272,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/progress_day": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The tasks merged on one day of a project (45.5), reading only that day.
+         * @description The tasks merged on one day of a project (45.5), reading only that day.
+         */
+        post: operations["orch_progress_day"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/promote": {
         parameters: {
             query?: never;
@@ -3469,6 +3510,47 @@ export interface paths {
          *     An agent says its piece only on a question it asked or one asked of it.
          */
         post: operations["orch_reply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Write a supervisor's report (45.33): what is going on, for the project's dashboard.
+         * @description Write a supervisor's report (45.33): what is going on, for the project's dashboard.
+         */
+        post: operations["orch_report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Supervisor reports, newest first, in pages (45.33), for one project or for every
+         * @description Supervisor reports, newest first, in pages (45.33), for one project or for every
+         *     project the caller may read (whole projects only).
+         */
+        post: operations["orch_reports"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3791,14 +3873,14 @@ export interface paths {
         /**
          * Create or edit an agent, by its name: what is not given is kept, a new one needs a
          * @description Create or edit an agent, by its name: what is not given is kept, a new one needs a
-         *     title and a runner, and `manager: ""` makes it report to the humans (admin).
+         *     title and a runner, and `manager: ""` makes it report to the humans (62.14).
          *
-         *     A new agent belongs to whoever makes it (the person behind an agent or a chat caller).
-         *     Only a hub admin or the server's owner may give an agent to somebody else; only the
-         *     server's owner may give it to the server's owner (`owner: ""` is None). When the owner
-         *     changes, the agent's tokens are deleted, since it then acts with the new owner's rights.
-         *     A manager must be another agent whose role is manager, and no chain of managers may
-         *     reach itself (what storing one checks).
+         *     Anyone with `orch.agents` may do this, within what it holds itself: a maker without
+         *     `orch.admin` can only use `like` on itself, one below it or one of its own; it cannot
+         *     hand on a role or a project it does not hold, cannot change the machine, harness,
+         *     options, model connection or limits, cannot edit itself or one above it, and is
+         *     counted against `agents_per_maker`. A hub admin or the server's owner is not bound
+         *     by those limits.
          */
         post: operations["orch_set_agent"];
         delete?: never;
@@ -5480,6 +5562,8 @@ export interface components {
              * @default local
              */
             host: string;
+            /** @description The agent or person that made it (None: made before 62.14, or by udl itself). */
+            made_by?: components["schemas"]["Name"] | null;
             /** @description The agent it reports to (None: the humans), whose role must be manager. */
             manager?: components["schemas"]["Name"] | null;
             /** @description What it may do for its reports, when it is a manager (O-D10). */
@@ -5540,6 +5624,18 @@ export interface components {
         AgentInfo: {
             /** @description The agent. */
             agent: components["schemas"]["Agent"];
+            /**
+             * Can Control
+             * @description Whether the caller may pause, edit, delete or issue a token for this agent.
+             * @default false
+             */
+            can_control: boolean;
+            /**
+             * Can Like
+             * @description Whether the caller may use this agent as `like` (62.14).
+             * @default false
+             */
+            can_like: boolean;
             /**
              * Current Model
              * @description The model it is on now: its session's, or its first choice when it has none (44.2).
@@ -5657,6 +5753,54 @@ export interface components {
              * @default
              */
             usage: string;
+        };
+        /**
+         * AgentReportInfo
+         * @description A supervisor's report as an operation answers it (45.33).
+         */
+        AgentReportInfo: {
+            /** @description The agent that wrote it, when an agent did. */
+            agent?: components["schemas"]["Name"] | null;
+            /**
+             * At
+             * Format: date-time
+             * @description When it was written.
+             */
+            at: string;
+            /**
+             * Author
+             * @description Who wrote it: an agent's name, or `user:<handle>`.
+             * @default
+             */
+            author: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description Its id.
+             */
+            id: string;
+            /**
+             * Period From
+             * @description The start of the period it covers.
+             */
+            period_from?: string | null;
+            /**
+             * Period To
+             * @description The end of the period it covers.
+             */
+            period_to?: string | null;
+            /** @description The project it is about. */
+            project: components["schemas"]["Name"];
+            /**
+             * Session
+             * @description The session the agent wrote it in, when it has one.
+             */
+            session?: string | null;
+            /**
+             * Text
+             * @description What it says, as markdown.
+             */
+            text: string;
         };
         /**
          * AgentRole
@@ -5825,6 +5969,18 @@ export interface components {
          * @description Every agent, each as `AgentInfo` answers one.
          */
         Agents: {
+            /**
+             * Can Admin
+             * @description Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited).
+             * @default false
+             */
+            can_admin: boolean;
+            /**
+             * Can Make
+             * @description Whether the caller may make or change agents (`orch.agents` on the workspace).
+             * @default false
+             */
+            can_make: boolean;
             /**
              * Items
              * @description The agents, by name.
@@ -7602,6 +7758,18 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description Its project's name (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+        };
+        /**
+         * DeleteReportRequest
+         * @description Deleting a supervisor's report (45.33).
+         */
+        DeleteReportRequest: {
+            /**
+             * Id
+             * Format: uuid
+             * @description The report's id.
+             */
+            id: string;
         };
         /** Deleted */
         Deleted: {
@@ -11363,6 +11531,11 @@ export interface components {
          */
         ManagerPowers: {
             /**
+             * Agents
+             * @default false
+             */
+            agents: boolean;
+            /**
              * Answer
              * @default false
              */
@@ -11403,6 +11576,11 @@ export interface components {
              * @description The caller's handle, or owner.
              */
             name: string;
+            /**
+             * Public Url
+             * @description The hub's public address, when it has one.
+             */
+            public_url?: string | null;
             /**
              * Role
              * @description The caller's role in the workspace.
@@ -12962,8 +13140,6 @@ export interface components {
          *     models and the tasks merged lately.
          */
         Progress: {
-            /** @description The tasks merged on the day asked for (None when no day was asked for). */
-            day?: components["schemas"]["DayProgress"] | null;
             /**
              * Estimate Ratio
              * @description The median of actual ÷ estimated over them (how far the estimates are off).
@@ -13016,6 +13192,20 @@ export interface components {
             tasks?: components["schemas"]["TaskCounts"];
         };
         /**
+         * ProgressDayRequest
+         * @description Asking for the tasks merged on one day of a project (45.5).
+         */
+        ProgressDayRequest: {
+            /**
+             * Day
+             * Format: date
+             * @description The day whose merged tasks to list.
+             */
+            day: string;
+            /** @description The project. */
+            project: components["schemas"]["Name"];
+        };
+        /**
          * ProgressRequest
          * @description Asking for a project's progress.
          */
@@ -13026,11 +13216,6 @@ export interface components {
              * @default false
              */
             all: boolean;
-            /**
-             * Day
-             * @description The day whose merged tasks to list (None: none).
-             */
-            day?: string | null;
             /** @description The project. */
             project: components["schemas"]["Name"];
             /**
@@ -14195,6 +14380,89 @@ export interface components {
              */
             truncated: boolean;
         };
+        /**
+         * ReportRequest
+         * @description Writing a supervisor's report (45.33).
+         */
+        ReportRequest: {
+            /**
+             * Period From
+             * @description The start of the period it covers.
+             */
+            period_from?: string | null;
+            /**
+             * Period To
+             * @description The end of the period it covers.
+             */
+            period_to?: string | null;
+            /** @description The project (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Session
+             * @description The agent's session, when it writes from one.
+             */
+            session?: string | null;
+            /**
+             * Text
+             * @description What it says, as markdown (1 to 16 KiB).
+             */
+            text: string;
+        };
+        /**
+         * Reports
+         * @description Supervisor reports, newest first (45.33).
+         */
+        Reports: {
+            /**
+             * Newer
+             * @description How many reports are newer than `until` (0 without `until`).
+             * @default 0
+             */
+            newer: number;
+            /**
+             * Oldest At
+             * @description The oldest report's time, for a date field's first day.
+             */
+            oldest_at?: string | null;
+            /** @description The project asked for, or None for every project. */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Reports
+             * @description The page of reports, newest first.
+             */
+            reports?: components["schemas"]["AgentReportInfo"][];
+            /**
+             * Total
+             * @description How many reports there are in all, before the page.
+             * @default 0
+             */
+            total: number;
+        };
+        /**
+         * ReportsRequest
+         * @description Asking for supervisor reports, newest first, in pages (45.33).
+         */
+        ReportsRequest: {
+            /**
+             * Limit
+             * @description How many to list at most (at most 100).
+             * @default 50
+             */
+            limit: number;
+            /**
+             * Offset
+             * @description How many to skip first.
+             * @default 0
+             */
+            offset: number;
+            /** @description The project they are of (None: every project the caller may read). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Until
+             * @description Only reports whose `at` is before this time (the end of a local day).
+             */
+            until?: string | null;
+        };
         RequestURL: string;
         /**
          * Requirement
@@ -15203,11 +15471,6 @@ export interface components {
          */
         ScheduleInfo: {
             /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
-            /**
              * Actions
              * @description The actions it runs when it fires.
              */
@@ -16048,6 +16311,11 @@ export interface components {
              */
             host?: string | null;
             /**
+             * @description Take how it runs (machine, harness, options, model, fallbacks and limits) from this
+             *     agent. A maker without `orch.admin` may only use itself, one below it, or one of its own.
+             */
+            like?: components["schemas"]["Name"] | null;
+            /**
              * Manager
              * @description The agent it reports to, or `""` for the humans.
              */
@@ -16115,6 +16383,8 @@ export interface components {
             ai_reads?: boolean | null;
             /** Automations */
             automations?: boolean | null;
+            /** Changed */
+            changed?: boolean | null;
             /** Changes */
             changes?: boolean | null;
             /** Credential */
@@ -16433,11 +16703,6 @@ export interface components {
         /** SetScheduleRequestBody */
         SetScheduleRequestBody: {
             /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
-            /**
              * Actions
              * @description The actions it runs when it fires (through its subscription, `schedule:<name>`); [] runs
              *     none; leaving it out keeps those it runs.
@@ -16500,11 +16765,6 @@ export interface components {
         };
         /** SetSubscriptionRequestBody */
         SetSubscriptionRequestBody: {
-            /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
             /**
              * Accounts
              * @description The accounts whose events it wants (e.g. gmail:work); none: every account's.
@@ -17241,11 +17501,6 @@ export interface components {
          * @description A subscription.
          */
         SubscriptionInfo: {
-            /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
             /**
              * Accounts
              * @description The accounts whose events it wants (e.g. gmail:work); none: every account's.
@@ -28311,6 +28566,84 @@ export interface operations {
             };
         };
     };
+    orch_delete_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Deleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_drop_action: {
         parameters: {
             query?: never;
@@ -31171,6 +31504,84 @@ export interface operations {
             };
         };
     };
+    orch_progress_day: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProgressDayRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DayProgress"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_promote: {
         parameters: {
             query?: never;
@@ -31893,6 +32304,162 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Message"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentReportInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_reports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reports"];
                 };
             };
             /** @description Bad Request */
