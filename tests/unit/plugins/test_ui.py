@@ -162,7 +162,7 @@ def test_a_point_the_shell_does_not_know_is_a_problem(tmp_path: Path) -> None:
         of(folder)
 
 
-@pytest.mark.parametrize("sdk", ["^2.0", "^1.2", "1.0", ">=1.0", "^0.9"])
+@pytest.mark.parametrize("sdk", ["^2.0", "^1.3", "1.0", ">=1.0", "^0.9"])
 def test_an_sdk_range_the_shell_does_not_have_is_a_problem(tmp_path: Path, sdk: str) -> None:
     folder = bundle(tmp_path, sdk=sdk)
 

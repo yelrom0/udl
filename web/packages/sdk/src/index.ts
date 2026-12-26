@@ -34,7 +34,23 @@ export {
 } from "./schema";
 
 /** The SDK's version: what a manifest's `sdk` range (`^MAJOR.MINOR`) is checked against. */
-export const version = "1.1.0";
+export const version = "1.2.0";
+
+/** A crumb: a page on the way here, or (the last) the page itself, which is never a link. */
+export type Crumb = {
+	readonly label: string;
+	/** Where the crumb goes; the page itself has none. */
+	readonly href?: string | undefined;
+};
+
+/** A page visited in this tab, as the shell remembers it for the way back (45.14). */
+export type VisitedPage = {
+	readonly path: string;
+	readonly address: string;
+	readonly title: string;
+	/** The workspace the page belongs to (`default` when its address names none). */
+	readonly workspace: string;
+};
 
 /** JSON, as the API sends it. */
 export type JsonValue =
@@ -85,6 +101,10 @@ export type UIContext = {
 	/** Calls any operation by name: what an operation a plugin's plugin adds is reached by.
 	 * A failed call throws an error carrying udl's `status` and `info` (`code`, `message`, `hint`). */
 	call(name: string, request?: JsonObject): Promise<JsonValue>;
+	/** Calls any operation in another workspace the person may open: the request carries that
+	 * workspace's `X-UDL-Workspace`, never the one the page is showing. Only for a workspace
+	 * `/session/workspaces` names; the server checks the person may open it all the same. */
+	callIn(workspace: string, name: string, request?: JsonObject): Promise<JsonValue>;
 	/** The shared live connection. */
 	events: EventSource;
 	theme: Theme;
@@ -92,6 +112,12 @@ export type UIContext = {
 	 * `person` is `{ id: string | null }`: the signed-in person's id (or `"key"`), null signed out. */
 	stores: Readonly<Record<string, Store>>;
 	navigate(to: string): void;
+	/** The last address this tab had for `path` (like `/p/orch/board`), as it was left. */
+	lastAddress(path: string): string | null;
+	/** The page this tab came from, when there is one before this one. */
+	cameFrom(): VisitedPage | null;
+	/** Remember the title of the page being drawn, for the way back to it. */
+	remember?(title: string): void;
 	/** Put a live count on one of this plugin's own nav entries, or take it off with `null`
 	 * (29.7's question count). `route` is the route as its manifest declares it. */
 	setNavCount(route: string, count: number | null): void;

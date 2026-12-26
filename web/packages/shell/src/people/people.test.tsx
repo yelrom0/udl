@@ -192,6 +192,7 @@ beforeEach(() => {
 	preferences.getState().clear();
 	clear();
 	localStorage.clear();
+	sessionStorage.clear();
 	registerPlugins([]);
 	setGenerated(null, null);
 	plugins.setState({ counts: {}, loaded: true, manifests: [], problems: [], errors: [] });
