@@ -105,7 +105,7 @@ describe("the models in use table", () => {
 							},
 						],
 					}
-				: undefined,
+				: null,
 		);
 		render(
 			<ModelsInUse
@@ -123,7 +123,7 @@ describe("the models in use table", () => {
 			if (name === "orch_models_in_use") {
 				throw new Error("the orchestrator is not installed");
 			}
-			return undefined;
+			return null;
 		});
 		render(<ModelsInUse ctx={fake.ctx} modelHref={() => "#"} />);
 		expect(await screen.findByText("the orchestrator is not installed")).toBeTruthy();
