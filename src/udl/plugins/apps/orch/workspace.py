@@ -715,6 +715,8 @@ async def run_gate(
                     containerfile=containerfile,
                     tmp_dir=tmp_dir,
                     labels=[f"udl-guard={temp_job_id}"],
+                    network=network,
+                    memory=memory,
                 )
             if not chosen_image:
                 raise NotAllowed("A guard that runs in a container needs an image")
