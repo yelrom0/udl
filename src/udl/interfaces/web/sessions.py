@@ -78,6 +78,7 @@ from udl.people.tokens import AccessTokens
 # The cookie the browser keeps, and the header a script must add to a write that uses it.
 SESSION_COOKIE: Final = "udl_session"
 SESSION_COOKIE_HTTPS: Final = "__Host-udl_session"
+DEVICE_WAITING_COOKIE: Final = "udl_device_waiting"
 CSRF_HEADER: Final = "X-UDL-CSRF"
 CSRF_VALUE: Final = "1"
 

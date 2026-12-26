@@ -12,6 +12,7 @@ import {
 	type Account,
 	type AISetupInfo,
 	changePassword,
+	confirmAddPassword,
 	confirmTotp,
 	createToken,
 	endOtherSessions,
@@ -27,6 +28,7 @@ import {
 	revokeSession,
 	revokeToken,
 	said,
+	startAddPassword,
 	startTotpSetup,
 	verifyPasskeyRegistration,
 } from "../people/api";
@@ -43,6 +45,7 @@ import { ask } from "../stores/confirms";
 import { useNav } from "../stores/plugins";
 import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
+import { basePath } from "../workspace";
 
 export const Route = createFileRoute("/account")({
 	component: AccountPage,
@@ -515,7 +518,7 @@ function PasskeysSection({
 			)}
 			{onlyWayIn ? (
 				<p className="text-xs opacity-70">
-					This is your only way in, so it can't be removed. Add another passkey first.
+					This is your only way in, so it can't be removed. Add another passkey or a password first.
 				</p>
 			) : null}
 			<p className="text-xs opacity-70">
@@ -552,6 +555,8 @@ const NOTICE_WORDS: Record<string, string> = {
 	member_removed: "You were removed from a workspace",
 	hub_admin_given: "You were made a hub admin",
 	hub_admin_taken: "Your hub admin rights were taken away",
+	signed_in_elsewhere: "Another device was signed in to your account",
+	password_added: "A password was added to your account",
 };
 
 function noticeWords(notice: AccessNoticeInfo): string {
@@ -627,13 +632,18 @@ function NoticesSection() {
 							<li
 								key={one.id}
 								className="rounded-box bg-base-200 p-3 text-sm"
-								aria-label={`${noticeWords(one)}, by ${one.by}, ${whenDate(one.at)}${one.seen ? "" : ", unseen"}`}
+								aria-label={`${noticeWords(one)}, ${one.what === "signed_in_elsewhere" ? "with" : "by"} ${one.by}, ${whenDate(one.at)}${one.seen ? "" : ", unseen"}`}
 							>
 								<p className="font-medium break-words">{noticeWords(one)}</p>
 								<p className="text-xs opacity-70">
-									By {one.by} · {whenDate(one.at)}
+									{one.what === "signed_in_elsewhere" ? "With" : "By"} {one.by} · {whenDate(one.at)}
 									{one.seen ? "" : " · unseen"}
 								</p>
+								{one.what === "signed_in_elsewhere" || one.what === "password_added" ? (
+									<a className="link text-xs" href={`${basePath()}/account`}>
+										Account
+									</a>
+								) : null}
 							</li>
 						))}
 					</ul>
@@ -666,11 +676,137 @@ function PasswordSection({
 }) {
 	const [next, setNext] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [pending, setPending] = useState<{ secret: string } | null>(null);
+	const [password, setPassword] = useState("");
+	const [code, setCode] = useState("");
+	const [newCodes, setNewCodes] = useState<readonly string[] | null>(null);
+
+	const start = () => {
+		setBusy(true);
+		onProblem(null);
+		onNotice(null);
+		setNewCodes(null);
+		void startAddPassword()
+			.then((answer) => {
+				setPending(answer);
+				setPassword("");
+				setCode("");
+			})
+			.catch((error: unknown) => onProblem(said(error)))
+			.finally(() => setBusy(false));
+	};
+
+	const confirmAdd = () => {
+		if (pending === null) {
+			return;
+		}
+		if (password.length < 8) {
+			onProblem("Use at least 8 characters for the password.");
+			return;
+		}
+		if (code.trim() === "") {
+			onProblem("Enter the code from your authenticator app.");
+			return;
+		}
+		setBusy(true);
+		onProblem(null);
+		onNotice(null);
+		void confirmAddPassword(password, code)
+			.then(async (codes) => {
+				setNewCodes(codes);
+				setPending(null);
+				setPassword("");
+				setCode("");
+				await reload();
+				onNotice("Password added.");
+			})
+			.catch((error: unknown) => onProblem(said(error)))
+			.finally(() => setBusy(false));
+	};
 
 	if (!account.has_password) {
 		return (
 			<Card title="Password">
+				{newCodes === null ? null : (
+					<RecoveryCodes codes={newCodes} onDone={() => setNewCodes(null)} />
+				)}
 				<p className="text-sm">This account has no password. Sign in with your passkey.</p>
+				{account.passkeys.length === 0 ? null : pending === null ? (
+					<button
+						type="button"
+						className="btn btn-primary self-start"
+						disabled={busy}
+						onClick={start}
+					>
+						Add a password
+					</button>
+				) : (
+					<div className="space-y-3">
+						<div className="flex flex-col items-start gap-3 sm:flex-row">
+							<QrCode
+								text={totpAddress(account.user.handle, pending.secret)}
+								label={`QR code for ${account.user.handle}'s authenticator app`}
+							/>
+							<div className="min-w-0">
+								<p className="text-xs opacity-70">Secret</p>
+								<code className="break-all rounded-box bg-base-200 px-2 py-1 text-sm">
+									{pending.secret}
+								</code>
+							</div>
+						</div>
+						<p className="text-sm opacity-80">
+							Scan the QR code with your authenticator app, choose a password, then enter the first
+							code it shows. Nothing changes until the code is right.
+						</p>
+						<div>
+							<label className="label" htmlFor="account-add-password">
+								Password
+							</label>
+							<input
+								id="account-add-password"
+								className="input w-full"
+								type="password"
+								autoComplete="new-password"
+								value={password}
+								onChange={(event) => setPassword(event.target.value)}
+							/>
+							<p className="mt-1 text-xs opacity-60">At least 8 characters.</p>
+						</div>
+						<div>
+							<label className="label" htmlFor="account-add-password-code">
+								Code from your authenticator app
+							</label>
+							<input
+								id="account-add-password-code"
+								className="input w-full"
+								autoComplete="one-time-code"
+								value={code}
+								onChange={(event) => setCode(event.target.value)}
+							/>
+						</div>
+						<div className="flex flex-col gap-2 sm:flex-row">
+							<button
+								type="button"
+								className="btn btn-primary"
+								disabled={busy}
+								onClick={confirmAdd}
+							>
+								Add password
+							</button>
+							<button
+								type="button"
+								className="btn btn-ghost"
+								onClick={() => {
+									setPending(null);
+									setPassword("");
+									setCode("");
+								}}
+							>
+								Cancel
+							</button>
+						</div>
+					</div>
+				)}
 			</Card>
 		);
 	}
@@ -699,6 +835,9 @@ function PasswordSection({
 
 	return (
 		<Card title="Password">
+			{newCodes === null ? null : (
+				<RecoveryCodes codes={newCodes} onDone={() => setNewCodes(null)} />
+			)}
 			<form
 				className="space-y-3"
 				onSubmit={(event) => {
@@ -953,6 +1092,9 @@ function SessionsSection({
 							<p className="font-medium break-words">
 								{item.user_agent || "Unknown device"}{" "}
 								{item.current ? <span className="badge badge-sm">This session</span> : null}
+								{item.signed_in_with === "another_device" ? (
+									<span className="badge badge-sm">signed in with another device</span>
+								) : null}
 							</p>
 							<p className="text-xs break-all opacity-70">
 								{item.ip} · started {when(item.created_at)} · last seen {when(item.last_seen_at)}
@@ -969,14 +1111,25 @@ function SessionsSection({
 					</li>
 				))}
 			</ul>
-			<button
-				type="button"
-				className="btn btn-outline self-start"
-				disabled={busy !== null || others === 0}
-				onClick={endOthers}
-			>
-				End all other sessions
-			</button>
+			<div className="flex flex-wrap gap-2">
+				<button
+					type="button"
+					className="btn btn-outline self-start"
+					onClick={() => {
+						void navigate({ to: "/another-device" });
+					}}
+				>
+					Sign in another device
+				</button>
+				<button
+					type="button"
+					className="btn btn-outline self-start"
+					disabled={busy !== null || others === 0}
+					onClick={endOthers}
+				>
+					End all other sessions
+				</button>
+			</div>
 		</Card>
 	);
 }

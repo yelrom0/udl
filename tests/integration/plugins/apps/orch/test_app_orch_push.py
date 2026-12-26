@@ -47,9 +47,10 @@ from udl.plugins.apps.orch.records import (
     TaskRecords,
 )
 from udl.plugins.apps.orch.sshsig import verify_commit
-from udl.plugins.apps.orch.workspace import prepare
-from udl.plugins.integrations.base import AccountStatus, ConnectMethod
-from udl.plugins.integrations.github.plugin import GitHubIntegration
+from udl.plugins.apps.orch.workspace import check_checks, check_push, prepare
+from udl.plugins.integrations.base import AccountHandle, AccountStatus, ConnectMethod
+from udl.plugins.integrations.github import signing
+from udl.plugins.integrations.github.plugin import GitHubIntegration, GitHubOptions
 from udl.plugins.registry import APPS, INTEGRATIONS, PluginRegistry
 
 AGENT = "deepseek-b"
@@ -667,6 +668,182 @@ async def _two_commits(service: UDLService) -> tuple[Path, str, list[str]]:
     _, _, first = await _commit_again(service, "one.txt")
     path, branch, second = await _commit_again(service, "two.txt")
     return path, branch, [first, second]
+
+
+async def test_check_checks_reads_the_remote_tip_from_the_bare_repository(
+    service: UDLService, server: GitServer, as_agent: None
+) -> None:
+    found = await TaskRecords(AppRecords(service.db)).task("udl", "F-1.1")
+    assert found is not None and found.worktree is not None and found.branch is not None  # noqa: PT018
+    records = AppRecords(service.db)
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert repo is not None
+    bare = server.root / "acme" / "widgets.git"
+    main = _git(bare, "rev-parse", "refs/heads/main")
+    _git(bare, "update-ref", f"refs/heads/{found.branch}", main)
+    shell = await service.hosts.shell("local")
+
+    checked = await check_checks(found, repo=repo, shell=shell, records=records, service=service)
+    assert checked.origin_sha == main
+
+    _git(bare, "update-ref", "-d", f"refs/heads/{found.branch}")
+    checked = await check_checks(found, repo=repo, shell=shell, records=records, service=service)
+    assert checked.origin_sha == ""
+
+
+async def test_prepare_with_a_key_turns_signing_off_in_a_new_worktree(
+    service: UDLService, tmp_path: Path
+) -> None:
+    checkout = tmp_path / "checkout"
+    for key, value in (
+        ("commit.gpgsign", "true"),
+        ("gpg.format", "ssh"),
+        ("gpg.ssh.program", "/bin/false"),
+        ("user.signingkey", "/nowhere/key.pub"),
+    ):
+        _git(checkout, "config", key, value)
+    await _with_key(service)
+    records = AppRecords(service.db)
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert repo is not None
+    task = Task(project="udl", feature="F-1", key="F-1.2", title="A new one", repo="udl")
+    made = await prepare(
+        task,
+        repo=repo,
+        host=Host.local(str(tmp_path / "work")),
+        shell=await service.hosts.shell("local"),
+        service=service,
+    )
+    assert _signs(Path(made.path)) == "false"
+    assert _git(checkout, "config", "--get", "extensions.worktreeConfig") == "true"
+    assert _signs(checkout) == "true"
+
+
+async def test_prepare_with_a_key_turns_signing_off_in_a_reused_worktree(
+    service: UDLService, tmp_path: Path
+) -> None:
+    checkout = tmp_path / "checkout"
+    for key, value in (
+        ("commit.gpgsign", "true"),
+        ("gpg.format", "ssh"),
+        ("gpg.ssh.program", "/bin/false"),
+        ("user.signingkey", "/nowhere/key.pub"),
+    ):
+        _git(checkout, "config", key, value)
+    await _with_key(service)
+    path = await _prepared_again(service, tmp_path)
+    assert _signs(path) == "false"
+    assert _signs(checkout) == "true"
+
+
+async def test_prepare_without_a_key_leaves_the_persons_signing_alone(
+    service: UDLService, tmp_path: Path
+) -> None:
+    checkout = tmp_path / "checkout"
+    _git(checkout, "config", "commit.gpgsign", "true")
+    records = AppRecords(service.db)
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert repo is not None
+    task = Task(project="udl", feature="F-1", key="F-1.3", title="No key", repo="udl")
+    made = await prepare(
+        task,
+        repo=repo,
+        host=Host.local(str(tmp_path / "work")),
+        shell=await service.hosts.shell("local"),
+        service=service,
+    )
+    assert _signs(Path(made.path)) == "true"
+
+
+async def test_prepare_with_sign_commits_off_leaves_the_persons_signing_alone(
+    service: UDLService, tmp_path: Path
+) -> None:
+    checkout = tmp_path / "checkout"
+    _git(checkout, "config", "commit.gpgsign", "true")
+    await _with_key(service)
+    records = AppRecords(service.db)
+    repos = RepoRecords(records)
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    await repos.save_repo(repo.model_copy(update={"sign_commits": False}))
+    path = await _prepared_again(service, tmp_path)
+    assert _signs(path) == "true"
+
+
+async def test_check_push_signs_the_commits_with_the_accounts_key(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private = await _with_key(service)
+    reads = 0
+    real = signing.private_half
+
+    async def counted(account: AccountHandle[GitHubOptions]) -> bytes | None:
+        nonlocal reads
+        reads += 1
+        return await real(account)
+
+    monkeypatch.setattr(signing, "private_half", counted)
+    path, branch, mine = await _two_commits(service)
+    facts = [_facts(path, sha) for sha in mine]
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert task is not None
+    assert repo is not None
+    checked = await check_push(
+        task,
+        repo=repo,
+        shell=await service.hosts.shell("local"),
+        records=records,
+        service=service,
+    )
+    assert reads == 1
+    assert checked.sha != mine[-1]
+    signed = _git(path, "rev-list", "--reverse", f"origin/main..refs/heads/{branch}").split()
+    assert signed[-1] == checked.sha
+    assert all(verify_commit(_raw(path, sha), private) for sha in signed)
+    assert [_facts(path, sha) for sha in signed] == facts
+
+
+async def test_check_push_without_a_key_leaves_the_commits_unsigned(
+    service: UDLService,
+) -> None:
+    _path, _branch, mine = await _two_commits(service)
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert task is not None
+    assert repo is not None
+    checked = await check_push(
+        task,
+        repo=repo,
+        shell=await service.hosts.shell("local"),
+        records=records,
+        service=service,
+    )
+    assert checked.sha == mine[-1]
+
+
+async def test_check_push_with_sign_commits_off_leaves_the_commits_unsigned(
+    service: UDLService,
+) -> None:
+    await _with_key(service)
+    records = AppRecords(service.db)
+    repos = RepoRecords(records)
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    repo = await repos.save_repo(repo.model_copy(update={"sign_commits": False}))
+    _path, _branch, mine = await _two_commits(service)
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    assert task is not None
+    checked = await check_push(
+        task,
+        repo=repo,
+        shell=await service.hosts.shell("local"),
+        records=records,
+        service=service,
+    )
+    assert checked.sha == mine[-1]
 
 
 async def test_a_push_signs_every_commit_of_the_task(

@@ -645,6 +645,7 @@ describe("the machines view (29.9)", () => {
 	});
 
 	it("reads the list again when a checked sign-in is done", async () => {
+		let finished = false;
 		const fake = fakeCtx((name) => {
 			if (name === "orch_runner_login") {
 				return {
@@ -665,8 +666,8 @@ describe("the machines view (29.9)", () => {
 						runner: "opencode",
 						prompt: "Sign in",
 						expects: "none",
-						done: true,
-						ok: true,
+						done: finished,
+						ok: finished ? true : null,
 					},
 				};
 			}
@@ -675,7 +676,12 @@ describe("the machines view (29.9)", () => {
 		const run = vi.fn(async () => answer);
 		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={run} />);
 		fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
-		fireEvent.click(await screen.findByRole("button", { name: "Check" }));
+		expect(await screen.findByText("Sign in")).toBeTruthy();
+		await waitFor(() =>
+			expect(fake.calls.some((call) => call.name === "orch_runner_login_status")).toBe(true),
+		);
+		finished = true;
+		fireEvent.click(screen.getByRole("button", { name: "Check" }));
 		await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
 	});
 });
