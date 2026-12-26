@@ -303,6 +303,30 @@ describe("the shell", () => {
 		}
 	});
 
+	it("keeps a visited address under its workspace base, and a crumb goes back to it (45.14)", async () => {
+		udl();
+		window.history.replaceState({}, "", "/ui/w/acme/settings?tab=2");
+		const router = createRouter({
+			routeTree,
+			basepath: "/ui/w/acme",
+			history: createMemoryHistory({ initialEntries: ["/ui/w/acme/settings?tab=2"] }),
+		});
+		onNavigate(routerNavigation(router.history, "/ui/w/acme"));
+		render(<RouterProvider router={router} />);
+		await waitFor(() => {
+			const entries = JSON.parse(sessionStorage.getItem("udl.visited") ?? "[]") as {
+				address?: string;
+			}[];
+			expect(entries.some((one) => one.address === "/ui/w/acme/settings?tab=2")).toBe(true);
+		});
+		await act(async () => {
+			await router.navigate({ to: "/accounts" });
+		});
+		const crumbs = await screen.findByRole("navigation", { name: "Breadcrumb" });
+		const settings = within(crumbs).getByRole("link", { name: "Settings" });
+		expect(settings.getAttribute("href")).toBe("/ui/w/acme/settings?tab=2");
+	});
+
 	it("draws an old settings address inside Settings (45.7)", async () => {
 		udl();
 		draw("/ui/plugins");

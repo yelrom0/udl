@@ -2,6 +2,7 @@ import type { Crumb, UIContext } from "@udl/ui-sdk";
 import { Breadcrumbs } from "@udl/ui-sdk/react";
 import { type ReactNode, useEffect } from "react";
 import { SearchBox } from "./searchBox";
+import { openWorkspace } from "./workspace";
 
 export type { Crumb } from "@udl/ui-sdk";
 
@@ -37,7 +38,7 @@ export function Page({ title, crumbs, ctx, query, children }: PageProps) {
 		ctx?.remember?.(title);
 	}, [ctx, title]);
 	const here = pathOf(window.location.pathname);
-	const workspace = /^\/ui\/w\/([^/]+)(?:\/|$)/.exec(window.location.pathname)?.[1] ?? "default";
+	const workspace = openWorkspace();
 	const previous = ctx?.cameFrom?.() ?? null;
 	const sameWorkspace = previous === null || previous.workspace === workspace;
 	const onTrail =
