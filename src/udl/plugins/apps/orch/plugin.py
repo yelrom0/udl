@@ -2595,7 +2595,7 @@ class Orch(AppPlugin[OrchSettings]):
                     hint="Use one of the roles there are: " + ", ".join(sorted(known)) + ".",
                 )
             given["access"] = access
-            given["manages"] = powers_for_access(access)
+            given["manages"] = await powers_for_access(access)
         elif found is not None and (
             (request.role is not None and request.role != found.role)
             or (request.manages is not None and request.manages != found.manages)
@@ -2614,7 +2614,7 @@ class Orch(AppPlugin[OrchSettings]):
                 kept = [name for name in found.access if name not in built_in_agent_roles]
                 access = kept + access
             given["access"] = access
-            given["manages"] = powers_for_access(access)
+            given["manages"] = await powers_for_access(access)
         owner_given = request.owner is not None
         new_owner: str | None = None
         if owner_given:
@@ -2671,7 +2671,7 @@ class Orch(AppPlugin[OrchSettings]):
                     )
                 )
                 given["access"] = access
-                given["manages"] = powers_for_access(access)
+                given["manages"] = await powers_for_access(access)
             found = stored.Agent(name=request.name, **given)
         else:
             if owner_given and new_owner != found.owner:
@@ -4289,8 +4289,9 @@ class Orch(AppPlugin[OrchSettings]):
                 secrets=ctx.service.secrets,
             )
         keeping = self._keep_links(ctx.records, ctx.events, ctx.service, ctx.stop)
+        owners = self._keep_automation_owners(ctx)
         if self.service is None:  # (an app made outside a service has no agents to dispatch to)
-            await keeping
+            await asyncio.gather(keeping, owners)
             return
         health = self.monitor(ctx.service)
         gates = gates_jobs.GateJobs(
@@ -4315,6 +4316,7 @@ class Orch(AppPlugin[OrchSettings]):
         try:
             await asyncio.gather(
                 keeping,
+                owners,
                 Dispatcher(
                     ctx,
                     harnesses=self.harnesses,
@@ -4327,6 +4329,39 @@ class Orch(AppPlugin[OrchSettings]):
         finally:
             self._gates = None
             self._mentions = None
+
+    async def _keep_automation_owners(self, ctx: AppContext) -> None:
+        """Listen for `automation.owner.missing` events from now on and make the admins' To
+        action for each, until `stop` is set (57.4)."""
+        from udl.plugins.apps.orch import actions as orch_actions
+
+        waiting = asyncio.ensure_future(asyncio.shield(ctx.stop.wait()))
+        try:
+            async with ctx.events.subscribe("automation.owner.missing") as subs:
+                while True:
+                    try:
+                        event = await _first(subs.__anext__(), waiting)
+                    except StopAsyncIteration:
+                        return
+                    if event is None or not isinstance(event, AppEvent):
+                        return
+                    action = event.data.get("action")
+                    if not isinstance(action, str):
+                        continue
+                    try:
+                        await orch_actions.take_over_automation(ctx.records, action)
+                    except Exception:
+                        log.warning(
+                            "Could not make a to-do for automation %s", action, exc_info=True
+                        )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("watching automation.owner.missing for orch", exc_info=True)
+        finally:
+            waiting.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await waiting
 
     async def _keep_links(
         self,
@@ -4594,6 +4629,7 @@ class Orch(AppPlugin[OrchSettings]):
             features=request.features,
             asked_by=await self._asker(request.task, project=project),
             clock=self.clock,
+            service=self.service,
         )
         return _question(found)
 
@@ -4607,6 +4643,7 @@ class Orch(AppPlugin[OrchSettings]):
             reason=request.reason,
             asked_by=await self._asker(request.task, project=project),
             clock=self.clock,
+            service=self.service,
         )
         return _question(found)
 
@@ -4663,6 +4700,7 @@ class Orch(AppPlugin[OrchSettings]):
             key=request.key,
             why=request.why,
             by=_principal(),
+            service=self.service,
         )
         return _question(found)
 

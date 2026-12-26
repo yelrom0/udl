@@ -13743,11 +13743,6 @@ export interface components {
          */
         ScheduleInfo: {
             /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
-            /**
              * Actions
              * @description The actions it runs when it fires.
              */
@@ -14901,11 +14896,6 @@ export interface components {
         /** SetScheduleRequestBody */
         SetScheduleRequestBody: {
             /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
-            /**
              * Actions
              * @description The actions it runs when it fires (through its subscription, `schedule:<name>`); [] runs
              *     none; leaving it out keeps those it runs.
@@ -14967,11 +14957,6 @@ export interface components {
         };
         /** SetSubscriptionRequestBody */
         SetSubscriptionRequestBody: {
-            /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
             /**
              * Accounts
              * @description The accounts whose events it wants (e.g. gmail:work); none: every account's.
@@ -15690,11 +15675,6 @@ export interface components {
          * @description A subscription.
          */
         SubscriptionInfo: {
-            /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
             /**
              * Accounts
              * @description The accounts whose events it wants (e.g. gmail:work); none: every account's.

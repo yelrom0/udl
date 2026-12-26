@@ -43,6 +43,7 @@ from udl.plugins.apps.orch.records import (
     HumanAction,
     Note,
     NoteRecords,
+    Project,
     ProjectRecords,
     Task,
     TaskRecords,
@@ -57,6 +58,7 @@ __all__ = [
     "finish",
     "for_task",
     "set_action",
+    "take_over_automation",
 ]
 
 log = logging.getLogger(__name__)
@@ -175,6 +177,31 @@ async def set_action(
         assignee=assignee,
     )
     return await actions.save_action(planned)
+
+
+async def take_over_automation(records: AppRecords, action: str) -> HumanAction | None:
+    """Ask the admins of the first project (by name) to take over an automation whose owner
+    can no longer run it: one open To action per automation while it stays open."""
+    projects = sorted(await records.list(Project), key=lambda one: one.name)
+    if not projects:
+        return None
+    title = f"Take over automation {action!r}"
+    open_actions = await records.list(HumanAction, RecordQuery(where={"state": ActionState.OPEN}))
+    if any(one.title == title for one in open_actions):
+        return None
+    return await set_action(
+        ActionRecords(records),
+        project=projects[0].name,
+        title=title,
+        text=(
+            f"The person who saved the automation {action!r} can no longer run it. "
+            "Give it a new owner, or change what it runs as."
+        ),
+        when=ActionWhen.NOW,
+        after=None,
+        task=None,
+        assignee=None,
+    )
 
 
 async def plan_action(

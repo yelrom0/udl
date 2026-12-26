@@ -16581,14 +16581,6 @@
         "additionalProperties": false,
         "description": "A schedule.",
         "properties": {
-          "access": {
-            "description": "The access roles its runs hold (57.4).",
-            "items": {
-              "type": "string"
-            },
-            "title": "Access",
-            "type": "array"
-          },
           "actions": {
             "description": "The actions it runs when it fires.",
             "items": {
@@ -18965,14 +18957,6 @@
       "SetScheduleRequestBody": {
         "additionalProperties": false,
         "properties": {
-          "access": {
-            "description": "The access roles its runs hold (57.4).",
-            "items": {
-              "type": "string"
-            },
-            "title": "Access",
-            "type": "array"
-          },
           "actions": {
             "anyOf": [
               {
@@ -19078,14 +19062,6 @@
       "SetSubscriptionRequestBody": {
         "additionalProperties": false,
         "properties": {
-          "access": {
-            "description": "The access roles its runs hold (57.4).",
-            "items": {
-              "type": "string"
-            },
-            "title": "Access",
-            "type": "array"
-          },
           "accounts": {
             "anyOf": [
               {
@@ -20426,14 +20402,6 @@
         "additionalProperties": false,
         "description": "A subscription.",
         "properties": {
-          "access": {
-            "description": "The access roles its runs hold (57.4).",
-            "items": {
-              "type": "string"
-            },
-            "title": "Access",
-            "type": "array"
-          },
           "accounts": {
             "anyOf": [
               {
