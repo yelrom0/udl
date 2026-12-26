@@ -4,10 +4,8 @@
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-
+import { ErrorCard, TimeAgo } from "@udl/ui";
 import { api, given } from "../api";
-import { ErrorCard } from "../components/ErrorCard";
-import { TimeAgo } from "../components/TimeAgo";
 import { UDL } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
 import { useLive } from "../stores/live";

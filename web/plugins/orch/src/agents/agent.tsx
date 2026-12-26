@@ -6,6 +6,7 @@ import { agentCrumbs } from "../crumbs";
 import { counted } from "../format";
 import { useAgent, useReading, useSession } from "../hooks";
 import { asObject, asText, messageOf } from "../json";
+import { Markdown } from "../markdown";
 import { type AgentUsage, switchedNote } from "../model";
 import { ModelLink } from "../modelLink";
 import { Page, Said } from "../page";
@@ -364,9 +365,11 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 								</Section>
 							)}
 							<Section id="brief" label="Its brief" page={page} title="Brief">
-								<p className="whitespace-pre-wrap text-sm">
-									{agent.brief === "" ? "It has no brief." : agent.brief}
-								</p>
+								{agent.brief === "" ? (
+									<p className="text-sm opacity-70">It has no brief.</p>
+								) : (
+									<Markdown compact text={agent.brief} />
+								)}
 							</Section>
 							<Section id="powers" label="Its powers" page={page} title="Powers">
 								{agent.role === "manager" ? (

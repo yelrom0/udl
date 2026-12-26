@@ -4,7 +4,7 @@
  * has its own trail in `PluginPage`.
  */
 
-import { Breadcrumbs } from "@udl/ui-sdk/react";
+import { Breadcrumbs } from "@udl/ui";
 import { shellTrail } from "../plugins/trails";
 import { crumbHref, wayBack } from "../stores/visited";
 import { basePath } from "../workspace";

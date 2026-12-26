@@ -11,8 +11,8 @@
  */
 
 import { createFileRoute, useParams } from "@tanstack/react-router";
+import { Placeholder } from "@udl/ui";
 import { useEffect } from "react";
-import { Placeholder } from "../../../components/Placeholder";
 import { mayReadPlugin } from "../../../people/nav";
 import { usePeople } from "../../../people/store";
 import type { Importer } from "../../../plugins/load";

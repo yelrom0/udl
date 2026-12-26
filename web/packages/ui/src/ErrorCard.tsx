@@ -3,8 +3,6 @@
  * (`UdlError`), or the error's message, and a button to try again.
  */
 
-import { UdlError } from "@udl/api";
-
 export interface ErrorCardProps {
 	readonly error: unknown;
 	readonly onRetry?: () => void;
@@ -12,8 +10,16 @@ export interface ErrorCardProps {
 
 /** What to show for `error`: udl's message and hint, or the error's own message. */
 export function describe(error: unknown): { message: string; hint: string | null } {
-	if (error instanceof UdlError) {
-		return { message: error.info.message, hint: error.info.hint ?? null };
+	if (
+		typeof error === "object" &&
+		error !== null &&
+		"info" in error &&
+		typeof (error as { info?: { message?: unknown; hint?: unknown } }).info === "object"
+	) {
+		const info = (error as { info: { message?: unknown; hint?: unknown } }).info;
+		if (typeof info.message === "string") {
+			return { message: info.message, hint: typeof info.hint === "string" ? info.hint : null };
+		}
 	}
 	if (error instanceof Error) {
 		return { message: error.message, hint: null };

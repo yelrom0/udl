@@ -13,11 +13,12 @@
  * plugin or a page sent can run here.
  */
 
+import { TimeAgo } from "@udl/ui";
+import { LazyMarkdown } from "@udl/ui/lazy";
 import type { FieldSpec, GuidedOperation, JsonValue } from "@udl/ui-sdk";
 import { useMemo, useState } from "react";
 import { JsonTree } from "../components/JsonTree";
 import { Paged } from "../components/Paged";
-import { TimeAgo } from "../components/TimeAgo";
 import { usePeople } from "../people/store";
 import type { Registry } from "../plugins/registry";
 import { contributed, shellRegistry } from "../plugins/shell";
@@ -304,6 +305,9 @@ export function Value({ field, value }: ValueProps) {
 	}
 	if (field.widget === "number") {
 		return <span className="tabular-nums">{String(value)}</span>;
+	}
+	if (field.widget === "markdown" && typeof value === "string") {
+		return <LazyMarkdown compact text={value} />;
 	}
 	return <span>{String(value)}</span>;
 }

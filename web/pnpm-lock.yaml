@@ -260,6 +260,10 @@ importers:
         version: 7.13.0(typescript@5.9.3)
 
   packages/sdk:
+    dependencies:
+      '@udl/ui':
+        specifier: workspace:*
+        version: link:../ui
     devDependencies:
       '@testing-library/react':
         specifier: 16.3.3
@@ -303,6 +307,9 @@ importers:
       '@udl/api':
         specifier: workspace:*
         version: link:../api
+      '@udl/ui':
+        specifier: workspace:*
+        version: link:../ui
       '@udl/ui-sdk':
         specifier: workspace:*
         version: link:../sdk
@@ -396,6 +403,46 @@ importers:
         specifier: 5.1.0
         version: 5.1.0(@types/node@25.0.3)(@vitest/coverage-v8@5.1.0)(jsdom@31.0.1)(vite@8.3.8(@types/node@25.0.3)(jiti@2.7.0))
 
+  packages/ui:
+    dependencies:
+      dompurify:
+        specifier: 3.5.1
+        version: 3.5.1
+      marked:
+        specifier: 18.2.1
+        version: 18.2.1
+    devDependencies:
+      '@testing-library/react':
+        specifier: 16.3.3
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: 19.3.0
+        version: 19.3.0(@types/react@19.3.0)
+      '@udl/api':
+        specifier: workspace:*
+        version: link:../api
+      '@vitest/coverage-v8':
+        specifier: 5.1.0
+        version: 5.1.0(vitest@5.1.0)
+      jsdom:
+        specifier: 31.0.1
+        version: 31.0.1
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+      vite:
+        specifier: 8.3.8
+        version: 8.3.8(@types/node@25.0.3)(jiti@2.7.0)
+      vitest:
+        specifier: 5.1.0
+        version: 5.1.0(@types/node@25.0.3)(@vitest/coverage-v8@5.1.0)(jsdom@31.0.1)(vite@8.3.8(@types/node@25.0.3)(jiti@2.7.0))
+
   plugins/orch:
     dependencies:
       '@dnd-kit/core':
@@ -404,15 +451,12 @@ importers:
       '@dnd-kit/sortable':
         specifier: 10.0.0
         version: 10.0.0(@dnd-kit/core@6.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+      '@udl/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@udl/ui-sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
-      dompurify:
-        specifier: 3.5.1
-        version: 3.5.1
-      marked:
-        specifier: 18.2.1
-        version: 18.2.1
       react:
         specifier: 19.3.1
         version: 19.3.1

@@ -4,6 +4,8 @@
  * not have draws nothing — a plugin's icon is a hint, never the button's meaning.
  */
 
+import type { ReactElement } from "react";
+
 /** Each icon's own path, in lucide's 24 × 24 grid. */
 const PATHS: Readonly<Record<string, string>> = {
 	// (lucide's `message-square`.)
@@ -30,7 +32,7 @@ export function Icon({
 }: {
 	readonly name?: string | undefined;
 	readonly className?: string | undefined;
-}): React.ReactElement | null {
+}): ReactElement | null {
 	const path = name === undefined ? undefined : PATHS[name];
 	if (path === undefined) {
 		return null;

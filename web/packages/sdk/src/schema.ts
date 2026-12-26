@@ -171,6 +171,8 @@ function widgetOf(property: Schema): FieldWidget {
 			return "password";
 		case "duration":
 			return "duration";
+		case "markdown":
+			return "markdown";
 	}
 	if (asArray(property.enum) !== undefined) {
 		return "select";

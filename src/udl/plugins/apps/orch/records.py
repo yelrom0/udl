@@ -120,6 +120,8 @@ from udl.plugins.apps.orch.models import (
     PullState,
     QuestionState,
     Size,
+    Markdown,
+    MarkdownSpec,
     Spec,
     State,
     Tag,
@@ -173,14 +175,14 @@ class Project(Record):
 
     name: Name
     title: Title
-    description: str = ""
+    description: Markdown = ""
     merge: MergePolicy = MergePolicy.HUMAN
     """Who merges a ready PR (O-D3)."""
     promotion: Promotion = Field(default_factory=list)
     """The branches after the repo's base, in order; empty for udl."""
     review_bot: str | None = None
     """The review bot's login (e.g. claude[bot]), whose verdict a ready PR waits on."""
-    rules: str = ""
+    rules: Markdown = ""
     """The ground rules, as markdown, given to every agent on this project."""
     auto_merge: bool = False
     """Whether a merger merges this project's ready pulls by itself (28.7)."""
@@ -341,7 +343,7 @@ class Feature(Record):
     """Its key within the project (`F-<n>`, or an imported key like `22`)."""
     title: Title
     """What it is, in a line."""
-    spec: Spec = ""
+    spec: MarkdownSpec = ""
     """Its spec, as markdown."""
     status: FeatureStatus = "planned"
     """Where it is: its own setting, or what its tasks make it (`FeatureRecords` keeps it in
@@ -378,7 +380,7 @@ class Task(Record):
     """Its key within the project (`<feature key>.<n>`, or the key it was given)."""
     title: Title
     """What it is, in a line."""
-    spec: Spec = ""
+    spec: MarkdownSpec = ""
     """Its spec, as markdown (its card, when it was imported)."""
     task_kind: TaskKind = "build"
     """What kind of work it is: a build, a person's, or a review's. (Not `kind`: `kind` is the
@@ -447,7 +449,7 @@ class Note(Record):
     """The id of the record it is about."""
     note_kind: NoteKind = NoteKind.PROGRESS
     """What kind of note it is; `system` is what udl itself writes."""
-    text: str
+    text: Markdown
     """What it says, as markdown."""
     author: str = "udl"
     """Who wrote it: an agent's name, `user:<handle>`, or `udl`."""
@@ -597,7 +599,7 @@ class HumanAction(Record):
     """The project it belongs to."""
     title: Title
     """What is to be done, in a line."""
-    text: Text = ""
+    text: Markdown = ""
     """What it says, as markdown."""
     when: ActionWhen = ActionWhen.NOW
     """When it is due: now, after a task, or later."""
@@ -609,7 +611,7 @@ class HumanAction(Record):
     """The person it is for (`user:<handle>`), or None."""
     state: ActionState = ActionState.OPEN
     """Where it is: open, done or dropped."""
-    result: str | None = None
+    result: Markdown | None = None
     """What came of it: its result, or why it was dropped."""
 
     @classmethod
@@ -682,7 +684,7 @@ class Question(Record):
     """Who it is asked of: an agent's name (its manager), or `humans`."""
     title: Title
     """What it is, in a line."""
-    text: Text = ""
+    text: Markdown = ""
     """What it says, as markdown."""
     options: list[str] = Field(default_factory=list[str])
     """The answers it offers, when it offers any."""
@@ -692,11 +694,11 @@ class Question(Record):
     """The task it was asked in (a blocking one moves it to `blocked`)."""
     state: QuestionState = QuestionState.OPEN
     """Where it is: open, answered or closed."""
-    answer: str | None = None
+    answer: Markdown | None = None
     """The answer, once there is one."""
     answered_by: str | None = None
     """Who answered it: an agent's name, or `user:<handle>`."""
-    outcome: str | None = None
+    outcome: Markdown | None = None
     """What was done about it, when it is closed without an answer."""
     escalated: bool = False
     """Whether it was passed up from the agent it was asked of."""
@@ -730,7 +732,7 @@ class Message(Record):
 
     question: UUID
     """The id of the question it is said on."""
-    text: str
+    text: Markdown
     """What it says, as markdown."""
     author: str = ""
     """Who said it: an agent's name, `user:<handle>`, or `udl`."""
@@ -854,7 +856,7 @@ class Agent(Record):
     manager: Name | None = None
     manages: ManagerPowers = Field(default_factory=ManagerPowers)
     projects: list[Name] = Field(default_factory=list)
-    brief: str = ""
+    brief: Markdown = ""
     max_nudges: PositiveInt = 3
     max_open_tasks: int = Field(default=3, ge=1, le=10)
     """How many tasks it may have in progress at once (63.3): more wait on its queue."""
@@ -2365,7 +2367,7 @@ class Review(Record):
     """The commit it is about (the pull's head when the manager read it)."""
     verdict: ManagerVerdict
     """What the manager says: `approve`, or `changes`."""
-    reasons: str = ""
+    reasons: Markdown = ""
     """Why, as markdown (the changes it wants, or what it checked)."""
     by: str = ""
     """The manager's name."""

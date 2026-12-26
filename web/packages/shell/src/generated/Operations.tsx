@@ -13,6 +13,7 @@
  */
 
 import type { UdlApi } from "@udl/api";
+import { LazyMarkdown } from "@udl/ui/lazy";
 import { fieldsOf, type JsonObject, type JsonValue } from "@udl/ui-sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { changesOf } from "../plugins/changes";
@@ -232,7 +233,7 @@ export function OperationCard({
 						<span className="badge badge-error badge-sm">destructive</span>
 					)}
 				</h4>
-				{operation.summary !== "" && <p className="text-sm opacity-70">{operation.summary}</p>}
+				{operation.summary !== "" && <LazyMarkdown compact text={operation.summary} />}
 				{fields.length > 0 && (
 					<SchemaForm
 						schema={operation.request_schema}
