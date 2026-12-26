@@ -84,7 +84,7 @@ KILL_TIMEOUT: Final[float] = 1
 JOIN_TIMEOUT: Final[float] = 1
 # How long the server runs on its own before it stops itself, so a test that leaves it behind
 # does not leave it forever (Playwright's webServer stops it with SIGTERM, which it also takes).
-# Above the e2e job's timeout-minutes in .github/workflows/ci.yml (30): the job is killed first,
+# Above the browser job's timeout-minutes in .github/workflows/ci.yml (20): the job is killed first,
 # never the server failing the tests still to come with "connection refused".
 SELF_STOP: Final[float] = 2400
 # How many ports `main()` may pick for itself when one it picked is taken.

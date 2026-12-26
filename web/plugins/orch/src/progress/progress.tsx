@@ -2,7 +2,7 @@ import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useRef, useState } from "react";
 import { pageCrumbs } from "../crumbs";
-import { usePageProject, useProgress } from "../hooks";
+import { usePageProject, useProgress, useReading } from "../hooks";
 import { KeyLink } from "../keyLink";
 import {
 	asSize,
@@ -318,6 +318,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 			: Math.round(
 					Math.abs(Date.parse(forecast.late) - Date.parse(forecast.early)) / 2 / 86_400_000,
 				);
+	const reading = useReading(!shownLoaded && shownError === null);
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Progress")} title="Progress">
 			<div className="flex flex-wrap items-end justify-between gap-2">
@@ -381,7 +382,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 				</div>
 			</div>
 			{shownError !== null && <p className="text-error">{shownError}</p>}
-			{!shownLoaded && <Said>Reading the progress…</Said>}
+			{reading && <Said>Reading the progress…</Said>}
 			{shownLoaded && shownError === null && report === null && (
 				<Said>No project yet, so there is nothing to measure.</Said>
 			)}
