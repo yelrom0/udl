@@ -2,7 +2,9 @@
 save, owner-refusal detection by type, and the owner-missing event."""
 
 # System Imports
+import asyncio
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 # Local Imports
+from support.clock import FakeClock
 from support.engine import settings
 from support.orch import orch_registry
 from udl.automations.events import EventRecord
@@ -22,8 +25,8 @@ from udl.db.records import RecordQuery
 from udl.errors import ActionFailed, NotAllowed, OwnerMayNot
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
-from udl.people.grants import statements_for
-from udl.people.policy import Statement, evaluate
+from udl.people.grants import statements_cache, statements_for
+from udl.people.policy import WORKSPACE, Statement, evaluate
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import CustomRole, Membership, Role, User, UserStatus
 from udl.plugins.actions.base import ActionContext, ActionOptions, ActionOutput, ActionPlugin
@@ -50,6 +53,11 @@ class RefuseAction(ActionPlugin[RefuseOptions]):
             raise OwnerMayNot("something else entirely")
         if ctx.options.mode == "wrapped":
             raise ActionFailed("wrapped failure") from OwnerMayNot("different words")
+        if ctx.options.mode == "context":
+            try:
+                raise OwnerMayNot("handled earlier")
+            except OwnerMayNot:
+                raise ActionFailed("unrelated failure") from None
         raise NotAllowed("owner may not do this")
 
 
@@ -263,6 +271,111 @@ async def test_an_unrelated_error_that_says_owner_may_not_does_not_ask_admins(
         EventRecord, RecordQuery(where={"type": "automation.owner.missing"})
     )
     assert not any(one.data.get("action") == "refuse-words" for one in events)
+
+
+async def test_an_error_raised_while_handling_an_owner_refusal_does_not_ask_admins(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    alice = await add_user(hub, "alice", Role.MEMBER)
+    await save_action(
+        service,
+        alice,
+        {"name": "refuse-context", "plugin": "refuse", "options": {"mode": "context"}},
+    )
+    result = await run_action(service, "refuse-context")
+    assert result.run.status is RunStatus.FAILED
+    events = await service.db.list_records(
+        EventRecord, RecordQuery(where={"type": "automation.owner.missing"})
+    )
+    assert not any(one.data.get("action") == "refuse-context" for one in events)
+
+
+async def test_a_task_started_in_a_call_reads_again_once_the_call_has_ended(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    role = await hub.upsert_record(
+        CustomRole(
+            workspace="acme",
+            name="planner",
+            statements=[Statement(effect="allow", permissions=("orch.plan",))],
+        )
+    )
+    who = Principal(kind=PrincipalKind.AGENT, name="a", roles=("planner",))
+    go = asyncio.Event()
+    started = asyncio.Event()
+
+    async def child() -> tuple[Any, ...]:
+        started.set()
+        await go.wait()
+        return await statements_for(who, "acme", hub=hub, db=service.db)
+
+    with statements_cache():
+        before = await statements_for(who, "acme", hub=hub, db=service.db)
+        assert evaluate(before, "orch.plan", WORKSPACE).allowed
+        task = asyncio.create_task(child())
+    await started.wait()
+    await hub.delete_record(CustomRole, role.id)
+    go.set()
+    assert await task == ()
+
+
+async def test_a_call_that_goes_on_sees_a_removed_role_after_the_clock_moves_five_seconds(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    clock = FakeClock()
+    role = await hub.upsert_record(
+        CustomRole(
+            workspace="acme",
+            name="planner",
+            statements=[Statement(effect="allow", permissions=("orch.plan",))],
+        )
+    )
+    who = Principal(kind=PrincipalKind.AGENT, name="a", roles=("planner",))
+    with statements_cache(clock=clock):
+        before = await statements_for(who, "acme", hub=hub, db=service.db)
+        assert evaluate(before, "orch.plan", WORKSPACE).allowed
+        await hub.delete_record(CustomRole, role.id)
+        await clock.jump(timedelta(seconds=6))
+        assert await statements_for(who, "acme", hub=hub, db=service.db) == ()
+
+
+async def test_two_calls_at_the_same_time_share_nothing(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    role = await hub.upsert_record(
+        CustomRole(
+            workspace="acme",
+            name="planner",
+            statements=[Statement(effect="allow", permissions=("orch.plan",))],
+        )
+    )
+    who = Principal(kind=PrincipalKind.AGENT, name="a", roles=("planner",))
+    first_read = asyncio.Event()
+    second_done = asyncio.Event()
+    seen: dict[str, tuple[Any, ...]] = {}
+
+    async def first_call() -> None:
+        with statements_cache():
+            seen["first_before"] = await statements_for(who, "acme", hub=hub, db=service.db)
+            first_read.set()
+            await second_done.wait()
+            seen["first_after"] = await statements_for(who, "acme", hub=hub, db=service.db)
+
+    async def second_call() -> None:
+        await first_read.wait()
+        with statements_cache():
+            await hub.delete_record(CustomRole, role.id)
+            seen["second"] = await statements_for(who, "acme", hub=hub, db=service.db)
+        second_done.set()
+
+    await asyncio.gather(first_call(), second_call())
+    assert evaluate(seen["first_before"], "orch.plan", WORKSPACE).allowed
+    assert seen["second"] == ()
+    assert evaluate(seen["first_after"], "orch.plan", WORKSPACE).allowed
 
 
 async def test_the_owner_missing_todo_is_in_the_first_project_by_name_and_only_one_open(
