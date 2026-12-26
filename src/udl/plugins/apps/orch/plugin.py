@@ -152,7 +152,7 @@ from udl.plugins.apps.orch.events import (
 )
 from udl.plugins.apps.orch.fallback import is_free
 from udl.plugins.apps.orch.guard_defaults import guards_for
-from udl.plugins.apps.orch.guard_runs import GuardState
+from udl.plugins.apps.orch.guard_runs import GuardState, StepNotRun
 from udl.plugins.apps.orch.importer import (
     PLAN_KEY,
     ParsedPlan,
@@ -7866,6 +7866,8 @@ class Orch(AppPlugin[OrchSettings]):
                     within=timedelta(minutes=self.settings.gate_minutes),
                     persist=False,
                 )
+            except StepNotRun as blocked:
+                raise NotAllowed(blocked.problem) from blocked
             except gates_jobs.GuardChangedWorktree as changed:
                 raise NotAllowed(changed.message) from changed
             result = await space.finish_push(

@@ -17,7 +17,15 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict
 from udl.plugins.apps.orch.guard_plan import GuardPlan, GuardSource, PlacedGuard, Step
 from udl.plugins.apps.orch.models import Guard
 
-__all__ = ["GuardResult", "GuardState", "guard_fingerprint", "run_plan"]
+__all__ = ["GuardResult", "GuardState", "StepNotRun", "guard_fingerprint", "run_plan"]
+
+
+class StepNotRun(Exception):
+    """A step could not start: its guards and the steps after it did not run."""
+
+    def __init__(self, problem: str) -> None:
+        super().__init__(problem)
+        self.problem = problem
 
 
 def guard_fingerprint(guard: Guard) -> str:
@@ -67,6 +75,7 @@ class GuardResult(BaseModel):
 
 RunOne = Callable[[PlacedGuard], Awaitable[GuardResult]]
 OnChange = Callable[[list[GuardResult]], Awaitable[None]]
+BeforeStep = Callable[[Step], Awaitable[str | None]]
 AfterStep = Callable[[Step, Sequence[GuardResult]], Awaitable[str | None]]
 
 
@@ -75,6 +84,7 @@ async def run_plan(
     run_one: RunOne,
     on_change: OnChange,
     *,
+    before_step: BeforeStep | None = None,
     after_step: AfterStep | None = None,
 ) -> list[GuardResult]:
     """Run `a_plan`'s steps in order, guards of one step side by side, reporting every state
@@ -166,10 +176,20 @@ async def run_plan(
         await notify()
         failed: str | None = None
         for number, entries in enumerate(steps):
+            step = a_plan.steps[number]
+            if failed is None and before_step is not None:
+                problem = await before_step(step)
+                if problem is not None:
+                    for index, result in enumerate(results):
+                        if result.state in _UNFINISHED:
+                            results[index] = result.model_copy(
+                                update={"state": GuardState.NOT_RUN, "why": problem}
+                            )
+                    await notify()
+                    raise StepNotRun(problem)
             if failed is None:
                 failed = await run_step(entries)
             if failed is None and after_step is not None:
-                step = a_plan.steps[number]
                 step_results = [results[index] for index, _ in entries]
                 problem = await after_step(step, step_results)
                 if problem is not None:
