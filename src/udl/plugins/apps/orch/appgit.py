@@ -487,6 +487,13 @@ async def fetch_to_host(
             if " " in line
         ]
         stale = [f"delete {ref}" for ref in sorted(known_refs - wanted_refs)]
+        if stale:
+            await shell.run(
+                ["sh", "-c", _HOST_REFS, "sh", checkout],
+                env=_bare_env(),
+                stdin=("\n".join(stale) + "\n").encode("ascii"),
+                within=within,
+            )
         if data:
             await shell.run(
                 ["sh", "-c", _HOST_FETCH, "sh", checkout],
@@ -494,11 +501,11 @@ async def fetch_to_host(
                 stdin=data.encode("ascii"),
                 within=within,
             )
-        if refs or stale:
+        if refs:
             await shell.run(
                 ["sh", "-c", _HOST_REFS, "sh", checkout],
                 env=_bare_env(),
-                stdin=("\n".join([*refs, *stale]) + "\n").encode("ascii"),
+                stdin=("\n".join(refs) + "\n").encode("ascii"),
                 within=within,
             )
 

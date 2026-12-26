@@ -160,7 +160,7 @@ async def test_an_installation_token_asks_for_one_repo_and_only_the_needed_permi
     assert any(one["permissions"] == {"pull_requests": "read"} for one in fake.token_requests)
 
 
-async def test_a_pull_opened_by_the_app_names_the_apps_bot_user(
+async def test_a_pull_with_an_unknown_author_keeps_the_author_unknown(
     service: UDLService, fake: FakeGitHub
 ) -> None:
     await connect_app(service, fake)
@@ -175,7 +175,7 @@ async def test_a_pull_opened_by_the_app_names_the_apps_bot_user(
         "github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}
     )
     assert isinstance(found, PullDetail)
-    assert found.author == "udl-test[bot]"
+    assert found.author == ""
 
 
 async def test_a_suspended_installation_needs_connecting_again(
