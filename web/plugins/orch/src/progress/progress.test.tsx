@@ -49,6 +49,20 @@ const ANSWERS: Record<string, unknown> = {
 			late: "2026-12-01T00:00:00Z",
 			unsized: 2,
 		},
+		tasks: {
+			total: 601,
+			by_state: {
+				open: 283,
+				queued: 7,
+				in_progress: 38,
+				blocked: 0,
+				ready: 0,
+				merged: 70,
+				done: 200,
+				moved: 0,
+				cancelled: 3,
+			},
+		},
 		features: [
 			{
 				key: "29",
@@ -163,6 +177,75 @@ describe("the progress page (29.11)", () => {
 		expect(pace.getByText("20 pts/day")).toBeTruthy();
 		const estimates = within(screen.getByText("Estimates").closest("fieldset") as HTMLElement);
 		expect(estimates.getByText("1.12×")).toBeTruthy();
+	});
+
+	it("draws the Tasks card: the total, done of the open work, and each state with tasks", async () => {
+		drawn();
+		await read();
+
+		const card = within(screen.getByLabelText("Tasks"));
+		expect(card.getByText("601 tasks")).toBeTruthy();
+		expect(card.getByText("270 of 598 done")).toBeTruthy();
+		const href = (name: RegExp) => {
+			const link = card.getByRole("link", { name });
+			return new URL(link.getAttribute("href") ?? "", "http://udl.test");
+		};
+		expect(href(/open/).pathname).toBe("/ui/p/orch/board");
+		expect(href(/open/).searchParams.get("state")).toBe("open");
+		expect(href(/open/).searchParams.get("project")).toBe("udl");
+		expect(href(/in progress/).searchParams.get("state")).toBe("in_progress");
+		expect(href(/cancelled/).searchParams.get("state")).toBe("cancelled");
+		expect(card.queryByText("blocked")).toBeNull();
+		expect(card.queryByText("ready")).toBeNull();
+		expect(card.queryByText("moved")).toBeNull();
+		expect(card.getByText("283")).toBeTruthy();
+	});
+
+	it("says one task in words when there is only one", async () => {
+		const fake = fakeCtx((name, request) =>
+			name === "orch_progress"
+				? ({
+						...(ANSWERS.orch_progress as object),
+						project: request.project,
+						tasks: {
+							total: 1,
+							by_state: {
+								open: 1,
+								queued: 0,
+								in_progress: 0,
+								blocked: 0,
+								ready: 0,
+								merged: 0,
+								done: 0,
+								moved: 0,
+								cancelled: 0,
+							},
+						},
+					} as never)
+				: (ANSWERS[name] as never),
+		);
+		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
+		await read();
+
+		const card = within(screen.getByLabelText("Tasks"));
+		expect(card.getByText("1 task")).toBeTruthy();
+		expect(card.getByText("0 of 1 done")).toBeTruthy();
+		expect(card.getByRole("link", { name: /open/ })).toBeTruthy();
+		expect(card.queryByText("queued")).toBeNull();
+	});
+
+	it("leaves the Tasks card out when an older udl did not send tasks", async () => {
+		const { tasks: _tasks, ...older } = ANSWERS.orch_progress as Record<string, unknown>;
+		const fake = fakeCtx((name, request) =>
+			name === "orch_progress"
+				? ({ ...older, project: request.project } as never)
+				: (ANSWERS[name] as never),
+		);
+		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
+		await read();
+
+		expect(screen.queryByLabelText("Tasks")).toBeNull();
+		expect(screen.queryByText("Tasks")).toBeNull();
 	});
 
 	it("draws the burn-up, the features, the tasks merged lately and the learned hours", async () => {

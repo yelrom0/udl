@@ -26,17 +26,32 @@ from support.orch import orch_registry
 from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist
+from udl.hub.config import HubSettings
+from udl.hub.manager import hub_manager
+from udl.people.policy import Statement
+from udl.people.principals import Principal, PrincipalKind, current_principal
+from udl.people.records import (
+    CustomRole,
+    Membership,
+    Role,
+    RoleBinding,
+    User,
+    UserStatus,
+)
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import (
     CANCELLED,
     IN_PROGRESS,
     MERGED,
     OPEN,
+    STATE,
     DayProgress,
     Estimate,
     EstimateRequest,
+    MergePolicy,
     Progress,
     ProgressRequest,
+    TaskCounts,
 )
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
@@ -138,8 +153,13 @@ def test_orch_offers_the_progress_operations() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert [name for name in offered if name in PROGRESS_OPERATIONS] == PROGRESS_OPERATIONS
-    assert offered["progress"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, narrow="orch.review_all", resource=project_resource
+    assert offered["progress"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
+    ) == OperationHints(
+        read_only=True,
+        filters_itself=True,
+        narrow="orch.review_all",
+        resource=project_resource,
     )
     assert offered["estimate"].hints.model_copy(update={"resource_async": None}) == OperationHints(
         read_only=True, narrow="orch.review_all", resource=project_resource
@@ -662,3 +682,111 @@ async def test_the_project_forecast_counts_the_tasks_without_a_size(service: UDL
     assert isinstance(found, Progress)
     assert found.forecast is not None
     assert found.forecast.unsized == 1
+
+
+# ---------------------------------------------------------------------------------------------
+# How many tasks a project has (45.24)
+# ---------------------------------------------------------------------------------------------
+
+
+async def test_progress_counts_no_tasks_with_every_state_at_zero(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    await ProjectRecords(records).save_project(Project(name="empty", title="Empty"))
+
+    found = await service.call("orch_progress", {"project": "empty"})
+
+    assert isinstance(found, Progress)
+    assert found.tasks is not None
+    assert found.tasks.total == 0
+    assert list(found.tasks.by_state) == list(STATE)
+    assert found.tasks.by_state == dict.fromkeys(STATE, 0)
+
+
+async def test_progress_counts_every_state_and_cancelled_in_the_total(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    await ProjectRecords(records).save_project(Project(name="every", title="Every"))
+    await FeatureRecords(records).save_feature(
+        Feature(project="every", key="1", title="Every", order=1)
+    )
+    tasks = TaskRecords(records)
+    for number, state in enumerate(STATE, start=1):
+        task = await tasks.save_task(
+            Task(project="every", feature="1", key=f"1.{number}", title=f"Task {number}")
+        )
+        if state != OPEN:
+            await tasks.import_task(task.model_copy(update={"state": state}))
+
+    found = await service.call("orch_progress", {"project": "every"})
+
+    assert isinstance(found, Progress)
+    assert found.tasks == TaskCounts(total=len(STATE), by_state=dict.fromkeys(STATE, 1))
+    assert list(found.tasks.by_state) == list(STATE)
+    assert found.tasks.by_state[CANCELLED] == 1
+
+
+async def test_a_guest_of_one_feature_counts_only_that_feature_s_tasks(tmp_path: Path) -> None:
+    registry = orch_registry()
+    hub_config = HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+        }
+    )
+    async with (
+        hub_manager(hub_config, registry) as hub,
+        UDLService(settings(tmp_path), registry=registry, workspace="acme", hub_db=hub) as one,
+    ):
+        records = AppRecords(one.db)
+        await ProjectRecords(records).save_project(
+            Project(name="udl", title="udl", merge=MergePolicy.HUMAN, rules="Rules.")
+        )
+        features = FeatureRecords(records)
+        await features.save_feature(Feature(project="udl", key="26", title="Mine"))
+        await features.save_feature(Feature(project="udl", key="27", title="Hidden"))
+        tasks = TaskRecords(records)
+        mine = await tasks.save_task(Task(project="udl", feature="26", key="26.1", title="Mine"))
+        await tasks.import_task(mine.model_copy(update={"state": MERGED}))
+        await tasks.save_task(Task(project="udl", feature="27", key="27.1", title="Hidden one"))
+        hidden = await tasks.save_task(
+            Task(project="udl", feature="27", key="27.2", title="Hidden two")
+        )
+        await tasks.import_task(hidden.model_copy(update={"state": CANCELLED}))
+        user = await hub.upsert_record(
+            User(handle="fay", display_name="Fay", status=UserStatus.ACTIVE)
+        )
+        await hub.upsert_record(Membership(user="fay", workspace="acme", role=Role.GUEST))
+        await hub.upsert_record(
+            CustomRole(
+                workspace="acme",
+                name="one-feature",
+                statements=[
+                    Statement(
+                        effect="allow",
+                        permissions=("orch.read",),
+                        resources=("feature:udl/26",),
+                    )
+                ],
+            )
+        )
+        await hub.upsert_record(
+            RoleBinding(workspace="acme", subject="user:fay", role="one-feature")
+        )
+        token = current_principal.set(
+            Principal(
+                kind=PrincipalKind.USER,
+                name=user.handle,
+                user_id=user.id,
+                workspace="acme",
+                role="guest",
+            )
+        )
+        try:
+            found = await one.call("orch_progress", {"project": "udl"})
+        finally:
+            current_principal.reset(token)
+
+    assert isinstance(found, Progress)
+    assert found.tasks is not None
+    assert found.tasks.total == 1
+    assert found.tasks.by_state == {state: (1 if state == MERGED else 0) for state in STATE}
+    assert [feature.key for feature in found.features] == ["26"]

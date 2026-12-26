@@ -1,6 +1,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useRef, useState } from "react";
+import { BOARD, filterPath } from "../board/filters";
 import { pageCrumbs } from "../crumbs";
 import { usePageProject, useProgress, useReading } from "../hooks";
 import { KeyLink } from "../keyLink";
@@ -13,11 +14,14 @@ import {
 	progressReportOf,
 	progressWords,
 	type RecentTask,
+	STATES,
+	type TaskCounts,
 } from "../model";
 import { ModelLink } from "../modelLink";
 import { Page, Said } from "../page";
 import { SizeChip } from "../sizeChip";
 import { hasProjectChoice } from "../stores/project";
+import { workspaceHref } from "../workspace";
 import { BurnUp, type BurnUpSeries, dayLabel, longDayLabel, numbersAt } from "./burnUp";
 
 /** The page's own route, which its project and day are written onto (`ctx.navigate`'s path of
@@ -138,6 +142,57 @@ function Card({
 				{children}
 			</div>
 		</section>
+	);
+}
+
+/** A state's badge classes, as the board and the rest of udl draw them (DESIGN.md). */
+const STATE_BADGE: Readonly<Record<string, string>> = {
+	open: "badge-ghost",
+	queued: "badge-neutral badge-outline",
+	in_progress: "badge-info",
+	blocked: "badge-error",
+	ready: "badge-success",
+	merged: "badge-primary",
+	done: "badge-success badge-outline",
+	moved: "badge-warning badge-outline",
+	cancelled: "badge-ghost",
+};
+
+/** The Tasks card (45.24): how many tasks the project has, and each state's share. */
+function TasksCard({ project, tasks }: { readonly project: string; readonly tasks: TaskCounts }) {
+	const merged = tasks.by_state.merged ?? 0;
+	const done = tasks.by_state.done ?? 0;
+	const cancelled = tasks.by_state.cancelled ?? 0;
+	const counted = Math.max(0, tasks.total - cancelled);
+	const shown = STATES.filter((state) => (tasks.by_state[state] ?? 0) > 0);
+	const search = hasProjectChoice() && project !== "" ? { project } : {};
+	return (
+		<Card name="Tasks" title="Tasks">
+			<p className="text-3xl font-semibold">
+				{tasks.total === 1 ? "1 task" : `${tasks.total} tasks`}
+			</p>
+			<p className="text-xs opacity-70">{`${merged + done} of ${counted} done`}</p>
+			{shown.length > 0 && (
+				<ul className="flex flex-col gap-1 text-sm">
+					{shown.map((state) => {
+						const label = state.replace("_", " ");
+						const href = workspaceHref(`/ui${filterPath(BOARD, search, { state })}`);
+						return (
+							<li key={state}>
+								<a className="link link-hover flex flex-wrap items-center gap-2" href={href}>
+									<span
+										className={`badge badge-sm ${STATE_BADGE[state] ?? "badge-ghost"}${state === "cancelled" ? " line-through" : ""}`}
+									>
+										{label}
+									</span>
+									<span className="ml-auto tabular-nums">{tasks.by_state[state]}</span>
+								</a>
+							</li>
+						);
+					})}
+				</ul>
+			)}
+		</Card>
 	);
 }
 
@@ -399,7 +454,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 			)}
 			{shownLoaded && shownError === null && report !== null && forecast !== undefined && (
 				<>
-					<div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+					<div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
 						<Stat
 							label={
 								cursorDay === null
@@ -449,6 +504,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 							note="actual ÷ estimate, last 20"
 							value={times(report.estimate_ratio)}
 						/>
+						{report.tasks != null && <TasksCard project={report.project} tasks={report.tasks} />}
 					</div>
 					<div className="grid gap-4 xl:grid-cols-3">
 						<div className="flex flex-col gap-4 xl:col-span-2">

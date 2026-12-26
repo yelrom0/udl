@@ -2217,7 +2217,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "progress",
                 title="A project's progress: its burn-up, pace and forecast",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=("orch", "progress"), arguments=("project",)),
             ),
             cls.operation(
@@ -4269,8 +4269,19 @@ class Orch(AppPlugin[OrchSettings]):
     async def progress(self, request: ProgressRequest) -> Progress:
         """A project's progress (27.10): its burn-up, its pace, its forecast, each feature's
         points, what a point costs each model, and the tasks merged lately."""
+        read = await self._read_filter()
+        if not read.may_see(f"project:{request.project}"):
+            raise DoesNotExist(
+                f"There is no project called {request.project!r}",
+                hint="List the projects you may read.",
+                hidden=True,
+            )
         return await Reporting(self.records, now=self.clock.now()).progress(
-            request.project, since=request.since, all_days=request.all, day=request.day
+            request.project,
+            since=request.since,
+            all_days=request.all,
+            day=request.day,
+            read=read,
         )
 
     async def estimate(self, request: EstimateRequest) -> Estimate:

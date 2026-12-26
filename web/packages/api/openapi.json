@@ -14397,6 +14397,10 @@
             },
             "title": "Series",
             "type": "array"
+          },
+          "tasks": {
+            "$ref": "#/components/schemas/TaskCounts",
+            "description": "How many tasks it has, in all and in each state."
           }
         },
         "required": [
@@ -22736,6 +22740,33 @@
           "points"
         ],
         "title": "Task",
+        "type": "object"
+      },
+      "TaskCounts": {
+        "additionalProperties": false,
+        "description": "How many tasks a project has, in all and in each state (45.24).",
+        "properties": {
+          "by_state": {
+            "additionalProperties": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "description": "The count of each state, every state present, in the order the states follow each other.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/State"
+            },
+            "title": "By State",
+            "type": "object"
+          },
+          "total": {
+            "default": 0,
+            "description": "Every task the caller may read, cancelled ones too.",
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "TaskCounts",
         "type": "object"
       },
       "TaskInfo": {

@@ -108,6 +108,7 @@ from udl.plugins.apps.orch.models import (
     NoteInfo,
     Question,
 )
+from udl.plugins.apps.orch.models import Progress as OrchProgress
 from udl.plugins.apps.orch.usage import UsageList
 from udl.plugins.downloaders.base import MediaCandidate, MediaKind
 from udl.plugins.integrations.base import AccountHealth, AccountStatus
@@ -1304,9 +1305,11 @@ def model(console: Console, response: BaseModel) -> None:
     console.print(_fields(response))
 
 
-def _fields(found: BaseModel) -> Table:
+def _fields(found: BaseModel, skip: frozenset[str] = frozenset()) -> Table:
     grid = Table.grid(padding=(0, 2))
     for name, value in found:
+        if name in skip:
+            continue
         grid.add_row(f"[bold]{escape(name.replace('_', ' ').capitalize())}[/]", _shown(value))
     return grid
 
@@ -1445,6 +1448,22 @@ def usage(console: Console, found: UsageList) -> None:
             escape(one.state),
         )
     console.print(table)
+
+
+def progress(console: Console, found: OrchProgress) -> None:
+    """A project's progress: how many tasks it has in one line, and the rest as the operation
+    answers it (`tasks` is left out of the fields so it is not said twice)."""
+    if found.tasks.by_state:
+        counts = ", ".join(
+            f"{count} {state.replace('_', ' ')}"
+            for state, count in found.tasks.by_state.items()
+            if count
+        )
+        line = f"tasks: {found.tasks.total}"
+        if counts:
+            line += f" ({counts})"
+        console.print(escape(line))
+    console.print(_fields(found, skip=frozenset({"tasks"})))
 
 
 def feature(console: Console, found: FeatureInfo) -> None:

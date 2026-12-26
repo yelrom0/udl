@@ -69,6 +69,7 @@ from udl.integrations.watchers import WatcherState, WatcherStatus
 from udl.interfaces.cli import render
 from udl.interfaces.cli.common import show
 from udl.plugins.apps.orch.models import (
+    STATE,
     Action,
     AgentLine,
     AgentRole,
@@ -78,7 +79,9 @@ from udl.plugins.apps.orch.models import (
     InboxRequest,
     MergeList,
     MergeRow,
+    Progress,
     Question,
+    TaskCounts,
     agent_line,
 )
 from udl.plugins.downloaders.base import (
@@ -1205,6 +1208,35 @@ def _feature_info(**fields: object) -> FeatureInfo:
             **fields,
         }
     )
+
+
+def test_progress_prints_how_many_tasks_it_has_in_one_line() -> None:
+    counts = dict.fromkeys(STATE, 0)
+    counts.update(
+        {
+            "open": 283,
+            "queued": 7,
+            "in_progress": 38,
+            "merged": 70,
+            "done": 200,
+            "cancelled": 3,
+        }
+    )
+    found = Progress(project="udl", tasks=TaskCounts(total=601, by_state=counts))
+
+    said = shown(render.progress, found)
+
+    assert (
+        "tasks: 601 (283 open, 7 queued, 38 in progress, 70 merged, 200 done, 3 cancelled)" in said
+    )
+
+
+def test_progress_prints_zero_tasks_and_leaves_the_line_out_without_tasks() -> None:
+    assert "tasks: 0" in shown(
+        render.progress,
+        Progress(project="udl", tasks=TaskCounts(total=0, by_state=dict.fromkeys(STATE, 0))),
+    )
+    assert "tasks:" not in shown(render.progress, Progress(project="udl"))
 
 
 def test_a_feature_shows_its_tasks_in_five_columns() -> None:

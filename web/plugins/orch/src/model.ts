@@ -1187,6 +1187,12 @@ export interface DayProgress {
 	readonly tasks: readonly DayTask[];
 }
 
+/** How many tasks a project has, in all and in each state (45.24). */
+export interface TaskCounts {
+	readonly total: number;
+	readonly by_state: Readonly<Record<string, number>>;
+}
+
 /** A project's progress (27.10), as `orch_progress` sends it. */
 export interface ProgressReport {
 	readonly project: string;
@@ -1199,6 +1205,8 @@ export interface ProgressReport {
 	readonly pace: number;
 	/** When the work is done (null: nothing is left, or nobody works on it). */
 	readonly forecast: Forecast | null;
+	/** How many tasks it has, in all and in each state (null: an older udl did not say). */
+	readonly tasks?: TaskCounts | null;
 	readonly features: readonly FeatureProgress[];
 	readonly models: readonly ModelRow[];
 	readonly recent: readonly RecentTask[];
@@ -1233,6 +1241,18 @@ function dayProgressOf(value: JsonValue | undefined): DayProgress | null {
 	};
 }
 
+/** How many tasks a project has, or null when an older udl did not say. */
+function taskCountsOf(value: JsonValue | undefined): TaskCounts | null {
+	if (!isObject(value)) {
+		return null;
+	}
+	const counts: Record<string, number> = {};
+	for (const [state, count] of Object.entries(asObject(value.by_state))) {
+		counts[state] = asNumber(count);
+	}
+	return { total: asNumber(value.total), by_state: counts };
+}
+
 /** A project's progress (27.10), as `orch_progress` sends it. */
 export function progressReportOf(value: JsonValue | undefined): ProgressReport {
 	const progress = asObject(value);
@@ -1243,6 +1263,7 @@ export function progressReportOf(value: JsonValue | undefined): ProgressReport {
 		merged: asNumber(progress.merged),
 		pace: asNumber(progress.pace),
 		forecast: isObject(progress.forecast) ? forecastOf(progress.forecast) : null,
+		tasks: taskCountsOf(progress.tasks),
 		features: asArray(progress.features).map(featureProgressOf),
 		models: asArray(progress.models).map(modelRowOf),
 		recent: asArray(progress.recent).map(recentTaskOf),

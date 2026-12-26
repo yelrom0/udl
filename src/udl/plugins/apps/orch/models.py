@@ -196,6 +196,7 @@ __all__ = [
     "Suggestion",
     "Suggestions",
     "Task",
+    "TaskCounts",
     "TaskInfo",
     "TaskKind",
     "TaskQueue",
@@ -3091,6 +3092,15 @@ class DayProgress(_Model):
     """The tasks merged that day, by key (unsized ones have size None and 0 points)."""
 
 
+class TaskCounts(_Model):
+    """How many tasks a project has, in all and in each state (45.24)."""
+
+    total: NonNegativeInt = 0
+    """Every task the caller may read, cancelled ones too."""
+    by_state: dict[State, NonNegativeInt] = Field(default_factory=dict[State, NonNegativeInt])
+    """The count of each state, every state present, in the order the states follow each other."""
+
+
 class Progress(_Model):
     """A project's progress (27.10): its burn-up, its pace, its forecast, its features, its
     models and the tasks merged lately."""
@@ -3107,6 +3117,8 @@ class Progress(_Model):
     """The points merged a day over the last seven."""
     forecast: ForecastInfo | None = None
     """When the open, sized work is done (None: nothing is left, or nobody works on it)."""
+    tasks: TaskCounts = Field(default_factory=TaskCounts)
+    """How many tasks it has, in all and in each state."""
     features: list[FeatureProgress] = Field(default_factory=list[FeatureProgress])
     """Each feature's points and its own forecast."""
     models: list[ModelRow] = Field(default_factory=list[ModelRow])

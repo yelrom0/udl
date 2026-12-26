@@ -488,7 +488,8 @@ udl web open                        # pair this machine's browser and open the d
 
 `http://127.0.0.1:8000/ui` is the shell: the board (a drag is an assignment), the inbox, the agents
 with their transcripts, the chat sidebar, and the progress page — the burn-up of merged points, the
-forecast, and the hours a point has really taken.
+forecast, and the hours a point has really taken. The progress page's Tasks card counts every task
+the reader may see, by state, and `udl orch progress` prints the same in one line.
 
 A browser is paired once, with a one-time link: `udl web open` does it for this machine's browser
 with no API key typed (the link goes through a 0600 file, never the command line). For another
