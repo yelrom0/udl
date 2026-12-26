@@ -442,8 +442,9 @@ class ContainerShell:
             await asyncio.shield(self.remove(name))
         if started.returncode == 127 and self.engine in (started.stderr or started.stdout):
             raise ToolUnavailable(f"{self.engine_name} is not installed on {self.host.name}")
-        capped = oom and self.memory is not None
+        capped = self.memory is not None and (oom or code == 137)
         if capped:
+            oom = True
             code = 137
         if capped and check:
             raise OverCap(f"The program passed its memory cap of {size_words(self.memory or 0)}")
