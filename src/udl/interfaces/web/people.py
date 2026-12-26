@@ -1413,6 +1413,11 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             grant_id = UUID(request.path_params["grant_id"])
         except ValueError as error:
             raise DoesNotExist("No such connected program") from error
+        grant = await hub.get_record(OAuthGrant, grant_id)
+        if grant is None:
+            raise DoesNotExist("No such connected program")
+        if grant.user_id != user.id:
+            raise DoesNotExist("No such connected program", hidden=True)
         if not await server.revoke_grant(user, grant_id):
             raise DoesNotExist("No such connected program")
         return answer(request, {"revoked": True})
@@ -1427,7 +1432,11 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         credential_id = request.path_params["credential_id"]
         removed = await passkeys().remove(user.handle, credential_id)
         if not removed:
-            raise DoesNotExist("No such passkey")
+            existing = await passkeys().get(credential_id)
+            raise DoesNotExist(
+                "No such passkey",
+                hidden=existing is not None and existing.user_id != user.id,
+            )
         ended = await person_sessions().sign_out_with(user.id, f"passkey:{credential_id}")
         signed_out = ended > 0 and session.signed_in_with == f"passkey:{credential_id}"
         response = answer(request, {"removed": True, "signed_out": signed_out})
@@ -1441,11 +1450,14 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             body = PasskeyNameBody.model_validate_json(await request.body())
         except ValueError:
             return _bad_body('A passkey rename is {"name"}')
-        renamed = await passkeys().rename(
-            user.handle, request.path_params["credential_id"], body.name
-        )
+        credential_id = request.path_params["credential_id"]
+        renamed = await passkeys().rename(user.handle, credential_id, body.name)
         if not renamed:
-            raise DoesNotExist("No such passkey")
+            existing = await passkeys().get(credential_id)
+            raise DoesNotExist(
+                "No such passkey",
+                hidden=existing is not None and existing.user_id != user.id,
+            )
         return answer(request, {"renamed": True})
 
     for route in (

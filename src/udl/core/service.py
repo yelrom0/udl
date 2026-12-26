@@ -145,6 +145,7 @@ from udl.core.operations import (
     APISpec,
     Caller,
     CLISpec,
+    MissingResource,
     Operation,
     OperationHints,
     OperationRegistry,
@@ -3271,6 +3272,7 @@ async def _check_permission(
     permission = required_permission(op)
     narrow = op.hints.narrow if who is not None and who.is_agent else None
     checked: tuple[str, ...] = ()
+    all_missing = False
     if request is None:
         own_ok = allowed_anywhere(statements, permission, narrow=narrow)
         ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
@@ -3299,6 +3301,7 @@ async def _check_permission(
                 ceiling_ok = True
             else:
                 checked = touches.on
+                all_missing = all(isinstance(one, MissingResource) for one in touches.on)
                 own_ok = permitted(statements, permission, touches, narrow=narrow)
                 ceiling_ok = ceiling is None or permitted(ceiling, permission, touches)
     if (
@@ -3336,6 +3339,7 @@ async def _check_permission(
             raise DoesNotExist(
                 f"There is nothing called that here ({op.name})",
                 hint="It may not exist, or you may not see it.",
+                hidden=not all_missing,
             )
         if not own_ok:
             if who is not None and who.is_agent:

@@ -44,8 +44,10 @@ async def revoke_own_session(
     """End one of the user's own sessions; another's or an unknown id is DoesNotExist."""
     sessions = PersonSessions(hub, clock=clock or SystemClock())
     target = await sessions.get(session_id)
-    if target is None or target.user_id != user_id:
+    if target is None:
         raise DoesNotExist("No such session")
+    if target.user_id != user_id:
+        raise DoesNotExist("No such session", hidden=True)
     return await sessions.revoke(target.id)
 
 
@@ -93,6 +95,8 @@ async def revoke_own_token(
     """Revoke one of the user's own tokens; another's or an unknown id is DoesNotExist."""
     tokens = AccessTokens(hub, clock=clock or SystemClock())
     found = await tokens.get(token_id)
-    if found is None or found.user_id != user.id:
+    if found is None:
         raise DoesNotExist("No such personal token")
+    if found.user_id != user.id:
+        raise DoesNotExist("No such personal token", hidden=True)
     return await tokens.revoke(token_id)

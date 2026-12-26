@@ -273,6 +273,17 @@ class DoesNotExist(UDLError):
 
     code = ErrorCode.DOES_NOT_EXIST
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        hint: str | None = None,
+        exit_code: int | None = None,
+        hidden: bool = False,
+    ) -> None:
+        super().__init__(message, hint=hint, exit_code=exit_code)
+        self.hidden = hidden
+
 
 class ConfirmationRequired(UDLError):
     """The signed-in person must confirm it is them before this change."""

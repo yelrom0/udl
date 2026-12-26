@@ -2757,6 +2757,7 @@
         "enum": [
           "ok",
           "refused",
+          "not_found",
           "failed"
         ],
         "title": "AuditOutcome",

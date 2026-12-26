@@ -1,0 +1,210 @@
+"""A guest's miss on something hidden is refused in the audit log, and a real miss is not_found."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest
+
+from support.engine import settings
+from support.orch import orch_registry
+from udl.audit.log import AuditLog
+from udl.audit.models import AuditOutcome
+from udl.core.service import UDLService
+from udl.db.manager import DBManager
+from udl.errors import DoesNotExist
+from udl.hub.config import HubSettings
+from udl.hub.manager import hub_manager
+from udl.people.policy import Statement
+from udl.people.principals import Principal, PrincipalKind, current_principal
+from udl.people.records import CustomRole, Membership, Role, RoleBinding, User, UserStatus
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch.models import MergePolicy
+from udl.plugins.apps.orch.records import (
+    Feature,
+    FeatureRecords,
+    Project,
+    ProjectRecords,
+    Task,
+    TaskRecords,
+)
+
+
+def hub_settings() -> HubSettings:
+    return HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+        }
+    )
+
+
+@pytest.fixture
+async def audited_service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, DBManager]]:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        UDLService(
+            settings(
+                tmp_path,
+                audit={"enabled": True, "reads": True},
+            ),
+            registry=registry,
+            workspace="acme",
+            hub_db=hub,
+        ) as service,
+    ):
+        records = AppRecords(service.db)
+        projects = ProjectRecords(records)
+        await projects.save_project(
+            Project(name="udl", title="udl", merge=MergePolicy.HUMAN, rules="Rules.")
+        )
+        await projects.save_project(
+            Project(name="other", title="other", merge=MergePolicy.HUMAN, rules="Rules.")
+        )
+        features = FeatureRecords(records)
+        await features.save_feature(Feature(project="udl", key="26", title="One", spec="Spec."))
+        await features.save_feature(Feature(project="udl", key="1", title="Hidden", spec="Spec."))
+        await features.save_feature(Feature(project="other", key="1", title="Two", spec="Spec."))
+        tasks = TaskRecords(records)
+        await tasks.save_task(Task(project="udl", feature="26", key="26.1", title="Mine"))
+        await tasks.save_task(Task(project="udl", feature="1", key="1.1", title="Theirs"))
+        await tasks.save_task(Task(project="other", feature="1", key="1.1", title="Other"))
+        yield service, hub
+
+
+async def add_feature_guest(service: UDLService, hub: DBManager) -> User:
+    user = await hub.upsert_record(User(handle="fay", display_name="Fay", status=UserStatus.ACTIVE))
+    await hub.upsert_record(Membership(user="fay", workspace="acme", role=Role.GUEST))
+    await hub.upsert_record(
+        CustomRole(
+            workspace="acme",
+            name="feature-reader",
+            statements=[
+                Statement(
+                    effect="allow",
+                    permissions=("orch.read",),
+                    resources=("feature:udl/26",),
+                )
+            ],
+        )
+    )
+    await hub.upsert_record(
+        RoleBinding(workspace="acme", subject="user:fay", role="feature-reader")
+    )
+    return user
+
+
+async def test_a_hidden_task_is_refused_in_the_log_and_a_missing_one_is_not_found(
+    audited_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = audited_service
+    user = await add_feature_guest(service, hub)
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        with pytest.raises(DoesNotExist) as hidden:
+            await service.call("orch_get_task", {"project": "udl", "key": "1.1"})
+        assert hidden.value.hidden is True
+        with pytest.raises(DoesNotExist) as missing:
+            await service.call("orch_get_task", {"project": "udl", "key": "99.9"})
+        assert missing.value.hidden is False
+        assert hidden.value.code is missing.value.code
+        assert str(hidden.value) == str(missing.value)
+        assert hidden.value.hint == missing.value.hint
+        assert hidden.value.to_info().model_dump() == missing.value.to_info().model_dump()
+        assert "hidden" not in hidden.value.to_info().model_dump_json()
+        assert "hidden" not in missing.value.to_info().model_dump_json()
+    finally:
+        current_principal.reset(token)
+    entries = [
+        one
+        for one in await AuditLog(service.db, service.audit_log).entries()
+        if one.action == "orch_get_task"
+    ]
+    assert [(one.request.get("key"), one.outcome) for one in entries] == [
+        ("1.1", AuditOutcome.REFUSED),
+        ("99.9", AuditOutcome.NOT_FOUND),
+    ]
+
+
+async def test_a_missing_task_for_a_member_is_not_found_in_the_log(
+    audited_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = audited_service
+    user = await hub.upsert_record(User(handle="mia", display_name="Mia", status=UserStatus.ACTIVE))
+    await hub.upsert_record(Membership(user="mia", workspace="acme", role=Role.MEMBER))
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="member",
+        )
+    )
+    try:
+        with pytest.raises(DoesNotExist) as missing:
+            await service.call("orch_get_task", {"project": "udl", "key": "99.9"})
+        assert missing.value.hidden is False
+    finally:
+        current_principal.reset(token)
+    entries = [
+        one
+        for one in await AuditLog(service.db, service.audit_log).entries()
+        if one.action == "orch_get_task"
+    ]
+    assert [one.outcome for one in entries] == [AuditOutcome.NOT_FOUND]
+
+
+async def test_with_the_refused_choice_off_neither_call_is_recorded_and_on_both_are(
+    audited_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.people.operations import SetAuditChoicesRequest
+
+    service, hub = audited_service
+    user = await add_feature_guest(service, hub)
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        await service.set_audit_choices(SetAuditChoicesRequest(refused=False))
+        for key in ("1.1", "99.9"):
+            with pytest.raises(DoesNotExist):
+                await service.call("orch_get_task", {"project": "udl", "key": key})
+        entries = [
+            one
+            for one in await AuditLog(service.db, service.audit_log).entries()
+            if one.action == "orch_get_task"
+        ]
+        assert entries == []
+
+        await service.set_audit_choices(SetAuditChoicesRequest(refused=True))
+        for key in ("1.1", "99.9"):
+            with pytest.raises(DoesNotExist):
+                await service.call("orch_get_task", {"project": "udl", "key": key})
+        entries = [
+            one
+            for one in await AuditLog(service.db, service.audit_log).entries()
+            if one.action == "orch_get_task"
+        ]
+        assert [(one.request.get("key"), one.outcome) for one in entries] == [
+            ("1.1", AuditOutcome.REFUSED),
+            ("99.9", AuditOutcome.NOT_FOUND),
+        ]
+    finally:
+        current_principal.reset(token)

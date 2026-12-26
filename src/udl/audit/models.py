@@ -45,6 +45,7 @@ class AuditOutcome(StrEnum):
 
     OK = "ok"
     REFUSED = "refused"
+    NOT_FOUND = "not_found"
     FAILED = "failed"
 
 

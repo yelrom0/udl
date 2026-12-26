@@ -6206,7 +6206,7 @@ export interface components {
          * @description What came of the call.
          * @enum {string}
          */
-        AuditOutcome: "ok" | "refused" | "failed";
+        AuditOutcome: "ok" | "refused" | "not_found" | "failed";
         /**
          * AuditRecordSettings
          * @description The [audit.record] table: choices set in the config file, beating the stored ones.

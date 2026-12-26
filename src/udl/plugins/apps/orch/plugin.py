@@ -36,7 +36,14 @@ from udl.automations.events import EventType
 from udl.clock import Clock
 from udl.core.contracts import PermissionService
 from udl.core.models import Deleted
-from udl.core.operations import CLISpec, Operation, OperationHints, Touches, UISpec
+from udl.core.operations import (
+    CLISpec,
+    MissingResource,
+    Operation,
+    OperationHints,
+    Touches,
+    UISpec,
+)
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import Name, Record, RecordQuery
@@ -935,17 +942,32 @@ async def _resolve_project(service: PermissionService, project: object) -> str |
     return projects[0].name if len(projects) == 1 else None
 
 
+async def _project_exists(service: PermissionService, name: str) -> bool:
+    found = await AppRecords(service.db).list(
+        stored.Project, RecordQuery(where={"name": name}, limit=1)
+    )
+    return bool(found)
+
+
 async def _project_resource(service: PermissionService, request: BaseModel) -> str:
     """A request with a `project` field: that project; left empty, the caller's only project;
     else the workspace."""
     name = await _resolve_project(service, getattr(request, "project", None))
-    return f"project:{name}" if name else WORKSPACE
+    if not name:
+        return WORKSPACE
+    if await _project_exists(service, name):
+        return f"project:{name}"
+    return MissingResource(f"project:{name}")
 
 
 async def _named_project_resource(service: PermissionService, request: BaseModel) -> str:
     """A project named by the request (`get_project`, `delete_project`)."""
     name = getattr(request, "name", None)
-    return f"project:{name}" if isinstance(name, str) and name else WORKSPACE
+    if not isinstance(name, str) or not name:
+        return WORKSPACE
+    if await _project_exists(service, name):
+        return f"project:{name}"
+    return MissingResource(f"project:{name}")
 
 
 async def _set_project_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1001,7 +1023,7 @@ async def _task_resource_for(service: PermissionService, project: object, key: o
         task = await _task_lookup(service, name, key)
         if task is not None:
             return _task_resource_of(task)
-    return f"project:{name}"
+    return MissingResource(f"project:{name}")
 
 
 async def _key_task_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1023,7 +1045,12 @@ async def _feature_resource_for(service: PermissionService, project: object, key
     if not name:
         return WORKSPACE
     if isinstance(key, str) and key:
-        return f"feature:{name}/{key}"
+        found = await AppRecords(service.db).list(
+            stored.Feature, RecordQuery(where={"project": name, "key": key}, limit=1)
+        )
+        if found:
+            return f"feature:{name}/{key}"
+        return MissingResource(f"project:{name}")
     return f"project:{name}"
 
 
@@ -1068,7 +1095,9 @@ async def _question_resource_for(service: PermissionService, project: object, ke
         found = await AppRecords(service.db).list(
             stored.Question, RecordQuery(where={"project": name, "key": key}, limit=1)
         )
-        if found and found[0].task:
+        if not found:
+            return MissingResource(f"project:{name}")
+        if found[0].task:
             return await _task_resource_for(service, name, found[0].task)
     return f"project:{name}"
 
@@ -1095,11 +1124,12 @@ async def _action_resource_for(service: PermissionService, project: object, key:
         found = await AppRecords(service.db).list(
             stored.HumanAction, RecordQuery(where={"project": name, "key": key}, limit=1)
         )
-        if found:
-            action = found[0]
-            task = action.task or action.after
-            if task:
-                return await _task_resource_for(service, name, task)
+        if not found:
+            return MissingResource(f"project:{name}")
+        action = found[0]
+        task = action.task or action.after
+        if task:
+            return await _task_resource_for(service, name, task)
     return f"project:{name}"
 
 
@@ -1179,12 +1209,26 @@ def _agent_name_resource(request: BaseModel, field: str = "name") -> str:
     return WORKSPACE
 
 
+async def _agent_name_resource_checked(
+    service: PermissionService, request: BaseModel, field: str
+) -> str:
+    name = getattr(request, field, None)
+    if isinstance(name, str) and name and not name.startswith("user:"):
+        found = await AppRecords(service.db).list(
+            stored.Agent, RecordQuery(where={"name": name}, limit=1)
+        )
+        if not found:
+            return MissingResource(f"agent:{name}")
+        return f"agent:{name}"
+    return WORKSPACE
+
+
 async def _agent_resource(service: PermissionService, request: BaseModel) -> str:
-    return _agent_name_resource(request, "agent")
+    return await _agent_name_resource_checked(service, request, "agent")
 
 
 async def _named_agent_resource(service: PermissionService, request: BaseModel) -> str:
-    return _agent_name_resource(request, "name")
+    return await _agent_name_resource_checked(service, request, "name")
 
 
 async def _host_field_resource(service: PermissionService, request: BaseModel) -> str:
@@ -2500,11 +2544,19 @@ class Orch(AppPlugin[OrchSettings]):
         that work `project`, or the caller's projects; a guest sees only theirs)."""
         service = self._permission_service()
         read = await self._read_filter()
-        if request.project is not None and not read.may_see(f"project:{request.project}"):
-            raise DoesNotExist(
-                f"There is no project called {request.project!r}",
-                hint="List the projects you may read.",
-            )
+        if request.project is not None:
+            project = await stored.ProjectRecords(self.records).project(request.project)
+            if project is None:
+                raise DoesNotExist(
+                    f"There is no project called {request.project!r}",
+                    hint="List the projects you may read.",
+                )
+            if not read.may_see(f"project:{request.project}"):
+                raise DoesNotExist(
+                    f"There is no project called {request.project!r}",
+                    hint="List the projects you may read.",
+                    hidden=True,
+                )
         visibility = await _visibility_for(service)
         full = visibility.full
         statements = visibility.statements
@@ -2837,6 +2889,7 @@ class Orch(AppPlugin[OrchSettings]):
                     raise DoesNotExist(
                         f"There is nothing called {request.name!r} here",
                         hint="It may not exist, or you may not see it.",
+                        hidden=True,
                     )
         service = self.service
         lines: dict[str, str] = {}
@@ -3697,10 +3750,17 @@ class Orch(AppPlugin[OrchSettings]):
         """The project a list is of, or DoesNotExist when the caller may not read it."""
         if project is None:
             return await self._project(None)
+        found = await stored.ProjectRecords(self.records).project(project)
+        if found is None:
+            raise DoesNotExist(
+                f"There is no project called {project!r}",
+                hint="List the projects you may read.",
+            )
         if not read.may_see(f"project:{project}"):
             raise DoesNotExist(
                 f"There is no project called {project!r}",
                 hint="List the projects you may read.",
+                hidden=True,
             )
         return project
 
@@ -4099,12 +4159,13 @@ class Orch(AppPlugin[OrchSettings]):
         """A feature, with its tasks, its links and its notes."""
         read = await self._read_filter()
         project = await self._project_for_read(request.project, read)
+        found = await self._require_feature(project, request.key)
         if not read.may_see(_feature_resource_of(project, request.key)):
             raise DoesNotExist(
                 f"There is no feature {request.key!r} in {project!r}",
                 hint="List the project's features to see its keys.",
+                hidden=True,
             )
-        found = await self._require_feature(project, request.key)
         tasks = [
             one
             for one in await stored.TaskRecords(self.records).tasks(project, feature=found.key)
@@ -4157,13 +4218,14 @@ class Orch(AppPlugin[OrchSettings]):
         """A project's tasks, by key, narrowed by feature, state, assignee and text."""
         read = await self._read_filter()
         project = await self._project_for_read(request.project, read)
-        if request.feature is not None and not read.may_see(
-            _feature_resource_of(project, request.feature)
-        ):
-            raise DoesNotExist(
-                f"There is no feature {request.feature!r} in {project!r}",
-                hint="List the project's features to see its keys.",
-            )
+        if request.feature is not None:
+            await self._require_feature(project, request.feature)
+            if not read.may_see(_feature_resource_of(project, request.feature)):
+                raise DoesNotExist(
+                    f"There is no feature {request.feature!r} in {project!r}",
+                    hint="List the project's features to see its keys.",
+                    hidden=True,
+                )
         found = [
             one
             for one in await stored.TaskRecords(self.records).tasks(
@@ -7666,7 +7728,7 @@ async def chat_for(
         handle = _name_of(person)
         if handle != "owner" and found.owner == names.make(handle):
             return found
-    raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.")
+    raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.", hidden=True)
 
 
 def _principal() -> Principal | None:

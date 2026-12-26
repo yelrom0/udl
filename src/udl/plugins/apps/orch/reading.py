@@ -112,6 +112,27 @@ def _fit(spec: str, notes_text: str, budget: int | None) -> tuple[str, str]:
     return spec, "\n".join(reversed(kept))
 
 
+async def item_exists(records: Any, item: str) -> bool:
+    """Whether the item string (`task:<project>:<key>`) names something that is there."""
+    parts = item.split(":", 2)
+    if len(parts) != 3:
+        return False
+    kind_name, project, key = parts
+    try:
+        kind = OwnerKind(kind_name)
+    except ValueError:
+        return False
+    if kind is OwnerKind.TASK:
+        return await stored.TaskRecords(records).task(project, key) is not None
+    if kind is OwnerKind.FEATURE:
+        return await stored.FeatureRecords(records).feature(project, key) is not None
+    if kind is OwnerKind.QUESTION:
+        return await stored.QuestionRecords(records).question(project, key) is not None
+    from udl.plugins.apps.orch import actions as acted
+
+    return await acted.ActionRecords(records).action(project, key) is not None
+
+
 async def item_detail(
     service: Any, records: Any, who: str, item: str, *, budget: int | None = None
 ) -> str:

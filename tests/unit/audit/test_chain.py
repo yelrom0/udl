@@ -9,7 +9,7 @@ from udl.audit.models import AuditEntry, AuditOutcome, AuditVia, DecidedBy
 from udl.errors import DatabaseError
 
 
-def _entry(seq: int, prev: str = "") -> AuditEntry:
+def _entry(seq: int, prev: str = "", outcome: AuditOutcome = AuditOutcome.OK) -> AuditEntry:
     from udl.audit.log import entry_hash
 
     entry = AuditEntry(
@@ -18,7 +18,7 @@ def _entry(seq: int, prev: str = "") -> AuditEntry:
         actor="user:alice",
         via=AuditVia.API,
         action=f"act-{seq}",
-        outcome=AuditOutcome.OK,
+        outcome=outcome,
         by=DecidedBy.HUMAN,
         prev_hash=prev,
     )
@@ -62,6 +62,14 @@ def test_two_swapped_entries_name_the_first_bad_one() -> None:
     entries[1], entries[2] = entries[2], entries[1]
     with pytest.raises(DatabaseError, match="entry 2"):
         verify_entries(entries, "hub")
+
+
+def test_a_chain_with_old_refused_entries_and_new_not_found_ones_verifies() -> None:
+    first = _entry(1, outcome=AuditOutcome.REFUSED)
+    second = _entry(2, first.hash, outcome=AuditOutcome.REFUSED)
+    third = _entry(3, second.hash, outcome=AuditOutcome.NOT_FOUND)
+    fourth = _entry(4, third.hash, outcome=AuditOutcome.NOT_FOUND)
+    verify_entries([first, second, third, fourth], "hub")
 
 
 def test_genesis_hash_is_canonical_json_over_log_created_and_key() -> None:

@@ -446,7 +446,10 @@ class Chats:
             if not await reading.readable(self._service, who, project):
                 raise NotAllowed("You may not read that item's project")
             if not await reading.item_detail(self._service, self._records, chat.owner, about.item):
-                raise DoesNotExist(f"There is no item {about.item!r}")
+                raise DoesNotExist(
+                    f"There is no item {about.item!r}",
+                    hidden=await reading.item_exists(self._records, about.item),
+                )
         saved = await self._records.save(chat.model_copy(update={"about": about}))
         await self._live(saved, "orch.chat.event", {"chat": str(saved.id), "kind": "about"})
         return await self.info(saved, limit=0)
@@ -462,7 +465,10 @@ class Chats:
             if not await reading.item_detail(
                 self._service, self._records, owner, request.about.item
             ):
-                raise DoesNotExist(f"There is no item {request.about.item!r}")
+                raise DoesNotExist(
+                    f"There is no item {request.about.item!r}",
+                    hidden=await reading.item_exists(self._records, request.about.item),
+                )
         if request.provider:
             chat = await self._records.save(
                 stored.Chat(

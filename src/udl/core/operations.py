@@ -356,6 +356,11 @@ def host_resource(request: BaseModel) -> str:
     return f"host:{name}" if isinstance(name, str) and name else "workspace"
 
 
+class MissingResource(str):
+    """A resource whose named thing was looked up and is not there (a str, so it is still a
+    resource: the permission check lets the operation answer a plain not found)."""
+
+
 @dataclass(frozen=True)
 class Touches:
     """The resources a request touches, for the permission check.

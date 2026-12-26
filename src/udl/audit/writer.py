@@ -44,7 +44,14 @@ from udl.config import AuditSettings
 from udl.core.contracts import PermissionService
 from udl.core.operations import Caller, Operation, Touches, current_caller
 from udl.db.records import RecordQuery
-from udl.errors import AuditAnswerWithheld, DatabaseError, DuplicateKey, ErrorCode, UDLError
+from udl.errors import (
+    AuditAnswerWithheld,
+    DatabaseError,
+    DoesNotExist,
+    DuplicateKey,
+    ErrorCode,
+    UDLError,
+)
 from udl.people.principals import Principal, PrincipalKind
 from udl.plugins.secrets.base import SecretStore
 
@@ -890,26 +897,28 @@ async def _secret_values(secret_store: SecretStore) -> tuple[list[str], bool]:
     return values, True
 
 
-def _outcome_and_code(error: BaseException | None) -> tuple[AuditOutcome, ErrorCode | None]:
+def outcome_and_code(error: BaseException | None) -> tuple[AuditOutcome, ErrorCode | None]:
     """The outcome and error code an entry records for a call that ended with `error`."""
     if error is None:
         return AuditOutcome.OK, None
     if isinstance(error, UDLError):
-        outcome = (
-            AuditOutcome.REFUSED
-            if error.code
-            in {
-                ErrorCode.NOT_ALLOWED,
-                ErrorCode.UNAUTHORIZED,
-                ErrorCode.DOES_NOT_EXIST,
-                ErrorCode.CONFLICT,
-                ErrorCode.NOT_FOUND,
-                ErrorCode.ALREADY_EXISTS,
-                ErrorCode.IN_USE,
-                ErrorCode.INVALID_FILTER,
-            }
-            else AuditOutcome.FAILED
-        )
+        if error.code in {ErrorCode.NOT_FOUND, ErrorCode.DOES_NOT_EXIST}:
+            outcome = (
+                AuditOutcome.REFUSED
+                if isinstance(error, DoesNotExist) and error.hidden
+                else AuditOutcome.NOT_FOUND
+            )
+        elif error.code in {
+            ErrorCode.NOT_ALLOWED,
+            ErrorCode.UNAUTHORIZED,
+            ErrorCode.CONFLICT,
+            ErrorCode.ALREADY_EXISTS,
+            ErrorCode.IN_USE,
+            ErrorCode.INVALID_FILTER,
+        }:
+            outcome = AuditOutcome.REFUSED
+        else:
+            outcome = AuditOutcome.FAILED
         return outcome, error.code
     if isinstance(error, ValidationError):
         return AuditOutcome.REFUSED, ErrorCode.UDL_ERROR
@@ -930,7 +939,7 @@ def _small_entry(
 ) -> AuditEntry:
     """The small pending entry kept when the whole entry cannot be written."""
     at = clock.now()
-    outcome, code = _outcome_and_code(error)
+    outcome, code = outcome_and_code(error)
     by = decided_by(who, _audit_via(who, current_caller.get()))
     minimal = AuditEntry(
         log=log_name,
@@ -1162,7 +1171,7 @@ async def audit_call(
         via = _audit_via(who, current_caller.get())
         at = clock.now()
         retention = audit.retention
-        outcome, code = _outcome_and_code(error)
+        outcome, code = outcome_and_code(error)
         asked_raw: JsonValue | None = None
         answered_raw: JsonValue | None = None
         if by is DecidedBy.AI and choices.ai_contents and secrets_readable:
