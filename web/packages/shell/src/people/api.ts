@@ -69,6 +69,7 @@ export interface SessionInfo {
 	readonly last_seen_at: string;
 	readonly expires_at: string;
 	readonly current: boolean;
+	readonly signed_in_with: string | null;
 }
 
 export interface TokenInfo {
@@ -502,6 +503,7 @@ function parseSession(value: unknown): SessionInfo {
 		last_seen_at: text(session.last_seen_at, "last_seen_at"),
 		expires_at: text(session.expires_at, "expires_at"),
 		current: flag(session.current, "current"),
+		signed_in_with: optionalText(session.signed_in_with, "signed_in_with"),
 	};
 }
 
@@ -665,6 +667,31 @@ export async function confirmTotp(code: string): Promise<void> {
 	await request("/auth/account/totp/confirm", { method: "POST", body: { code } });
 }
 
+export async function startAddPassword(): Promise<{ secret: string }> {
+	const body = object(
+		await request("/auth/account/password/setup", {
+			method: "POST",
+			body: {},
+		}),
+		"password setup",
+	);
+	return { secret: text(body.secret, "secret") };
+}
+
+export async function confirmAddPassword(
+	password: string,
+	code: string,
+): Promise<readonly string[]> {
+	const body = object(
+		await request("/auth/account/password/confirm", {
+			method: "POST",
+			body: { password, code },
+		}),
+		"password confirmation",
+	);
+	return strings(body.recovery_codes, "recovery codes");
+}
+
 export async function endOtherSessions(): Promise<number> {
 	const body = object(
 		await request("/auth/account/sessions/sign-out-others", { method: "POST", body: {} }),
@@ -807,6 +834,93 @@ export async function answerDevice(
 		"device answer",
 	);
 	return text(body.status, "status");
+}
+
+export interface DeviceSignInStart {
+	readonly link: string;
+	readonly code: string;
+	readonly number: string;
+	readonly expires_at: string;
+	readonly url: string;
+}
+
+export interface DeviceSignInInspect {
+	readonly browser: string;
+	readonly address: string;
+	readonly asked_at: string;
+	readonly expires_at: string;
+	readonly numbers: readonly string[] | null;
+}
+
+export type DeviceSignInState =
+	| { readonly state: "pending" }
+	| { readonly state: "signed_in"; readonly user: string }
+	| { readonly state: "refused"; readonly message: string };
+
+export async function startDeviceSignIn(): Promise<DeviceSignInStart> {
+	const body = object(
+		await request("/auth/device/start", { method: "POST", body: {} }),
+		"device sign-in",
+	);
+	return {
+		link: text(body.link, "link"),
+		code: text(body.code, "code"),
+		number: text(body.number, "number"),
+		expires_at: text(body.expires_at, "expiry"),
+		url: text(body.url, "link"),
+	};
+}
+
+export async function deviceSignInStatus(): Promise<DeviceSignInState> {
+	const body = object(
+		await request("/auth/device/status", { method: "POST", body: {} }),
+		"device sign-in state",
+	);
+	const state = text(body.state, "device sign-in state");
+	if (state === "pending") {
+		return { state: "pending" };
+	}
+	if (state === "signed_in") {
+		return { state: "signed_in", user: text(body.user, "user") };
+	}
+	if (state === "refused") {
+		return { state: "refused", message: text(body.message, "message") };
+	}
+	throw new PeopleError("udl gave an unexpected answer (device sign-in state)");
+}
+
+export async function inspectDeviceSignIn(given: {
+	link?: string;
+	code?: string;
+}): Promise<DeviceSignInInspect> {
+	const body = object(
+		await request("/auth/device/inspect", { method: "POST", body: given }),
+		"device sign-in",
+	);
+	const numbers = body.numbers;
+	return {
+		browser: text(body.browser, "browser"),
+		address: text(body.address, "address"),
+		asked_at: text(body.asked_at, "asked at"),
+		expires_at: text(body.expires_at, "expiry"),
+		numbers:
+			numbers === null || numbers === undefined
+				? null
+				: list(numbers, "numbers").map((one) => text(one, "number")),
+	};
+}
+
+export async function answerDeviceSignIn(given: {
+	link?: string;
+	code?: string;
+	number?: string;
+	allow: boolean;
+}): Promise<boolean> {
+	const body = object(
+		await request("/auth/device/approve", { method: "POST", body: given }),
+		"device sign-in answer",
+	);
+	return flag(body.approved, "approved");
 }
 
 export interface AccessNoticeInfo {

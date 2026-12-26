@@ -9,7 +9,7 @@ pull linked, 28.1's open questions, 28.2's actions, 27.1's agents), and the orde
 
 # System Imports
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,8 @@ from udl.plugins.apps.orch.models import (
     AgentRole,
     Inbox,
     InboxRequest,
+    Mention,
+    MentionState,
     OwnerKind,
     Principal,
 )
@@ -37,6 +39,7 @@ from udl.plugins.apps.orch.records import (
     Feature,
     FeatureRecords,
     LinkRecords,
+    MentionRun,
     Project,
     ProjectRecords,
     Task,
@@ -216,3 +219,67 @@ async def test_the_request_names_a_project_only(service: UDLService) -> None:
 
     assert isinstance(found, Inbox)
     assert found.project == "udl"
+
+
+async def test_unseen_answers_are_capped_after_the_project_and_seen_filters(
+    service: UDLService,
+) -> None:
+    from uuid import uuid4
+
+    now = datetime(2026, 12, 27, 9, 0, tzinfo=UTC)
+    for index in range(60):
+        await service.db.upsert_record(
+            MentionRun(
+                project="other",
+                note=uuid4(),
+                owner_kind=OwnerKind.TASK,
+                owner=uuid4(),
+                owner_key="1.1",
+                model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
+                name="Opus",
+                asked_by="user:owner",
+                state=MentionState.ANSWERED,
+                answer_note=uuid4(),
+                answered_at=now + timedelta(minutes=index),
+                ended_at=now + timedelta(minutes=index),
+            )
+        )
+    for index in range(60):
+        await service.db.upsert_record(
+            MentionRun(
+                project="udl",
+                note=uuid4(),
+                owner_kind=OwnerKind.TASK,
+                owner=uuid4(),
+                owner_key="1.1",
+                model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
+                name="Opus",
+                asked_by="user:owner",
+                state=MentionState.ANSWERED,
+                answer_note=uuid4(),
+                answered_at=now + timedelta(minutes=index),
+                ended_at=now + timedelta(minutes=index),
+                seen_at=now + timedelta(minutes=index),
+            )
+        )
+    wanted = await service.db.upsert_record(
+        MentionRun(
+            project="udl",
+            note=uuid4(),
+            owner_kind=OwnerKind.TASK,
+            owner=uuid4(),
+            owner_key="1.1",
+            model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
+            name="Opus",
+            asked_by="user:owner",
+            state=MentionState.ANSWERED,
+            answer_note=uuid4(),
+            answered_at=now - timedelta(days=1),
+            ended_at=now - timedelta(days=1),
+        )
+    )
+
+    found = await service.call("orch_inbox", {"project": "udl"})
+
+    assert isinstance(found, Inbox)
+    assert [one.run for one in found.answers] == [wanted.id]

@@ -58,7 +58,10 @@ async function tabTo(page: Page, selector: string): Promise<void> {
 test("a comment is written by keyboard alone, wide and on a phone (66.1)", async ({
 	page,
 }, testInfo) => {
-	const name = testInfo.project.name;
+	const name =
+		testInfo.repeatEachIndex === 0
+			? testInfo.project.name
+			: `${testInfo.project.name}-${testInfo.repeatEachIndex}`;
 	const feature = `e2e-comments-${name}`;
 	const key = `${feature}.1`;
 	await gotoWorkspace(page, "/ui/");
@@ -135,7 +138,10 @@ test("a comment is written by keyboard alone, wide and on a phone (66.1)", async
 });
 
 test("a mention deleted by hand comes back with Ctrl+Z (66.1)", async ({ page }, testInfo) => {
-	const name = testInfo.project.name;
+	const name =
+		testInfo.repeatEachIndex === 0
+			? testInfo.project.name
+			: `${testInfo.project.name}-${testInfo.repeatEachIndex}`;
 	const feature = `e2e-comments-undo-${name}`;
 	const key = `${feature}.1`;
 	await gotoWorkspace(page, "/ui/");
@@ -168,7 +174,10 @@ test("a mention deleted by hand comes back with Ctrl+Z (66.1)", async ({ page },
 });
 
 test("the chat drafts a comment that is then sent (66.3)", async ({ page }, testInfo) => {
-	const name = testInfo.project.name;
+	const name =
+		testInfo.repeatEachIndex === 0
+			? testInfo.project.name
+			: `${testInfo.project.name}-${testInfo.repeatEachIndex}`;
 	const feature = `e2e-comment-chat-${name}`;
 	const key = `${feature}.1`;
 	await gotoWorkspace(page, "/ui/");
@@ -238,7 +247,10 @@ test("a comment chat moves to the side panel, a window, and back to the box with
 	page,
 	context,
 }, testInfo) => {
-	const name = testInfo.project.name;
+	const name =
+		testInfo.repeatEachIndex === 0
+			? testInfo.project.name
+			: `${testInfo.project.name}-${testInfo.repeatEachIndex}`;
 	const feature = `e2e-comment-chat-pop-${name}`;
 	const key = `${feature}.1`;
 	await gotoWorkspace(page, "/ui/");
