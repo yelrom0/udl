@@ -43,6 +43,7 @@ class ErrorCode(StrEnum):
     INTERRUPTED = "interrupted"
     DOES_NOT_EXIST = "does_not_exist"
     NOT_ALLOWED = "not_allowed"
+    OWNER_MAY_NOT = "owner_may_not"
     UNAUTHORIZED = "unauthorized"
     SECRET_STORE_ERROR = "secret_store_error"  # noqa: S105 - (a code, not a secret)
     TEMPLATE_FAILED = "template_failed"
@@ -283,6 +284,12 @@ class NotAllowed(UDLError):
     API, the MCP server), or writing to a read-only database."""
 
     code = ErrorCode.NOT_ALLOWED
+
+
+class OwnerMayNot(NotAllowed):
+    """An agent or automation's own access allows this, but its owner's does not (57.4)."""
+
+    code = ErrorCode.OWNER_MAY_NOT
 
 
 class Unauthorized(NotAllowed):

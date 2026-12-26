@@ -21,7 +21,8 @@ import os
 import secrets
 import shutil
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Final
@@ -67,6 +68,7 @@ from udl.hub.manager import connections_for
 from udl.hub.records import Workspace, WorkspaceStatus, workspace_not_found
 from udl.hub.services import WorkspaceRuntimes, WorkspaceServices
 from udl.people.access_changes import notify_access_changed
+from udl.people.groups import Groups
 from udl.people.leaving import forget_workspace
 from udl.people.lockout import Lockout
 from udl.people.memberships import Memberships
@@ -148,6 +150,7 @@ from udl.people.records import (
     AccessNotice,
     AccessNoticeKind,
     AccessToken,
+    Group,
     Invite,
     Membership,
     OAuthClient,
@@ -159,6 +162,7 @@ from udl.people.records import (
     UserHandle,
     UserStatus,
 )
+from udl.people.roles import AccessContext
 from udl.people.sessions import PersonSessions, is_confirmed
 from udl.people.tokens import AccessTokens
 from udl.plugins.databases.base import DatabasePlugin
@@ -301,6 +305,10 @@ def browser_hint(settings: Settings, name: str) -> str:
         where = f"{base}/ui/p/{page}/" if base else f"/ui/p/{page}/"
         return f"Open {where} in a browser and sign in to do this."
     return "Sign in to the hub in a browser to do this."
+
+
+async def _no_agents(_: str) -> bool:
+    return False
 
 
 class HubOperations:
@@ -629,11 +637,42 @@ class HubOperations:
             raise workspace_not_found(name)
         return found[0]
 
+    @asynccontextmanager
+    async def _access_context(self, workspace: str) -> AsyncGenerator[AccessContext]:
+        """The access context for `workspace`: its own database for the apps' records (a
+        temporary connection when the workspace is not running), the hub's for people and
+        groups."""
+        record = await self._workspace(workspace)
+        async with self.services.read_database(record) as db:
+            yield AccessContext(
+                workspace=workspace,
+                hub_db=self.services.hub,
+                db=db,
+                registry=self.services.registry,
+            )
+
     def _memberships(self) -> Memberships:
         return Memberships(self.services.hub, on_removed=self._forget_person)
 
     async def _forget_person(self, user: UserHandle, workspace: WorkspaceName) -> None:
+        await self._remove_person_from_groups(workspace, user)
         await self.services.forget_person(workspace, user)
+
+    async def _remove_person_from_groups(self, workspace: str, user: str) -> None:
+        """Take `user` out of the workspace's groups in the hub's database, without starting
+        the workspace's service (it may be suspended or unable to start)."""
+
+        async def changed(group: Group, added: list[str], removed: list[str]) -> None:
+            await self.services.publish_group_changed(workspace, group.name, added, removed)
+
+        groups = Groups(
+            self.services.hub,
+            hub=True,
+            workspace=workspace,
+            agent_exists=_no_agents,
+            on_changed=changed,
+        )
+        await groups.remove_member_everywhere(f"user:{user}")
 
     async def _user(self, handle: str) -> User:
         found = await self.hub.list_records(User, RecordQuery(where={"handle": handle}, limit=1))
@@ -845,6 +884,17 @@ class HubOperations:
         await self._workspace(request.workspace)
         if who is not None:
             await self._require_invite(who, request.workspace, request.role, request.hub_admin)
+        from udl.people.permissions import workspace_statements
+        from udl.people.roles import ensure_may_change
+
+        async with self._access_context(request.workspace) as context:
+            await ensure_may_change(
+                context,
+                None,
+                [],
+                list(workspace_statements(request.role.value)),
+                touches_owner=request.role is Role.OWNER,
+            )
         email = request.email.strip().lower()
         if not email:
             raise ConfigError(
@@ -1023,6 +1073,17 @@ class HubOperations:
                 "No such invitation for that workspace",
                 hint="List the invitations with `udl users invites`.",
             )
+        from udl.people.permissions import workspace_statements
+        from udl.people.roles import ensure_may_change
+
+        async with self._access_context(invite.workspace) as context:
+            await ensure_may_change(
+                context,
+                None,
+                list(workspace_statements(invite.role.value)),
+                [],
+                touches_owner=invite.role is Role.OWNER,
+            )
         return InviteRevoked(revoked=await self.hub.delete_record(Invite, invite.id))
 
     async def set_membership(self, request: SetMembershipRequest) -> Membership:
@@ -1037,6 +1098,21 @@ class HubOperations:
             request.role is Role.OWNER or (existing is not None and existing.role is Role.OWNER)
         ):
             await self._require_on_workspace(who, request.workspace, "workspace.owners")
+        from udl.people.permissions import workspace_statements
+        from udl.people.roles import ensure_may_change
+
+        before = list(workspace_statements(existing.role.value)) if existing is not None else []
+        async with self._access_context(request.workspace) as context:
+            await ensure_may_change(
+                context,
+                None,
+                before,
+                list(workspace_statements(request.role.value)),
+                touches_owner=(
+                    request.role is Role.OWNER
+                    or (existing is not None and existing.role is Role.OWNER)
+                ),
+            )
         notice: AccessNotice | None = None
         if existing is None:
             notice = make_access_notice(
@@ -1072,6 +1148,17 @@ class HubOperations:
             return MemberRemoved(removed=False)
         if who is not None and existing.role is Role.OWNER:
             await self._require_on_workspace(who, request.workspace, "workspace.owners")
+        from udl.people.permissions import workspace_statements
+        from udl.people.roles import ensure_may_change
+
+        async with self._access_context(request.workspace) as context:
+            await ensure_may_change(
+                context,
+                None,
+                list(workspace_statements(existing.role.value)),
+                [],
+                touches_owner=existing.role is Role.OWNER,
+            )
         user = await self._user(request.user)
         removed = await memberships.remove(request.user, request.workspace)
         if removed:
@@ -1480,6 +1567,10 @@ class HubOperations:
                 hint="Choose another name, or show it with `udl workspaces show`.",
             ) from e
         try:
+            from udl.people.roles import ensure_may_change
+
+            async with self._access_context(request.name) as context:
+                await ensure_may_change(context, None, [], [])
             await forget_workspace(self.services.hub, request.name, self._forget_oauth)
             await self.hub.upsert_record(
                 workspace.model_copy(update={"status": WorkspaceStatus.ACTIVE})
@@ -1559,6 +1650,10 @@ class HubOperations:
         await self.services.close(workspace.name)
         async with self.services.temporary(workspace) as service:
             await move_log(service.db, self.services.hub, str(workspace.id))
+        from udl.people.roles import ensure_may_change
+
+        async with self._access_context(workspace.name) as context:
+            await ensure_may_change(context, None, [], [])
         await forget_workspace(self.services.hub, workspace.name, self._forget_oauth)
         await self._drop_secrets(workspace.name)
         await self._drop_databases(workspace)
@@ -1713,6 +1808,10 @@ class HubOperations:
                 hint="Choose another name for the imported workspace.",
             ) from e
         try:
+            from udl.people.roles import ensure_may_change
+
+            async with self._access_context(request.name) as context:
+                await ensure_may_change(context, None, [], [])
             await forget_workspace(self.services.hub, request.name, self._forget_oauth)
             await self.hub.upsert_record(
                 stored.model_copy(update={"status": WorkspaceStatus.ACTIVE})

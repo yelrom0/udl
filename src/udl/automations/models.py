@@ -431,6 +431,8 @@ class _ActionFields(_Frozen):
     """How many of its runs may run at once."""
     enabled: bool = True
     """Whether it runs (a disabled action's runs are skipped)."""
+    access: list[str] = Field(default_factory=lambda: ["automation-basic"])
+    """The access roles its runs hold (57.4)."""
 
 
 class SetActionRequest(_ActionFields):

@@ -221,6 +221,14 @@ export type ResultViewProps = {
 	value: JsonValue;
 };
 
+/** One row's actions, added beside the generated columns of an operation's result (57.9). */
+export type RowActionsProps = {
+	/** The operation whose result this row belongs to. */
+	operation: GuidedOperation;
+	/** The row as udl answered it (or the single object of a details view). */
+	row: JsonObject;
+};
+
 /** What a plugin draws in the navbar, beside the theme switch (29.16): `Component` gives it the
  * page's own context, so it asks for nothing of its own — and it is drawn on every page. */
 export type HeaderProps = Record<never, never>;
@@ -242,6 +250,8 @@ export type UIPluginSpec = {
 	operationViews?: Record<string, Mount<OperationViewProps>>;
 	/** The operations whose result it draws (its manifest's `resultViews`, a `*` prefix too). */
 	resultViews?: Record<string, Mount<ResultViewProps>>;
+	/** The operations whose result rows get an extra action column (57.9). */
+	rowActions?: Record<string, Mount<RowActionsProps>>;
 	/** Its field widgets, by the name a field's `x-udl-ui.widget` asks for (24.7). */
 	fieldWidgets?: Record<string, Mount<FieldWidgetProps>>;
 };

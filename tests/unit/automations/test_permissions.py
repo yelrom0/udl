@@ -35,7 +35,7 @@ from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import Membership, Role, User, UserStatus
+from udl.people.records import Membership, ProjectRole, Role, User, UserStatus
 from udl.plugins.actions.base import (
     Action,
     ActionContext,
@@ -50,6 +50,7 @@ from udl.plugins.apps.orch.records import (
     Feature,
     FeatureRecords,
     Project,
+    ProjectMember,
     ProjectRecords,
     Task,
     TaskRecords,
@@ -389,6 +390,80 @@ async def test_a_disabled_or_removed_person_s_automation_stops_with_a_plain_erro
     assert "no longer active" in result.run.error.message
 
 
+async def test_a_refused_automation_raises_one_to_action_asking_admins_to_take_it_over(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.plugins.apps.orch.records import HumanAction
+
+    service, hub = hub_service
+    alice = await add_user(hub, "alice", Role.MEMBER)
+    await save_action(service, alice, {"name": "who", "plugin": "who", "options": {}})
+    await hub.upsert_record(alice.model_copy(update={"status": UserStatus.DISABLED}))
+
+    for _ in range(2):
+        result = await call(service, None, "run_action", {"name": "who"})
+        assert result.run.status is RunStatus.FAILED
+
+    from udl.automations.events import EventRecord
+    from udl.plugins.apps.orch import actions as orch_actions
+
+    events = await service.db.list_records(
+        EventRecord, RecordQuery(where={"type": "automation.owner.missing"})
+    )
+    assert any(one.data.get("action") == "who" for one in events)
+    for _ in range(2):
+        await orch_actions.take_over_automation(AppRecords(service.db), "who")
+    actions = await AppRecords(service.db).list(HumanAction, RecordQuery(where={"state": "open"}))
+    mine = [one for one in actions if "who" in one.title]
+    assert len(mine) == 1
+    assert mine[0].project == "udl"
+    assert mine[0].assignee is None
+
+
+async def test_an_automation_refused_because_its_owner_lost_the_permission_asks_too(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.plugins.apps.orch.records import HumanAction
+
+    service, hub = hub_service
+    alice = await add_user(hub, "alice", Role.OWNER)
+    await save_action(
+        service,
+        alice,
+        {
+            "name": "move-done",
+            "plugin": "operation",
+            "options": {
+                "operation": "orch_move_task",
+                "arguments": {"project": "udl", "key": "26.1", "to": "done"},
+            },
+        },
+    )
+    membership = (
+        await hub.list_records(
+            Membership, RecordQuery(where={"user": "alice", "workspace": "acme"})
+        )
+    )[0]
+    await hub.upsert_record(membership.model_copy(update={"role": Role.GUEST}))
+    await AppRecords(service.db).save(
+        ProjectMember(project="udl", user="alice", role=ProjectRole.VIEWER)
+    )
+    result = await call(service, None, "run_action", {"name": "move-done"})
+    assert result.run.status is RunStatus.FAILED
+    assert result.run.error is not None
+    assert "owner may not" in result.run.error.message
+    from udl.automations.events import EventRecord
+    from udl.plugins.apps.orch import actions as orch_actions
+
+    events = await service.db.list_records(
+        EventRecord, RecordQuery(where={"type": "automation.owner.missing"})
+    )
+    assert any(one.data.get("action") == "move-done" for one in events)
+    await orch_actions.take_over_automation(AppRecords(service.db), "move-done")
+    actions = await AppRecords(service.db).list(HumanAction, RecordQuery(where={"state": "open"}))
+    assert any("move-done" in one.title for one in actions)
+
+
 async def test_a_run_keeps_the_saver_of_its_subscription_when_it_is_deleted_and_replaced(
     hub_service: tuple[UDLService, DBManager],
 ) -> None:
@@ -555,3 +630,75 @@ async def test_an_old_run_without_a_subscription_is_the_owner_without_a_hub(
             "on_behalf_of": None,
             "on_behalf_of_kind": None,
         }
+
+
+async def test_an_automation_runs_under_its_access_roles_beside_the_person_who_saved_it(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    admin = await add_user(hub, "admin", Role.ADMIN)
+    options = {
+        "operation": "orch_move_task",
+        "arguments": {"project": "udl", "key": "26.2", "to": "done"},
+    }
+    await call(
+        service,
+        admin,
+        "set_action",
+        {"name": "move-done", "plugin": "operation", "options": options},
+    )
+    assert (await stored_action(service, "move-done")).access == ["automation-basic"]
+    result = await call(service, admin, "run_action", {"name": "move-done"})
+    assert result.run.status is RunStatus.SUCCEEDED
+
+    # With no access roles, the same action (still saved by an admin) may call nothing.
+    await call(
+        service,
+        admin,
+        "set_action",
+        {
+            "name": "move-done",
+            "plugin": "operation",
+            "options": {
+                "operation": "orch_move_task",
+                "arguments": {"project": "udl", "key": "26.3", "to": "done"},
+            },
+            "access": [],
+        },
+    )
+    assert (await stored_action(service, "move-done")).access == []
+    result = await call(service, None, "run_action", {"name": "move-done"})
+    assert result.run.status is RunStatus.FAILED
+    assert result.run.error is not None
+    assert "orch_move_task" in result.run.error.message
+    task = await TaskRecords(AppRecords(service.db)).task("udl", "26.3")
+    assert task is not None
+    assert task.state == "in_progress"
+
+
+async def test_an_automation_never_gets_more_than_the_person_who_saved_it(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    alice = await add_user(hub, "alice", Role.MEMBER)
+    await save_action(
+        service,
+        alice,
+        {
+            "name": "move-done",
+            "plugin": "operation",
+            "options": {
+                "operation": "orch_move_task",
+                "arguments": {"project": "udl", "key": "26.1", "to": "done"},
+            },
+            "access": ["admin"],
+        },
+    )
+    assert (await stored_action(service, "move-done")).access == ["admin"]
+    result = await call(service, None, "run_action", {"name": "move-done"})
+    assert result.run.status is RunStatus.FAILED
+    assert result.run.error is not None
+    assert "decide.done" in result.run.error.message
+    task = await TaskRecords(AppRecords(service.db)).task("udl", "26.1")
+    assert task is not None
+    assert task.state == "in_progress"

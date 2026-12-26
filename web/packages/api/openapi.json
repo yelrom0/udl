@@ -393,6 +393,79 @@
         "title": "AccessNoticesSeen",
         "type": "object"
       },
+      "AccessRuleDeleted": {
+        "additionalProperties": false,
+        "description": "Whether an access rule was deleted.",
+        "properties": {
+          "deleted": {
+            "description": "True when the rule existed and was deleted.",
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "AccessRuleDeleted",
+        "type": "object"
+      },
+      "AccessRuleSummary": {
+        "additionalProperties": false,
+        "description": "One statement for one person, agent or group.",
+        "properties": {
+          "created_by": {
+            "default": "",
+            "description": "Who made the rule.",
+            "title": "Created By",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the rule stops applying.",
+            "title": "Expires At"
+          },
+          "id": {
+            "description": "The rule's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "description": "Why it exists (required for a deny).",
+            "title": "Reason",
+            "type": "string"
+          },
+          "statement": {
+            "$ref": "#/components/schemas/Statement",
+            "description": "The statement it adds."
+          },
+          "subject": {
+            "$ref": "#/components/schemas/RoleSubject",
+            "description": "Who it is for: user:, agent: or group:."
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName",
+            "description": "The workspace it is in."
+          }
+        },
+        "required": [
+          "id",
+          "workspace",
+          "subject",
+          "statement"
+        ],
+        "title": "AccessRuleSummary",
+        "type": "object"
+      },
       "AccountFailure": {
         "additionalProperties": false,
         "description": "An account an operation failed in.",
@@ -775,6 +848,14 @@
         "additionalProperties": false,
         "description": "An action (its secrets hidden: each kept secret shows where the store keeps it).",
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "created_at": {
             "description": "When it was made.",
             "format": "date-time",
@@ -1039,10 +1120,43 @@
         "title": "AddNoteRequest",
         "type": "object"
       },
+      "AddToGroupRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "member": {
+            "$ref": "#/components/schemas/_GroupMemberInput",
+            "description": "The member to add: `user:<handle>` or `agent:<name>`.",
+            "x-udl-ui": {
+              "label": "Member",
+              "placeholder": "user:alice"
+            }
+          }
+        },
+        "required": [
+          "member"
+        ],
+        "title": "AddToGroupRequestBody",
+        "type": "object"
+      },
       "Agent": {
         "additionalProperties": false,
         "description": "An agent: the harness it runs, where and how, its role and its place in the hierarchy.\n\nIt reports to the humans unless its `manager` is another agent, and its `projects` are the\nones it works (empty: all of them).",
         "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The built-in or custom access roles it holds (57.4). None: the old shape, read from\n`role` and `manages`; an empty list gives nothing.",
+            "title": "Access"
+          },
           "brief": {
             "default": "",
             "description": "What it is told of itself, as markdown, added to its instructions.",
@@ -2980,6 +3094,59 @@
         ],
         "title": "BatchStatus",
         "type": "string"
+      },
+      "BindRoleRequest": {
+        "additionalProperties": false,
+        "description": "Give a person, agent or group a role, optionally limited to a resource and an expiry.",
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the binding stops giving anything.",
+            "title": "Expires At"
+          },
+          "resource": {
+            "default": "workspace",
+            "description": "Where the role applies: workspace, or e.g. project:udl.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Resource",
+            "type": "string",
+            "x-udl-ui": {
+              "label": "Resource",
+              "placeholder": "project:udl"
+            }
+          },
+          "role": {
+            "$ref": "#/components/schemas/RoleName",
+            "description": "The role given.",
+            "x-udl-ui": {
+              "label": "Role",
+              "placeholder": "reviewer"
+            }
+          },
+          "subject": {
+            "$ref": "#/components/schemas/RoleSubject",
+            "description": "Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`.",
+            "x-udl-ui": {
+              "label": "Subject",
+              "placeholder": "group:reviewers"
+            }
+          }
+        },
+        "required": [
+          "subject",
+          "role"
+        ],
+        "title": "BindRoleRequest",
+        "type": "object"
       },
       "BlockRequest": {
         "additionalProperties": false,
@@ -4985,6 +5152,7 @@
           "interrupted",
           "does_not_exist",
           "not_allowed",
+          "owner_may_not",
           "unauthorized",
           "secret_store_error",
           "template_failed",
@@ -8013,6 +8181,166 @@
         "pattern": "^[A-Za-z0-9_.*?\\[\\]!-]+$",
         "type": "string"
       },
+      "GroupDeleted": {
+        "additionalProperties": false,
+        "description": "Whether a group was deleted.",
+        "properties": {
+          "deleted": {
+            "description": "True when the group existed and was deleted.",
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "GroupDeleted",
+        "type": "object"
+      },
+      "GroupList": {
+        "additionalProperties": false,
+        "description": "A workspace's groups.",
+        "properties": {
+          "groups": {
+            "description": "The groups, by name.",
+            "items": {
+              "$ref": "#/components/schemas/GroupSummary"
+            },
+            "title": "Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "title": "GroupList",
+        "type": "object"
+      },
+      "GroupMember": {
+        "description": "A person or agent in a group (57.1), named `user:<handle>` or `agent:<name>`.",
+        "properties": {
+          "added_by": {
+            "default": "",
+            "title": "Added By",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "group": {
+            "$ref": "#/components/schemas/GroupName"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "managed_by": {
+            "$ref": "#/components/schemas/GroupProvider",
+            "default": "people"
+          },
+          "member": {
+            "$ref": "#/components/schemas/GroupMemberName"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName"
+          }
+        },
+        "required": [
+          "workspace",
+          "group",
+          "member"
+        ],
+        "title": "GroupMember",
+        "type": "object"
+      },
+      "GroupMemberName": {
+        "pattern": "^(user|agent):\\S+$",
+        "type": "string"
+      },
+      "GroupMemberRemoved": {
+        "additionalProperties": false,
+        "description": "Whether a member was removed from a group.",
+        "properties": {
+          "removed": {
+            "description": "True when they were in the group and were removed.",
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "GroupMemberRemoved",
+        "type": "object"
+      },
+      "GroupName": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+        "type": "string"
+      },
+      "GroupProvider": {
+        "pattern": "^(people|provider:[a-z0-9][a-z0-9_-]*)$",
+        "type": "string"
+      },
+      "GroupSummary": {
+        "additionalProperties": false,
+        "description": "A group of people and agents in a workspace.",
+        "properties": {
+          "description": {
+            "default": "",
+            "description": "What it is for.",
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "description": "The group's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "managed_by": {
+            "$ref": "#/components/schemas/GroupProvider",
+            "description": "Who manages it: people or `provider:<name>`."
+          },
+          "members": {
+            "description": "Its members: `user:<handle>` or `agent:<name>`.",
+            "items": {
+              "$ref": "#/components/schemas/GroupMemberName"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "name": {
+            "$ref": "#/components/schemas/GroupName",
+            "description": "Its name, unique in the workspace."
+          },
+          "title": {
+            "default": "",
+            "description": "Its title.",
+            "title": "Title",
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName",
+            "description": "The workspace it belongs to."
+          }
+        },
+        "required": [
+          "id",
+          "workspace",
+          "name",
+          "managed_by"
+        ],
+        "title": "GroupSummary",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -8927,8 +9255,15 @@
             "title": "Merger"
           },
           "project": {
-            "$ref": "#/components/schemas/Name",
-            "description": "The project it is of."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project it is of, or None when the caller may read none (an empty inbox)."
           },
           "questions": {
             "description": "The open questions, the blocking ones first, each newest first.",
@@ -8955,7 +9290,6 @@
           }
         },
         "required": [
-          "project",
           "who",
           "merge",
           "updated_at"
@@ -14296,6 +14630,182 @@
         "title": "Role",
         "type": "string"
       },
+      "RoleBindingList": {
+        "additionalProperties": false,
+        "description": "Role bindings, filtered as asked.",
+        "properties": {
+          "bindings": {
+            "description": "The bindings, by subject and role.",
+            "items": {
+              "$ref": "#/components/schemas/RoleBindingSummary"
+            },
+            "title": "Bindings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bindings"
+        ],
+        "title": "RoleBindingList",
+        "type": "object"
+      },
+      "RoleBindingRemoved": {
+        "additionalProperties": false,
+        "description": "Whether a role binding was removed.",
+        "properties": {
+          "removed": {
+            "description": "True when the binding existed and was removed.",
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "RoleBindingRemoved",
+        "type": "object"
+      },
+      "RoleBindingSummary": {
+        "additionalProperties": false,
+        "description": "A role given to a person, agent or group in a workspace.",
+        "properties": {
+          "created_by": {
+            "default": "",
+            "description": "Who made the binding.",
+            "title": "Created By",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the binding stops giving anything.",
+            "title": "Expires At"
+          },
+          "id": {
+            "description": "The binding's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "resource": {
+            "description": "Where the role applies (workspace, or e.g. project:udl).",
+            "title": "Resource",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/RoleName",
+            "description": "The role given."
+          },
+          "subject": {
+            "$ref": "#/components/schemas/RoleSubject",
+            "description": "Who it is for: user:, agent: or group:."
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName",
+            "description": "The workspace it is in."
+          }
+        },
+        "required": [
+          "id",
+          "workspace",
+          "subject",
+          "role",
+          "resource"
+        ],
+        "title": "RoleBindingSummary",
+        "type": "object"
+      },
+      "RoleDeleted": {
+        "additionalProperties": false,
+        "description": "Whether a role was deleted.",
+        "properties": {
+          "deleted": {
+            "description": "True when the role existed and was deleted.",
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "RoleDeleted",
+        "type": "object"
+      },
+      "RoleList": {
+        "additionalProperties": false,
+        "description": "A workspace's roles: the built-in ones, then its own.",
+        "properties": {
+          "roles": {
+            "description": "The roles, built-in ones first.",
+            "items": {
+              "$ref": "#/components/schemas/RoleSummary"
+            },
+            "title": "Roles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "roles"
+        ],
+        "title": "RoleList",
+        "type": "object"
+      },
+      "RoleName": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+        "type": "string"
+      },
+      "RoleSubject": {
+        "pattern": "^(user|agent|group):\\S+$",
+        "type": "string"
+      },
+      "RoleSummary": {
+        "additionalProperties": false,
+        "description": "A role a workspace may give: one of udl's built-in ones, or its own.",
+        "properties": {
+          "built_in": {
+            "description": "Whether it is one of udl's built-in roles.",
+            "title": "Built In",
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "description": "What it is for.",
+            "title": "Description",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/RoleName",
+            "description": "The role's name."
+          },
+          "statements": {
+            "description": "What the role allows or denies.",
+            "items": {
+              "$ref": "#/components/schemas/Statement"
+            },
+            "title": "Statements",
+            "type": "array"
+          },
+          "title": {
+            "default": "",
+            "description": "Its title.",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "built_in"
+        ],
+        "title": "RoleSummary",
+        "type": "object"
+      },
       "RunActionRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -16411,6 +16921,53 @@
         "title": "SetAIProviderRequest",
         "type": "object"
       },
+      "SetAccessRuleRequest": {
+        "additionalProperties": false,
+        "description": "Add a statement for one person, agent or group.",
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the rule stops applying.",
+            "title": "Expires At"
+          },
+          "reason": {
+            "default": "",
+            "description": "Why it exists: required for a deny, and shown to the person it denies.",
+            "maxLength": 500,
+            "title": "Reason",
+            "type": "string",
+            "x-udl-ui": {
+              "label": "Reason"
+            }
+          },
+          "statement": {
+            "$ref": "#/components/schemas/Statement",
+            "description": "The statement to add."
+          },
+          "subject": {
+            "$ref": "#/components/schemas/RoleSubject",
+            "description": "Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`.",
+            "x-udl-ui": {
+              "label": "Subject",
+              "placeholder": "user:alice"
+            }
+          }
+        },
+        "required": [
+          "subject",
+          "statement"
+        ],
+        "title": "SetAccessRuleRequest",
+        "type": "object"
+      },
       "SetAccountRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -16517,6 +17074,14 @@
       "SetActionRequestBody": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "description": {
             "default": "",
             "description": "What it is for.",
@@ -16576,6 +17141,21 @@
         "additionalProperties": false,
         "description": "Creating or editing an agent: what is not given is kept, and a new one needs a title and\na runner. `manager` set to `\"\"` clears it (the agent reports to the humans).",
         "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The built-in or custom access roles it holds (57.4). Left out: kept (for a new agent,\nthe roles its `role` and `manages` give it); an empty list gives nothing.",
+            "title": "Access"
+          },
           "brief": {
             "anyOf": [
               {
@@ -17134,6 +17714,43 @@
         "title": "SetFeatureRequest",
         "type": "object"
       },
+      "SetGroupRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it is for.",
+            "title": "Description",
+            "x-udl-ui": {
+              "label": "Description"
+            }
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its title.",
+            "title": "Title",
+            "x-udl-ui": {
+              "label": "Title"
+            }
+          }
+        },
+        "title": "SetGroupRequestBody",
+        "type": "object"
+      },
       "SetHostRequest": {
         "additionalProperties": false,
         "description": "Add or change a host.",
@@ -17551,6 +18168,51 @@
           "name"
         ],
         "title": "SetRepoRequest",
+        "type": "object"
+      },
+      "SetRoleRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it is for.",
+            "title": "Description",
+            "x-udl-ui": {
+              "label": "Description"
+            }
+          },
+          "statements": {
+            "description": "What the role allows or denies (at most 50 statements).",
+            "items": {
+              "$ref": "#/components/schemas/Statement"
+            },
+            "title": "Statements",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its title.",
+            "title": "Title",
+            "x-udl-ui": {
+              "label": "Title"
+            }
+          }
+        },
+        "title": "SetRoleRequestBody",
         "type": "object"
       },
       "SetScheduleRequestBody": {
@@ -18613,6 +19275,43 @@
           "cancelled"
         ],
         "type": "string"
+      },
+      "Statement": {
+        "additionalProperties": false,
+        "description": "One permission statement: an allow or a deny of permissions on resources.",
+        "properties": {
+          "effect": {
+            "enum": [
+              "allow",
+              "deny"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Permissions",
+            "type": "array"
+          },
+          "resources": {
+            "default": [
+              "*"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Resources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "effect",
+          "permissions"
+        ],
+        "title": "Statement",
+        "type": "object"
       },
       "Step": {
         "oneOf": [
@@ -21104,6 +21803,10 @@
             "type": "null"
           }
         ]
+      },
+      "_GroupMemberInput": {
+        "pattern": "^(user|agent|group):\\S+$",
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -22703,6 +23406,365 @@
           }
         ],
         "summary": "Delete an AI provider, and forget the key udl kept for it. The chats and agents that",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/bindings": {
+      "delete": {
+        "description": "Take away a role binding.",
+        "operationId": "unbind_role",
+        "parameters": [
+          {
+            "description": "Who it was for.",
+            "in": "query",
+            "name": "subject",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RoleSubject",
+              "description": "Who it was for."
+            }
+          },
+          {
+            "description": "The role given.",
+            "in": "query",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RoleName",
+              "description": "The role given."
+            }
+          },
+          {
+            "description": "Where it applied.",
+            "in": "query",
+            "name": "resource",
+            "required": false,
+            "schema": {
+              "default": "workspace",
+              "description": "Where it applied.",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Resource",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleBindingRemoved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Take away a role binding.",
+        "tags": [
+          "udl"
+        ]
+      },
+      "get": {
+        "description": "List role bindings, filtered by subject, role or resource.",
+        "operationId": "list_bindings",
+        "parameters": [
+          {
+            "description": "Only this subject's bindings.",
+            "in": "query",
+            "name": "subject",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RoleSubject"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this subject's bindings.",
+              "title": "Subject"
+            }
+          },
+          {
+            "description": "Only bindings of this role.",
+            "in": "query",
+            "name": "role",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RoleName"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only bindings of this role.",
+              "title": "Role"
+            }
+          },
+          {
+            "description": "Only bindings on this resource.",
+            "in": "query",
+            "name": "resource",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only bindings on this resource.",
+              "title": "Resource"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleBindingList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List role bindings, filtered by subject, role or resource.",
+        "tags": [
+          "udl"
+        ]
+      },
+      "post": {
+        "description": "Give a person, agent or group a role, limited to a resource and optionally expiring.",
+        "operationId": "bind_role",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleBindingSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Give a person, agent or group a role, limited to a resource and optionally expiring.",
         "tags": [
           "udl"
         ]
@@ -25382,6 +26444,620 @@
           }
         ],
         "summary": "Fetch a fetch's URLs that failed, were cancelled or were interrupted (or only",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/groups": {
+      "get": {
+        "description": "List a workspace's groups, with their members.",
+        "operationId": "list_groups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List a workspace's groups, with their members.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/groups/{name}": {
+      "delete": {
+        "description": "Delete a group and its memberships; with `force`, also the role bindings naming it.",
+        "operationId": "delete_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          },
+          {
+            "description": "Also remove the role bindings that name the group.",
+            "in": "query",
+            "name": "force",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Also remove the role bindings that name the group.",
+              "title": "Force",
+              "type": "boolean",
+              "x-udl-ui": {
+                "label": "Force",
+                "widget": "switch"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete a group and its memberships; with `force`, also the role bindings naming it.",
+        "tags": [
+          "udl"
+        ]
+      },
+      "get": {
+        "description": "Show a group and its members.",
+        "operationId": "get_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Show a group and its members.",
+        "tags": [
+          "udl"
+        ]
+      },
+      "put": {
+        "description": "Create a group, or change its title and description.",
+        "operationId": "set_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetGroupRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Create a group, or change its title and description.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/groups/{name}/members": {
+      "post": {
+        "description": "Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group.",
+        "operationId": "add_to_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddToGroupRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMember"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/groups/{name}/members/{member}": {
+      "delete": {
+        "description": "Remove a person or agent from a group.",
+        "operationId": "remove_from_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          },
+          {
+            "description": "The member to remove: `user:<handle>` or `agent:<name>`.",
+            "in": "path",
+            "name": "member",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/_GroupMemberInput",
+              "description": "The member to remove: `user:<handle>` or `agent:<name>`."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMemberRemoved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Remove a person or agent from a group.",
         "tags": [
           "udl"
         ]
@@ -38781,6 +40457,487 @@
         "summary": "Find out which downloaders can download a URL, and what media they see, without",
         "tags": [
           "sites"
+        ]
+      }
+    },
+    "/roles": {
+      "get": {
+        "description": "List a workspace's roles: the built-in ones, then its own.",
+        "operationId": "list_roles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List a workspace's roles: the built-in ones, then its own.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/roles/{name}": {
+      "delete": {
+        "description": "Delete a workspace's own role (it must not be bound).",
+        "operationId": "delete_role",
+        "parameters": [
+          {
+            "description": "The role's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RoleName",
+              "description": "The role's name."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete a workspace's own role (it must not be bound).",
+        "tags": [
+          "udl"
+        ]
+      },
+      "put": {
+        "description": "Create a workspace's own role, or change its title, description and statements.",
+        "operationId": "set_role",
+        "parameters": [
+          {
+            "description": "The role's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RoleName",
+              "description": "The role's name."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetRoleRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Create a workspace's own role, or change its title, description and statements.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/rules": {
+      "put": {
+        "description": "Add a statement for one person, agent or group; a deny needs a reason.",
+        "operationId": "set_access_rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAccessRuleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessRuleSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Add a statement for one person, agent or group; a deny needs a reason.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/rules/{rule_id}": {
+      "delete": {
+        "description": "Delete an access rule.",
+        "operationId": "delete_access_rule",
+        "parameters": [
+          {
+            "description": "The rule's id.",
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "description": "The rule's id.",
+              "format": "uuid",
+              "title": "Rule Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessRuleDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete an access rule.",
+        "tags": [
+          "udl"
         ]
       }
     },

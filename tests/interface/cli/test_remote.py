@@ -1342,6 +1342,8 @@ def _sample_value(annotation: object, name: str) -> object:
     if origin in (list, set, frozenset):
         return [_sample_value(args[0], name)]
     if origin is tuple:
+        if len(args) == 2 and args[1] is Ellipsis:
+            return (_sample_value(args[0], name),)
         return tuple(_sample_value(arg, name) for arg in args)
     if origin is dict:
         return {"key": _sample_value(args[1], name)}

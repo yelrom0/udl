@@ -18,6 +18,7 @@ import functools
 import logging
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Final, Self
 from urllib.parse import urlsplit, urlunsplit
@@ -96,6 +97,7 @@ from udl.chains.suggest import (
 )
 from udl.clock import Clock, SystemClock
 from udl.config import DBConnectionConfig, Settings, data_dir
+from udl.core.contracts import PermissionService
 from udl.core.executor import CookieSource, Executor, JobSpec, RetryPolicy, site_cookies
 from udl.core.jobs import InstanceLock, JobManager, recover_interrupted
 from udl.core.models import (
@@ -147,11 +149,16 @@ from udl.core.operations import (
     Operation,
     OperationHints,
     OperationRegistry,
+    Touches,
     UISpec,
+    account_resource,
+    action_resource,
     current_caller,
+    host_resource,
     needs_local_run,
     operation,
     refuse_scopes,
+    schedule_resource,
 )
 from udl.core.paths import check_output_dir
 from udl.core.plugin_settings import PluginSettingsManager
@@ -161,7 +168,7 @@ from udl.core.tools import Toolbox
 from udl.core.urls import URL
 from udl.db.manager import DBManager
 from udl.db.models import DownloadQuery, JobStatus, Site, SiteQuery, Strategy, StrategySource
-from udl.db.records import RecordQuery
+from udl.db.records import RecordQuery, record_kind
 from udl.db.sync import sync
 from udl.errors import (
     AuthRequired,
@@ -218,15 +225,42 @@ from udl.integrations.models import (
 from udl.integrations.watchers import WatcherSupervisor
 from udl.interfaces.web.sessions import SessionStore, pairing_links, web_links
 from udl.people.operations import (
+    AccessRuleDeleted,
+    AccessRuleSummary,
+    AddToGroupRequest,
     AuditChoicesChanged,
     AuditEnabledChanged,
     AuditStatus,
+    BindRoleRequest,
+    DeleteAccessRuleRequest,
+    DeleteGroupRequest,
+    DeleteRoleRequest,
     GetAuditStatusRequest,
+    GetGroupRequest,
+    GroupDeleted,
+    GroupList,
+    GroupMemberRemoved,
+    GroupSummary,
+    ListBindingsRequest,
+    ListGroupsRequest,
+    ListRolesRequest,
+    RemoveFromGroupRequest,
+    RoleBindingList,
+    RoleBindingRemoved,
+    RoleBindingSummary,
+    RoleDeleted,
+    RoleList,
+    RoleSummary,
+    SetAccessRuleRequest,
     SetAuditChoicesRequest,
     SetAuditEnabledRequest,
+    SetGroupRequest,
+    SetRoleRequest,
+    UnbindRoleRequest,
 )
 from udl.people.policy import Statement
 from udl.people.principals import Principal, current_principal
+from udl.people.records import AccessRule, Group, GroupMember, RoleBinding
 from udl.plugins.ai.models import (
     AIModelList,
     AIProviderInfo,
@@ -271,6 +305,8 @@ from udl.plugins.sites.base import SitePlugin
 
 if TYPE_CHECKING:
     from udl.fetch.window import Person
+    from udl.people.groups import Groups
+    from udl.people.roles import Roles
     from udl.plugins.ai.base import AnAI, ProviderOptions
 
 log = logging.getLogger(__name__)
@@ -291,6 +327,11 @@ _PREVIEWS: Final[int] = 5  # media of a tested chain whose type and size are ask
 _OBJECTS: Final = TypeAdapter(dict[str, object])
 _ITEMS: Final = TypeAdapter(list[object])
 _MEMBERS: Final = TypeAdapter(set[object])
+
+
+_checked_call: ContextVar[tuple[str, BaseModel] | None] = ContextVar(
+    "udl_checked_call", default=None
+)
 
 
 class UDLService:
@@ -480,6 +521,66 @@ class UDLService:
         """Hold this workspace's own instance lock (a service a hub made for it)."""
         self._lock.release()
         self._lock = InstanceLock(data_dir() / "workspaces" / f"{workspace}.lock")
+
+    async def _agent_exists(self, name: str) -> bool:
+        try:
+            kind = record_kind("orch_agent")
+        except KeyError:
+            return False
+        found = await self.db.list_records(kind, RecordQuery(where={"name": name}, limit=1))
+        return bool(found)
+
+    def _people_workspace(self) -> str:
+        """The workspace whose groups, roles, bindings and rules these operations touch; refuses
+        on a hub app service with no workspace instead of falling back to `default`."""
+        workspace = operation_workspace(self)
+        if workspace is None:
+            raise NotAllowed(
+                "This change needs a workspace",
+                hint="Use the service for the workspace you are working in.",
+            )
+        return workspace
+
+    def groups(self) -> Groups:
+        """This workspace's groups (on a hub, in the hub's database)."""
+        from udl.people.groups import Groups, publish_group_changed
+
+        workspace = self._people_workspace()
+
+        async def changed(group: Group, added: list[str], removed: list[str]) -> None:
+            await publish_group_changed(self.bus, workspace, group.name, added, removed)
+
+        return Groups(
+            self.hub_db or self.db,
+            agent_exists=self._agent_exists,
+            hub=self.hub_db is not None,
+            workspace=workspace,
+            on_changed=changed,
+        )
+
+    def roles(self) -> Roles:
+        """This workspace's own roles, bindings and access rules."""
+        from udl.people.roles import Roles
+
+        return Roles(
+            self.hub_db or self.db,
+            workspace=self._people_workspace(),
+            hub=self.hub_db is not None,
+            agent_exists=self._agent_exists,
+            operations=self.operations,
+        )
+
+    async def _access_changed(self, whom: str, what: str) -> None:
+        from udl.people.access_changes import notify_access_changed
+        from udl.people.roles import publish_access_changed
+
+        who = current_principal.get()
+        actor = who.name if who is not None else "owner"
+        if whom.startswith("role:"):
+            notify_access_changed()
+        else:
+            notify_access_changed(handle=whom)
+        await publish_access_changed(self.bus, self._people_workspace(), actor, whom, what)
 
     @property
     def secrets(self) -> SecretStore:
@@ -811,60 +912,68 @@ class UDLService:
         who = principal()
         outcome_error: BaseException | None = None
         result: BaseModel | None = None
-        try:
-            if who is not None and self.workspace is not None:
-                if who.workspace is not None and who.workspace != self.workspace:
-                    raise NotAllowed(
-                        f"This service is for workspace {self.workspace!r}, not {who.workspace!r}",
-                        hint="Use the service for the workspace you are working in.",
+        from udl.people.grants import statements_cache
+
+        with statements_cache(self.clock):
+            try:
+                if who is not None and self.workspace is not None:
+                    if who.workspace is not None and who.workspace != self.workspace:
+                        raise NotAllowed(
+                            f"This service is for workspace {self.workspace!r}, "
+                            f"not {who.workspace!r}",
+                            hint="Use the service for the workspace you are working in.",
+                        )
+                    if who.workspaces is not None and self.workspace not in who.workspaces:
+                        raise NotAllowed(
+                            f"This principal is not allowed for workspace {self.workspace!r}",
+                            hint="Use a token or session that includes this workspace.",
+                        )
+                await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
+                statements = await _call_statements(self, who)
+                if isinstance(request, Mapping):
+                    await _check_permission(self, op, statements, None)
+                    request = op.request.model_validate(request)
+                elif not isinstance(request, op.request):
+                    raise TypeError(
+                        f"The {name} operation takes a {op.request.__name__}, "
+                        f"not a {type(request).__name__}"
                     )
-                if who.workspaces is not None and self.workspace not in who.workspaces:
-                    raise NotAllowed(
-                        f"This principal is not allowed for workspace {self.workspace!r}",
-                        hint="Use a token or session that includes this workspace.",
+                await _check_permission(self, op, statements, request)
+                token = _checked_call.set((name, request))
+                try:
+                    if on_event is not None:
+                        result = await op.method(self, request, on_event=on_event)
+                    else:
+                        result = await op.method(self, request)
+                finally:
+                    _checked_call.reset(token)
+                return result
+            except BaseException as error:
+                outcome_error = error
+                raise
+            finally:
+                if enabled:
+                    await write_or_keep_small(
+                        state=self._audit_state,
+                        db=self.db,
+                        log_name=self.audit_log,
+                        audit=self.settings.audit,
+                        enabled=True,
+                        clock=self.clock,
+                        op=op,
+                        who=who,
+                        request=request,
+                        result=result,
+                        error=outcome_error,
+                        service=self,
+                        workspace=self.workspace or "default",
+                        key_store=self.audit_key_store or self._lazy_secrets,
+                        keys_db=self.audit_keys_db or self.db,
+                        hub_key_reader=self._audit_hub_key,
+                        secret_store=self._lazy_secrets,
+                        choices=choices,
+                        seconds=AUDIT_WRITE_SECONDS * 4,
                     )
-            await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
-            statements = await _call_statements(self, who)
-            if isinstance(request, Mapping):
-                await _check_permission(self, op, statements, None)
-                request = op.request.model_validate(request)
-            elif not isinstance(request, op.request):
-                raise TypeError(
-                    f"The {name} operation takes a {op.request.__name__}, "
-                    f"not a {type(request).__name__}"
-                )
-            await _check_permission(self, op, statements, request)
-            if on_event is not None:
-                result = await op.method(self, request, on_event=on_event)
-            else:
-                result = await op.method(self, request)
-            return result
-        except BaseException as error:
-            outcome_error = error
-            raise
-        finally:
-            if enabled:
-                await write_or_keep_small(
-                    state=self._audit_state,
-                    db=self.db,
-                    log_name=self.audit_log,
-                    audit=self.settings.audit,
-                    enabled=True,
-                    clock=self.clock,
-                    op=op,
-                    who=who,
-                    request=request,
-                    result=result,
-                    error=outcome_error,
-                    service=self,
-                    workspace=self.workspace or "default",
-                    key_store=self.audit_key_store or self._lazy_secrets,
-                    keys_db=self.audit_keys_db or self.db,
-                    hub_key_reader=self._audit_hub_key,
-                    secret_store=self._lazy_secrets,
-                    choices=choices,
-                    seconds=AUDIT_WRITE_SECONDS * 4,
-                )
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""
@@ -1567,7 +1676,7 @@ class UDLService:
     @operation(
         "list_events",
         title="List the events",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, resource=account_resource),
         cli=CLISpec(path=("events", "list")),
         api=APISpec(method="GET", path="/events"),
     )
@@ -1721,7 +1830,7 @@ class UDLService:
     @operation(
         "get_action",
         title="Show an action",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, resource=action_resource),
         cli=CLISpec(path=("actions", "show"), arguments=("name",)),
         api=APISpec(method="GET", path="/actions/{name}"),
     )
@@ -1733,7 +1842,7 @@ class UDLService:
     @operation(
         "set_action",
         title="Save an action",
-        hints=OperationHints(idempotent=True, admin=True),
+        hints=OperationHints(idempotent=True, admin=True, resource=action_resource),
         cli=CLISpec(
             path=("actions", "set"),
             arguments=("name",),
@@ -1757,7 +1866,7 @@ class UDLService:
     @operation(
         "run_action",
         title="Run an action",
-        hints=OperationHints(open_world=True, admin=True),
+        hints=OperationHints(open_world=True, admin=True, resource=action_resource),
         cli=CLISpec(path=("actions", "run"), arguments=("name",)),
         api=APISpec(method="POST", path="/actions/{name}/run"),
     )
@@ -1769,7 +1878,9 @@ class UDLService:
     @operation(
         "delete_action",
         title="Delete an action",
-        hints=OperationHints(destructive=True, idempotent=True, admin=True),
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, resource=action_resource
+        ),
         cli=CLISpec(path=("actions", "rm"), arguments=("name",)),
         api=APISpec(method="DELETE", path="/actions/{name}"),
     )
@@ -1847,7 +1958,7 @@ class UDLService:
     @operation(
         "get_schedule",
         title="Show a schedule",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, resource=schedule_resource),
         cli=CLISpec(path=("schedules", "show"), arguments=("name",)),
         api=APISpec(method="GET", path="/schedules/{name}"),
     )
@@ -1859,7 +1970,7 @@ class UDLService:
     @operation(
         "set_schedule",
         title="Save a schedule",
-        hints=OperationHints(idempotent=True, admin=True),
+        hints=OperationHints(idempotent=True, admin=True, resource=schedule_resource),
         cli=CLISpec(
             path=("schedules", "set"),
             arguments=("name",),
@@ -1883,7 +1994,7 @@ class UDLService:
     @operation(
         "run_schedule",
         title="Run a schedule now",
-        hints=OperationHints(admin=True),
+        hints=OperationHints(admin=True, resource=schedule_resource),
         cli=CLISpec(path=("schedules", "run"), arguments=("name",)),
         api=APISpec(method="POST", path="/schedules/{name}/run", status=201),
     )
@@ -1912,7 +2023,9 @@ class UDLService:
     @operation(
         "delete_schedule",
         title="Delete a schedule",
-        hints=OperationHints(destructive=True, idempotent=True, admin=True),
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, resource=schedule_resource
+        ),
         cli=CLISpec(path=("schedules", "rm"), arguments=("name",)),
         api=APISpec(method="DELETE", path="/schedules/{name}"),
     )
@@ -1945,7 +2058,7 @@ class UDLService:
     @operation(
         "get_account",
         title="Show an account",
-        hints=OperationHints(read_only=True),
+        hints=OperationHints(read_only=True, resource=account_resource),
         cli=CLISpec(path=("accounts", "show"), arguments=("account",)),
         api=APISpec(method="GET", path="/accounts/{account}"),
     )
@@ -1978,7 +2091,7 @@ class UDLService:
     @operation(
         "set_account",
         title="Change an account",
-        hints=OperationHints(idempotent=True, admin=True),
+        hints=OperationHints(idempotent=True, admin=True, resource=account_resource),
         cli=CLISpec(
             path=("accounts", "set"),
             arguments=("account",),
@@ -1997,7 +2110,7 @@ class UDLService:
     @operation(
         "check_account",
         title="Check an account",
-        hints=OperationHints(read_only=True, open_world=True),
+        hints=OperationHints(read_only=True, open_world=True, resource=account_resource),
         cli=CLISpec(path=("accounts", "check"), arguments=("account",)),
         api=APISpec(method="POST", path="/accounts/{account}/check"),
     )
@@ -2009,7 +2122,9 @@ class UDLService:
     @operation(
         "disconnect_account",
         title="Disconnect an account",
-        hints=OperationHints(destructive=True, idempotent=True, admin=True),
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, resource=account_resource
+        ),
         cli=CLISpec(path=("accounts", "rm"), arguments=("account",)),
         api=APISpec(method="DELETE", path="/accounts/{account}"),
     )
@@ -2037,7 +2152,7 @@ class UDLService:
     @operation(
         "set_host",
         title="Add or change a host",
-        hints=OperationHints(idempotent=True, admin=True, local=True),
+        hints=OperationHints(idempotent=True, admin=True, local=True, resource=host_resource),
         cli=CLISpec(path=("hosts", "set")),
         api=APISpec(method="PUT", path="/hosts"),
         ui=UISpec(group="Hosts", order=1),
@@ -2051,7 +2166,9 @@ class UDLService:
     @operation(
         "delete_host",
         title="Delete a host",
-        hints=OperationHints(destructive=True, idempotent=True, admin=True, local=True),
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, local=True, resource=host_resource
+        ),
         cli=CLISpec(path=("hosts", "rm"), arguments=("host",)),
         api=APISpec(method="DELETE", path="/hosts/{host}"),
         ui=UISpec(group="Hosts", order=3),
@@ -2064,7 +2181,7 @@ class UDLService:
     @operation(
         "check_host",
         title="Check a host",
-        hints=OperationHints(read_only=True, open_world=True, local=True),
+        hints=OperationHints(read_only=True, open_world=True, local=True, resource=host_resource),
         cli=CLISpec(path=("hosts", "check"), arguments=("host",)),
         api=APISpec(method="POST", path="/hosts/{host}/check"),
         ui=UISpec(group="Hosts", order=2),
@@ -2405,6 +2522,416 @@ class UDLService:
         """End a browser's session at once: it must pair again to use the web UI."""
         return Deleted(deleted=await self.sessions.forget(request.id))
 
+    @operation(
+        "list_groups",
+        title="List groups",
+        hints=OperationHints(read_only=True, idempotent=True, permission="people.read"),
+        cli=CLISpec(path=("groups",)),
+        api=APISpec(method="GET", path="/groups"),
+    )
+    async def list_groups(self, request: ListGroupsRequest) -> GroupList:
+        """List a workspace's groups, with their members."""
+        groups = self.groups()
+        found = await groups.list()
+        members = await groups.all_members()
+        by_group: dict[str, list[str]] = {}
+        for member in members:
+            by_group.setdefault(member.group, []).append(member.member)
+        return GroupList(
+            groups=[_group_summary(group, by_group.get(group.name, [])) for group in found]
+        )
+
+    @operation(
+        "get_group",
+        title="Show a group",
+        hints=OperationHints(read_only=True, idempotent=True, permission="people.read"),
+        cli=CLISpec(path=("groups", "show"), arguments=("name",)),
+        api=APISpec(method="GET", path="/groups/{name}"),
+    )
+    async def get_group(self, request: GetGroupRequest) -> GroupSummary:
+        """Show a group and its members."""
+        groups = self.groups()
+        group = await groups.get(request.name)
+        members = await groups.members(request.name)
+        return _group_summary(group, [one.member for one in members])
+
+    @operation(
+        "set_group",
+        title="Create or change a group",
+        hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
+        cli=CLISpec(path=("groups", "set"), arguments=("name",)),
+        api=APISpec(method="PUT", path="/groups/{name}"),
+    )
+    async def set_group(self, request: SetGroupRequest) -> GroupSummary:
+        """Create a group, or change its title and description."""
+        groups = self.groups()
+        group = await groups.set(request.name, title=request.title, description=request.description)
+        members = await groups.members(request.name)
+        return _group_summary(group, [one.member for one in members])
+
+    @operation(
+        "delete_group",
+        title="Delete a group",
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, permission="people.admin"
+        ),
+        cli=CLISpec(path=("groups", "rm"), arguments=("name",)),
+        api=APISpec(method="DELETE", path="/groups/{name}"),
+    )
+    async def delete_group(self, request: DeleteGroupRequest) -> GroupDeleted:
+        """Delete a group and its memberships; with `force`, also the role bindings naming it."""
+        from udl.people.roles import ensure_may_change, group_statements, subject_touches_owner
+
+        roles = self.roles()
+        bindings = await roles.bindings_for_group(request.name)
+        rules = await roles.rules_for_group(request.name)
+        if (bindings or rules) and not request.force:
+            named: list[str] = [f"{binding.role} ({binding.resource})" for binding in bindings]
+            named.extend(f"rule {rule.id}" for rule in rules)
+            raise NotAllowed(
+                f"The group {request.name!r} is named by role bindings or access rules: "
+                + ", ".join(sorted(named)),
+                hint="Unbind them, or delete the group with force.",
+            )
+        workspace = self._people_workspace()
+        members = await self.groups().members(request.name)
+        before = await group_statements(self, workspace, request.name)
+        if members:
+            for member in members:
+                touches = await subject_touches_owner(self, workspace, member.member)
+                await ensure_may_change(self, self.permissions, before, [], touches_owner=touches)
+        else:
+            await ensure_may_change(self, self.permissions, [], [])
+        for binding in bindings:
+            if await roles.delete_binding(binding):
+                await self._access_changed(binding.subject, "binding removed")
+        for rule in rules:
+            if await roles.delete_access_rule(rule.id) is not None:
+                await self._access_changed(rule.subject, "rule removed")
+        return GroupDeleted(deleted=await self.groups().delete(request.name))
+
+    @operation(
+        "add_to_group",
+        title="Add to a group",
+        hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
+        cli=CLISpec(path=("groups", "add"), arguments=("name", "member")),
+        api=APISpec(method="POST", path="/groups/{name}/members"),
+    )
+    async def add_to_group(self, request: AddToGroupRequest) -> GroupMember:
+        """Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group."""
+        from udl.people.roles import ensure_may_change, group_statements, subject_touches_owner
+
+        who = current_principal.get()
+        added_by = who.name if who is not None else ""
+        workspace = self._people_workspace()
+        groups = self.groups()
+        await groups.validate_add(request.name, request.member)
+        db = self.hub_db or self.db
+        existing = await db.list_records(
+            GroupMember,
+            RecordQuery(
+                where={
+                    "workspace": workspace,
+                    "group": request.name,
+                    "member": request.member,
+                },
+                limit=1,
+            ),
+        )
+        after = [] if existing else await group_statements(self, workspace, request.name)
+        touches = await subject_touches_owner(self, workspace, request.member)
+        await ensure_may_change(self, self.permissions, [], after, touches_owner=touches)
+        return await groups.add(request.name, request.member, added_by=added_by)
+
+    @operation(
+        "remove_from_group",
+        title="Remove from a group",
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, permission="people.admin"
+        ),
+        cli=CLISpec(path=("groups", "remove"), arguments=("name", "member")),
+        api=APISpec(method="DELETE", path="/groups/{name}/members/{member}"),
+    )
+    async def remove_from_group(self, request: RemoveFromGroupRequest) -> GroupMemberRemoved:
+        """Remove a person or agent from a group."""
+        from udl.people.roles import ensure_may_change, group_statements, subject_touches_owner
+
+        workspace = self._people_workspace()
+        groups = self.groups()
+        existing = await groups.validate_remove(request.name, request.member)
+        before = await group_statements(self, workspace, request.name) if existing else []
+        touches = await subject_touches_owner(self, workspace, request.member)
+        await ensure_may_change(self, self.permissions, before, [], touches_owner=touches)
+        return GroupMemberRemoved(removed=await groups.remove(request.name, request.member))
+
+    @operation(
+        "list_roles",
+        title="List roles",
+        hints=OperationHints(read_only=True, idempotent=True, permission="people.read"),
+        cli=CLISpec(path=("roles",)),
+        api=APISpec(method="GET", path="/roles"),
+    )
+    async def list_roles(self, request: ListRolesRequest) -> RoleList:
+        """List a workspace's roles: the built-in ones, then its own."""
+        views = await self.roles().list_roles()
+        return RoleList(
+            roles=[
+                RoleSummary(
+                    name=view.name,
+                    title=view.title,
+                    description=view.description,
+                    built_in=view.built_in,
+                    statements=view.statements,
+                )
+                for view in views
+            ]
+        )
+
+    @operation(
+        "set_role",
+        title="Create or change a role",
+        hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
+        cli=CLISpec(path=("roles", "set"), arguments=("name",)),
+        api=APISpec(method="PUT", path="/roles/{name}"),
+    )
+    async def set_role(self, request: SetRoleRequest) -> RoleSummary:
+        """Create a workspace's own role, or change its title, description and statements."""
+        from udl.people.roles import (
+            effective_statements,
+            ensure_may_change,
+            subject_touches_owner,
+        )
+
+        roles = self.roles()
+        roles.validate_statements(request.statements)
+        existing_role = await roles.find_custom(request.name)
+        old_statements = list(existing_role.statements) if existing_role is not None else []
+        bindings = await roles.list_bindings(role=request.name)
+        workspace = self._people_workspace()
+        if bindings:
+            for binding in bindings:
+                before = effective_statements(old_statements, binding.resource)
+                after = effective_statements(request.statements, binding.resource)
+                touches = await subject_touches_owner(self, workspace, binding.subject)
+                await ensure_may_change(
+                    self, self.permissions, before, after, touches_owner=touches
+                )
+        else:
+            await ensure_may_change(self, self.permissions, [], request.statements)
+        stored = await roles.save_role(
+            request.name,
+            title=request.title,
+            description=request.description,
+            statements=request.statements,
+        )
+        await self._access_changed(f"role:{stored.name}", "role set")
+        return RoleSummary(
+            name=stored.name,
+            title=stored.title,
+            description=stored.description,
+            built_in=False,
+            statements=stored.statements,
+        )
+
+    @operation(
+        "delete_role",
+        title="Delete a role",
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, permission="people.admin"
+        ),
+        cli=CLISpec(path=("roles", "rm"), arguments=("name",)),
+        api=APISpec(method="DELETE", path="/roles/{name}"),
+    )
+    async def delete_role(self, request: DeleteRoleRequest) -> RoleDeleted:
+        """Delete a workspace's own role (it must not be bound)."""
+        from udl.people.roles import ensure_may_change
+
+        await ensure_may_change(self, self.permissions, [], [])
+        deleted = await self.roles().delete_role(request.name)
+        if deleted:
+            await self._access_changed(f"role:{request.name}", "role deleted")
+        return RoleDeleted(deleted=deleted)
+
+    @operation(
+        "list_bindings",
+        title="List role bindings",
+        hints=OperationHints(read_only=True, idempotent=True, permission="people.read"),
+        cli=CLISpec(path=("bindings",)),
+        api=APISpec(method="GET", path="/bindings"),
+    )
+    async def list_bindings(self, request: ListBindingsRequest) -> RoleBindingList:
+        """List role bindings, filtered by subject, role or resource."""
+        found = await self.roles().list_bindings(
+            subject=request.subject, role=request.role, resource=request.resource
+        )
+        return RoleBindingList(bindings=[_binding_summary(binding) for binding in found])
+
+    @operation(
+        "bind_role",
+        title="Give a role",
+        hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
+        cli=CLISpec(path=("bindings", "add")),
+        api=APISpec(method="POST", path="/bindings"),
+    )
+    async def bind_role(self, request: BindRoleRequest) -> RoleBindingSummary:
+        """Give a person, agent or group a role, limited to a resource and optionally expiring."""
+        from udl.db.models import utcnow
+        from udl.people.roles import (
+            effective_statements,
+            ensure_may_change,
+            subject_touches_owner,
+        )
+
+        roles = self.roles()
+        role_statements = await roles.get_role_statements(request.role)
+        workspace = self._people_workspace()
+        found = await roles.list_bindings(
+            subject=request.subject, role=request.role, resource=request.resource
+        )
+        existing = found[0] if found else None
+        now = utcnow()
+        old_active = existing is not None and (
+            existing.expires_at is None or existing.expires_at > now
+        )
+        new_active = request.expires_at is None or request.expires_at > now
+        old_statements = (
+            effective_statements(role_statements, request.resource) if old_active else []
+        )
+        new_statements = (
+            effective_statements(role_statements, request.resource) if new_active else []
+        )
+        if (
+            existing is not None
+            and existing.expires_at != request.expires_at
+            and old_active
+            and new_active
+        ):
+            from datetime import UTC, datetime
+
+            far = datetime.max.replace(tzinfo=UTC)
+            old_key = existing.expires_at or far
+            new_key = request.expires_at or far
+            if new_key < old_key:
+                before, after = old_statements, []
+            elif new_key > old_key:
+                before, after = [], new_statements
+            else:
+                before, after = old_statements, new_statements
+        else:
+            before, after = old_statements, new_statements
+        touches = await subject_touches_owner(self, workspace, request.subject)
+        await ensure_may_change(self, self.permissions, before, after, touches_owner=touches)
+        who = current_principal.get()
+        created_by = who.name if who is not None else "owner"
+        stored = await roles.bind_role(
+            request.subject,
+            request.role,
+            request.resource,
+            expires_at=request.expires_at,
+            created_by=created_by,
+        )
+        await self._access_changed(stored.subject, "binding added")
+        return _binding_summary(stored)
+
+    @operation(
+        "unbind_role",
+        title="Take away a role",
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, permission="people.admin"
+        ),
+        cli=CLISpec(path=("bindings", "rm")),
+        api=APISpec(method="DELETE", path="/bindings"),
+    )
+    async def unbind_role(self, request: UnbindRoleRequest) -> RoleBindingRemoved:
+        """Take away a role binding."""
+        from udl.db.models import utcnow
+        from udl.errors import DoesNotExist
+        from udl.people.roles import (
+            effective_statements,
+            ensure_may_change,
+            subject_touches_owner,
+        )
+
+        roles = self.roles()
+        workspace = self._people_workspace()
+        found = await roles.list_bindings(
+            subject=request.subject, role=request.role, resource=request.resource
+        )
+        existing = found[0] if found else None
+        before: list[Statement] = []
+        if existing is not None and (existing.expires_at is None or existing.expires_at > utcnow()):
+            try:
+                role_statements = await roles.get_role_statements(request.role)
+            except DoesNotExist:
+                role_statements = []
+            before = effective_statements(role_statements, request.resource)
+        touches = await subject_touches_owner(self, workspace, request.subject)
+        await ensure_may_change(self, self.permissions, before, [], touches_owner=touches)
+        removed = await roles.unbind_role(request.subject, request.role, request.resource)
+        if removed:
+            await self._access_changed(request.subject, "binding removed")
+        return RoleBindingRemoved(removed=removed)
+
+    @operation(
+        "set_access_rule",
+        title="Add an access rule",
+        hints=OperationHints(idempotent=True, admin=True, permission="people.admin"),
+        cli=CLISpec(path=("rules", "set")),
+        api=APISpec(method="PUT", path="/rules"),
+    )
+    async def set_access_rule(self, request: SetAccessRuleRequest) -> AccessRuleSummary:
+        """Add a statement for one person, agent or group; a deny needs a reason."""
+        from udl.db.models import utcnow
+        from udl.people.roles import ensure_may_change, subject_touches_owner
+
+        roles = self.roles()
+        roles.validate_statements([request.statement])
+        workspace = self._people_workspace()
+        active = request.expires_at is None or request.expires_at > utcnow()
+        after = [request.statement] if active else []
+        touches = await subject_touches_owner(self, workspace, request.subject)
+        await ensure_may_change(self, self.permissions, [], after, touches_owner=touches)
+        who = current_principal.get()
+        created_by = who.name if who is not None else "owner"
+        stored = await roles.set_access_rule(
+            request.subject,
+            request.statement,
+            reason=request.reason,
+            expires_at=request.expires_at,
+            created_by=created_by,
+        )
+        await self._access_changed(stored.subject, "rule set")
+        return _rule_summary(stored)
+
+    @operation(
+        "delete_access_rule",
+        title="Delete an access rule",
+        hints=OperationHints(
+            destructive=True, idempotent=True, admin=True, permission="people.admin"
+        ),
+        cli=CLISpec(path=("rules", "rm")),
+        api=APISpec(method="DELETE", path="/rules/{rule_id}"),
+    )
+    async def delete_access_rule(self, request: DeleteAccessRuleRequest) -> AccessRuleDeleted:
+        """Delete an access rule."""
+        from udl.db.models import utcnow
+        from udl.people.roles import ensure_may_change, subject_touches_owner
+
+        roles = self.roles()
+        workspace = self._people_workspace()
+        existing = await roles.find_access_rule(request.rule_id)
+        before: list[Statement] = []
+        touches = False
+        if existing is not None:
+            if existing.expires_at is None or existing.expires_at > utcnow():
+                before = [existing.statement]
+            touches = await subject_touches_owner(self, workspace, existing.subject)
+        await ensure_may_change(self, self.permissions, before, [], touches_owner=touches)
+        stored = await roles.delete_access_rule(request.rule_id)
+        if stored is not None:
+            await self._access_changed(stored.subject, "rule removed")
+        return AccessRuleDeleted(deleted=stored is not None)
+
     @operation("get_config", title="Show the settings", hints=OperationHints(read_only=True))
     async def get_config(self, request: GetConfigRequest) -> ConfigInfo:
         """Show the settings udl runs with (from its config file, UDL_* environment variables
@@ -2443,6 +2970,45 @@ class UDLService:
             registry=self.registry,
         )
         return evaluate(statements, "hub.admin", "hub").allowed
+
+
+def _binding_summary(binding: RoleBinding) -> RoleBindingSummary:
+    """A role binding as the operations show it."""
+    return RoleBindingSummary(
+        id=binding.id,
+        workspace=binding.workspace,
+        subject=binding.subject,
+        role=binding.role,
+        resource=binding.resource,
+        expires_at=binding.expires_at,
+        created_by=binding.created_by,
+    )
+
+
+def _rule_summary(rule: AccessRule) -> AccessRuleSummary:
+    """An access rule as the operations show it."""
+    return AccessRuleSummary(
+        id=rule.id,
+        workspace=rule.workspace,
+        subject=rule.subject,
+        statement=rule.statement,
+        reason=rule.reason,
+        expires_at=rule.expires_at,
+        created_by=rule.created_by,
+    )
+
+
+def _group_summary(group: Group, members: list[str]) -> GroupSummary:
+    """A group as the operations show it."""
+    return GroupSummary(
+        id=group.id,
+        workspace=group.workspace,
+        name=group.name,
+        title=group.title,
+        description=group.description,
+        managed_by=group.managed_by,
+        members=members,
+    )
 
 
 async def _suggestions(
@@ -2608,13 +3174,51 @@ async def _call_statements(
 
     if who is None or not needs_permission_check(who):
         return None
+    if who.is_agent and who.roles is None and who.role is not None:
+        # (An old-shaped agent principal: its stored record gives the access roles its old
+        # role and powers mean, as the role table read them on every call.)
+        from udl.plugins.apps.base import AppRecords
+        from udl.plugins.apps.orch.records import AgentRecords
+
+        found = await AgentRecords(AppRecords(service.db)).agent(who.name)
+        if found is not None and str(found.role) == who.role:
+            who = who.model_copy(update={"roles": found.access_roles()})
     return await statements_for(
         who,
-        service.workspace,
+        operation_workspace(service),
         hub=service.hub_db,
         db=service.db,
         registry=service.registry,
     )
+
+
+def operation_workspace(service: PermissionService) -> str | None:
+    """The workspace whose statements apply to an operation call: the service's own, or
+    `default` on a standalone node (which has no hub and no workspace name). On a hub an
+    app's own service without a workspace belongs to no workspace and has no workspace's
+    rights."""
+    if service.workspace is not None:
+        return service.workspace
+    return "default" if service.hub_db is None else None
+
+
+async def guard_operation(
+    service: UDLService,
+    who: Principal,
+    op: Operation,
+    request: BaseModel | None,
+) -> None:
+    """Hold an agent calling a service's operation method directly to the same check
+    `UDLService.call` makes. A person is held to the operation's scopes by the wrapper, as
+    before; an agent whose call `call` has just checked is not checked a second time."""
+    if not who.is_agent:
+        return
+    current = _checked_call.get()
+    if current is not None and current[0] == op.name and current[1] is request:
+        return
+    await _refuse_caller(service, who, op.name, admin=op.hints.admin, hints=None)
+    statements = await _call_statements(service, who)
+    await _check_permission(service, op, statements, request)
 
 
 async def _check_permission(
@@ -2627,25 +3231,107 @@ async def _check_permission(
     (`request` is None) and on its own resource afterwards."""
     if statements is None:
         return
-    from udl.people.grants import allowed_anywhere
+    from udl.people.grants import allowed_anywhere, ceiling_for, owner_refusal, permitted
     from udl.people.permissions import required_permission
     from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
+    from udl.people.principals import current_principal
+
+    who = current_principal.get()
+    ceiling = (
+        None
+        if who is None
+        else await ceiling_for(
+            who,
+            operation_workspace(service),
+            hub=service.hub_db,
+            db=service.db,
+            registry=service.registry,
+        )
+    )
 
     permission = required_permission(op)
+    narrow = op.hints.narrow if who is not None and who.is_agent else None
+    checked: tuple[str, ...] = ()
     if request is None:
-        allowed = allowed_anywhere(statements, permission)
+        own_ok = allowed_anywhere(statements, permission, narrow=narrow)
+        ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
     else:
+        resources: str | Sequence[str] | Touches
         if op.hints.resource_async is not None:
-            resource = await op.hints.resource_async(service, request)
+            resources = await op.hints.resource_async(service, request)
         elif op.hints.resource is not None:
-            resource = op.hints.resource(request)
+            resources = op.hints.resource(request)
         else:
-            resource = WORKSPACE
-        if resource == ANYWHERE:
-            allowed = allowed_anywhere(statements, permission)
+            resources = WORKSPACE
+        if resources == ANYWHERE:
+            checked = ()
+            own_ok = allowed_anywhere(statements, permission, narrow=narrow)
+            ceiling_ok = ceiling is None or allowed_anywhere(ceiling, permission)
         else:
-            allowed = evaluate(statements, permission, resource).allowed
+            touches: Touches | None
+            if isinstance(resources, Touches):
+                touches = resources
+            else:
+                on = (resources,) if isinstance(resources, str) else tuple(resources)
+                touches = Touches(on=on) if on else None
+            if touches is None:
+                checked = ()
+                own_ok = False
+                ceiling_ok = True
+            else:
+                checked = touches.on
+                own_ok = permitted(statements, permission, touches, narrow=narrow)
+                ceiling_ok = ceiling is None or permitted(ceiling, permission, touches)
+    if (
+        not own_ok
+        and request is not None
+        and op.hints.filters_itself
+        and allowed_anywhere(statements, permission, narrow=narrow)
+    ):
+        own_ok = True
+        if ceiling is not None:
+            ceiling_ok = allowed_anywhere(ceiling, permission)
+    allowed = own_ok and ceiling_ok
     if not allowed:
+        from udl.people.permissions import area_of
+
+        read_permission = f"{area_of(op)}.read"
+        # (A named thing the caller cannot even read is not there, as far as they can tell;
+        # one they may read but not change is a plain refusal, 57.3.)
+        specific = [one for one in checked if one not in (ANYWHERE, WORKSPACE, "*")]
+
+        from udl.people.permissions import evaluate_read
+
+        def readable(one: str) -> bool:
+            if read_permission == "orch.read":
+                own_read = evaluate_read(statements, one).allowed
+                ceil_read = ceiling is None or evaluate_read(ceiling, one).allowed
+                return own_read and ceil_read
+            return evaluate(statements, read_permission, one).allowed and (
+                ceiling is None or evaluate(ceiling, read_permission, one).allowed
+            )
+
+        if specific and (
+            permission == read_permission or not all(readable(one) for one in specific)
+        ):
+            raise DoesNotExist(
+                f"There is nothing called that here ({op.name})",
+                hint="It may not exist, or you may not see it.",
+            )
+        if not own_ok:
+            if who is not None and who.is_agent:
+                named = who.role or "agent"
+                raise NotAllowed(
+                    f"{op.name} is not one of the operations a {named} agent may call "
+                    f"({permission})",
+                    hint="An agent's access roles decide which operations it may call.",
+                )
+            raise NotAllowed(
+                f"{op.name} needs the {permission} permission",
+                hint="Ask a workspace owner or admin for access.",
+            )
+        if who is not None:
+            raise owner_refusal(who, permission, statements)
         raise NotAllowed(
             f"{op.name} needs the {permission} permission",
             hint="Ask a workspace owner or admin for access.",

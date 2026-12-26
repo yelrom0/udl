@@ -26,6 +26,7 @@ from udl.audit.jcs import jcs
 from udl.audit.writer import AUDIT_WRITE_SECONDS, finished
 from udl.audit_choices import AuditChoices
 from udl.core.contracts import PermissionService
+from udl.core.operations import Touches
 from udl.core.service import UDLService
 from udl.errors import NotAllowed, UDLError, Unauthorized
 from udl.interfaces.api.deps import ServiceDep
@@ -103,7 +104,9 @@ async def _audit_stream_choices(service: PermissionService) -> AuditChoices | No
     return await service.stream_audit_choices()
 
 
-type ResourceFor = Callable[[Request, PermissionService], Awaitable[str]]
+type ResourceFor = Callable[
+    [Request, PermissionService], Awaitable[str | tuple[str, ...] | Touches]
+]
 
 
 async def _authenticate_stream(request: Request) -> None:
@@ -118,7 +121,7 @@ async def _check_stream(
     service: PermissionService,
     permission: str,
     *,
-    resource: str = WORKSPACE,
+    resource: str | tuple[str, ...] | Touches = WORKSPACE,
     resource_for: ResourceFor | None = None,
 ) -> None:
     """Authenticate the stream's caller, pick its resource, and ask for the permission."""
@@ -130,7 +133,7 @@ async def _check_stream(
 def stream_permission(
     permission: str,
     *,
-    resource: str = WORKSPACE,
+    resource: str | tuple[str, ...] | Touches = WORKSPACE,
     resource_for: ResourceFor | None = None,
 ) -> Callable[..., Awaitable[None]]:
     """A FastAPI dependency that checks `permission` before a stream answers its headers."""
@@ -149,7 +152,7 @@ async def guarded_stream[T](
     permission: str,
     source: AsyncGenerator[T],
     *,
-    resource: str = WORKSPACE,
+    resource: str | tuple[str, ...] | Touches = WORKSPACE,
     resource_for: ResourceFor | None = None,
 ) -> AsyncGenerator[T]:
     """Yield from `source`, re-asking the stream's permission at least once a minute."""

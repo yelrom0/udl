@@ -33,7 +33,7 @@ def test_orch_offers_the_notes_operation() -> None:
 
     assert "add_note" in offered
     assert offered["add_note"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        resource=project_resource
+        narrow="orch.work", resource=project_resource
     )
     assert offered["add_note"].request is AddNoteRequest
     assert offered["add_note"].response is NoteInfo

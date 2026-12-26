@@ -166,6 +166,20 @@ def test_every_operation_says_whether_it_is_admin() -> None:
         "pair_browser": True,
         "list_browsers": True,
         "forget_browser": True,
+        "list_groups": False,
+        "get_group": False,
+        "set_group": True,
+        "delete_group": True,
+        "add_to_group": True,
+        "remove_from_group": True,
+        "list_roles": False,
+        "set_role": True,
+        "delete_role": True,
+        "list_bindings": False,
+        "bind_role": True,
+        "unbind_role": True,
+        "set_access_rule": True,
+        "delete_access_rule": True,
     }
 
 
@@ -709,6 +723,20 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "pair_browser": False,
         "list_browsers": False,
         "forget_browser": False,
+        "list_groups": False,
+        "get_group": False,
+        "set_group": False,
+        "delete_group": False,
+        "add_to_group": False,
+        "remove_from_group": False,
+        "list_roles": False,
+        "set_role": False,
+        "delete_role": False,
+        "list_bindings": False,
+        "bind_role": False,
+        "unbind_role": False,
+        "set_access_rule": False,
+        "delete_access_rule": False,
     }
 
 

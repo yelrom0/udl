@@ -66,7 +66,15 @@ describe("the area a page reads", () => {
 	});
 
 	it("is null for the account, sign-in, pairing and OAuth pages, which every person may read", () => {
-		for (const path of ["/account", "/invite", "/login", "/pair", "/authorize", "/device"]) {
+		for (const path of [
+			"/account",
+			"/invite",
+			"/login",
+			"/pair",
+			"/authorize",
+			"/device",
+			"/security-key/bob",
+		]) {
 			expect(pageArea(path, PAGES, [])).toBeNull();
 		}
 	});

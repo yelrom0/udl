@@ -21,11 +21,17 @@ holds them as records, with the same fields, so a stored agent is the same shape
 """
 
 # System Imports
+from __future__ import annotations
+
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from udl.core.service import UDLService
 
 # Package Imports
 from pydantic import (
@@ -66,6 +72,19 @@ from udl.plugins.runners.base import (
     TurnEnded,
     Usage,
 )
+
+
+class AgentAccess(Protocol):
+    """What an agent's powers are read from (its stored record or its shape)."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def role(self) -> object: ...
+
+    def access_roles(self) -> tuple[str, ...]: ...
+
 
 __all__ = [
     "Agent",
@@ -156,6 +175,53 @@ class ManagerPowers(BaseModel):
     """Create and split tasks within the features its reports work on."""
 
 
+def powers_for_statements(statements: Iterable[object]) -> ManagerPowers:
+    """The manager powers `statements` give, read by the one permission engine (57.4)."""
+    from udl.people.permissions import evaluate_for
+    from udl.people.policy import WORKSPACE, Statement
+
+    given = [statement for statement in statements if isinstance(statement, Statement)]
+    return ManagerPowers(
+        assign=evaluate_for(given, "orch.assigns", None, WORKSPACE).allowed,
+        answer=evaluate_for(given, "orch.answers", None, WORKSPACE).allowed,
+        review=evaluate_for(given, "orch.review", None, WORKSPACE).allowed,
+        plan=evaluate_for(given, "orch.plan", None, WORKSPACE).allowed,
+    )
+
+
+def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
+    """The manager powers the built-in names in `roles` give; what custom roles and bindings
+    give is read live by `powers_of`, never stored in `manages`."""
+    from udl.people.permissions import workspace_statements
+
+    return powers_for_statements(
+        [statement for name in roles for statement in workspace_statements(name)]
+    )
+
+
+async def powers_of(service: UDLService, agent: AgentAccess) -> ManagerPowers:
+    """An agent's manager powers, read from the same statements its calls are checked with:
+    the built-in access roles and the workspace's own roles, bindings and rules."""
+    from udl.core.service import operation_workspace
+    from udl.people.grants import statements_for
+    from udl.people.principals import Principal, PrincipalKind
+
+    who = Principal(
+        kind=PrincipalKind.AGENT,
+        name=agent.name,
+        role=str(agent.role),
+        roles=agent.access_roles(),
+    )
+    statements = await statements_for(
+        who,
+        operation_workspace(service),
+        hub=service.hub_db,
+        db=service.db,
+        registry=service.registry,
+    )
+    return powers_for_statements(statements)
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
 
@@ -205,6 +271,9 @@ class Agent(_Model):
     """The host it runs on (udl.hosts; local is where udl runs)."""
     role: AgentRole = AgentRole.IMPLEMENTER
     """What it does: implements, manages, or reviews."""
+    access: list[str] | None = None
+    """The built-in or custom access roles it holds (57.4). None: the old shape, read from
+    `role` and `manages`; an empty list gives nothing."""
     manager: Name | None = None
     """The agent it reports to (None: the humans), whose role must be manager."""
     manages: ManagerPowers = Field(default_factory=ManagerPowers)
@@ -235,6 +304,28 @@ class Agent(_Model):
         if value <= timedelta(0):
             raise ValueError(f"{info.field_name} must be greater than zero")
         return value
+
+    def access_roles(self) -> tuple[str, ...]:
+        """The access roles it holds (57.4): its `access` list, or the built-in roles its old
+        `role` and `manages` give it. An unknown or empty role gives nothing, never a default."""
+        if self.access is not None:
+            return tuple(self.access)
+        from udl.people.permissions import agent_access_roles
+
+        powers = tuple(
+            power
+            for power in ("assign", "answer", "review", "plan")
+            if getattr(self.manages, power)
+        )
+        return agent_access_roles(str(self.role), powers)
+
+    def powers(self) -> ManagerPowers:
+        """The manager powers its built-in access roles give (57.4), agreeing with `manages`."""
+        from udl.people.permissions import workspace_statements
+
+        return powers_for_statements(
+            [statement for name in self.access_roles() for statement in workspace_statements(name)]
+        )
 
     def status(
         self,
@@ -484,6 +575,9 @@ class SetAgentRequest(_Model):
     """The host it runs on."""
     role: AgentRole | None = None
     """What it does: implements, manages, or reviews."""
+    access: list[str] | None = None
+    """The built-in or custom access roles it holds (57.4). Left out: kept (for a new agent,
+    the roles its `role` and `manages` give it); an empty list gives nothing."""
     manager: str | None = None
     """The agent it reports to, or `""` for the humans."""
     manages: ManagerPowers | None = None

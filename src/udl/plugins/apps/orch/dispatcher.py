@@ -70,7 +70,7 @@ from udl.plugins.apps.orch import stacking as stack
 from udl.plugins.apps.orch import usage as usage_of
 from udl.plugins.apps.orch import workspace as space
 from udl.plugins.apps.orch.agents import Agent as AgentShape
-from udl.plugins.apps.orch.agents import AnAgentEvent, SessionState, an_event
+from udl.plugins.apps.orch.agents import AnAgentEvent, ManagerPowers, SessionState, an_event
 from udl.plugins.apps.orch.events import AGENT_IDLE, AgentIdle
 from udl.plugins.apps.orch.gate_jobs import GateJobs
 from udl.plugins.apps.orch.models import (
@@ -789,13 +789,19 @@ class Dispatcher:
         except Exception:
             log.warning("The %s event could not be published", AGENT_IDLE.name, exc_info=True)
 
+    async def _powers_of(self, agent: stored.Agent) -> ManagerPowers:
+        """An agent's manager powers, from the same statements its calls are checked with (57.4)."""
+        from udl.plugins.apps.orch.agents import powers_of
+
+        return await powers_of(self._service, agent)
+
     async def _managing(self, agent: stored.Agent) -> bool:
         """One manager's turn, when its reports need something (27.8): what they need is the
         prompt's data, the standing review task is what the session is on, and it is never
         finished — the manager reads its inbox again when there is more in it.
 
         False when the agent is not a manager with powers, or nothing needs it."""
-        if not managers.switched_on(agent.manages):
+        if not managers.switched_on(await self._powers_of(agent)):
             return False
         reports = [
             one.name
@@ -991,7 +997,7 @@ class Dispatcher:
         """What `agent`'s reports need, as the lines its turn is told (27.8): a report with
         nothing to do (`assign`), a question asked of it (`answer`), and a report's pull that is
         ready and not reviewed for its head (`review`)."""
-        powers = agent.manages
+        powers = await self._powers_of(agent)
         tasks = stored.TaskRecords(self._records)
         sessions = stored.SessionRecords(self._records)
         questions = stored.QuestionRecords(self._records)
@@ -2066,6 +2072,7 @@ class Dispatcher:
                 blocking=blocking,
                 asked_by=name,
                 clock=self._clock,
+                service=self._service,
             )
         except UDLError:
             # (A blocking question is the task's state: dropping it would leave the task running

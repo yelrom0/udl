@@ -135,7 +135,7 @@ def test_pr_status_is_read_only_and_waits() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert offered["pr_status"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, open_world=True, resource=project_resource
+        read_only=True, open_world=True, narrow="orch.work", resource=project_resource
     )
     assert offered["pr_status"].request is PrStatusRequest
     assert offered["pr_status"].response is Readiness

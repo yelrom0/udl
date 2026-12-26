@@ -1,22 +1,29 @@
+owner	add_to_group	people.admin	workspace	True
+owner	bind_role	people.admin	workspace	True
 owner	cancel_download	downloads.write	workspace	True
 owner	cancel_fetch	downloads.write	workspace	True
 owner	cancel_run	automations.admin	workspace	True
-owner	check_account	accounts.read	workspace	True
-owner	check_host	hosts.read	workspace	True
+owner	check_account	accounts.read	account:github:work	True
+owner	check_host	hosts.read	host:local	True
 owner	connect_account	accounts.admin	workspace	True
 owner	create_token	people.write	own	True
 owner	create_workspace	hub.admin	hub	False
-owner	delete_action	automations.admin	workspace	True
+owner	delete_access_rule	people.admin	workspace	True
+owner	delete_action	automations.admin	project:demo	True
+owner	delete_action	automations.admin	project:other	True
 owner	delete_ai_provider	ai.admin	workspace	True
 owner	delete_cookies	downloads.admin	workspace	True
-owner	delete_host	hosts.admin	workspace	True
+owner	delete_group	people.admin	workspace	True
+owner	delete_host	hosts.admin	host:local	True
 owner	delete_oauth_client	people.admin	hub	False
-owner	delete_schedule	automations.admin	workspace	True
+owner	delete_role	people.admin	workspace	True
+owner	delete_schedule	automations.admin	project:demo	True
+owner	delete_schedule	automations.admin	project:other	True
 owner	delete_site	downloads.write	workspace	True
 owner	delete_subscription	automations.admin	workspace	True
 owner	delete_workspace	hub.admin	hub	False
 owner	disable_user	hub.admin	hub	False
-owner	disconnect_account	accounts.admin	workspace	True
+owner	disconnect_account	accounts.admin	account:github:work	True
 owner	download	downloads.write	workspace	True
 owner	emit_event	events.admin	workspace	True
 owner	enable_user	hub.admin	hub	False
@@ -24,8 +31,9 @@ owner	export_chain	downloads.read	workspace	True
 owner	export_workspace	hub.admin	hub	False
 owner	fetch_pages	downloads.read	workspace	True
 owner	forget_browser	hub.admin	hub	False
-owner	get_account	accounts.read	workspace	True
-owner	get_action	automations.read	workspace	True
+owner	get_account	accounts.read	account:github:work	True
+owner	get_action	automations.read	project:demo	True
+owner	get_action	automations.read	project:other	True
 owner	get_audit_entry	audit.read	hub	False
 owner	get_audit_status	people.admin	hub	False
 owner	get_config	settings.read	workspace	True
@@ -33,23 +41,25 @@ owner	get_download	downloads.read	workspace	True
 owner	get_event	events.read	workspace	True
 owner	get_fetch	downloads.read	workspace	True
 owner	get_fetched_page	downloads.read	workspace	True
+owner	get_group	people.read	workspace	True
 owner	get_hub_status	hub.admin	hub	False
 owner	get_me	people.read	own	True
 owner	get_plugin_settings	settings.read	workspace	True
 owner	get_run	automations.read	workspace	True
-owner	get_schedule	automations.read	workspace	True
+owner	get_schedule	automations.read	project:demo	True
+owner	get_schedule	automations.read	project:other	True
 owner	get_secrets_status	settings.read	workspace	True
 owner	get_site	downloads.read	workspace	True
 owner	get_status	automations.read	workspace	True
 owner	get_subscription	automations.read	workspace	True
 owner	get_user	hub.admin	hub	False
 owner	get_workspace	hub.admin	hub	False
-owner	github_comment	github.write	workspace	True
-owner	github_get_pull	github.read	workspace	True
-owner	github_list_pulls	github.read	workspace	True
-owner	github_merge_pull	github.admin	workspace	True
-owner	github_open_pull	github.write	workspace	True
-owner	github_rerun_checks	github.write	workspace	True
+owner	github_comment	github.write	account:github:work	True
+owner	github_get_pull	github.read	account:github:work	True
+owner	github_list_pulls	github.read	account:github:work	True
+owner	github_merge_pull	github.admin	account:github:work	True
+owner	github_open_pull	github.write	account:github:work	True
+owner	github_rerun_checks	github.write	account:github:work	True
 owner	import_chains	downloads.write	workspace	True
 owner	import_cookies	downloads.admin	workspace	True
 owner	import_workspace	hub.admin	hub	False
@@ -59,20 +69,23 @@ owner	list_accounts	accounts.read	workspace	True
 owner	list_actions	automations.read	workspace	True
 owner	list_ai_models	ai.read	workspace	True
 owner	list_ai_providers	ai.read	workspace	True
+owner	list_bindings	people.read	workspace	True
 owner	list_browsers	hub.admin	hub	False
 owner	list_challenges	downloads.read	workspace	True
 owner	list_cookies	downloads.read	workspace	True
 owner	list_databases	settings.read	workspace	True
 owner	list_downloads	downloads.read	workspace	True
 owner	list_event_types	events.read	workspace	True
-owner	list_events	events.read	workspace	True
+owner	list_events	events.read	account:github:work	True
 owner	list_fetches	downloads.read	workspace	True
+owner	list_groups	people.read	workspace	True
 owner	list_hosts	hosts.read	workspace	True
 owner	list_invites	people.admin	workspace	True
 owner	list_my_sessions	people.read	own	True
 owner	list_oauth_clients	people.admin	hub	False
 owner	list_oauth_grants	people.read	own	True
 owner	list_plugins	settings.read	workspace	True
+owner	list_roles	people.read	workspace	True
 owner	list_runs	automations.read	workspace	True
 owner	list_schedules	automations.read	workspace	True
 owner	list_scripts	automations.read	workspace	True
@@ -223,6 +236,7 @@ owner	orch_usage	orch.write	workspace	True
 owner	pair_browser	hub.admin	hub	False
 owner	preview_schedule	automations.read	workspace	True
 owner	probe_url	downloads.read	workspace	True
+owner	remove_from_group	people.admin	workspace	True
 owner	remove_member	people.admin	workspace	True
 owner	replay_event	events.admin	workspace	True
 owner	reset_sign_in	hub.admin	hub	False
@@ -233,20 +247,27 @@ owner	revoke_invite	people.admin	workspace	True
 owner	revoke_oauth_grant	people.write	own	True
 owner	revoke_session	people.write	own	True
 owner	revoke_token	people.write	own	True
-owner	run_action	automations.admin	workspace	True
-owner	run_schedule	automations.admin	workspace	True
-owner	set_account	accounts.admin	workspace	True
-owner	set_action	automations.admin	workspace	True
+owner	run_action	automations.admin	project:demo	True
+owner	run_action	automations.admin	project:other	True
+owner	run_schedule	automations.admin	project:demo	True
+owner	run_schedule	automations.admin	project:other	True
+owner	set_access_rule	people.admin	workspace	True
+owner	set_account	accounts.admin	account:github:work	True
+owner	set_action	automations.admin	project:demo	True
+owner	set_action	automations.admin	project:other	True
 owner	set_ai_provider	ai.admin	workspace	True
 owner	set_audit_choices	people.admin	hub	False
 owner	set_audit_enabled	people.admin	hub	False
-owner	set_host	hosts.admin	workspace	True
+owner	set_group	people.admin	workspace	True
+owner	set_host	hosts.admin	host:local	True
 owner	set_hub_admin	hub.admin	hub	False
 owner	set_membership	people.admin	workspace	True
 owner	set_oauth_client	people.admin	hub	False
 owner	set_onepassword_token	settings.admin	workspace	True
 owner	set_plugin_settings	settings.admin	workspace	True
-owner	set_schedule	automations.admin	workspace	True
+owner	set_role	people.admin	workspace	True
+owner	set_schedule	automations.admin	project:demo	True
+owner	set_schedule	automations.admin	project:other	True
 owner	set_site_chain	downloads.write	workspace	True
 owner	set_site_strategy	downloads.write	workspace	True
 owner	set_subscription	automations.admin	workspace	True
@@ -256,26 +277,34 @@ owner	suspend_workspace	hub.admin	hub	False
 owner	sync_databases	settings.admin	workspace	True
 owner	test_chain	downloads.read	workspace	True
 owner	test_subscription	automations.read	workspace	True
+owner	unbind_role	people.admin	workspace	True
 owner	mcp.connect	mcp.connect	workspace	True
+admin	add_to_group	people.admin	workspace	True
+admin	bind_role	people.admin	workspace	True
 admin	cancel_download	downloads.write	workspace	True
 admin	cancel_fetch	downloads.write	workspace	True
 admin	cancel_run	automations.admin	workspace	True
-admin	check_account	accounts.read	workspace	True
-admin	check_host	hosts.read	workspace	True
+admin	check_account	accounts.read	account:github:work	True
+admin	check_host	hosts.read	host:local	True
 admin	connect_account	accounts.admin	workspace	True
 admin	create_token	people.write	own	True
 admin	create_workspace	hub.admin	hub	False
-admin	delete_action	automations.admin	workspace	True
+admin	delete_access_rule	people.admin	workspace	True
+admin	delete_action	automations.admin	project:demo	True
+admin	delete_action	automations.admin	project:other	True
 admin	delete_ai_provider	ai.admin	workspace	True
 admin	delete_cookies	downloads.admin	workspace	True
-admin	delete_host	hosts.admin	workspace	True
+admin	delete_group	people.admin	workspace	True
+admin	delete_host	hosts.admin	host:local	True
 admin	delete_oauth_client	people.admin	hub	False
-admin	delete_schedule	automations.admin	workspace	True
+admin	delete_role	people.admin	workspace	True
+admin	delete_schedule	automations.admin	project:demo	True
+admin	delete_schedule	automations.admin	project:other	True
 admin	delete_site	downloads.write	workspace	True
 admin	delete_subscription	automations.admin	workspace	True
 admin	delete_workspace	hub.admin	hub	False
 admin	disable_user	hub.admin	hub	False
-admin	disconnect_account	accounts.admin	workspace	True
+admin	disconnect_account	accounts.admin	account:github:work	True
 admin	download	downloads.write	workspace	True
 admin	emit_event	events.admin	workspace	True
 admin	enable_user	hub.admin	hub	False
@@ -283,8 +312,9 @@ admin	export_chain	downloads.read	workspace	True
 admin	export_workspace	hub.admin	hub	False
 admin	fetch_pages	downloads.read	workspace	True
 admin	forget_browser	hub.admin	hub	False
-admin	get_account	accounts.read	workspace	True
-admin	get_action	automations.read	workspace	True
+admin	get_account	accounts.read	account:github:work	True
+admin	get_action	automations.read	project:demo	True
+admin	get_action	automations.read	project:other	True
 admin	get_audit_entry	audit.read	hub	False
 admin	get_audit_status	people.admin	hub	False
 admin	get_config	settings.read	workspace	True
@@ -292,23 +322,25 @@ admin	get_download	downloads.read	workspace	True
 admin	get_event	events.read	workspace	True
 admin	get_fetch	downloads.read	workspace	True
 admin	get_fetched_page	downloads.read	workspace	True
+admin	get_group	people.read	workspace	True
 admin	get_hub_status	hub.admin	hub	False
 admin	get_me	people.read	own	True
 admin	get_plugin_settings	settings.read	workspace	True
 admin	get_run	automations.read	workspace	True
-admin	get_schedule	automations.read	workspace	True
+admin	get_schedule	automations.read	project:demo	True
+admin	get_schedule	automations.read	project:other	True
 admin	get_secrets_status	settings.read	workspace	True
 admin	get_site	downloads.read	workspace	True
 admin	get_status	automations.read	workspace	True
 admin	get_subscription	automations.read	workspace	True
 admin	get_user	hub.admin	hub	False
 admin	get_workspace	hub.admin	hub	False
-admin	github_comment	github.write	workspace	True
-admin	github_get_pull	github.read	workspace	True
-admin	github_list_pulls	github.read	workspace	True
-admin	github_merge_pull	github.admin	workspace	True
-admin	github_open_pull	github.write	workspace	True
-admin	github_rerun_checks	github.write	workspace	True
+admin	github_comment	github.write	account:github:work	True
+admin	github_get_pull	github.read	account:github:work	True
+admin	github_list_pulls	github.read	account:github:work	True
+admin	github_merge_pull	github.admin	account:github:work	True
+admin	github_open_pull	github.write	account:github:work	True
+admin	github_rerun_checks	github.write	account:github:work	True
 admin	import_chains	downloads.write	workspace	True
 admin	import_cookies	downloads.admin	workspace	True
 admin	import_workspace	hub.admin	hub	False
@@ -318,20 +350,23 @@ admin	list_accounts	accounts.read	workspace	True
 admin	list_actions	automations.read	workspace	True
 admin	list_ai_models	ai.read	workspace	True
 admin	list_ai_providers	ai.read	workspace	True
+admin	list_bindings	people.read	workspace	True
 admin	list_browsers	hub.admin	hub	False
 admin	list_challenges	downloads.read	workspace	True
 admin	list_cookies	downloads.read	workspace	True
 admin	list_databases	settings.read	workspace	True
 admin	list_downloads	downloads.read	workspace	True
 admin	list_event_types	events.read	workspace	True
-admin	list_events	events.read	workspace	True
+admin	list_events	events.read	account:github:work	True
 admin	list_fetches	downloads.read	workspace	True
+admin	list_groups	people.read	workspace	True
 admin	list_hosts	hosts.read	workspace	True
 admin	list_invites	people.admin	workspace	True
 admin	list_my_sessions	people.read	own	True
 admin	list_oauth_clients	people.admin	hub	False
 admin	list_oauth_grants	people.read	own	True
 admin	list_plugins	settings.read	workspace	True
+admin	list_roles	people.read	workspace	True
 admin	list_runs	automations.read	workspace	True
 admin	list_schedules	automations.read	workspace	True
 admin	list_scripts	automations.read	workspace	True
@@ -482,6 +517,7 @@ admin	orch_usage	orch.write	workspace	True
 admin	pair_browser	hub.admin	hub	False
 admin	preview_schedule	automations.read	workspace	True
 admin	probe_url	downloads.read	workspace	True
+admin	remove_from_group	people.admin	workspace	True
 admin	remove_member	people.admin	workspace	True
 admin	replay_event	events.admin	workspace	True
 admin	reset_sign_in	hub.admin	hub	False
@@ -492,20 +528,27 @@ admin	revoke_invite	people.admin	workspace	True
 admin	revoke_oauth_grant	people.write	own	True
 admin	revoke_session	people.write	own	True
 admin	revoke_token	people.write	own	True
-admin	run_action	automations.admin	workspace	True
-admin	run_schedule	automations.admin	workspace	True
-admin	set_account	accounts.admin	workspace	True
-admin	set_action	automations.admin	workspace	True
+admin	run_action	automations.admin	project:demo	True
+admin	run_action	automations.admin	project:other	True
+admin	run_schedule	automations.admin	project:demo	True
+admin	run_schedule	automations.admin	project:other	True
+admin	set_access_rule	people.admin	workspace	True
+admin	set_account	accounts.admin	account:github:work	True
+admin	set_action	automations.admin	project:demo	True
+admin	set_action	automations.admin	project:other	True
 admin	set_ai_provider	ai.admin	workspace	True
 admin	set_audit_choices	people.admin	hub	False
 admin	set_audit_enabled	people.admin	hub	False
-admin	set_host	hosts.admin	workspace	True
+admin	set_group	people.admin	workspace	True
+admin	set_host	hosts.admin	host:local	True
 admin	set_hub_admin	hub.admin	hub	False
 admin	set_membership	people.admin	workspace	True
 admin	set_oauth_client	people.admin	hub	False
 admin	set_onepassword_token	settings.admin	workspace	True
 admin	set_plugin_settings	settings.admin	workspace	True
-admin	set_schedule	automations.admin	workspace	True
+admin	set_role	people.admin	workspace	True
+admin	set_schedule	automations.admin	project:demo	True
+admin	set_schedule	automations.admin	project:other	True
 admin	set_site_chain	downloads.write	workspace	True
 admin	set_site_strategy	downloads.write	workspace	True
 admin	set_subscription	automations.admin	workspace	True
@@ -515,26 +558,34 @@ admin	suspend_workspace	hub.admin	hub	False
 admin	sync_databases	settings.admin	workspace	True
 admin	test_chain	downloads.read	workspace	True
 admin	test_subscription	automations.read	workspace	True
+admin	unbind_role	people.admin	workspace	True
 admin	mcp.connect	mcp.connect	workspace	True
+member	add_to_group	people.admin	workspace	False
+member	bind_role	people.admin	workspace	False
 member	cancel_download	downloads.write	workspace	True
 member	cancel_fetch	downloads.write	workspace	True
 member	cancel_run	automations.admin	workspace	False
-member	check_account	accounts.read	workspace	True
-member	check_host	hosts.read	workspace	True
+member	check_account	accounts.read	account:github:work	True
+member	check_host	hosts.read	host:local	True
 member	connect_account	accounts.admin	workspace	False
 member	create_token	people.write	own	True
 member	create_workspace	hub.admin	hub	False
-member	delete_action	automations.admin	workspace	False
+member	delete_access_rule	people.admin	workspace	False
+member	delete_action	automations.admin	project:demo	False
+member	delete_action	automations.admin	project:other	False
 member	delete_ai_provider	ai.admin	workspace	False
 member	delete_cookies	downloads.admin	workspace	False
-member	delete_host	hosts.admin	workspace	False
+member	delete_group	people.admin	workspace	False
+member	delete_host	hosts.admin	host:local	False
 member	delete_oauth_client	people.admin	hub	False
-member	delete_schedule	automations.admin	workspace	False
+member	delete_role	people.admin	workspace	False
+member	delete_schedule	automations.admin	project:demo	False
+member	delete_schedule	automations.admin	project:other	False
 member	delete_site	downloads.write	workspace	True
 member	delete_subscription	automations.admin	workspace	False
 member	delete_workspace	hub.admin	hub	False
 member	disable_user	hub.admin	hub	False
-member	disconnect_account	accounts.admin	workspace	False
+member	disconnect_account	accounts.admin	account:github:work	False
 member	download	downloads.write	workspace	True
 member	emit_event	events.admin	workspace	False
 member	enable_user	hub.admin	hub	False
@@ -542,8 +593,9 @@ member	export_chain	downloads.read	workspace	True
 member	export_workspace	hub.admin	hub	False
 member	fetch_pages	downloads.read	workspace	True
 member	forget_browser	hub.admin	hub	False
-member	get_account	accounts.read	workspace	True
-member	get_action	automations.read	workspace	True
+member	get_account	accounts.read	account:github:work	True
+member	get_action	automations.read	project:demo	True
+member	get_action	automations.read	project:other	True
 member	get_audit_entry	audit.read	hub	False
 member	get_audit_status	people.admin	hub	False
 member	get_config	settings.read	workspace	True
@@ -551,23 +603,25 @@ member	get_download	downloads.read	workspace	True
 member	get_event	events.read	workspace	True
 member	get_fetch	downloads.read	workspace	True
 member	get_fetched_page	downloads.read	workspace	True
+member	get_group	people.read	workspace	True
 member	get_hub_status	hub.admin	hub	False
 member	get_me	people.read	own	True
 member	get_plugin_settings	settings.read	workspace	True
 member	get_run	automations.read	workspace	True
-member	get_schedule	automations.read	workspace	True
+member	get_schedule	automations.read	project:demo	True
+member	get_schedule	automations.read	project:other	True
 member	get_secrets_status	settings.read	workspace	True
 member	get_site	downloads.read	workspace	True
 member	get_status	automations.read	workspace	True
 member	get_subscription	automations.read	workspace	True
 member	get_user	hub.admin	hub	False
 member	get_workspace	hub.admin	hub	False
-member	github_comment	github.write	workspace	True
-member	github_get_pull	github.read	workspace	True
-member	github_list_pulls	github.read	workspace	True
-member	github_merge_pull	github.admin	workspace	False
-member	github_open_pull	github.write	workspace	True
-member	github_rerun_checks	github.write	workspace	True
+member	github_comment	github.write	account:github:work	True
+member	github_get_pull	github.read	account:github:work	True
+member	github_list_pulls	github.read	account:github:work	True
+member	github_merge_pull	github.admin	account:github:work	False
+member	github_open_pull	github.write	account:github:work	True
+member	github_rerun_checks	github.write	account:github:work	True
 member	import_chains	downloads.write	workspace	True
 member	import_cookies	downloads.admin	workspace	False
 member	import_workspace	hub.admin	hub	False
@@ -577,20 +631,23 @@ member	list_accounts	accounts.read	workspace	True
 member	list_actions	automations.read	workspace	True
 member	list_ai_models	ai.read	workspace	True
 member	list_ai_providers	ai.read	workspace	True
+member	list_bindings	people.read	workspace	True
 member	list_browsers	hub.admin	hub	False
 member	list_challenges	downloads.read	workspace	True
 member	list_cookies	downloads.read	workspace	True
 member	list_databases	settings.read	workspace	True
 member	list_downloads	downloads.read	workspace	True
 member	list_event_types	events.read	workspace	True
-member	list_events	events.read	workspace	True
+member	list_events	events.read	account:github:work	True
 member	list_fetches	downloads.read	workspace	True
+member	list_groups	people.read	workspace	True
 member	list_hosts	hosts.read	workspace	True
 member	list_invites	people.admin	workspace	False
 member	list_my_sessions	people.read	own	True
 member	list_oauth_clients	people.admin	hub	False
 member	list_oauth_grants	people.read	own	True
 member	list_plugins	settings.read	workspace	True
+member	list_roles	people.read	workspace	True
 member	list_runs	automations.read	workspace	True
 member	list_schedules	automations.read	workspace	True
 member	list_scripts	automations.read	workspace	True
@@ -741,6 +798,7 @@ member	orch_usage	orch.write	workspace	True
 member	pair_browser	hub.admin	hub	False
 member	preview_schedule	automations.read	workspace	True
 member	probe_url	downloads.read	workspace	True
+member	remove_from_group	people.admin	workspace	False
 member	remove_member	people.admin	workspace	False
 member	replay_event	events.admin	workspace	False
 member	reset_sign_in	hub.admin	hub	False
@@ -751,20 +809,27 @@ member	revoke_invite	people.admin	workspace	False
 member	revoke_oauth_grant	people.write	own	True
 member	revoke_session	people.write	own	True
 member	revoke_token	people.write	own	True
-member	run_action	automations.admin	workspace	False
-member	run_schedule	automations.admin	workspace	False
-member	set_account	accounts.admin	workspace	False
-member	set_action	automations.admin	workspace	False
+member	run_action	automations.admin	project:demo	False
+member	run_action	automations.admin	project:other	False
+member	run_schedule	automations.admin	project:demo	False
+member	run_schedule	automations.admin	project:other	False
+member	set_access_rule	people.admin	workspace	False
+member	set_account	accounts.admin	account:github:work	False
+member	set_action	automations.admin	project:demo	False
+member	set_action	automations.admin	project:other	False
 member	set_ai_provider	ai.admin	workspace	False
 member	set_audit_choices	people.admin	hub	False
 member	set_audit_enabled	people.admin	hub	False
-member	set_host	hosts.admin	workspace	False
+member	set_group	people.admin	workspace	False
+member	set_host	hosts.admin	host:local	False
 member	set_hub_admin	hub.admin	hub	False
 member	set_membership	people.admin	workspace	False
 member	set_oauth_client	people.admin	hub	False
 member	set_onepassword_token	settings.admin	workspace	False
 member	set_plugin_settings	settings.admin	workspace	False
-member	set_schedule	automations.admin	workspace	False
+member	set_role	people.admin	workspace	False
+member	set_schedule	automations.admin	project:demo	False
+member	set_schedule	automations.admin	project:other	False
 member	set_site_chain	downloads.write	workspace	True
 member	set_site_strategy	downloads.write	workspace	True
 member	set_subscription	automations.admin	workspace	False
@@ -774,26 +839,34 @@ member	suspend_workspace	hub.admin	hub	False
 member	sync_databases	settings.admin	workspace	False
 member	test_chain	downloads.read	workspace	True
 member	test_subscription	automations.read	workspace	True
+member	unbind_role	people.admin	workspace	False
 member	mcp.connect	mcp.connect	workspace	True
+guest	add_to_group	people.admin	workspace	False
+guest	bind_role	people.admin	workspace	False
 guest	cancel_download	downloads.write	workspace	False
 guest	cancel_fetch	downloads.write	workspace	False
 guest	cancel_run	automations.admin	workspace	False
-guest	check_account	accounts.read	workspace	False
-guest	check_host	hosts.read	workspace	False
+guest	check_account	accounts.read	account:github:work	False
+guest	check_host	hosts.read	host:local	False
 guest	connect_account	accounts.admin	workspace	False
 guest	create_token	people.write	own	True
 guest	create_workspace	hub.admin	hub	False
-guest	delete_action	automations.admin	workspace	False
+guest	delete_access_rule	people.admin	workspace	False
+guest	delete_action	automations.admin	project:demo	False
+guest	delete_action	automations.admin	project:other	False
 guest	delete_ai_provider	ai.admin	workspace	False
 guest	delete_cookies	downloads.admin	workspace	False
-guest	delete_host	hosts.admin	workspace	False
+guest	delete_group	people.admin	workspace	False
+guest	delete_host	hosts.admin	host:local	False
 guest	delete_oauth_client	people.admin	hub	False
-guest	delete_schedule	automations.admin	workspace	False
+guest	delete_role	people.admin	workspace	False
+guest	delete_schedule	automations.admin	project:demo	False
+guest	delete_schedule	automations.admin	project:other	False
 guest	delete_site	downloads.write	workspace	False
 guest	delete_subscription	automations.admin	workspace	False
 guest	delete_workspace	hub.admin	hub	False
 guest	disable_user	hub.admin	hub	False
-guest	disconnect_account	accounts.admin	workspace	False
+guest	disconnect_account	accounts.admin	account:github:work	False
 guest	download	downloads.write	workspace	False
 guest	emit_event	events.admin	workspace	False
 guest	enable_user	hub.admin	hub	False
@@ -801,8 +874,9 @@ guest	export_chain	downloads.read	workspace	False
 guest	export_workspace	hub.admin	hub	False
 guest	fetch_pages	downloads.read	workspace	False
 guest	forget_browser	hub.admin	hub	False
-guest	get_account	accounts.read	workspace	False
-guest	get_action	automations.read	workspace	False
+guest	get_account	accounts.read	account:github:work	False
+guest	get_action	automations.read	project:demo	False
+guest	get_action	automations.read	project:other	False
 guest	get_audit_entry	audit.read	hub	False
 guest	get_audit_status	people.admin	hub	False
 guest	get_config	settings.read	workspace	False
@@ -810,23 +884,25 @@ guest	get_download	downloads.read	workspace	False
 guest	get_event	events.read	workspace	False
 guest	get_fetch	downloads.read	workspace	False
 guest	get_fetched_page	downloads.read	workspace	False
+guest	get_group	people.read	workspace	False
 guest	get_hub_status	hub.admin	hub	False
 guest	get_me	people.read	own	True
 guest	get_plugin_settings	settings.read	workspace	False
 guest	get_run	automations.read	workspace	False
-guest	get_schedule	automations.read	workspace	False
+guest	get_schedule	automations.read	project:demo	False
+guest	get_schedule	automations.read	project:other	False
 guest	get_secrets_status	settings.read	workspace	False
 guest	get_site	downloads.read	workspace	False
 guest	get_status	automations.read	workspace	False
 guest	get_subscription	automations.read	workspace	False
 guest	get_user	hub.admin	hub	False
 guest	get_workspace	hub.admin	hub	False
-guest	github_comment	github.write	workspace	False
-guest	github_get_pull	github.read	workspace	False
-guest	github_list_pulls	github.read	workspace	False
-guest	github_merge_pull	github.admin	workspace	False
-guest	github_open_pull	github.write	workspace	False
-guest	github_rerun_checks	github.write	workspace	False
+guest	github_comment	github.write	account:github:work	False
+guest	github_get_pull	github.read	account:github:work	False
+guest	github_list_pulls	github.read	account:github:work	False
+guest	github_merge_pull	github.admin	account:github:work	False
+guest	github_open_pull	github.write	account:github:work	False
+guest	github_rerun_checks	github.write	account:github:work	False
 guest	import_chains	downloads.write	workspace	False
 guest	import_cookies	downloads.admin	workspace	False
 guest	import_workspace	hub.admin	hub	False
@@ -836,20 +912,23 @@ guest	list_accounts	accounts.read	workspace	False
 guest	list_actions	automations.read	workspace	False
 guest	list_ai_models	ai.read	workspace	False
 guest	list_ai_providers	ai.read	workspace	False
+guest	list_bindings	people.read	workspace	False
 guest	list_browsers	hub.admin	hub	False
 guest	list_challenges	downloads.read	workspace	False
 guest	list_cookies	downloads.read	workspace	False
 guest	list_databases	settings.read	workspace	False
 guest	list_downloads	downloads.read	workspace	False
 guest	list_event_types	events.read	workspace	False
-guest	list_events	events.read	workspace	False
+guest	list_events	events.read	account:github:work	False
 guest	list_fetches	downloads.read	workspace	False
+guest	list_groups	people.read	workspace	False
 guest	list_hosts	hosts.read	workspace	False
 guest	list_invites	people.admin	workspace	False
 guest	list_my_sessions	people.read	own	True
 guest	list_oauth_clients	people.admin	hub	False
 guest	list_oauth_grants	people.read	own	True
 guest	list_plugins	settings.read	workspace	False
+guest	list_roles	people.read	workspace	False
 guest	list_runs	automations.read	workspace	False
 guest	list_schedules	automations.read	workspace	False
 guest	list_scripts	automations.read	workspace	False
@@ -1000,6 +1079,7 @@ guest	orch_usage	orch.write	workspace	False
 guest	pair_browser	hub.admin	hub	False
 guest	preview_schedule	automations.read	workspace	False
 guest	probe_url	downloads.read	workspace	False
+guest	remove_from_group	people.admin	workspace	False
 guest	remove_member	people.admin	workspace	False
 guest	replay_event	events.admin	workspace	False
 guest	reset_sign_in	hub.admin	hub	False
@@ -1010,20 +1090,27 @@ guest	revoke_invite	people.admin	workspace	False
 guest	revoke_oauth_grant	people.write	own	True
 guest	revoke_session	people.write	own	True
 guest	revoke_token	people.write	own	True
-guest	run_action	automations.admin	workspace	False
-guest	run_schedule	automations.admin	workspace	False
-guest	set_account	accounts.admin	workspace	False
-guest	set_action	automations.admin	workspace	False
+guest	run_action	automations.admin	project:demo	False
+guest	run_action	automations.admin	project:other	False
+guest	run_schedule	automations.admin	project:demo	False
+guest	run_schedule	automations.admin	project:other	False
+guest	set_access_rule	people.admin	workspace	False
+guest	set_account	accounts.admin	account:github:work	False
+guest	set_action	automations.admin	project:demo	False
+guest	set_action	automations.admin	project:other	False
 guest	set_ai_provider	ai.admin	workspace	False
 guest	set_audit_choices	people.admin	hub	False
 guest	set_audit_enabled	people.admin	hub	False
-guest	set_host	hosts.admin	workspace	False
+guest	set_group	people.admin	workspace	False
+guest	set_host	hosts.admin	host:local	False
 guest	set_hub_admin	hub.admin	hub	False
 guest	set_membership	people.admin	workspace	False
 guest	set_oauth_client	people.admin	hub	False
 guest	set_onepassword_token	settings.admin	workspace	False
 guest	set_plugin_settings	settings.admin	workspace	False
-guest	set_schedule	automations.admin	workspace	False
+guest	set_role	people.admin	workspace	False
+guest	set_schedule	automations.admin	project:demo	False
+guest	set_schedule	automations.admin	project:other	False
 guest	set_site_chain	downloads.write	workspace	False
 guest	set_site_strategy	downloads.write	workspace	False
 guest	set_subscription	automations.admin	workspace	False
@@ -1033,26 +1120,34 @@ guest	suspend_workspace	hub.admin	hub	False
 guest	sync_databases	settings.admin	workspace	False
 guest	test_chain	downloads.read	workspace	False
 guest	test_subscription	automations.read	workspace	False
+guest	unbind_role	people.admin	workspace	False
 guest	mcp.connect	mcp.connect	workspace	False
+guest (project demo)	add_to_group	people.admin	workspace	False
+guest (project demo)	bind_role	people.admin	workspace	False
 guest (project demo)	cancel_download	downloads.write	workspace	False
 guest (project demo)	cancel_fetch	downloads.write	workspace	False
 guest (project demo)	cancel_run	automations.admin	workspace	False
-guest (project demo)	check_account	accounts.read	workspace	False
-guest (project demo)	check_host	hosts.read	workspace	False
+guest (project demo)	check_account	accounts.read	account:github:work	False
+guest (project demo)	check_host	hosts.read	host:local	False
 guest (project demo)	connect_account	accounts.admin	workspace	False
 guest (project demo)	create_token	people.write	own	True
 guest (project demo)	create_workspace	hub.admin	hub	False
-guest (project demo)	delete_action	automations.admin	workspace	False
+guest (project demo)	delete_access_rule	people.admin	workspace	False
+guest (project demo)	delete_action	automations.admin	project:demo	False
+guest (project demo)	delete_action	automations.admin	project:other	False
 guest (project demo)	delete_ai_provider	ai.admin	workspace	False
 guest (project demo)	delete_cookies	downloads.admin	workspace	False
-guest (project demo)	delete_host	hosts.admin	workspace	False
+guest (project demo)	delete_group	people.admin	workspace	False
+guest (project demo)	delete_host	hosts.admin	host:local	False
 guest (project demo)	delete_oauth_client	people.admin	hub	False
-guest (project demo)	delete_schedule	automations.admin	workspace	False
+guest (project demo)	delete_role	people.admin	workspace	False
+guest (project demo)	delete_schedule	automations.admin	project:demo	False
+guest (project demo)	delete_schedule	automations.admin	project:other	False
 guest (project demo)	delete_site	downloads.write	workspace	False
 guest (project demo)	delete_subscription	automations.admin	workspace	False
 guest (project demo)	delete_workspace	hub.admin	hub	False
 guest (project demo)	disable_user	hub.admin	hub	False
-guest (project demo)	disconnect_account	accounts.admin	workspace	False
+guest (project demo)	disconnect_account	accounts.admin	account:github:work	False
 guest (project demo)	download	downloads.write	workspace	False
 guest (project demo)	emit_event	events.admin	workspace	False
 guest (project demo)	enable_user	hub.admin	hub	False
@@ -1060,8 +1155,9 @@ guest (project demo)	export_chain	downloads.read	workspace	False
 guest (project demo)	export_workspace	hub.admin	hub	False
 guest (project demo)	fetch_pages	downloads.read	workspace	False
 guest (project demo)	forget_browser	hub.admin	hub	False
-guest (project demo)	get_account	accounts.read	workspace	False
-guest (project demo)	get_action	automations.read	workspace	False
+guest (project demo)	get_account	accounts.read	account:github:work	False
+guest (project demo)	get_action	automations.read	project:demo	False
+guest (project demo)	get_action	automations.read	project:other	False
 guest (project demo)	get_audit_entry	audit.read	hub	False
 guest (project demo)	get_audit_status	people.admin	hub	False
 guest (project demo)	get_config	settings.read	workspace	False
@@ -1069,23 +1165,25 @@ guest (project demo)	get_download	downloads.read	workspace	False
 guest (project demo)	get_event	events.read	workspace	False
 guest (project demo)	get_fetch	downloads.read	workspace	False
 guest (project demo)	get_fetched_page	downloads.read	workspace	False
+guest (project demo)	get_group	people.read	workspace	False
 guest (project demo)	get_hub_status	hub.admin	hub	False
 guest (project demo)	get_me	people.read	own	True
 guest (project demo)	get_plugin_settings	settings.read	workspace	False
 guest (project demo)	get_run	automations.read	workspace	False
-guest (project demo)	get_schedule	automations.read	workspace	False
+guest (project demo)	get_schedule	automations.read	project:demo	False
+guest (project demo)	get_schedule	automations.read	project:other	False
 guest (project demo)	get_secrets_status	settings.read	workspace	False
 guest (project demo)	get_site	downloads.read	workspace	False
 guest (project demo)	get_status	automations.read	workspace	False
 guest (project demo)	get_subscription	automations.read	workspace	False
 guest (project demo)	get_user	hub.admin	hub	False
 guest (project demo)	get_workspace	hub.admin	hub	False
-guest (project demo)	github_comment	github.write	workspace	False
-guest (project demo)	github_get_pull	github.read	workspace	False
-guest (project demo)	github_list_pulls	github.read	workspace	False
-guest (project demo)	github_merge_pull	github.admin	workspace	False
-guest (project demo)	github_open_pull	github.write	workspace	False
-guest (project demo)	github_rerun_checks	github.write	workspace	False
+guest (project demo)	github_comment	github.write	account:github:work	False
+guest (project demo)	github_get_pull	github.read	account:github:work	False
+guest (project demo)	github_list_pulls	github.read	account:github:work	False
+guest (project demo)	github_merge_pull	github.admin	account:github:work	False
+guest (project demo)	github_open_pull	github.write	account:github:work	False
+guest (project demo)	github_rerun_checks	github.write	account:github:work	False
 guest (project demo)	import_chains	downloads.write	workspace	False
 guest (project demo)	import_cookies	downloads.admin	workspace	False
 guest (project demo)	import_workspace	hub.admin	hub	False
@@ -1095,20 +1193,23 @@ guest (project demo)	list_accounts	accounts.read	workspace	False
 guest (project demo)	list_actions	automations.read	workspace	False
 guest (project demo)	list_ai_models	ai.read	workspace	False
 guest (project demo)	list_ai_providers	ai.read	workspace	False
+guest (project demo)	list_bindings	people.read	workspace	False
 guest (project demo)	list_browsers	hub.admin	hub	False
 guest (project demo)	list_challenges	downloads.read	workspace	False
 guest (project demo)	list_cookies	downloads.read	workspace	False
 guest (project demo)	list_databases	settings.read	workspace	False
 guest (project demo)	list_downloads	downloads.read	workspace	False
 guest (project demo)	list_event_types	events.read	workspace	False
-guest (project demo)	list_events	events.read	workspace	False
+guest (project demo)	list_events	events.read	account:github:work	False
 guest (project demo)	list_fetches	downloads.read	workspace	False
+guest (project demo)	list_groups	people.read	workspace	False
 guest (project demo)	list_hosts	hosts.read	workspace	False
 guest (project demo)	list_invites	people.admin	workspace	False
 guest (project demo)	list_my_sessions	people.read	own	True
 guest (project demo)	list_oauth_clients	people.admin	hub	False
 guest (project demo)	list_oauth_grants	people.read	own	True
 guest (project demo)	list_plugins	settings.read	workspace	False
+guest (project demo)	list_roles	people.read	workspace	False
 guest (project demo)	list_runs	automations.read	workspace	False
 guest (project demo)	list_schedules	automations.read	workspace	False
 guest (project demo)	list_scripts	automations.read	workspace	False
@@ -1259,6 +1360,7 @@ guest (project demo)	orch_usage	orch.write	workspace	False
 guest (project demo)	pair_browser	hub.admin	hub	False
 guest (project demo)	preview_schedule	automations.read	workspace	False
 guest (project demo)	probe_url	downloads.read	workspace	False
+guest (project demo)	remove_from_group	people.admin	workspace	False
 guest (project demo)	remove_member	people.admin	workspace	False
 guest (project demo)	replay_event	events.admin	workspace	False
 guest (project demo)	reset_sign_in	hub.admin	hub	False
@@ -1269,20 +1371,27 @@ guest (project demo)	revoke_invite	people.admin	workspace	False
 guest (project demo)	revoke_oauth_grant	people.write	own	True
 guest (project demo)	revoke_session	people.write	own	True
 guest (project demo)	revoke_token	people.write	own	True
-guest (project demo)	run_action	automations.admin	workspace	False
-guest (project demo)	run_schedule	automations.admin	workspace	False
-guest (project demo)	set_account	accounts.admin	workspace	False
-guest (project demo)	set_action	automations.admin	workspace	False
+guest (project demo)	run_action	automations.admin	project:demo	False
+guest (project demo)	run_action	automations.admin	project:other	False
+guest (project demo)	run_schedule	automations.admin	project:demo	False
+guest (project demo)	run_schedule	automations.admin	project:other	False
+guest (project demo)	set_access_rule	people.admin	workspace	False
+guest (project demo)	set_account	accounts.admin	account:github:work	False
+guest (project demo)	set_action	automations.admin	project:demo	False
+guest (project demo)	set_action	automations.admin	project:other	False
 guest (project demo)	set_ai_provider	ai.admin	workspace	False
 guest (project demo)	set_audit_choices	people.admin	hub	False
 guest (project demo)	set_audit_enabled	people.admin	hub	False
-guest (project demo)	set_host	hosts.admin	workspace	False
+guest (project demo)	set_group	people.admin	workspace	False
+guest (project demo)	set_host	hosts.admin	host:local	False
 guest (project demo)	set_hub_admin	hub.admin	hub	False
 guest (project demo)	set_membership	people.admin	workspace	False
 guest (project demo)	set_oauth_client	people.admin	hub	False
 guest (project demo)	set_onepassword_token	settings.admin	workspace	False
 guest (project demo)	set_plugin_settings	settings.admin	workspace	False
-guest (project demo)	set_schedule	automations.admin	workspace	False
+guest (project demo)	set_role	people.admin	workspace	False
+guest (project demo)	set_schedule	automations.admin	project:demo	False
+guest (project demo)	set_schedule	automations.admin	project:other	False
 guest (project demo)	set_site_chain	downloads.write	workspace	False
 guest (project demo)	set_site_strategy	downloads.write	workspace	False
 guest (project demo)	set_subscription	automations.admin	workspace	False
@@ -1292,26 +1401,34 @@ guest (project demo)	suspend_workspace	hub.admin	hub	False
 guest (project demo)	sync_databases	settings.admin	workspace	False
 guest (project demo)	test_chain	downloads.read	workspace	False
 guest (project demo)	test_subscription	automations.read	workspace	False
+guest (project demo)	unbind_role	people.admin	workspace	False
 guest (project demo)	mcp.connect	mcp.connect	workspace	False
+maintainer (project demo)	add_to_group	people.admin	workspace	False
+maintainer (project demo)	bind_role	people.admin	workspace	False
 maintainer (project demo)	cancel_download	downloads.write	workspace	False
 maintainer (project demo)	cancel_fetch	downloads.write	workspace	False
 maintainer (project demo)	cancel_run	automations.admin	workspace	False
-maintainer (project demo)	check_account	accounts.read	workspace	False
-maintainer (project demo)	check_host	hosts.read	workspace	False
+maintainer (project demo)	check_account	accounts.read	account:github:work	False
+maintainer (project demo)	check_host	hosts.read	host:local	False
 maintainer (project demo)	connect_account	accounts.admin	workspace	False
 maintainer (project demo)	create_token	people.write	own	True
 maintainer (project demo)	create_workspace	hub.admin	hub	False
-maintainer (project demo)	delete_action	automations.admin	workspace	False
+maintainer (project demo)	delete_access_rule	people.admin	workspace	False
+maintainer (project demo)	delete_action	automations.admin	project:demo	False
+maintainer (project demo)	delete_action	automations.admin	project:other	False
 maintainer (project demo)	delete_ai_provider	ai.admin	workspace	False
 maintainer (project demo)	delete_cookies	downloads.admin	workspace	False
-maintainer (project demo)	delete_host	hosts.admin	workspace	False
+maintainer (project demo)	delete_group	people.admin	workspace	False
+maintainer (project demo)	delete_host	hosts.admin	host:local	False
 maintainer (project demo)	delete_oauth_client	people.admin	hub	False
-maintainer (project demo)	delete_schedule	automations.admin	workspace	False
+maintainer (project demo)	delete_role	people.admin	workspace	False
+maintainer (project demo)	delete_schedule	automations.admin	project:demo	False
+maintainer (project demo)	delete_schedule	automations.admin	project:other	False
 maintainer (project demo)	delete_site	downloads.write	workspace	False
 maintainer (project demo)	delete_subscription	automations.admin	workspace	False
 maintainer (project demo)	delete_workspace	hub.admin	hub	False
 maintainer (project demo)	disable_user	hub.admin	hub	False
-maintainer (project demo)	disconnect_account	accounts.admin	workspace	False
+maintainer (project demo)	disconnect_account	accounts.admin	account:github:work	False
 maintainer (project demo)	download	downloads.write	workspace	False
 maintainer (project demo)	emit_event	events.admin	workspace	False
 maintainer (project demo)	enable_user	hub.admin	hub	False
@@ -1319,8 +1436,9 @@ maintainer (project demo)	export_chain	downloads.read	workspace	False
 maintainer (project demo)	export_workspace	hub.admin	hub	False
 maintainer (project demo)	fetch_pages	downloads.read	workspace	False
 maintainer (project demo)	forget_browser	hub.admin	hub	False
-maintainer (project demo)	get_account	accounts.read	workspace	False
-maintainer (project demo)	get_action	automations.read	workspace	False
+maintainer (project demo)	get_account	accounts.read	account:github:work	False
+maintainer (project demo)	get_action	automations.read	project:demo	False
+maintainer (project demo)	get_action	automations.read	project:other	False
 maintainer (project demo)	get_audit_entry	audit.read	hub	False
 maintainer (project demo)	get_audit_status	people.admin	hub	False
 maintainer (project demo)	get_config	settings.read	workspace	False
@@ -1328,23 +1446,25 @@ maintainer (project demo)	get_download	downloads.read	workspace	False
 maintainer (project demo)	get_event	events.read	workspace	False
 maintainer (project demo)	get_fetch	downloads.read	workspace	False
 maintainer (project demo)	get_fetched_page	downloads.read	workspace	False
+maintainer (project demo)	get_group	people.read	workspace	False
 maintainer (project demo)	get_hub_status	hub.admin	hub	False
 maintainer (project demo)	get_me	people.read	own	True
 maintainer (project demo)	get_plugin_settings	settings.read	workspace	False
 maintainer (project demo)	get_run	automations.read	workspace	False
-maintainer (project demo)	get_schedule	automations.read	workspace	False
+maintainer (project demo)	get_schedule	automations.read	project:demo	False
+maintainer (project demo)	get_schedule	automations.read	project:other	False
 maintainer (project demo)	get_secrets_status	settings.read	workspace	False
 maintainer (project demo)	get_site	downloads.read	workspace	False
 maintainer (project demo)	get_status	automations.read	workspace	False
 maintainer (project demo)	get_subscription	automations.read	workspace	False
 maintainer (project demo)	get_user	hub.admin	hub	False
 maintainer (project demo)	get_workspace	hub.admin	hub	False
-maintainer (project demo)	github_comment	github.write	workspace	False
-maintainer (project demo)	github_get_pull	github.read	workspace	False
-maintainer (project demo)	github_list_pulls	github.read	workspace	False
-maintainer (project demo)	github_merge_pull	github.admin	workspace	False
-maintainer (project demo)	github_open_pull	github.write	workspace	False
-maintainer (project demo)	github_rerun_checks	github.write	workspace	False
+maintainer (project demo)	github_comment	github.write	account:github:work	False
+maintainer (project demo)	github_get_pull	github.read	account:github:work	False
+maintainer (project demo)	github_list_pulls	github.read	account:github:work	False
+maintainer (project demo)	github_merge_pull	github.admin	account:github:work	False
+maintainer (project demo)	github_open_pull	github.write	account:github:work	False
+maintainer (project demo)	github_rerun_checks	github.write	account:github:work	False
 maintainer (project demo)	import_chains	downloads.write	workspace	False
 maintainer (project demo)	import_cookies	downloads.admin	workspace	False
 maintainer (project demo)	import_workspace	hub.admin	hub	False
@@ -1354,20 +1474,23 @@ maintainer (project demo)	list_accounts	accounts.read	workspace	False
 maintainer (project demo)	list_actions	automations.read	workspace	False
 maintainer (project demo)	list_ai_models	ai.read	workspace	False
 maintainer (project demo)	list_ai_providers	ai.read	workspace	False
+maintainer (project demo)	list_bindings	people.read	workspace	False
 maintainer (project demo)	list_browsers	hub.admin	hub	False
 maintainer (project demo)	list_challenges	downloads.read	workspace	False
 maintainer (project demo)	list_cookies	downloads.read	workspace	False
 maintainer (project demo)	list_databases	settings.read	workspace	False
 maintainer (project demo)	list_downloads	downloads.read	workspace	False
 maintainer (project demo)	list_event_types	events.read	workspace	False
-maintainer (project demo)	list_events	events.read	workspace	False
+maintainer (project demo)	list_events	events.read	account:github:work	False
 maintainer (project demo)	list_fetches	downloads.read	workspace	False
+maintainer (project demo)	list_groups	people.read	workspace	False
 maintainer (project demo)	list_hosts	hosts.read	workspace	False
 maintainer (project demo)	list_invites	people.admin	workspace	False
 maintainer (project demo)	list_my_sessions	people.read	own	True
 maintainer (project demo)	list_oauth_clients	people.admin	hub	False
 maintainer (project demo)	list_oauth_grants	people.read	own	True
 maintainer (project demo)	list_plugins	settings.read	workspace	False
+maintainer (project demo)	list_roles	people.read	workspace	False
 maintainer (project demo)	list_runs	automations.read	workspace	False
 maintainer (project demo)	list_schedules	automations.read	workspace	False
 maintainer (project demo)	list_scripts	automations.read	workspace	False
@@ -1518,6 +1641,7 @@ maintainer (project demo)	orch_usage	orch.write	workspace	False
 maintainer (project demo)	pair_browser	hub.admin	hub	False
 maintainer (project demo)	preview_schedule	automations.read	workspace	False
 maintainer (project demo)	probe_url	downloads.read	workspace	False
+maintainer (project demo)	remove_from_group	people.admin	workspace	False
 maintainer (project demo)	remove_member	people.admin	workspace	False
 maintainer (project demo)	replay_event	events.admin	workspace	False
 maintainer (project demo)	reset_sign_in	hub.admin	hub	False
@@ -1528,20 +1652,27 @@ maintainer (project demo)	revoke_invite	people.admin	workspace	False
 maintainer (project demo)	revoke_oauth_grant	people.write	own	True
 maintainer (project demo)	revoke_session	people.write	own	True
 maintainer (project demo)	revoke_token	people.write	own	True
-maintainer (project demo)	run_action	automations.admin	workspace	False
-maintainer (project demo)	run_schedule	automations.admin	workspace	False
-maintainer (project demo)	set_account	accounts.admin	workspace	False
-maintainer (project demo)	set_action	automations.admin	workspace	False
+maintainer (project demo)	run_action	automations.admin	project:demo	False
+maintainer (project demo)	run_action	automations.admin	project:other	False
+maintainer (project demo)	run_schedule	automations.admin	project:demo	False
+maintainer (project demo)	run_schedule	automations.admin	project:other	False
+maintainer (project demo)	set_access_rule	people.admin	workspace	False
+maintainer (project demo)	set_account	accounts.admin	account:github:work	False
+maintainer (project demo)	set_action	automations.admin	project:demo	False
+maintainer (project demo)	set_action	automations.admin	project:other	False
 maintainer (project demo)	set_ai_provider	ai.admin	workspace	False
 maintainer (project demo)	set_audit_choices	people.admin	hub	False
 maintainer (project demo)	set_audit_enabled	people.admin	hub	False
-maintainer (project demo)	set_host	hosts.admin	workspace	False
+maintainer (project demo)	set_group	people.admin	workspace	False
+maintainer (project demo)	set_host	hosts.admin	host:local	False
 maintainer (project demo)	set_hub_admin	hub.admin	hub	False
 maintainer (project demo)	set_membership	people.admin	workspace	False
 maintainer (project demo)	set_oauth_client	people.admin	hub	False
 maintainer (project demo)	set_onepassword_token	settings.admin	workspace	False
 maintainer (project demo)	set_plugin_settings	settings.admin	workspace	False
-maintainer (project demo)	set_schedule	automations.admin	workspace	False
+maintainer (project demo)	set_role	people.admin	workspace	False
+maintainer (project demo)	set_schedule	automations.admin	project:demo	False
+maintainer (project demo)	set_schedule	automations.admin	project:other	False
 maintainer (project demo)	set_site_chain	downloads.write	workspace	False
 maintainer (project demo)	set_site_strategy	downloads.write	workspace	False
 maintainer (project demo)	set_subscription	automations.admin	workspace	False
@@ -1551,26 +1682,34 @@ maintainer (project demo)	suspend_workspace	hub.admin	hub	False
 maintainer (project demo)	sync_databases	settings.admin	workspace	False
 maintainer (project demo)	test_chain	downloads.read	workspace	False
 maintainer (project demo)	test_subscription	automations.read	workspace	False
+maintainer (project demo)	unbind_role	people.admin	workspace	False
 maintainer (project demo)	mcp.connect	mcp.connect	workspace	False
+contributor (project demo)	add_to_group	people.admin	workspace	False
+contributor (project demo)	bind_role	people.admin	workspace	False
 contributor (project demo)	cancel_download	downloads.write	workspace	False
 contributor (project demo)	cancel_fetch	downloads.write	workspace	False
 contributor (project demo)	cancel_run	automations.admin	workspace	False
-contributor (project demo)	check_account	accounts.read	workspace	False
-contributor (project demo)	check_host	hosts.read	workspace	False
+contributor (project demo)	check_account	accounts.read	account:github:work	False
+contributor (project demo)	check_host	hosts.read	host:local	False
 contributor (project demo)	connect_account	accounts.admin	workspace	False
 contributor (project demo)	create_token	people.write	own	True
 contributor (project demo)	create_workspace	hub.admin	hub	False
-contributor (project demo)	delete_action	automations.admin	workspace	False
+contributor (project demo)	delete_access_rule	people.admin	workspace	False
+contributor (project demo)	delete_action	automations.admin	project:demo	False
+contributor (project demo)	delete_action	automations.admin	project:other	False
 contributor (project demo)	delete_ai_provider	ai.admin	workspace	False
 contributor (project demo)	delete_cookies	downloads.admin	workspace	False
-contributor (project demo)	delete_host	hosts.admin	workspace	False
+contributor (project demo)	delete_group	people.admin	workspace	False
+contributor (project demo)	delete_host	hosts.admin	host:local	False
 contributor (project demo)	delete_oauth_client	people.admin	hub	False
-contributor (project demo)	delete_schedule	automations.admin	workspace	False
+contributor (project demo)	delete_role	people.admin	workspace	False
+contributor (project demo)	delete_schedule	automations.admin	project:demo	False
+contributor (project demo)	delete_schedule	automations.admin	project:other	False
 contributor (project demo)	delete_site	downloads.write	workspace	False
 contributor (project demo)	delete_subscription	automations.admin	workspace	False
 contributor (project demo)	delete_workspace	hub.admin	hub	False
 contributor (project demo)	disable_user	hub.admin	hub	False
-contributor (project demo)	disconnect_account	accounts.admin	workspace	False
+contributor (project demo)	disconnect_account	accounts.admin	account:github:work	False
 contributor (project demo)	download	downloads.write	workspace	False
 contributor (project demo)	emit_event	events.admin	workspace	False
 contributor (project demo)	enable_user	hub.admin	hub	False
@@ -1578,8 +1717,9 @@ contributor (project demo)	export_chain	downloads.read	workspace	False
 contributor (project demo)	export_workspace	hub.admin	hub	False
 contributor (project demo)	fetch_pages	downloads.read	workspace	False
 contributor (project demo)	forget_browser	hub.admin	hub	False
-contributor (project demo)	get_account	accounts.read	workspace	False
-contributor (project demo)	get_action	automations.read	workspace	False
+contributor (project demo)	get_account	accounts.read	account:github:work	False
+contributor (project demo)	get_action	automations.read	project:demo	False
+contributor (project demo)	get_action	automations.read	project:other	False
 contributor (project demo)	get_audit_entry	audit.read	hub	False
 contributor (project demo)	get_audit_status	people.admin	hub	False
 contributor (project demo)	get_config	settings.read	workspace	False
@@ -1587,23 +1727,25 @@ contributor (project demo)	get_download	downloads.read	workspace	False
 contributor (project demo)	get_event	events.read	workspace	False
 contributor (project demo)	get_fetch	downloads.read	workspace	False
 contributor (project demo)	get_fetched_page	downloads.read	workspace	False
+contributor (project demo)	get_group	people.read	workspace	False
 contributor (project demo)	get_hub_status	hub.admin	hub	False
 contributor (project demo)	get_me	people.read	own	True
 contributor (project demo)	get_plugin_settings	settings.read	workspace	False
 contributor (project demo)	get_run	automations.read	workspace	False
-contributor (project demo)	get_schedule	automations.read	workspace	False
+contributor (project demo)	get_schedule	automations.read	project:demo	False
+contributor (project demo)	get_schedule	automations.read	project:other	False
 contributor (project demo)	get_secrets_status	settings.read	workspace	False
 contributor (project demo)	get_site	downloads.read	workspace	False
 contributor (project demo)	get_status	automations.read	workspace	False
 contributor (project demo)	get_subscription	automations.read	workspace	False
 contributor (project demo)	get_user	hub.admin	hub	False
 contributor (project demo)	get_workspace	hub.admin	hub	False
-contributor (project demo)	github_comment	github.write	workspace	False
-contributor (project demo)	github_get_pull	github.read	workspace	False
-contributor (project demo)	github_list_pulls	github.read	workspace	False
-contributor (project demo)	github_merge_pull	github.admin	workspace	False
-contributor (project demo)	github_open_pull	github.write	workspace	False
-contributor (project demo)	github_rerun_checks	github.write	workspace	False
+contributor (project demo)	github_comment	github.write	account:github:work	False
+contributor (project demo)	github_get_pull	github.read	account:github:work	False
+contributor (project demo)	github_list_pulls	github.read	account:github:work	False
+contributor (project demo)	github_merge_pull	github.admin	account:github:work	False
+contributor (project demo)	github_open_pull	github.write	account:github:work	False
+contributor (project demo)	github_rerun_checks	github.write	account:github:work	False
 contributor (project demo)	import_chains	downloads.write	workspace	False
 contributor (project demo)	import_cookies	downloads.admin	workspace	False
 contributor (project demo)	import_workspace	hub.admin	hub	False
@@ -1613,20 +1755,23 @@ contributor (project demo)	list_accounts	accounts.read	workspace	False
 contributor (project demo)	list_actions	automations.read	workspace	False
 contributor (project demo)	list_ai_models	ai.read	workspace	False
 contributor (project demo)	list_ai_providers	ai.read	workspace	False
+contributor (project demo)	list_bindings	people.read	workspace	False
 contributor (project demo)	list_browsers	hub.admin	hub	False
 contributor (project demo)	list_challenges	downloads.read	workspace	False
 contributor (project demo)	list_cookies	downloads.read	workspace	False
 contributor (project demo)	list_databases	settings.read	workspace	False
 contributor (project demo)	list_downloads	downloads.read	workspace	False
 contributor (project demo)	list_event_types	events.read	workspace	False
-contributor (project demo)	list_events	events.read	workspace	False
+contributor (project demo)	list_events	events.read	account:github:work	False
 contributor (project demo)	list_fetches	downloads.read	workspace	False
+contributor (project demo)	list_groups	people.read	workspace	False
 contributor (project demo)	list_hosts	hosts.read	workspace	False
 contributor (project demo)	list_invites	people.admin	workspace	False
 contributor (project demo)	list_my_sessions	people.read	own	True
 contributor (project demo)	list_oauth_clients	people.admin	hub	False
 contributor (project demo)	list_oauth_grants	people.read	own	True
 contributor (project demo)	list_plugins	settings.read	workspace	False
+contributor (project demo)	list_roles	people.read	workspace	False
 contributor (project demo)	list_runs	automations.read	workspace	False
 contributor (project demo)	list_schedules	automations.read	workspace	False
 contributor (project demo)	list_scripts	automations.read	workspace	False
@@ -1777,6 +1922,7 @@ contributor (project demo)	orch_usage	orch.write	workspace	False
 contributor (project demo)	pair_browser	hub.admin	hub	False
 contributor (project demo)	preview_schedule	automations.read	workspace	False
 contributor (project demo)	probe_url	downloads.read	workspace	False
+contributor (project demo)	remove_from_group	people.admin	workspace	False
 contributor (project demo)	remove_member	people.admin	workspace	False
 contributor (project demo)	replay_event	events.admin	workspace	False
 contributor (project demo)	reset_sign_in	hub.admin	hub	False
@@ -1787,20 +1933,27 @@ contributor (project demo)	revoke_invite	people.admin	workspace	False
 contributor (project demo)	revoke_oauth_grant	people.write	own	True
 contributor (project demo)	revoke_session	people.write	own	True
 contributor (project demo)	revoke_token	people.write	own	True
-contributor (project demo)	run_action	automations.admin	workspace	False
-contributor (project demo)	run_schedule	automations.admin	workspace	False
-contributor (project demo)	set_account	accounts.admin	workspace	False
-contributor (project demo)	set_action	automations.admin	workspace	False
+contributor (project demo)	run_action	automations.admin	project:demo	False
+contributor (project demo)	run_action	automations.admin	project:other	False
+contributor (project demo)	run_schedule	automations.admin	project:demo	False
+contributor (project demo)	run_schedule	automations.admin	project:other	False
+contributor (project demo)	set_access_rule	people.admin	workspace	False
+contributor (project demo)	set_account	accounts.admin	account:github:work	False
+contributor (project demo)	set_action	automations.admin	project:demo	False
+contributor (project demo)	set_action	automations.admin	project:other	False
 contributor (project demo)	set_ai_provider	ai.admin	workspace	False
 contributor (project demo)	set_audit_choices	people.admin	hub	False
 contributor (project demo)	set_audit_enabled	people.admin	hub	False
-contributor (project demo)	set_host	hosts.admin	workspace	False
+contributor (project demo)	set_group	people.admin	workspace	False
+contributor (project demo)	set_host	hosts.admin	host:local	False
 contributor (project demo)	set_hub_admin	hub.admin	hub	False
 contributor (project demo)	set_membership	people.admin	workspace	False
 contributor (project demo)	set_oauth_client	people.admin	hub	False
 contributor (project demo)	set_onepassword_token	settings.admin	workspace	False
 contributor (project demo)	set_plugin_settings	settings.admin	workspace	False
-contributor (project demo)	set_schedule	automations.admin	workspace	False
+contributor (project demo)	set_role	people.admin	workspace	False
+contributor (project demo)	set_schedule	automations.admin	project:demo	False
+contributor (project demo)	set_schedule	automations.admin	project:other	False
 contributor (project demo)	set_site_chain	downloads.write	workspace	False
 contributor (project demo)	set_site_strategy	downloads.write	workspace	False
 contributor (project demo)	set_subscription	automations.admin	workspace	False
@@ -1810,26 +1963,34 @@ contributor (project demo)	suspend_workspace	hub.admin	hub	False
 contributor (project demo)	sync_databases	settings.admin	workspace	False
 contributor (project demo)	test_chain	downloads.read	workspace	False
 contributor (project demo)	test_subscription	automations.read	workspace	False
+contributor (project demo)	unbind_role	people.admin	workspace	False
 contributor (project demo)	mcp.connect	mcp.connect	workspace	False
+viewer (project demo)	add_to_group	people.admin	workspace	False
+viewer (project demo)	bind_role	people.admin	workspace	False
 viewer (project demo)	cancel_download	downloads.write	workspace	False
 viewer (project demo)	cancel_fetch	downloads.write	workspace	False
 viewer (project demo)	cancel_run	automations.admin	workspace	False
-viewer (project demo)	check_account	accounts.read	workspace	False
-viewer (project demo)	check_host	hosts.read	workspace	False
+viewer (project demo)	check_account	accounts.read	account:github:work	False
+viewer (project demo)	check_host	hosts.read	host:local	False
 viewer (project demo)	connect_account	accounts.admin	workspace	False
 viewer (project demo)	create_token	people.write	own	True
 viewer (project demo)	create_workspace	hub.admin	hub	False
-viewer (project demo)	delete_action	automations.admin	workspace	False
+viewer (project demo)	delete_access_rule	people.admin	workspace	False
+viewer (project demo)	delete_action	automations.admin	project:demo	False
+viewer (project demo)	delete_action	automations.admin	project:other	False
 viewer (project demo)	delete_ai_provider	ai.admin	workspace	False
 viewer (project demo)	delete_cookies	downloads.admin	workspace	False
-viewer (project demo)	delete_host	hosts.admin	workspace	False
+viewer (project demo)	delete_group	people.admin	workspace	False
+viewer (project demo)	delete_host	hosts.admin	host:local	False
 viewer (project demo)	delete_oauth_client	people.admin	hub	False
-viewer (project demo)	delete_schedule	automations.admin	workspace	False
+viewer (project demo)	delete_role	people.admin	workspace	False
+viewer (project demo)	delete_schedule	automations.admin	project:demo	False
+viewer (project demo)	delete_schedule	automations.admin	project:other	False
 viewer (project demo)	delete_site	downloads.write	workspace	False
 viewer (project demo)	delete_subscription	automations.admin	workspace	False
 viewer (project demo)	delete_workspace	hub.admin	hub	False
 viewer (project demo)	disable_user	hub.admin	hub	False
-viewer (project demo)	disconnect_account	accounts.admin	workspace	False
+viewer (project demo)	disconnect_account	accounts.admin	account:github:work	False
 viewer (project demo)	download	downloads.write	workspace	False
 viewer (project demo)	emit_event	events.admin	workspace	False
 viewer (project demo)	enable_user	hub.admin	hub	False
@@ -1837,8 +1998,9 @@ viewer (project demo)	export_chain	downloads.read	workspace	False
 viewer (project demo)	export_workspace	hub.admin	hub	False
 viewer (project demo)	fetch_pages	downloads.read	workspace	False
 viewer (project demo)	forget_browser	hub.admin	hub	False
-viewer (project demo)	get_account	accounts.read	workspace	False
-viewer (project demo)	get_action	automations.read	workspace	False
+viewer (project demo)	get_account	accounts.read	account:github:work	False
+viewer (project demo)	get_action	automations.read	project:demo	False
+viewer (project demo)	get_action	automations.read	project:other	False
 viewer (project demo)	get_audit_entry	audit.read	hub	False
 viewer (project demo)	get_audit_status	people.admin	hub	False
 viewer (project demo)	get_config	settings.read	workspace	False
@@ -1846,23 +2008,25 @@ viewer (project demo)	get_download	downloads.read	workspace	False
 viewer (project demo)	get_event	events.read	workspace	False
 viewer (project demo)	get_fetch	downloads.read	workspace	False
 viewer (project demo)	get_fetched_page	downloads.read	workspace	False
+viewer (project demo)	get_group	people.read	workspace	False
 viewer (project demo)	get_hub_status	hub.admin	hub	False
 viewer (project demo)	get_me	people.read	own	True
 viewer (project demo)	get_plugin_settings	settings.read	workspace	False
 viewer (project demo)	get_run	automations.read	workspace	False
-viewer (project demo)	get_schedule	automations.read	workspace	False
+viewer (project demo)	get_schedule	automations.read	project:demo	False
+viewer (project demo)	get_schedule	automations.read	project:other	False
 viewer (project demo)	get_secrets_status	settings.read	workspace	False
 viewer (project demo)	get_site	downloads.read	workspace	False
 viewer (project demo)	get_status	automations.read	workspace	False
 viewer (project demo)	get_subscription	automations.read	workspace	False
 viewer (project demo)	get_user	hub.admin	hub	False
 viewer (project demo)	get_workspace	hub.admin	hub	False
-viewer (project demo)	github_comment	github.write	workspace	False
-viewer (project demo)	github_get_pull	github.read	workspace	False
-viewer (project demo)	github_list_pulls	github.read	workspace	False
-viewer (project demo)	github_merge_pull	github.admin	workspace	False
-viewer (project demo)	github_open_pull	github.write	workspace	False
-viewer (project demo)	github_rerun_checks	github.write	workspace	False
+viewer (project demo)	github_comment	github.write	account:github:work	False
+viewer (project demo)	github_get_pull	github.read	account:github:work	False
+viewer (project demo)	github_list_pulls	github.read	account:github:work	False
+viewer (project demo)	github_merge_pull	github.admin	account:github:work	False
+viewer (project demo)	github_open_pull	github.write	account:github:work	False
+viewer (project demo)	github_rerun_checks	github.write	account:github:work	False
 viewer (project demo)	import_chains	downloads.write	workspace	False
 viewer (project demo)	import_cookies	downloads.admin	workspace	False
 viewer (project demo)	import_workspace	hub.admin	hub	False
@@ -1872,20 +2036,23 @@ viewer (project demo)	list_accounts	accounts.read	workspace	False
 viewer (project demo)	list_actions	automations.read	workspace	False
 viewer (project demo)	list_ai_models	ai.read	workspace	False
 viewer (project demo)	list_ai_providers	ai.read	workspace	False
+viewer (project demo)	list_bindings	people.read	workspace	False
 viewer (project demo)	list_browsers	hub.admin	hub	False
 viewer (project demo)	list_challenges	downloads.read	workspace	False
 viewer (project demo)	list_cookies	downloads.read	workspace	False
 viewer (project demo)	list_databases	settings.read	workspace	False
 viewer (project demo)	list_downloads	downloads.read	workspace	False
 viewer (project demo)	list_event_types	events.read	workspace	False
-viewer (project demo)	list_events	events.read	workspace	False
+viewer (project demo)	list_events	events.read	account:github:work	False
 viewer (project demo)	list_fetches	downloads.read	workspace	False
+viewer (project demo)	list_groups	people.read	workspace	False
 viewer (project demo)	list_hosts	hosts.read	workspace	False
 viewer (project demo)	list_invites	people.admin	workspace	False
 viewer (project demo)	list_my_sessions	people.read	own	True
 viewer (project demo)	list_oauth_clients	people.admin	hub	False
 viewer (project demo)	list_oauth_grants	people.read	own	True
 viewer (project demo)	list_plugins	settings.read	workspace	False
+viewer (project demo)	list_roles	people.read	workspace	False
 viewer (project demo)	list_runs	automations.read	workspace	False
 viewer (project demo)	list_schedules	automations.read	workspace	False
 viewer (project demo)	list_scripts	automations.read	workspace	False
@@ -2036,6 +2203,7 @@ viewer (project demo)	orch_usage	orch.write	workspace	False
 viewer (project demo)	pair_browser	hub.admin	hub	False
 viewer (project demo)	preview_schedule	automations.read	workspace	False
 viewer (project demo)	probe_url	downloads.read	workspace	False
+viewer (project demo)	remove_from_group	people.admin	workspace	False
 viewer (project demo)	remove_member	people.admin	workspace	False
 viewer (project demo)	replay_event	events.admin	workspace	False
 viewer (project demo)	reset_sign_in	hub.admin	hub	False
@@ -2046,20 +2214,27 @@ viewer (project demo)	revoke_invite	people.admin	workspace	False
 viewer (project demo)	revoke_oauth_grant	people.write	own	True
 viewer (project demo)	revoke_session	people.write	own	True
 viewer (project demo)	revoke_token	people.write	own	True
-viewer (project demo)	run_action	automations.admin	workspace	False
-viewer (project demo)	run_schedule	automations.admin	workspace	False
-viewer (project demo)	set_account	accounts.admin	workspace	False
-viewer (project demo)	set_action	automations.admin	workspace	False
+viewer (project demo)	run_action	automations.admin	project:demo	False
+viewer (project demo)	run_action	automations.admin	project:other	False
+viewer (project demo)	run_schedule	automations.admin	project:demo	False
+viewer (project demo)	run_schedule	automations.admin	project:other	False
+viewer (project demo)	set_access_rule	people.admin	workspace	False
+viewer (project demo)	set_account	accounts.admin	account:github:work	False
+viewer (project demo)	set_action	automations.admin	project:demo	False
+viewer (project demo)	set_action	automations.admin	project:other	False
 viewer (project demo)	set_ai_provider	ai.admin	workspace	False
 viewer (project demo)	set_audit_choices	people.admin	hub	False
 viewer (project demo)	set_audit_enabled	people.admin	hub	False
-viewer (project demo)	set_host	hosts.admin	workspace	False
+viewer (project demo)	set_group	people.admin	workspace	False
+viewer (project demo)	set_host	hosts.admin	host:local	False
 viewer (project demo)	set_hub_admin	hub.admin	hub	False
 viewer (project demo)	set_membership	people.admin	workspace	False
 viewer (project demo)	set_oauth_client	people.admin	hub	False
 viewer (project demo)	set_onepassword_token	settings.admin	workspace	False
 viewer (project demo)	set_plugin_settings	settings.admin	workspace	False
-viewer (project demo)	set_schedule	automations.admin	workspace	False
+viewer (project demo)	set_role	people.admin	workspace	False
+viewer (project demo)	set_schedule	automations.admin	project:demo	False
+viewer (project demo)	set_schedule	automations.admin	project:other	False
 viewer (project demo)	set_site_chain	downloads.write	workspace	False
 viewer (project demo)	set_site_strategy	downloads.write	workspace	False
 viewer (project demo)	set_subscription	automations.admin	workspace	False
@@ -2069,4 +2244,5 @@ viewer (project demo)	suspend_workspace	hub.admin	hub	False
 viewer (project demo)	sync_databases	settings.admin	workspace	False
 viewer (project demo)	test_chain	downloads.read	workspace	False
 viewer (project demo)	test_subscription	automations.read	workspace	False
+viewer (project demo)	unbind_role	people.admin	workspace	False
 viewer (project demo)	mcp.connect	mcp.connect	workspace	False

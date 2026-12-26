@@ -16,7 +16,19 @@ from uuid import UUID
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
 from udl.people.access_changes import notify_access_changed
-from udl.people.records import AccessNotice, AccessToken, Invite, Membership, OAuthGrant, User
+from udl.people.records import (
+    AccessNotice,
+    AccessRule,
+    AccessToken,
+    CustomRole,
+    Group,
+    GroupMember,
+    Invite,
+    Membership,
+    OAuthGrant,
+    RoleBinding,
+    User,
+)
 
 __all__ = ["forget_workspace"]
 
@@ -32,6 +44,16 @@ async def forget_workspace(
     handles = {membership.user for membership in memberships}
     for membership in memberships:
         await hub.delete_record(Membership, membership.id)
+    for member in await hub.list_records(GroupMember, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(GroupMember, member.id)
+    for group in await hub.list_records(Group, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(Group, group.id)
+    for rule in await hub.list_records(AccessRule, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(AccessRule, rule.id)
+    for binding in await hub.list_records(RoleBinding, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(RoleBinding, binding.id)
+    for role in await hub.list_records(CustomRole, RecordQuery(where={"workspace": workspace})):
+        await hub.delete_record(CustomRole, role.id)
     changed_users: set[UUID] = {
         user.id for user in await hub.list_records(User, RecordQuery()) if user.handle in handles
     }
