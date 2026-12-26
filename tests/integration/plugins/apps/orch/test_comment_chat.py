@@ -354,6 +354,24 @@ async def test_a_provider_model_chats_through_the_same_chats_interface(
     assert "orch_add_note" not in tool_names
 
 
+async def test_a_provider_chat_with_no_item_is_offered_no_tools(service: UDLService) -> None:
+    await service.db.upsert_record(
+        AIProviderConnection(name="fake", plugin="fake", options={"url": DEFAULT_URL}, enabled=True)
+    )
+    token = as_owner()
+    try:
+        made: object = await service.call(
+            "orch_chat_start", {"provider": "fake", "model": "fake-1"}
+        )
+    finally:
+        current_principal.reset(token)
+    assert isinstance(made, ChatInfo)
+    await service.call("orch_chat_send", {"chat": made.id, "text": "Hello."})
+    await settled(service, made)
+    assert RecordingAI.seen
+    assert RecordingAI.seen[0].tools == []
+
+
 async def test_a_provider_model_gets_the_chats_earlier_turns(service: UDLService) -> None:
     await service.db.upsert_record(
         AIProviderConnection(name="fake", plugin="fake", options={"url": DEFAULT_URL}, enabled=True)

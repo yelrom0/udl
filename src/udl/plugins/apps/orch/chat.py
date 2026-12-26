@@ -1156,14 +1156,19 @@ class Chats:
     async def _provider_tools(
         self, chat: stored.Chat
     ) -> tuple[list[ToolSpec], Callable[[str, JsonObject], Awaitable[tuple[str, bool]]]]:
-        """udl's reading operations for a provider model, as tools it may call (66.3)."""
+        """udl's reading operations for a provider model, as tools it may call (66.3). A chat
+        with no item to read is offered none: every tool would only refuse."""
         project = reading.project_of(chat.about.item if chat.about is not None else "")
+        if not project:
+
+            async def no_tool(_name: str, _arguments: JsonObject) -> tuple[str, bool]:
+                return "There is no item to read in this chat", True
+
+            return [], no_tool
 
         async def who() -> PeoplePrincipal | None:
             principal = await reading.principal_for(self._service, self._records, chat.owner)
-            if not await reading.readable(self._service, principal, project):
-                return None
-            if principal is None:
+            if principal is None or not await reading.readable(self._service, principal, project):
                 return None
             return PeoplePrincipal(
                 kind=PrincipalKind.CHAT,
