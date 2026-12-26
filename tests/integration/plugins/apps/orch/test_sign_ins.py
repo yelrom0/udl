@@ -43,6 +43,7 @@ from udl.plugins.apps.orch.records import (
     AgentSession,
     Feature,
     FeatureRecords,
+    ModelOutageRecords,
     NoteRecords,
     Project,
     ProjectRecords,
@@ -288,6 +289,36 @@ async def test_both_out_waits_for_the_earlier_time_then_carries_on(
     await run_ticks(service, clock, ticks=3, step=timedelta(minutes=25))
     assert len(PROMPTS) > before
     assert all(name == "Two" for name, _ in PROMPTS[before:])
+
+
+async def _outage_then_limit(service: UDLService, model_until: datetime, limit: datetime) -> Turn:
+    async def turn(_: FakeRunner, __: SessionRef) -> AsyncIterator[AgentEvent]:
+        await ModelOutageRecords(AppRecords(service.db)).record(
+            AGENT,
+            "one",
+            until=model_until,
+            why="model out",
+            since=model_until - timedelta(hours=1),
+        )
+        yield TextDelta(text="working")
+        yield RunnerLimited(until=limit, message="out of quota")
+        yield TurnEnded(reason=TurnReason.LIMITED, text="out of quota")
+
+    return turn
+
+
+async def test_a_model_back_before_the_sign_ins_sets_the_wait(service: UDLService) -> None:
+    clock = FakeClock()
+    now = clock.now()
+    SCRIPT["One"] = [
+        await _outage_then_limit(service, now + timedelta(minutes=5), now + timedelta(hours=2))
+    ]
+    SCRIPT["Two"] = [limit_turn(now + timedelta(hours=1))]
+    await run_ticks(service, clock, ticks=6)
+    sessions = await sessions_of(service)
+    assert sessions[-1].state is SessionState.LIMITED
+    assert sessions[-1].limited_until is not None
+    assert sessions[-1].limited_until < now + timedelta(minutes=10)
 
 
 async def test_the_next_task_goes_back_to_the_first_sign_in(service: UDLService) -> None:
