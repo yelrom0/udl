@@ -182,9 +182,7 @@ class Reporting:
                 )
             ),
             features=[
-                self._feature(
-                    feature, tasks, history, rates, spreads, hours_a_day, agents, remaining
-                )
+                self._feature(feature, tasks, rates, spreads, hours_a_day, agents, remaining)
                 for feature in features
             ],
             models=self._model_rows(samples, rates, agents),
@@ -348,7 +346,6 @@ class Reporting:
         self,
         feature: Feature,
         tasks: Sequence[Task],
-        history: Mapping[UUID, Sequence[StateChange]],
         rates: Rates,
         spreads: Spreads,
         hours_a_day: Mapping[str, float],
