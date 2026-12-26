@@ -137,6 +137,7 @@ function account(overrides: Partial<Account> = {}): Account {
 				last_seen_at: "2026-01-01T01:00:00Z",
 				expires_at: "2026-01-01T12:00:00Z",
 				current: true,
+				signed_in_with: null,
 			},
 		],
 		tokens: [],
@@ -1907,8 +1908,8 @@ describe("the account page", () => {
 		const remove = await screen.findByRole("button", { name: "Remove passkey Laptop" });
 		expect((remove as HTMLButtonElement).disabled).toBe(true);
 		expect(screen.getByText(/only way in/)).toBeTruthy();
-		expect(screen.getByText(/Add another passkey first/)).toBeTruthy();
-		expect(screen.queryByText(/Add a password/)).toBeNull();
+		expect(screen.getByText(/Add another passkey or a password first/)).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Add a password" })).toBeTruthy();
 		expect(screen.queryByText("Second factor")).toBeNull();
 		expect(calls.some((call) => call.method === "DELETE")).toBe(false);
 	});
@@ -2287,6 +2288,93 @@ describe("the account page", () => {
 		expect(screen.queryByRole("button", { name: "Mark as seen" })).toBeNull();
 	});
 
+	it("shows a notice for another device signed in to the account, with its browser", async () => {
+		let current = [
+			{
+				id: "n-device",
+				what: "signed_in_elsewhere",
+				workspace: null,
+				by: "Firefox on Linux",
+				at: "2026-01-02T03:04:05Z",
+				seen: false,
+			},
+		];
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices" && call.method === "GET") {
+				return answer(200, {
+					notices: current,
+					unseen: current.filter((one) => !one.seen).length,
+				});
+			}
+			if (call.path === "/hub/notices/seen" && call.method === "POST") {
+				current = current.map((one) => ({ ...one, seen: true }));
+				return answer(200, { marked: 1, unseen: 0 });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false, unseenNotices: 1 });
+		draw("/ui/account");
+		const list = await screen.findByRole("list", { name: "Changes by others" });
+		expect(within(list).getByText("Another device was signed in to your account")).toBeTruthy();
+		expect(within(list).getByText(/With Firefox on Linux/)).toBeTruthy();
+		expect(within(list).getByRole("link", { name: "Account" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Mark as seen" }));
+		expect(await screen.findByText("1 change marked as seen.")).toBeTruthy();
+		expect(usePeople.getState().unseenNotices).toBe(0);
+	});
+
+	it("shows a notice that a password was added to the account and clears it", async () => {
+		let current = [
+			{
+				id: "n-password",
+				what: "password_added",
+				workspace: null,
+				by: "alice",
+				at: "2026-01-02T03:04:05Z",
+				seen: false,
+			},
+		];
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices" && call.method === "GET") {
+				return answer(200, {
+					notices: current,
+					unseen: current.filter((one) => !one.seen).length,
+				});
+			}
+			if (call.path === "/hub/notices/seen" && call.method === "POST") {
+				current = current.map((one) => ({ ...one, seen: true }));
+				return answer(200, { marked: 1, unseen: 0 });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false, unseenNotices: 1 });
+		draw("/ui/account");
+		const list = await screen.findByRole("list", { name: "Changes by others" });
+		expect(within(list).getByText("A password was added to your account")).toBeTruthy();
+		expect(within(list).getByRole("link", { name: "Account" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Mark as seen" }));
+		expect(await screen.findByText("1 change marked as seen.")).toBeTruthy();
+		expect(usePeople.getState().unseenNotices).toBe(0);
+	});
+
 	it("still shows changes by others after being removed from the last workspace", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
@@ -2434,6 +2522,188 @@ describe("the account page", () => {
 		});
 	});
 
+	it("adds a password to a passkey-only account after confirming it's you, showing recovery codes only after the code is right", async () => {
+		fakePasskeys();
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Laptop",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		let current = account({
+			passkeys: [passkey],
+			has_password: false,
+			totp: { configured: false, confirmed: false },
+			recovery_codes_left: 0,
+		});
+		let confirmed = false;
+		let attempts = 0;
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, current);
+			}
+			if (call.path === "/auth/account/password/setup") {
+				if (!confirmed) {
+					return answer(403, {
+						code: "confirmation_required",
+						message: "Confirm it's you before changing how you sign in",
+					});
+				}
+				return answer(200, { secret: "JBSWY3DPEHPK3PXP" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, {
+					password: false,
+					totp: false,
+					passkeys: [passkey],
+					passkey: { challenge: "c" },
+				});
+			}
+			if (call.path === "/auth/account/confirm") {
+				confirmed = true;
+				return answer(200, { confirmed: true });
+			}
+			if (call.path === "/auth/account/password/confirm") {
+				attempts += 1;
+				if (attempts === 1) {
+					return answer(401, { message: "That second-factor code is not valid" });
+				}
+				current = account({
+					passkeys: [passkey],
+					has_password: true,
+					totp: { configured: true, confirmed: true },
+					recovery_codes_left: 2,
+				});
+				return answer(200, { added: true, recovery_codes: ["CODE-1", "CODE-2"] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		fireEvent.click(await screen.findByRole("button", { name: "Add a password" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("Confirm it's you");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Use a passkey" }));
+		expect(await screen.findByText("JBSWY3DPEHPK3PXP")).toBeTruthy();
+		expect(screen.queryByText("CODE-1")).toBeNull();
+		expect(calls.find((call) => call.path === "/auth/account/password/setup")?.body).toEqual({});
+
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "short" } });
+		fireEvent.change(screen.getByLabelText("Code from your authenticator app"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Add password" }));
+		expect(await screen.findByText("Use at least 8 characters for the password.")).toBeTruthy();
+		expect(attempts).toBe(0);
+
+		fireEvent.change(screen.getByLabelText("Password"), { target: { value: "a good password" } });
+		fireEvent.click(screen.getByRole("button", { name: "Add password" }));
+		expect(await screen.findByText(/That second-factor code is not valid/)).toBeTruthy();
+		expect(screen.getByText("JBSWY3DPEHPK3PXP")).toBeTruthy();
+		expect(screen.queryByText("CODE-1")).toBeNull();
+
+		fireEvent.change(screen.getByLabelText("Code from your authenticator app"), {
+			target: { value: "654321" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Add password" }));
+		expect(await screen.findByText("CODE-1")).toBeTruthy();
+		expect(screen.getByText("CODE-2")).toBeTruthy();
+		expect(await screen.findByText("Password added.")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Change password" })).toBeTruthy();
+		expect(screen.getByText("Authenticator app is set up.")).toBeTruthy();
+		expect(screen.getByText("Laptop")).toBeTruthy();
+		const confirms = calls.filter((call) => call.path === "/auth/account/password/confirm");
+		expect(confirms[0]?.body).toEqual({ password: "a good password", code: "123456" });
+		expect(confirms[1]?.body).toEqual({ password: "a good password", code: "654321" });
+	});
+
+	it("cancels adding a password, and says when the account already has one", async () => {
+		fakePasskeys();
+		const passkey = {
+			id: "p1",
+			credential_id: "cred-1",
+			name: "Laptop",
+			transports: ["internal"],
+			rp_id: "localhost",
+			sign_count: 1,
+			created_at: "2026-01-01T00:00:00Z",
+			last_used_at: null,
+		};
+		const current = account({
+			passkeys: [passkey],
+			has_password: false,
+			totp: { configured: false, confirmed: false },
+			recovery_codes_left: 0,
+		});
+		let confirmed = false;
+		let refuse = false;
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, current);
+			}
+			if (call.path === "/auth/account/password/setup") {
+				if (refuse) {
+					return answer(403, {
+						message: "This account already has a password",
+						hint: "Change it on the Account page instead.",
+					});
+				}
+				if (!confirmed) {
+					return answer(403, {
+						code: "confirmation_required",
+						message: "Confirm it's you before changing how you sign in",
+					});
+				}
+				return answer(200, { secret: "JBSWY3DPEHPK3PXP" });
+			}
+			if (call.path === "/auth/account/confirm/options") {
+				return answer(200, {
+					password: false,
+					totp: false,
+					passkeys: [passkey],
+					passkey: { challenge: "c" },
+				});
+			}
+			if (call.path === "/auth/account/confirm") {
+				confirmed = true;
+				return answer(200, { confirmed: true });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+		fireEvent.click(await screen.findByRole("button", { name: "Add a password" }));
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(screen.queryByText(/Confirm it's you before/)).toBeNull();
+		expect(screen.queryByText(/Use at least 8 characters/)).toBeNull();
+		expect(screen.queryByText("JBSWY3DPEHPK3PXP")).toBeNull();
+
+		fireEvent.click(screen.getByRole("button", { name: "Add a password" }));
+		const again = await screen.findByRole("dialog");
+		fireEvent.click(within(again).getByRole("button", { name: "Use a passkey" }));
+		expect(await screen.findByText("JBSWY3DPEHPK3PXP")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(screen.queryByText("JBSWY3DPEHPK3PXP")).toBeNull();
+		expect(screen.getByRole("button", { name: "Add a password" })).toBeTruthy();
+
+		refuse = true;
+		fireEvent.click(screen.getByRole("button", { name: "Add a password" }));
+		expect(await screen.findByText(/This account already has a password/)).toBeTruthy();
+		expect(screen.queryByText("JBSWY3DPEHPK3PXP")).toBeNull();
+	});
+
 	it("replaces a confirmed second factor after confirmation", async () => {
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
@@ -2467,6 +2737,7 @@ describe("the account page", () => {
 			last_seen_at: "2026-01-01T01:00:00Z",
 			expires_at: "2026-01-01T12:00:00Z",
 			current: false,
+			signed_in_with: null,
 		};
 		let current = account({
 			sessions: [...account().sessions, other],
@@ -2650,6 +2921,7 @@ describe("the account page", () => {
 								last_seen_at: "bad",
 								expires_at: "bad",
 								current: true,
+								signed_in_with: null,
 							},
 						],
 						tokens: [
@@ -5477,5 +5749,359 @@ describe("OAuth scope words", () => {
 		expect(scopesInWords(["write"])).toBe("Read and change data");
 		expect(scopesInWords([])).toBe("No access");
 		expect(scopesInWords(["admin"])).toBe("admin");
+	});
+});
+
+describe("signing in with another device", () => {
+	it("signs in from the login page, showing the code and QR and landing on the dashboard", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			let signedIn = false;
+			let polls = 0;
+			const calls = serve((call) => {
+				if (call.path === "/auth/methods") {
+					return answer(200, { people: true, oauth: true });
+				}
+				if (call.path === "/auth/device/start") {
+					return answer(200, {
+						link: "link-123",
+						code: "ABCD-EFGH",
+						number: "42",
+						expires_at: "2099-01-01T00:05:00Z",
+						url: "https://hub.example/ui/another-device#link-123",
+					});
+				}
+				if (call.path === "/auth/device/status") {
+					polls += 1;
+					if (polls < 3) {
+						return answer(200, { state: "pending" });
+					}
+					signedIn = true;
+					return answer(200, { state: "signed_in", user: "alice" });
+				}
+				if (call.path === "/auth/account") {
+					return answer(200, account());
+				}
+				if (call.path === "/sites" && !signedIn) {
+					return answer(401, { message: "Sign in required" });
+				}
+				return answer(200, EMPTY);
+			});
+			draw("/ui/login");
+			fireEvent.click(await screen.findByRole("button", { name: "Sign in with another device" }));
+			expect(await screen.findByText("ABCD-EFGH")).toBeTruthy();
+			expect(screen.getByText("Or type this code there")).toBeTruthy();
+			expect(screen.getByText("Choose this number on the other device")).toBeTruthy();
+			expect(screen.getByText("42")).toBeTruthy();
+			expect(
+				screen.getByRole("img", { name: "QR code to sign in with another device" }),
+			).toBeTruthy();
+			expect(screen.getByText(/Waiting for approval/)).toBeTruthy();
+
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(session.getState().state).toBe("signed-out");
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeTruthy();
+			expect(session.getState().state).toBe("signed-in");
+			const statusCalls = calls.filter((call) => call.path === "/auth/device/status");
+			expect(statusCalls.length).toBe(3);
+			expect(statusCalls[0]?.body).toEqual({});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("shows the server's words when a device sign-in stops, and can start again or cancel", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			let starts = 0;
+			let polls = 0;
+			serve((call) => {
+				if (call.path === "/auth/methods") {
+					return answer(200, { people: true, oauth: true });
+				}
+				if (call.path === "/auth/device/start") {
+					starts += 1;
+					return answer(200, {
+						link: `link-${starts}`,
+						code: starts === 1 ? "AAAA-AAAA" : "BBBB-BBBB",
+						number: "42",
+						expires_at: "2099-01-01T00:05:00Z",
+						url: `https://hub.example/ui/another-device#link-${starts}`,
+					});
+				}
+				if (call.path === "/auth/device/status") {
+					polls += 1;
+					if (polls === 1) {
+						return answer(404, {
+							message: "This sign-in request is not valid or has expired",
+							hint: "Start again on the device that wants to sign in.",
+						});
+					}
+					return answer(200, { state: "pending" });
+				}
+				if (call.path === "/sites") {
+					return answer(401, { message: "Sign in required" });
+				}
+				return answer(200, EMPTY);
+			});
+			draw("/ui/login");
+			fireEvent.click(await screen.findByRole("button", { name: "Sign in with another device" }));
+			expect(await screen.findByRole("alert")).toHaveProperty(
+				"textContent",
+				expect.stringContaining("This sign-in request is not valid or has expired"),
+			);
+			fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+			expect(await screen.findByText("BBBB-BBBB")).toBeTruthy();
+			fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+			expect(await screen.findByLabelText("Handle or email")).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("asks which number the other device shows when opened from the link, then approves", async () => {
+		window.history.replaceState({}, "", "/ui/another-device#link-abc");
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/device/inspect") {
+				return answer(200, {
+					browser: "Firefox on Linux",
+					address: "203.0.113.9",
+					asked_at: "2026-01-01T00:00:00Z",
+					expires_at: "2026-01-01T00:05:00Z",
+					numbers: ["17", "42", "83"],
+				});
+			}
+			if (call.path === "/auth/device/approve") {
+				return answer(200, {
+					approved: true,
+					browser: "Firefox on Linux",
+					address: "203.0.113.9",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/another-device");
+		expect(await screen.findByText("Firefox on Linux")).toBeTruthy();
+		expect(screen.getByText("203.0.113.9")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Go on only if you are signing in yourself right now. udl never sends you such a link.",
+			),
+		).toBeTruthy();
+		expect(screen.getByText("Which number does the other device show?")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "It isn't me" })).toBeTruthy();
+		expect(window.location.hash).toBe("");
+		const kept = [
+			...Array.from({ length: localStorage.length }, (_, at) =>
+				localStorage.getItem(localStorage.key(at) ?? ""),
+			),
+			...Array.from({ length: sessionStorage.length }, (_, at) =>
+				sessionStorage.getItem(sessionStorage.key(at) ?? ""),
+			),
+		];
+		expect(kept.some((value) => (value ?? "").includes("link-abc"))).toBe(false);
+		fireEvent.click(screen.getByRole("button", { name: "42" }));
+		expect(await screen.findByText("Firefox on Linux is now signed in.")).toBeTruthy();
+		const inspected = calls.find((call) => call.path === "/auth/device/inspect");
+		expect(inspected?.body).toEqual({ link: "link-abc" });
+		const approved = calls.find((call) => call.path === "/auth/device/approve");
+		expect(approved?.body).toEqual({ link: "link-abc", number: "42", allow: true });
+	});
+
+	it("asks for the code when the page was not opened by scanning, and can refuse", async () => {
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/device/inspect") {
+				const body = call.body as { code?: string };
+				if (body.code === "WRONG-CODE") {
+					return answer(401, {
+						message: "That code is not right",
+						hint: "Check the code shown on the other device and try again.",
+					});
+				}
+				return answer(200, {
+					browser: "Safari on iPhone",
+					address: "198.51.100.7",
+					asked_at: "2026-01-01T00:00:00Z",
+					expires_at: "2026-01-01T00:05:00Z",
+					numbers: null,
+				});
+			}
+			if (call.path === "/auth/device/approve") {
+				return answer(200, { approved: false });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/another-device");
+		fireEvent.change(await screen.findByLabelText("Code shown on the other device"), {
+			target: { value: "WRONG-CODE" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			expect.stringContaining("That code is not right"),
+		);
+		fireEvent.change(screen.getByLabelText("Code shown on the other device"), {
+			target: { value: "ABCD-EFGH" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+		expect(await screen.findByText("Safari on iPhone")).toBeTruthy();
+		expect(screen.getByText(/Nobody from udl asks you for a code\./)).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "It isn't me" }));
+		expect(await screen.findByText(/was refused/)).toBeTruthy();
+		const approved = calls.find((call) => call.path === "/auth/device/approve");
+		expect(approved?.body).toEqual({ code: "ABCD-EFGH", allow: false });
+	});
+
+	it("shows the sentence when the other device refused the sign-in and stops polling", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			let polls = 0;
+			serve((call) => {
+				if (call.path === "/auth/methods") {
+					return answer(200, { people: true, oauth: true });
+				}
+				if (call.path === "/auth/device/start") {
+					return answer(200, {
+						link: "link-1",
+						code: "AAAA-AAAA",
+						number: "42",
+						expires_at: "2099-01-01T00:05:00Z",
+						url: "https://hub.example/ui/another-device#link-1",
+					});
+				}
+				if (call.path === "/auth/device/status") {
+					polls += 1;
+					return answer(200, {
+						state: "refused",
+						message: "The sign-in was refused on the other device.",
+					});
+				}
+				if (call.path === "/sites") {
+					return answer(401, { message: "Sign in required" });
+				}
+				return answer(200, EMPTY);
+			});
+			draw("/ui/login");
+			fireEvent.click(await screen.findByRole("button", { name: "Sign in with another device" }));
+			expect(await screen.findByRole("alert")).toHaveProperty(
+				"textContent",
+				expect.stringContaining("The sign-in was refused on the other device."),
+			);
+			expect(screen.queryByText("AAAA-AAAA")).toBeNull();
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(polls).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("shows an error and returns to the code form when the number is wrong", async () => {
+		window.history.replaceState({}, "", "/ui/another-device#link-abc");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/device/inspect") {
+				return answer(200, {
+					browser: "Firefox on Linux",
+					address: "203.0.113.9",
+					asked_at: "2026-01-01T00:00:00Z",
+					expires_at: "2026-01-01T00:05:00Z",
+					numbers: ["17", "42", "83"],
+				});
+			}
+			if (call.path === "/auth/device/approve") {
+				return answer(401, {
+					message: "That number is not the one shown on the other device",
+					hint: "The sign-in request has ended; start again on that device.",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/another-device");
+		fireEvent.click(await screen.findByRole("button", { name: "17" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			expect.stringContaining("That number is not the one shown on the other device"),
+		);
+		expect(await screen.findByLabelText("Code shown on the other device")).toBeTruthy();
+	});
+
+	it("marks a session signed in with another device on the account page", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						sessions: [
+							{
+								id: "s1",
+								ip: "127.0.0.1",
+								user_agent: "Firefox on Linux",
+								created_at: "2026-01-01T00:00:00Z",
+								last_seen_at: "2026-01-01T01:00:00Z",
+								expires_at: "2026-01-01T12:00:00Z",
+								current: true,
+								signed_in_with: "another_device",
+							},
+						],
+					}),
+				);
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/account");
+		expect(await screen.findByText("signed in with another device")).toBeTruthy();
+	});
+
+	it("asks a signed-out visitor to sign in first and approves nothing", async () => {
+		window.history.replaceState({}, "", "/ui/another-device#tok-abc");
+		const calls = serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/sites") {
+				return answer(401, { message: "Sign in required" });
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/another-device");
+		expect(await screen.findByText(/Sign in to udl on this device first/)).toBeTruthy();
+		expect(calls.filter((call) => call.path.startsWith("/auth/device")).length).toBe(0);
+	});
+
+	it("offers signing in another device from the account page", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/account");
+		expect(await screen.findByRole("heading", { level: 1, name: "Account" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Sign in another device" }));
+		expect(await screen.findByLabelText("Code shown on the other device")).toBeTruthy();
 	});
 });

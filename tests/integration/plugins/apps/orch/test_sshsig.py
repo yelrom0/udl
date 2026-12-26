@@ -312,6 +312,60 @@ async def test_a_shell_that_sends_other_bytes_than_the_sha_says_is_refused(
     assert _git(repo, "rev-parse", "refs/heads/feat").decode().strip() == head
 
 
+@pytest.mark.parametrize(
+    "bad",
+    ["truncated", "size", "ascii"],
+)
+async def test_a_malformed_host_reply_is_a_plugin_failure(tmp_path: Path, bad: str) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "f").write_text("0\n")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD").decode().strip()
+    _git(repo, "switch", "-c", "feat")
+    (repo / "f").write_text("1\n")
+    _git(repo, "commit", "-am", "one")
+    head = _git(repo, "rev-parse", "HEAD").decode().strip()
+    private, _public = signing.generate_key()
+    shell = LocalShell(Host.local(str(tmp_path)))
+    original = shell.stream
+
+    async def malformed(
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
+        within: timedelta | None = None,
+        limits: ResourceLimits | None = None,
+        unit: str | None = None,
+    ) -> AsyncIterator[bytes]:
+        if "cat-file" in argv and bad == "truncated":
+            yield f"{head} commit 99\nshort".encode()
+        elif "cat-file" in argv and bad == "size":
+            yield f"{head} commit nope\n".encode()
+        elif "rev-list" in argv and bad == "ascii":
+            yield b"\xff\n"
+        else:
+            async for piece in original(
+                argv,
+                cwd=cwd,
+                env=env,
+                secret_env=secret_env,
+                stdin=stdin,
+                within=within,
+                limits=limits,
+                unit=unit,
+            ):
+                yield piece
+
+    object.__setattr__(shell, "stream", malformed)
+    with pytest.raises(PluginFailed) as caught:
+        await sshsig.sign_range(shell, str(repo), "refs/heads/feat", base, head, private)
+    assert caught.value.message == "The host sent an answer udl could not read"
+
+
 async def test_update_ref_failing_for_another_reason_shows_gits_own_words(
     tmp_path: Path,
 ) -> None:
