@@ -24,11 +24,11 @@ import asyncio
 import contextlib
 import logging
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, ClassVar, Protocol, TypeGuard
 from uuid import UUID
 
 # Package Imports
@@ -56,15 +56,18 @@ from udl.plugins.apps.orch.models import (
 )
 from udl.plugins.apps.orch.settings import OrchSettings
 from udl.plugins.runners.base import (
+    AgentEvent,
+    AgentRunner,
+    AnAgentRunner,
     McpEndpoint,
     RunnerFailed,
+    SessionRef,
     SessionSpec,
     TextDelta,
     TurnEnded,
     TurnReason,
     Usage,
 )
-from udl.plugins.runners.manage import Harnesses
 
 if TYPE_CHECKING:
     from udl.core.service import UDLService
@@ -80,6 +83,31 @@ __all__ = [
 ]
 
 log = logging.getLogger(__name__)
+
+
+class MentionRunner(Protocol):
+    """What a harness mention needs from the runner that answers it."""
+
+    supports_only_udl_tools: ClassVar[bool]
+
+    async def start(self, spec: SessionSpec) -> SessionRef: ...
+    def send(self, session: SessionRef, prompt: str) -> AsyncIterator[AgentEvent]: ...
+    async def stop(self, session: SessionRef) -> None: ...
+
+
+def _is_agent_runner(runner: MentionRunner) -> TypeGuard[AnAgentRunner]:
+    """Whether `runner` is one of udl's own harness runners."""
+    return isinstance(runner, AgentRunner)
+
+
+class MentionHarnesses(Protocol):
+    """What a harness mention needs from udl's harnesses."""
+
+    async def runner(self, host: str, name: str) -> MentionRunner: ...
+    def started(
+        self, host: str, runner: str, session: str, *, on: AnAgentRunner | None = None
+    ) -> None: ...
+    def ended(self, host: str, runner: str, session: str) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -104,7 +132,7 @@ class AnswerContext:
     call_tool: Callable[[str, JsonObject], Awaitable[tuple[str, bool]]]
     cancelled: Callable[[], bool]
     service: UDLService | None = None
-    harnesses: Harnesses | None = None
+    harnesses: MentionHarnesses | None = None
     token: SecretStr | None = None
     mcp_url: str = ""
     host: str = "local"
@@ -199,7 +227,10 @@ class HarnessAnswerer:
                 only_udl_tools=True,
             )
             ref = await runner.start(spec)
-            context.harnesses.started(context.host, mention.runner, ref.id, on=runner)
+            if _is_agent_runner(runner):
+                context.harnesses.started(context.host, mention.runner, ref.id, on=runner)
+            else:
+                context.harnesses.started(context.host, mention.runner, ref.id)
             said: list[str] = []
             ended: TurnEnded | None = None
             failed: RunnerFailed | None = None
@@ -349,7 +380,7 @@ class Mentions:
         service: UDLService,
         clock: Clock,
         settings: OrchSettings,
-        harnesses: Harnesses,
+        harnesses: MentionHarnesses,
         answerer: Answerer | None = None,
         ai_answerer: Answerer | None = None,
         harness_answerer: Answerer | None = None,

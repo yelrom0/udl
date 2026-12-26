@@ -9,8 +9,9 @@ its own tokens and cost kept on the run.
 
 # System Imports
 import asyncio
+from collections.abc import AsyncIterator
 from decimal import Decimal
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 
 # Package Imports
@@ -30,7 +31,7 @@ from udl.plugins.apps.orch.records import (
     NoteRecords,
     TaskRecords,
 )
-from udl.plugins.runners.base import SessionSpec
+from udl.plugins.runners.base import AgentEvent, SessionSpec
 
 
 class FakeAnswerer:
@@ -582,7 +583,7 @@ async def test_an_asker_who_cannot_read_the_project_is_refused(service: UDLServi
 
 
 class _StubRunner:
-    supports_only_udl_tools = True
+    supports_only_udl_tools: ClassVar[bool] = True
 
     def __init__(self) -> None:
         self.specs: list[SessionSpec] = []
@@ -594,7 +595,7 @@ class _StubRunner:
         self.specs.append(spec)
         return SessionRef(runner="stub", id="s1", cwd=spec.cwd, host="local")
 
-    async def send(self, session: Any, prompt: str) -> Any:
+    async def send(self, session: Any, prompt: str) -> AsyncIterator[AgentEvent]:
         from udl.plugins.runners.base import TextDelta, TurnEnded, TurnReason
 
         yield TextDelta(text="Only udl tools here.")
@@ -660,9 +661,12 @@ async def test_a_harness_mention_runs_with_only_udl_tools_in_an_empty_folder() -
     assert await asyncio.to_thread(Path(spec.cwd).exists) is False
 
 
+class _NoToolSwitchRunner(_StubRunner):
+    supports_only_udl_tools: ClassVar[bool] = False
+
+
 async def test_a_runner_that_cannot_switch_off_its_tools_refuses_a_harness_mention() -> None:
-    runner = _StubRunner()
-    runner.supports_only_udl_tools = False
+    runner = _NoToolSwitchRunner()
     context = spoken.AnswerContext(
         run=__import__("udl.plugins.apps.orch.records", fromlist=["MentionRun"]).MentionRun(
             project="udl",
