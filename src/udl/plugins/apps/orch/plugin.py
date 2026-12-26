@@ -3318,14 +3318,13 @@ class Orch(AppPlugin[OrchSettings]):
                         visible_counts["provider_chats"] += 1
             if not source_exhausted["mentions"] and visible_counts["mentions"] < needed:
                 progressed = True
-                mention_query = (
-                    RecordQuery(
-                        where={"project": request.project},
-                        limit=page_size,
-                        offset=offsets["mentions"],
-                    )
-                    if request.project is not None
-                    else RecordQuery(limit=page_size, offset=offsets["mentions"])
+                mention_where = {"model_key": model_key}
+                if request.project is not None:
+                    mention_where["project"] = request.project
+                mention_query = RecordQuery(
+                    where=mention_where,
+                    limit=page_size,
+                    offset=offsets["mentions"],
                 )
                 page = await self.records.list(stored.MentionRun, mention_query)
                 if len(page) < page_size:

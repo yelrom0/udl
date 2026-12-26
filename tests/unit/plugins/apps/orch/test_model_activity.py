@@ -418,6 +418,46 @@ async def test_a_comment_answer_is_a_recent_row_with_its_item_title(
     assert [row.kind for row in only.recent] == ["comment"]
 
 
+async def test_model_activity_asks_mention_runs_for_that_model_only(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "26.1")
+    assert task is not None
+    for index, model in enumerate(("deepseek/x", "other/y"), 1):
+        await records.save(
+            MentionRun(
+                project="udl",
+                note=UUID(int=index),
+                owner_kind=OwnerKind.TASK,
+                owner=task.id,
+                owner_key="26.1",
+                model=Mention(provider="openrouter", model=model),
+                asked_by="user:owner",
+                state=MentionState.ANSWERED,
+                started_at=NOW,
+                ended_at=NOW + timedelta(minutes=1),
+                reply_to=None,
+            )
+        )
+    queries: list[RecordQuery] = []
+    original = service.db.list_records
+
+    async def counting(kind: type[Record], query: RecordQuery) -> list[Record]:
+        if kind is MentionRun:
+            queries.append(query)
+        return list(await original(kind, query))
+
+    monkeypatch.setattr(service.db, "list_records", counting)
+    found = await service.call(
+        "orch_model_activity", {"model": "openrouter/deepseek/x", "kind": "comment"}
+    )
+    assert isinstance(found, ModelActivity)
+    assert len(found.recent) == 1
+    assert queries
+    assert all(query.where.get("model_key") == "openrouter/deepseek/x" for query in queries)
+
+
 async def test_model_activity_reads_the_sessions_of_open_tasks_in_one_query(
     service: UDLService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
