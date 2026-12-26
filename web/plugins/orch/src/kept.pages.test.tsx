@@ -1,6 +1,8 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { createStore } from "zustand/vanilla";
 import { BoardPage } from "./board/board";
+import { InboxPage } from "./inbox/inbox";
 import { clearKept, keptCount } from "./stores/kept";
 import { TaskPage } from "./task/task";
 import { fakeCtx } from "./testing/fake";
@@ -80,6 +82,84 @@ describe("a page kept across visits", () => {
 		expect(screen.getByText("The UI plugin's skeleton")).toBeTruthy();
 		expect(screen.queryByText("Reading the board…")).toBeNull();
 		second.unmount();
+	});
+
+	it("Inbox → Board → Inbox draws the kept inbox at once, without Reading", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		const first = render(<InboxPage {...props(fake.ctx, "inbox")} />);
+		await waitFor(() =>
+			expect(
+				screen.getByText(
+					"What needs you: questions, PRs ready to merge, and things only a person can do.",
+				),
+			).toBeTruthy(),
+		);
+		first.unmount();
+
+		const board = render(<BoardPage {...props(fake.ctx, "board")} />);
+		await waitFor(() => expect(screen.getByText("The UI plugin's skeleton")).toBeTruthy());
+		board.unmount();
+
+		const real = fake.ctx.call;
+		fake.ctx.call = async (name, request) =>
+			name === "orch_list_projects" ? real(name, request) : new Promise(() => {});
+		const second = render(<InboxPage {...props(fake.ctx, "inbox")} />);
+		expect(
+			screen.getByText(
+				"What needs you: questions, PRs ready to merge, and things only a person can do.",
+			),
+		).toBeTruthy();
+		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
+		second.unmount();
+	});
+
+	it("two tabs keep their own, and an event reaches both", async () => {
+		const one = fakeCtx((name) => ANSWERS[name] as never);
+		const two = fakeCtx((name) => ANSWERS[name] as never);
+		const first = render(<BoardPage {...props(one.ctx, "board")} />);
+		const second = render(<BoardPage {...props(two.ctx, "board")} />);
+		await waitFor(() => expect(screen.getAllByText("The UI plugin's skeleton")).toHaveLength(2));
+		const beforeTwo = two.calls.filter((one) => one.name === "orch_list_tasks").length;
+
+		// (An event published in one tab is published to the other too by its own connection.)
+		one.emit("orch.task.changed", { task: "29.2" });
+		two.emit("orch.task.changed", { task: "29.2" });
+		await waitFor(() =>
+			expect(two.calls.filter((one) => one.name === "orch_list_tasks").length).toBeGreaterThan(
+				beforeTwo,
+			),
+		);
+		first.unmount();
+		second.unmount();
+	});
+
+	it("signing out clears what was kept, on the page itself", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		const person = createStore(() => ({ id: "alice" as string | null }));
+		Object.assign(fake.ctx.stores, {
+			person: {
+				getState: () => person.getState(),
+				subscribe: (listener: (state: { id: string | null }) => void) => person.subscribe(listener),
+			},
+		});
+		const view = render(<BoardPage {...props(fake.ctx, "board")} />);
+		await waitFor(() => expect(screen.getByText("The UI plugin's skeleton")).toBeTruthy());
+		expect(keptCount()).toBeGreaterThan(0);
+		person.setState({ id: null });
+		expect(keptCount()).toBe(0);
+		view.unmount();
+	});
+
+	it("a slow merge list does not hold the tasks, and its place has room", async () => {
+		const fake = fakeCtx((name) =>
+			name === "orch_merge_list" || name === "orch_suggest"
+				? (new Promise(() => {}) as never)
+				: (ANSWERS[name] as never),
+		);
+		render(<BoardPage {...props(fake.ctx, "board")} />);
+		await waitFor(() => expect(screen.getByText("The UI plugin's skeleton")).toBeTruthy());
+		// (The placeholders keep their room while the slower parts are on their way.)
+		expect(screen.getByLabelText("Reading the suggestions")).toBeTruthy();
 	});
 
 	it("signing out leaves nothing behind for the next person", async () => {
