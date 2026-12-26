@@ -11,7 +11,8 @@ last reset, counted from the transcript's `Usage` events (27.7), against the all
 account has (50 a day, or 1,000 once it has bought $10 of credits), reset at 00:00 UTC.
 
 `state` is `ok`, `low` (under `LOW_RATIO` of the limit or allowance), `out` (nothing left,
-or its session is limited) or `unknown` (its provider could not be read; `problem` says why).
+or its session is limited — even when its provider could not be read) or `unknown` (its
+provider could not be read and nothing else is known; `problem` says why).
 The key itself never leaves udl: only its label, what it has spent, its limit and what is
 left.
 
@@ -69,7 +70,7 @@ LOW_RATIO: Final = 0.1
 
 UsageState = Literal["ok", "low", "out", "unknown"]
 """Where an agent's usage is: fine, running low, out, or unknown (its provider could not be
-read)."""
+read and its own session says nothing)."""
 
 UsageSource = Literal["counted", "provider", "none"]
 """Where a figure came from: `counted` from the transcript's `Usage` events, `provider` from
@@ -261,7 +262,8 @@ async def usage_of(
     """`agent`'s usage (27.14): its paid key from `health` (25.3's `ProviderHealth.key`), or
     its free allowance counted from its sessions' `Usage` events today. Never raises: an agent
     with nothing to measure is `ok` and says so, unless its provider could not be read (27.17),
-    then `problem` says why and it is `unknown`.
+    then `problem` says why and it is `unknown` — or `out` when its own session is limited,
+    which is known whatever the provider says.
 
     `account_today` is the account's free requests today across every agent (the allowance is
     one account's); None means this agent's own count, which is right when it is the only
@@ -427,7 +429,8 @@ async def _row(
 ) -> AgentUsage:
     """One agent's row from its counts: the paid key, or the free allowance (the account's
     `left`), plus its own turns and its session's limit. A provider that could not be read is
-    `unknown` with `problem` saying why (27.17).
+    `unknown` with `problem` saying why (27.17), unless its own session is limited: that is
+    `out`, with the problem beside it.
 
     A free agent's `requests_today` is the provider's own count when it gives one (27.15), and
     the transcript's count otherwise; `source` says which."""
@@ -471,7 +474,7 @@ async def _row(
         ),
         limited_until=limited,
         state="unknown"
-        if problem is not None
+        if problem is not None and limited is None
         else _state_of(key, free, limited=limited is not None),
         problem=problem,
         source=source,

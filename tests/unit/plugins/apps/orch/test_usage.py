@@ -676,6 +676,29 @@ def test_a_turn_from_before_midnight_is_not_today() -> None:
 # ---------------------------------------------------------------------------------------------
 
 
+def test_a_limited_session_is_out_even_when_its_provider_could_not_be_read() -> None:
+    """(27.17: a limited session is known to be `out` whatever its provider says, with the
+    problem beside it; `unknown` is only when nothing is known.)"""
+    records = _records()
+    sessions = _Sessions(records, {"deepseek-b": [usage_event()]})
+    sessions.limited("deepseek-b", NOW + timedelta(hours=2))
+    problem = "udl cannot read the provider openrouter-ds-b: refused"
+    found = asyncio.run(
+        usage_of(
+            records,
+            agent(model="openrouter-ds-b/deepseek/chat"),
+            sessions=sessions,
+            clock=clock(),
+            problem=problem,
+        )
+    )
+
+    assert found.limited_until == NOW + timedelta(hours=2)
+    assert found.problem == problem
+    assert found.line == problem
+    assert found.state == "out"
+
+
 def test_a_limited_session_is_out_and_says_when_it_is_back() -> None:
     """(A session the runner limited carries the time it said (27.7): the agent is `out` until
     then, whatever it has left.)"""
