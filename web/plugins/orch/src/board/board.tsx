@@ -1,5 +1,6 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { useEffect, useState } from "react";
 import { pageCrumbs } from "../crumbs";
 import { useBoard, usePageProject } from "../hooks";
 import { Page, Said } from "../page";
@@ -38,8 +39,19 @@ function matches(
 export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 	const page = usePageProject(ctx, "board", search, true);
 	const ready = page.loaded && page.error === null && !page.none;
-	const { project, features, tasks, agents, suggestions, merge, progress, error, refresh } =
-		useBoard(ctx, page.project, ready);
+	const {
+		project,
+		features,
+		tasks,
+		agents,
+		suggestions,
+		merge,
+		progress,
+		error,
+		refresh,
+		arrived,
+		partErrors,
+	} = useBoard(ctx, page.project, ready);
 	const { state, text } = { state: search.state ?? "", text: search.text ?? "" };
 	const shown = tasks.filter((task) => matches(task, state, text));
 	// (A suggestion is a task too, so the same filters apply: it is one nothing has started.)
@@ -47,7 +59,20 @@ export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 		matches({ state: "open", title: one.title }, state, text),
 	);
 	const shownError = page.none ? null : (page.error ?? error);
-	const reading = shownError === null && !page.none && (!page.loaded || project === "");
+	const hasContent = project !== "" || features.length > 0 || tasks.length > 0 || agents.length > 0;
+	const [waited, setWaited] = useState(false);
+	useEffect(() => {
+		if (hasContent) {
+			return;
+		}
+		const timer = window.setTimeout(() => {
+			setWaited(true);
+		}, 150);
+		return () => {
+			window.clearTimeout(timer);
+		};
+	}, [hasContent]);
+	const reading = shownError === null && !page.none && !hasContent && waited;
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Board")} title="Board">
 			{shownError !== null && <p className="text-error">{shownError}</p>}
@@ -63,9 +88,11 @@ export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 							)}
 							<FeaturesPane
 								agents={agents}
+								arrived={arrived}
 								ctx={ctx}
 								features={features}
 								merge={merge}
+								partErrors={partErrors}
 								onAssign={(key, agent) => {
 									void assigned(ctx, key, agent, project, refresh);
 								}}
@@ -78,13 +105,17 @@ export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 						<div className="flex min-w-0 flex-col gap-4">
 							<AgentsPane
 								agents={agents}
+								arrived={arrived}
 								ctx={ctx}
+								partErrors={partErrors}
 								progress={progress}
 								project={project}
 								refresh={refresh}
 								tasks={tasks}
 							/>
 							<SuggestedPane
+								arrived={arrived}
+								partErrors={partErrors}
 								onQueue={(suggestion) => {
 									// (The same drop a drag makes: a suggestion whose need is only
 									// `ready` asks "Stack on #N?" before it is queued.)

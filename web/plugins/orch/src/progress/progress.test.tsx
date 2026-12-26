@@ -423,14 +423,20 @@ describe("the progress page (29.11)", () => {
 		expect(within(empty).getByText("Nothing was merged on this day.")).toBeTruthy();
 	});
 
-	it("says it is reading, and then says what a read failed with", async () => {
+	it("says it is reading when nothing is there after a moment", async () => {
+		const fake = fakeCtx(() => new Promise(() => {}));
+		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
+		expect(screen.queryByText("Reading the progress…")).toBeNull();
+		await new Promise((resolve) => setTimeout(resolve, 160));
+		expect(screen.getByText("Reading the progress…")).toBeTruthy();
+	});
+
+	it("says what a read failed with", async () => {
 		const fake = fakeCtx(() => {
 			throw new Error("udl is not answering");
 		});
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
-		expect(screen.getByText("Reading the progress…")).toBeTruthy();
 		await read();
-
 		expect(screen.getByText("udl is not answering")).toBeTruthy();
 	});
 
