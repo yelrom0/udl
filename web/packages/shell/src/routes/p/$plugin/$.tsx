@@ -13,6 +13,8 @@
  */
 
 import { createFileRoute, useParams } from "@tanstack/react-router";
+import { Breadcrumbs } from "@udl/ui-sdk/react";
+import { useEffect } from "react";
 import { Placeholder } from "../../../components/Placeholder";
 import { PluginPage as GeneratedPage, NoSuchPlugin } from "../../../generated/PluginPage";
 import type { GeneratedPlugin } from "../../../generated/spec";
@@ -24,6 +26,32 @@ import {
 	useGeneratedPlugin,
 } from "../../../stores/generated";
 import { type UIPluginInfo, usePlugins, usePluginsLoaded } from "../../../stores/plugins";
+import { cameFrom, normalizePath, rememberTitle } from "../../../stores/visited";
+import { basePath } from "../../../workspace";
+
+/** A generated plugin page's trail: Settings › Plugins › its name, and the way back. */
+function GeneratedTrail({ plugin }: { readonly plugin: string }) {
+	useEffect(() => {
+		rememberTitle(plugin);
+	}, [plugin]);
+	const base = basePath();
+	const crumbs = [
+		{ label: "Settings", href: `${base}/settings` },
+		{ label: "Plugins", href: `${base}/plugins` },
+		{ label: plugin },
+	];
+	const previous = cameFrom();
+	const here = normalizePath(window.location.pathname);
+	const onTrail =
+		previous === null ||
+		previous.path === here ||
+		["/settings", "/plugins"].includes(previous.path);
+	const back =
+		previous !== null && !onTrail
+			? { label: previous.title === "" ? previous.path : previous.title, href: previous.address }
+			: undefined;
+	return <Breadcrumbs back={back} crumbs={crumbs} />;
+}
 
 export const Route = createFileRoute("/p/$plugin/$")({
 	component: PluginPage,
@@ -102,6 +130,7 @@ export function PluginPageView({
 		// (No UI plugin, or no such page in it: udl's generated page is what draws, 24.6.)
 		return (
 			<section className="my-6">
+				<GeneratedTrail plugin={plugin} />
 				{/* (Every manifest may guide it: a UI-only plugin's as much as its own, 24.7.) */}
 				<GeneratedPage plugin={generated} manifests={manifests} />
 			</section>
@@ -109,10 +138,13 @@ export function PluginPageView({
 	}
 	if (known !== undefined) {
 		return (
-			<Placeholder
-				title={`${known.name} ${known.version}`}
-				note={`This plugin has no page "${path}".`}
-			/>
+			<>
+				<GeneratedTrail plugin={plugin} />
+				<Placeholder
+					title={`${known.name} ${known.version}`}
+					note={`This plugin has no page "${path}".`}
+				/>
+			</>
 		);
 	}
 	// (The plugins' list has answered and this plugin is not in it; udl's own list may not have
@@ -135,6 +167,7 @@ export function PluginPageView({
 	}
 	return (
 		<section className="my-6">
+			<GeneratedTrail plugin={plugin} />
 			<NoSuchPlugin name={plugin} />
 		</section>
 	);

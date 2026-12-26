@@ -36,6 +36,20 @@ export {
 /** The SDK's version: what a manifest's `sdk` range (`^MAJOR.MINOR`) is checked against. */
 export const version = "1.1.0";
 
+/** A crumb: a page on the way here, or (the last) the page itself, which is never a link. */
+export type Crumb = {
+	readonly label: string;
+	/** Where the crumb goes; the page itself has none. */
+	readonly href?: string | undefined;
+};
+
+/** A page visited in this tab, as the shell remembers it for the way back (45.14). */
+export type VisitedPage = {
+	readonly path: string;
+	readonly address: string;
+	readonly title: string;
+};
+
 /** JSON, as the API sends it. */
 export type JsonValue =
 	| string
@@ -96,6 +110,12 @@ export type UIContext = {
 	 * `person` is `{ id: string | null }`: the signed-in person's id (or `"key"`), null signed out. */
 	stores: Readonly<Record<string, Store>>;
 	navigate(to: string): void;
+	/** The last address this tab had for `path` (like `/p/orch/board`), as it was left. */
+	lastAddress(path: string): string | null;
+	/** The page this tab came from, when there is one before this one. */
+	cameFrom(): VisitedPage | null;
+	/** Remember the title of the page being drawn, for the way back to it. */
+	remember?(title: string): void;
 	/** Put a live count on one of this plugin's own nav entries, or take it off with `null`
 	 * (29.7's question count). `route` is the route as its manifest declares it. */
 	setNavCount(route: string, count: number | null): void;

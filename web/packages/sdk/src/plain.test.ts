@@ -28,6 +28,8 @@ const context: UIContext = {
 	api: {},
 	plugin: { name: "gmail", version: "0.1.0", baseUrl: "/ui/plugins/gmail/" },
 	navigate: () => {},
+	lastAddress: () => null,
+	cameFrom: () => null,
 	setNavCount: () => {},
 	toast: () => {},
 	confirm: async () => true,

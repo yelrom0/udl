@@ -1,12 +1,20 @@
-import type { UIContext } from "@udl/ui-sdk";
-import type { ReactNode } from "react";
+import type { Crumb, UIContext } from "@udl/ui-sdk";
+import { Breadcrumbs } from "@udl/ui-sdk/react";
+import { type ReactNode, useEffect } from "react";
 import { SearchBox } from "./searchBox";
 
-/** A crumb: a page on the way here, or (the last) the page itself, which is never a link. */
-export interface Crumb {
-	readonly label: string;
-	/** Where the crumb goes; the page itself has none. */
-	readonly href?: string | undefined;
+export type { Crumb } from "@udl/ui-sdk";
+
+/** The path under `/ui` (and any workspace), for comparing a crumb with the page before. */
+function pathOf(href: string): string {
+	const withoutQuery = href.split(/[?#]/)[0] ?? href;
+	const stripped = withoutQuery
+		.replace(/^\/ui\/w\/[^/]+(?=\/|$)/, "")
+		.replace(/^\/ui(?=\/|$)/, "");
+	if (stripped === "") {
+		return "/";
+	}
+	return stripped.startsWith("/") ? stripped : `/${stripped}`;
 }
 
 /** What a page is given by the shell's own frame: its heading, where it sits, and what it says. */
@@ -27,25 +35,32 @@ export interface PageProps {
  * the reader is — and every crumb but the last steps back up a page.
  */
 export function Page({ title, crumbs, ctx, query, children }: PageProps) {
+	useEffect(() => {
+		ctx?.remember?.(title);
+	}, [ctx, title]);
+	const here = pathOf(window.location.pathname);
+	const previous = ctx?.cameFrom?.() ?? null;
+	const onTrail =
+		previous === null ||
+		previous.path === here ||
+		(crumbs ?? []).some(
+			(crumb) => crumb.href !== undefined && pathOf(crumb.href) === previous.path,
+		);
+	const back =
+		previous !== null && !onTrail
+			? {
+					label: previous.title === "" ? previous.path : previous.title,
+					href: ctx?.lastAddress?.(previous.path) ?? previous.address,
+				}
+			: undefined;
+	const shownCrumbs = (crumbs ?? []).map((crumb) =>
+		crumb.href === undefined
+			? crumb
+			: { label: crumb.label, href: ctx?.lastAddress?.(pathOf(crumb.href)) ?? crumb.href },
+	);
 	return (
 		<section className="flex flex-col gap-4">
-			{crumbs !== undefined && crumbs.length > 0 && (
-				<nav aria-label="Breadcrumb" className="breadcrumbs text-sm">
-					<ul>
-						{crumbs.map((crumb, index) => (
-							<li key={`${crumb.label} ${String(index)}`}>
-								{crumb.href === undefined ? (
-									<span aria-current="page">{crumb.label}</span>
-								) : (
-									<a className="link link-hover" href={crumb.href}>
-										{crumb.label}
-									</a>
-								)}
-							</li>
-						))}
-					</ul>
-				</nav>
-			)}
+			<Breadcrumbs back={back} crumbs={shownCrumbs} />
 			<header className="flex flex-wrap items-baseline justify-between gap-2">
 				<h1 className="text-2xl font-semibold">{title}</h1>
 				{ctx !== undefined && <SearchBox value={query} navigate={ctx.navigate} />}

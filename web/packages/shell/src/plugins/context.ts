@@ -13,6 +13,7 @@ import { person } from "../stores/person";
 import type { UIPluginInfo } from "../stores/plugins";
 import { plugins, setNavCount } from "../stores/plugins";
 import { session } from "../stores/session";
+import { cameFrom, lastAddress, recordNavigation, rememberTitle } from "../stores/visited";
 import { shownTheme, theme } from "../stores/theme";
 import { toast as say, toasts } from "../stores/toasts";
 import { callOperation } from "./call";
@@ -116,7 +117,13 @@ export function contextOf({ info, navigate }: ContextOptions): UIContext {
 			people: storeOf(usePeople),
 			person: storeOf(person),
 		},
-		navigate,
+		navigate: (to) => {
+			recordNavigation(to);
+			navigate(to);
+		},
+		lastAddress,
+		cameFrom,
+		remember: rememberTitle,
 		setNavCount: (route, count) => {
 			setNavCount(info.name, route, count);
 		},

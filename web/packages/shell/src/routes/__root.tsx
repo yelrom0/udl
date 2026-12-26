@@ -20,6 +20,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmHost } from "../components/ConfirmHost";
+import { ShellBreadcrumbs } from "../components/ShellBreadcrumbs";
 import { HeaderPoint } from "../components/HeaderPoint";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
@@ -41,6 +42,8 @@ import {
 import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
 import { BASE } from "../router";
 import { useLive } from "../stores/live";
+import { clearVisited, recordVisit } from "../stores/visited";
+import { shellTrail } from "../plugins/trails";
 import { useNav, usePlugins } from "../stores/plugins";
 import { preferences, usePreferences } from "../stores/preferences";
 import { check, session, signOut, useSession } from "../stores/session";
@@ -139,7 +142,8 @@ function Layout() {
 	const manifests = usePlugins();
 	const wide = useWide();
 	const nav = useRef<HTMLInputElement>(null);
-	const at = useLocation({ select: (location) => location.pathname });
+	const location = useLocation();
+	const at = location.pathname;
 	const path = at.replace(/^\/ui(?=\/)/, "") || "/";
 	// (The shell's own pages and each plugin's: one list, from 18.9's registry.)
 	const pages = useNav();
@@ -153,8 +157,22 @@ function Layout() {
 	const onSettings = isSettingsPath(path, [...pages, ACCOUNT_PAGE]);
 	const canReadEvents = mayReadArea("events", reads, hubAdmin, isPerson);
 	const signOutNow = () => {
+		clearVisited();
 		void signOut().then(() => navigate({ to: "/login" }));
 	};
+
+	useEffect(() => {
+		if (state !== "signed-in") {
+			return;
+		}
+		const clean = path.length > 1 ? path.replace(/\/+$/, "") : path;
+		const trail = shellTrail(clean);
+		recordVisit({
+			path: clean,
+			address: `${location.pathname}${location.searchStr}${window.location.hash}`,
+			title: trail?.title ?? "",
+		});
+	}, [state, path, location.pathname, location.searchStr]);
 
 	useEffect(() => {
 		applyTheme(theme);
@@ -346,7 +364,10 @@ function Layout() {
 						<div className="flex min-h-0 flex-1">
 							<main id="main" tabIndex={-1} className="min-w-0 flex-1 p-4 lg:p-8">
 								{mayRead ? (
-									<Outlet />
+									<>
+										<ShellBreadcrumbs path={path} />
+										<Outlet />
+									</>
 								) : (
 									<p className="my-6">Your role doesn't include this page.</p>
 								)}

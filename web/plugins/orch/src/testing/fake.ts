@@ -118,6 +118,9 @@ export function fakeCtx(answer: Answer): Fake {
 		navigate: (to) => {
 			fake.navigations.push(to);
 		},
+		lastAddress: () => null,
+		cameFrom: () => null,
+		remember: () => {},
 		setNavCount: (route, count) => {
 			fake.navCounts.push({ route, count });
 		},

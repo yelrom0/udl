@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Page } from "./page";
+import { fakeCtx } from "./testing/fake";
 
 describe("<Page>", () => {
 	it("says where the reader is, every crumb but the last a link", () => {
@@ -32,5 +33,60 @@ describe("<Page>", () => {
 		);
 
 		expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).toBeNull();
+	});
+
+	it("gives the way back to the page before when it is not on the trail", () => {
+		window.history.replaceState(null, "", "/ui/p/orch/tasks/1.1");
+		const fake = fakeCtx();
+		const remember = vi.fn();
+		fake.ctx.cameFrom = () => ({
+			path: "/p/orch/merge",
+			address: "/ui/p/orch/merge?project=udl",
+			title: "Ready to merge",
+		});
+		fake.ctx.lastAddress = (path) =>
+			path === "/p/orch/merge" ? "/ui/p/orch/merge?project=udl&from=task" : null;
+		fake.ctx.remember = remember;
+		render(
+			<Page
+				ctx={fake.ctx}
+				crumbs={[
+					{ label: "Inbox", href: "/ui/p/orch/inbox" },
+					{ label: "udl", href: "/ui/p/orch/board" },
+					{ label: "Task 1.1" },
+				]}
+				title="Task 1.1"
+			>
+				<p>its spec</p>
+			</Page>,
+		);
+		expect(screen.getByRole("link", { name: "← Ready to merge" }).getAttribute("href")).toBe(
+			"/ui/p/orch/merge?project=udl&from=task",
+		);
+		expect(remember).toHaveBeenCalledWith("Task 1.1");
+	});
+
+	it("draws no arrow when the page before is on the trail", () => {
+		window.history.replaceState(null, "", "/ui/p/orch/tasks/1.1");
+		const fake = fakeCtx();
+		fake.ctx.cameFrom = () => ({
+			path: "/p/orch/board",
+			address: "/ui/p/orch/board?project=udl",
+			title: "Board",
+		});
+		render(
+			<Page
+				ctx={fake.ctx}
+				crumbs={[
+					{ label: "Inbox", href: "/ui/p/orch/inbox" },
+					{ label: "udl", href: "/ui/p/orch/board" },
+					{ label: "Task 1.1" },
+				]}
+				title="Task 1.1"
+			>
+				<p>its spec</p>
+			</Page>,
+		);
+		expect(screen.queryByRole("link", { name: /←/ })).toBeNull();
 	});
 });
