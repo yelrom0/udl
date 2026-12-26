@@ -38,7 +38,6 @@ from udl.plugins.apps.orch.guard_runs import (
     GuardResult,
     GuardState,
     StepNotRun,
-    guard_fingerprint,
     run_plan,
 )
 from udl.plugins.apps.orch.models import (
@@ -308,6 +307,7 @@ class GateJobs:
         """A passed `gate` job for the same commit, host and base (63.2), newest first; with
         the repo, task and shell, only when all guards of today's plan passed for it."""
         needed: list[guard_plan.PlacedGuard] = []
+        found_project: Project | None = None
         if repo is not None and task_record is not None and shell is not None:
             found_project = await ProjectRecords(self._records).project(project)
             if found_project is None:
@@ -329,13 +329,16 @@ class GateJobs:
                 and one.sha == sha
                 and one.base == base
             ):
-                if one.guards and needed:
+                if one.guards and needed and found_project is not None and repo is not None:
                     passed = {
                         guard.fingerprint
                         for guard in one.guards
                         if guard.state is GuardState.PASSED and guard.fingerprint
                     }
-                    if not all(guard_fingerprint(guard.guard) in passed for guard in needed):
+                    if not all(
+                        guard_plan.guard_fingerprint(guard.guard, found_project, repo) in passed
+                        for guard in needed
+                    ):
                         continue
                 return one
         return None
@@ -1139,7 +1142,7 @@ class GateJobs:
         async def run_one(chosen: guard_plan.PlacedGuard) -> GuardResult:
             guard = chosen.guard
             run_in, image = guard_plan.effective_run_in(guard, project, repo)
-            fingerprint = guard_fingerprint(guard)
+            fingerprint = guard_plan.guard_fingerprint(guard, project, repo)
             if only is None and fingerprint in reuse:
                 old = reuse[fingerprint]
                 return GuardResult(
@@ -1363,7 +1366,8 @@ class GateJobs:
         def runs_on_host(chosen: guard_plan.PlacedGuard) -> bool:
             if guard_plan.effective_run_in(chosen.guard, project, repo)[0] != "host":
                 return False
-            return not (only is None and guard_fingerprint(chosen.guard) in reuse)
+            fingerprint = guard_plan.guard_fingerprint(chosen.guard, project, repo)
+            return not (only is None and fingerprint in reuse)
 
         async def before_step(step: guard_plan.Step) -> str | None:
             if not any(runs_on_host(one) for one in step.guards):

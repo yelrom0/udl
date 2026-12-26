@@ -3,8 +3,6 @@
 # System Imports
 import asyncio
 import contextlib
-import hashlib
-import json
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from enum import StrEnum
 from typing import Final
@@ -15,9 +13,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 # Local Imports
 from udl.plugins.apps.orch.guard_plan import GuardPlan, GuardSource, PlacedGuard, Step
-from udl.plugins.apps.orch.models import Guard
 
-__all__ = ["GuardResult", "GuardState", "StepNotRun", "guard_fingerprint", "run_plan"]
+__all__ = ["GuardResult", "GuardState", "StepNotRun", "run_plan"]
 
 
 class StepNotRun(Exception):
@@ -26,13 +23,6 @@ class StepNotRun(Exception):
     def __init__(self, problem: str) -> None:
         super().__init__(problem)
         self.problem = problem
-
-
-def guard_fingerprint(guard: Guard) -> str:
-    """A stable fingerprint of everything a guard runs, except its title."""
-    settings = guard.model_dump(mode="json", exclude={"title"})
-    text = json.dumps(settings, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 class GuardState(StrEnum):

@@ -1,6 +1,8 @@
 """Which guards a push runs (62.4): pure planning, and the changed files it matches."""
 
 # System Imports
+import hashlib
+import json
 import re
 from collections.abc import Awaitable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -20,6 +22,7 @@ __all__ = [
     "Step",
     "changed_files",
     "effective_run_in",
+    "guard_fingerprint",
     "guards_of",
     "matches",
     "plan",
@@ -134,6 +137,23 @@ def effective_run_in(
         if owner.run_in is not None:
             return owner.run_in, owner.image
     return "host", None
+
+
+def guard_fingerprint(guard: Guard, project: _ProjectGuards, repo: _RepoGuards) -> str:
+    """A stable fingerprint of a guard as it runs: its own fields and the effective run_in,
+    image, containerfile and network it takes from its repo or project."""
+    run_in, image = effective_run_in(guard, project, repo)
+    settings = guard.model_dump(mode="json", exclude={"title"})
+    settings.update(
+        {
+            "run_in": run_in,
+            "image": image,
+            "containerfile": effective_containerfile(guard, project, repo),
+            "network": guard.network,
+        }
+    )
+    text = json.dumps(settings, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def wait_time(

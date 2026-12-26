@@ -3157,6 +3157,113 @@ async def test_a_guard_that_passed_is_used_again_after_a_failure_same_commit(
     assert reused.used_again is True
 
 
+async def test_a_reused_guard_runs_again_when_the_projects_default_changes(
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gates = _gates(service)
+    records = AppRecords(service.db)
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert repo is not None
+    repo = await RepoRecords(records).save_repo(
+        repo.model_copy(
+            update={"guards": {"lint": Guard(command=["lint"], title="lint", on="push")}}
+        )
+    )
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    assert task is not None
+    check = await workspace.check_push(
+        task, repo=repo, shell=await service.hosts.shell("local"), records=records
+    )
+    calls: list[dict[str, object]] = []
+
+    async def body(**values: object) -> GateRun:
+        calls.append(values)
+        return GateRun(exit_code=0, output="ok", seconds=0.1, ended_at=datetime.now(UTC))
+
+    _install_fake_gate(monkeypatch, body)
+
+    async def run_once() -> None:
+        job = _job(
+            service,
+            state=GateState.RUNNING,
+            started_at=datetime.now(UTC),
+            sha=check.sha,
+            origin_sha=check.origin_sha,
+            base=check.base,
+        )
+        await GateJobRecords(records).save(job)
+        ran = await gates.run_push_guards(
+            job,
+            task,
+            repo=repo,
+            host=await service.hosts.get("local"),
+            shell=await service.hosts.shell("local"),
+            lane=None,
+            within=timedelta(minutes=1),
+        )
+        assert ran.run.exit_code == 0
+        stored = await GateJobRecords(records).job(job.id)
+        assert stored is not None
+        await GateJobRecords(records).save(
+            stored.model_copy(update={"state": GateState.PASSED, "ended_at": datetime.now(UTC)})
+        )
+
+    projects = ProjectRecords(records)
+    project = await projects.project("udl")
+    assert project is not None
+
+    await run_once()
+    assert len(calls) == 1
+    await projects.save_project(project.model_copy(update={"description": "unrelated"}))
+    await run_once()
+    assert len(calls) == 1
+
+    await projects.save_project(
+        project.model_copy(update={"run_in": "container", "image": "one:latest"})
+    )
+    await run_once()
+    assert len(calls) == 2
+    assert calls[-1]["run_in"] == "container"
+    assert calls[-1]["image"] == "one:latest"
+
+    await projects.save_project(
+        project.model_copy(update={"run_in": "container", "image": "two:latest"})
+    )
+    await run_once()
+    assert len(calls) == 3
+    assert calls[-1]["image"] == "two:latest"
+
+    await projects.save_project(
+        project.model_copy(
+            update={
+                "run_in": "container",
+                "image": None,
+                "containerfile": "containers/other.Containerfile",
+            }
+        )
+    )
+    await run_once()
+    assert len(calls) == 4
+    assert calls[-1]["containerfile"] == "containers/other.Containerfile"
+
+    await projects.save_project(
+        project.model_copy(
+            update={
+                "run_in": "container",
+                "image": None,
+                "containerfile": "containers/other.Containerfile",
+                "title": "A new title",
+            }
+        )
+    )
+    await run_once()
+    assert len(calls) == 4
+
+
 def _argv_of(values: Mapping[str, object]) -> list[str]:
     raw = values.get("argv")
     if not isinstance(raw, Sequence):
