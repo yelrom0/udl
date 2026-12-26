@@ -9,7 +9,7 @@
  */
 
 import type { ReactNode } from "react";
-import { createElement } from "react";
+import { createElement, useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type { Crumb, Mount, UIContext } from "./index";
@@ -44,6 +44,29 @@ export function react<P extends object>(Component: Component<P>): Mount<P> {
 	};
 }
 
+/** Whether the page is at a phone's width (below Tailwind's `sm` breakpoint). */
+function useNarrow(): boolean {
+	const [narrow, setNarrow] = useState(() =>
+		typeof window !== "undefined" && typeof window.matchMedia === "function"
+			? window.matchMedia("(max-width: 639px)").matches
+			: false,
+	);
+	useEffect(() => {
+		if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+			return;
+		}
+		const query = window.matchMedia("(max-width: 639px)");
+		const onChange = (): void => {
+			setNarrow(query.matches);
+		};
+		onChange();
+		query.addEventListener("change", onChange);
+		return () => {
+			query.removeEventListener("change", onChange);
+		};
+	}, []);
+	return narrow;
+}
 
 /**
  * A page's breadcrumb (45.14): where the reader is, from the top down, and optionally the way
@@ -58,25 +81,41 @@ export function Breadcrumbs({
 	readonly crumbs: readonly Crumb[];
 	readonly back?: { readonly label: string; readonly href: string } | undefined;
 }) {
+	const narrow = useNarrow();
 	if (crumbs.length === 0 && back === undefined) {
 		return null;
 	}
+	const cut = (width: string): Record<string, string> => ({
+		display: "inline-block",
+		maxWidth: width,
+		overflow: "hidden",
+		textOverflow: "ellipsis",
+		whiteSpace: "nowrap",
+	});
 	return createElement(
 		"nav",
-		{ "aria-label": "Breadcrumb", className: "breadcrumbs min-w-0 max-w-full overflow-hidden text-sm" },
+		{
+			"aria-label": "Breadcrumb",
+			className: "breadcrumbs text-sm",
+			style: { minWidth: 0, maxWidth: "100%", overflow: "hidden" },
+		},
 		createElement(
 			"ul",
-			{ className: "flex-nowrap" },
+			{
+				className: "flex-nowrap",
+				style: { display: "flex", flexWrap: "nowrap", alignItems: "center", minWidth: 0 },
+			},
 			back !== undefined &&
 				createElement(
 					"li",
-					{ className: "min-w-0 flex-none" },
+					{ style: { minWidth: 0, flexShrink: 0 } },
 					createElement(
 						"a",
 						{
-							className: "link link-hover inline-block max-w-[12rem] truncate align-bottom",
+							className: "link link-hover",
 							href: back.href,
 							title: back.label,
+							style: cut("12rem"),
 						},
 						`← ${back.label}`,
 					),
@@ -87,26 +126,27 @@ export function Breadcrumbs({
 				const text = crumb.label;
 				return createElement(
 					"li",
-					{ key: `${crumb.label} ${String(index)}`, className: "min-w-0" },
+					{ key: `${crumb.label} ${String(index)}`, style: { minWidth: 0, flexShrink: 1 } },
 					crumb.href === undefined
 						? createElement(
 								"span",
 								{
 									"aria-current": "page",
-									className: "inline-block max-w-[12rem] truncate align-bottom sm:max-w-[20rem]",
 									title: text,
+									style: cut(narrow ? "12rem" : "20rem"),
 								},
 								text,
 							)
 						: createElement(
 								"a",
 								{
-									className: `link link-hover inline-block max-w-[10rem] truncate align-bottom sm:max-w-[16rem]${middle ? " before:content-['…'] sm:before:content-none" : ""}`,
+									className: "link link-hover",
 									href: crumb.href,
 									title: text,
 									"aria-label": text,
+									style: cut(narrow ? "8rem" : "16rem"),
 								},
-								middle ? createElement("span", { className: "hidden sm:inline" }, text) : text,
+								middle && narrow ? "…" : text,
 							),
 				);
 			}),

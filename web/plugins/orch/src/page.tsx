@@ -8,9 +8,7 @@ export type { Crumb } from "@udl/ui-sdk";
 /** The path under `/ui` (and any workspace), for comparing a crumb with the page before. */
 function pathOf(href: string): string {
 	const withoutQuery = href.split(/[?#]/)[0] ?? href;
-	const stripped = withoutQuery
-		.replace(/^\/ui\/w\/[^/]+(?=\/|$)/, "")
-		.replace(/^\/ui(?=\/|$)/, "");
+	const stripped = withoutQuery.replace(/^\/ui\/w\/[^/]+(?=\/|$)/, "").replace(/^\/ui(?=\/|$)/, "");
 	if (stripped === "") {
 		return "/";
 	}

@@ -37,7 +37,7 @@ describe("<Page>", () => {
 
 	it("gives the way back to the page before when it is not on the trail", () => {
 		window.history.replaceState(null, "", "/ui/p/orch/tasks/1.1");
-		const fake = fakeCtx();
+		const fake = fakeCtx(async () => ({}));
 		const remember = vi.fn();
 		fake.ctx.cameFrom = () => ({
 			path: "/p/orch/merge",
@@ -68,7 +68,7 @@ describe("<Page>", () => {
 
 	it("draws no arrow when the page before is on the trail", () => {
 		window.history.replaceState(null, "", "/ui/p/orch/tasks/1.1");
-		const fake = fakeCtx();
+		const fake = fakeCtx(async () => ({}));
 		fake.ctx.cameFrom = () => ({
 			path: "/p/orch/board",
 			address: "/ui/p/orch/board?project=udl",

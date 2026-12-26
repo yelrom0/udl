@@ -54,13 +54,9 @@ describe("Breadcrumbs", () => {
 		const nav = target.querySelector('nav[aria-label="Breadcrumb"]');
 		expect(nav).not.toBeNull();
 		const links = [...target.querySelectorAll("a")];
-		expect(links.map((one) => one.textContent)).toEqual([
-			"← Ready to merge",
-			"Inbox",
-			"udl",
-		]);
+		expect(links.map((one) => one.textContent)).toEqual(["← Ready to merge", "Inbox", "udl"]);
 		expect(links[0]?.getAttribute("href")).toBe("/ui/p/orch/merge?project=udl");
-		expect(links[2]?.className).toContain("before:content-['…']");
+		expect(links[2]?.textContent).toBe("udl");
 		expect(links[2]?.getAttribute("title")).toBe("udl");
 		const last = target.querySelector('[aria-current="page"]');
 		expect(last?.textContent).toBe("Task 1.1 A long title");
@@ -71,5 +67,29 @@ describe("Breadcrumbs", () => {
 		const target = draw({ crumbs: [{ label: "Inbox" }] });
 		expect(target.querySelectorAll("a")).toHaveLength(0);
 		expect(target.querySelector('[aria-current="page"]')?.textContent).toBe("Inbox");
+	});
+
+	it("shortens the middle crumbs to … on a phone width", () => {
+		const original = window.matchMedia;
+		window.matchMedia = (() =>
+			({
+				matches: true,
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			}) as unknown as MediaQueryList) as typeof window.matchMedia;
+		try {
+			const target = draw({
+				crumbs: [
+					{ label: "Inbox", href: "/ui/p/orch/inbox" },
+					{ label: "udl", href: "/ui/p/orch/board" },
+					{ label: "Task 1.1" },
+				],
+			});
+			const links = [...target.querySelectorAll("a")];
+			expect(links.map((one) => one.textContent)).toEqual(["Inbox", "…"]);
+			expect(links[1]?.getAttribute("aria-label")).toBe("udl");
+		} finally {
+			window.matchMedia = original;
+		}
 	});
 });

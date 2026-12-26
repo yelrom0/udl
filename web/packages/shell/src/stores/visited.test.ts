@@ -35,7 +35,11 @@ describe("visited pages (45.14)", () => {
 
 	it("keeps at most 30 pages", () => {
 		for (let index = 0; index < 35; index += 1) {
-			recordVisit({ path: `/p/orch/tasks/${index}`, address: `/ui/p/orch/tasks/${index}`, title: `T${index}` });
+			recordVisit({
+				path: `/p/orch/tasks/${index}`,
+				address: `/ui/p/orch/tasks/${index}`,
+				title: `T${index}`,
+			});
 		}
 		const kept = visitedPages();
 		expect(kept).toHaveLength(30);

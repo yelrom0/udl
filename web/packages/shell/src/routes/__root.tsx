@@ -168,8 +168,8 @@ function Layout() {
 		const clean = path.length > 1 ? path.replace(/\/+$/, "") : path;
 		const trail = shellTrail(clean);
 		recordVisit({
-			path: clean,
-			address: `${location.pathname}${location.searchStr}${window.location.hash}`,
+			path: window.location.pathname,
+			address: `${window.location.pathname}${window.location.search}${window.location.hash}`,
 			title: trail?.title ?? "",
 		});
 	}, [state, path, location.pathname, location.searchStr]);

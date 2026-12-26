@@ -34,8 +34,11 @@ test("a filtered board's project crumb goes back to what it was filtered to", as
 }, testInfo) => {
 	await seed(page, testInfo.project.name);
 	await gotoWorkspace(page, "/ui/p/orch/board?project=udl&text=thing");
-	await expect(page.locator(".udl-plugin-slot").getByText("A thing worth doing")).toBeVisible();
-	await page.locator('.udl-plugin-slot a[href*="/tasks/"]').first().click();
+	const taskLink = page.locator(
+		`.udl-plugin-slot a[href*="/tasks/e2e-bc-${testInfo.project.name}.1"]`,
+	);
+	await expect(taskLink).toBeVisible();
+	await taskLink.click();
 	await expect(page).toHaveURL(/\/p\/orch\/tasks\//);
 	const nav = page.getByRole("navigation", { name: "Breadcrumb" });
 	await expect(nav).toBeVisible();
@@ -45,9 +48,49 @@ test("a filtered board's project crumb goes back to what it was filtered to", as
 	await expect(page.locator('.udl-plugin-slot input[aria-label="Text"]')).toHaveValue("thing");
 });
 
+test("from a page that is not on the trail, the page before is the way back", async ({
+	page,
+}, testInfo) => {
+	await seed(page, `${testInfo.project.name}-arrow`);
+	await call(page, "ask", {
+		project: "udl",
+		task: `e2e-bc-${testInfo.project.name}-arrow.1`,
+		title: `A question for the arrow ${testInfo.project.name}`,
+		text: "",
+		options: [],
+		blocking: false,
+	});
+	await gotoWorkspace(page, "/ui/");
+	const bell = page.getByRole("button", { name: /thing(s)? wait(s)? on you|Nothing waits on you/ });
+	await expect
+		.poll(async () => Number((await bell.getAttribute("aria-label"))?.match(/^\d+/)?.[0] ?? "0"), {
+			timeout: 15_000,
+		})
+		.toBeGreaterThan(0);
+	await bell.click();
+	const link = page.getByRole("link", { name: /^Q-/ }).first();
+	await expect(link).toBeVisible();
+	const href = await link.getAttribute("href");
+	await link.click();
+	await expect(page).toHaveURL(/\/p\/orch\/questions\//);
+	const nav = page.getByRole("navigation", { name: "Breadcrumb" });
+	await expect(nav.getByRole("link", { name: "← Dashboard" })).toBeVisible();
+	await nav.getByRole("link", { name: "← Dashboard" }).click();
+	await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+	if (href !== null) {
+		const key = href.split("/questions/")[1] ?? "";
+		if (key !== "") {
+			await call(page, "answer", { key, answer: "Yes" });
+		}
+	}
+});
+
 test("Settings → Accounts → the Settings crumb goes back to Settings", async ({ page }) => {
 	await gotoWorkspace(page, "/ui/settings");
-	await page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Accounts" }).click();
+	await page
+		.getByRole("navigation", { name: "Settings" })
+		.getByRole("link", { name: "Accounts" })
+		.click();
 	await expect(page).toHaveURL(/\/accounts/);
 	const nav = page.getByRole("navigation", { name: "Breadcrumb" });
 	await expect(nav.getByRole("link", { name: "Settings" })).toBeVisible();
@@ -61,7 +104,9 @@ test("the trail stays on one line on a phone", async ({ page }, testInfo) => {
 	await seed(page, `${testInfo.project.name}-phone`);
 	await page.setViewportSize({ width: 360, height: 780 });
 	await gotoWorkspace(page, "/ui/p/orch/board?project=udl&text=thing");
-	await page.locator('.udl-plugin-slot a[href*="/tasks/"]').first().click();
+	await page
+		.locator(`.udl-plugin-slot a[href*="/tasks/e2e-bc-${testInfo.project.name}-phone.1"]`)
+		.click();
 	const nav = page.getByRole("navigation", { name: "Breadcrumb" });
 	await expect(nav).toBeVisible();
 	const box = await nav.boundingBox();

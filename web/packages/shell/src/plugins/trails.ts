@@ -28,10 +28,7 @@ function underSettings(path: string): ShellTrail {
 	const title = titleOf(path);
 	return {
 		title,
-		crumbs: [
-			{ label: titleOf("/settings"), href: "/settings" },
-			{ label: title },
-		],
+		crumbs: [{ label: titleOf("/settings"), href: "/settings" }, { label: title }],
 	};
 }
 

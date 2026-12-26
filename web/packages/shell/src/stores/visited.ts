@@ -12,14 +12,7 @@ const KEY = "udl.visited";
 const MOST = 30;
 
 /** The pages that never go into the trail. */
-const NEVER: readonly string[] = [
-	"/login",
-	"/pair",
-	"/invite",
-	"/reset",
-	"/authorize",
-	"/device",
-];
+const NEVER: readonly string[] = ["/login", "/pair", "/invite", "/reset", "/authorize", "/device"];
 
 /** The path under `/ui` (and any workspace), without a query or a trailing slash. */
 export function normalizePath(input: string): string {
@@ -32,7 +25,10 @@ export function normalizePath(input: string): string {
 		pathname = input.split(/[?#]/)[0] ?? input;
 	}
 	pathname = pathname.split(/[?#]/)[0] ?? pathname;
-	pathname = pathname.replace(/^\/ui\/w\/[^/]+(?=\/|$)/, "").replace(/^\/ui(?=\/|$)/, "");
+	pathname = pathname
+		.replace(/^\/ui\/w\/[^/]+(?=\/|$)/, "")
+		.replace(/^\/ui(?=\/|$)/, "")
+		.replace(/^\/w\/[^/]+(?=\/|$)/, "");
 	if (pathname === "") {
 		return "/";
 	}
