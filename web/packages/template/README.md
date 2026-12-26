@@ -11,7 +11,7 @@ widget in `src/`.
 | `manifest.json` | What udl reads: the plugin's name and version, the `sdk` it needs, its entry and styles, and what it contributes (a nav item, a page, a dashboard widget). |
 | `src/index.tsx` | The entry: `defineUIPlugin({ routes, widgets })`, each contribution a `Mount` (`react(Component)` from `@udl/ui-sdk/react`). |
 | `src/page.tsx`, `src/widget.tsx` | The contributions themselves: ordinary React components. The shell gives a page its route (`path`, `params`, `search`) and a widget its `slot`, and both get the context as `ctx`. |
-| `src/index.css` | Tailwind 4 and daisyUI, for this plugin's own bundle only (`source(none)`, then `@source`). |
+| `src/index.css` | Tailwind 4 and daisyUI, for this plugin's own bundle only (`source(none)`, then `@source`). Add `@source "../../ui/src";` here if you import components from `@udl/ui` — see below. |
 | `vite.config.ts` | The bundle: one ES module named `index.js`, one stylesheet named `index.css`, and the manifest, in `dist/template/`. |
 | `src/*.test.tsx` | The template's own guard: the manifest's contributions are the entry's, and both draw. |
 
@@ -49,6 +49,24 @@ own.
   React 19 or nothing at all — `Mount` is a plain DOM contract.
 - **`@property` rules are hoisted.** A shadow root cannot register a custom property, so the shell
   copies a plugin's `@property` rules to a document-level sheet.
+
+## Shared components (`@udl/ui`)
+
+A plugin drawn in a shadow root has its own stylesheet, and `src/index.css` starts with
+`@import "tailwindcss" source(none);` so Tailwind sees only the files named by `@source`. If you
+import `Breadcrumbs`, `ConfirmDialog`, `ErrorCard`, `Placeholder`, `Popout`, `TimeAgo` or anything
+else from `@udl/ui`, add a line pointing at `@udl/ui`'s source too:
+
+```css
+@source "../../ui/src";
+```
+
+That path is from this template's `src/index.css` (`web/packages/template/src/index.css`) to
+`web/packages/ui/src`. From a copied plugin at `web/plugins/<name>/src/index.css` it is
+`@source "../../../packages/ui/src";`; elsewhere use the relative path to the `@udl/ui` package's
+`src` folder. Without it the shared component's own classes (`breadcrumbs`, `modal`, `alert`,
+`font-bold`, …) are missing from the plugin's bundle and the component draws unstyled inside its
+shadow root.
 
 ## Reading udl
 
