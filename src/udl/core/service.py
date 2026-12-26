@@ -477,6 +477,7 @@ class UDLService:
         self._lazy_secrets = LazySecretStore(lambda: self.secrets, settings.secrets)
         self._audit_state = AuditState()
         self._audit_state.switch_db = hub_db or self.db
+        self._audit_db_lock = asyncio.Lock()
         self._plugin_settings = PluginSettingsManager(
             settings, registry, self.db, lambda: self.secrets
         )
@@ -726,6 +727,23 @@ class UDLService:
         """Whether a stream should be audited, asked before anything of it is read or kept."""
         return await self.stream_audit_choices() is not None
 
+    @contextlib.asynccontextmanager
+    async def _audit_connection(self) -> AsyncGenerator[DBManager]:
+        """This service's database for one audit write: kept open when it is already open, and
+        opened just for the write (then closed again) when the service was closed meanwhile."""
+        if self.db.is_connected(self.db.primary):
+            yield self.db
+            return
+        async with self._audit_db_lock:
+            if self.db.is_connected(self.db.primary):
+                yield self.db
+                return
+            await self.db.connect()
+            try:
+                yield self.db
+            finally:
+                await self.db.close()
+
     async def audit_stream(self, opened: bool, request: StreamAuditRequest) -> bool:
         """Write the entry for a stream opening or closing, when the audit log is on.
         Returns whether the log is on."""
@@ -737,26 +755,27 @@ class UDLService:
         enabled, choices = await audit_switch(state, audit)
         if not enabled or not choices.streams:
             return False
-        await write_or_keep_small(
-            state=state,
-            db=self.db,
-            log_name=self.audit_log,
-            audit=audit,
-            enabled=True,
-            clock=self.clock,
-            op=STREAM_OPENED if opened else STREAM_CLOSED,
-            who=current_principal.get(),
-            request=request,
-            result=None,
-            error=None,
-            workspace=self.workspace or "default",
-            key_store=self.audit_key_store or self._lazy_secrets,
-            keys_db=self.audit_keys_db or self.db,
-            hub_key_reader=self._audit_hub_key,
-            secret_store=self._lazy_secrets,
-            choices=choices,
-            seconds=AUDIT_WRITE_SECONDS * 4,
-        )
+        async with self._audit_connection() as db:
+            await write_or_keep_small(
+                state=state,
+                db=db,
+                log_name=self.audit_log,
+                audit=audit,
+                enabled=True,
+                clock=self.clock,
+                op=STREAM_OPENED if opened else STREAM_CLOSED,
+                who=current_principal.get(),
+                request=request,
+                result=None,
+                error=None,
+                workspace=self.workspace or "default",
+                key_store=self.audit_key_store or self._lazy_secrets,
+                keys_db=self.audit_keys_db or db,
+                hub_key_reader=self._audit_hub_key,
+                secret_store=self._lazy_secrets,
+                choices=choices,
+                seconds=AUDIT_WRITE_SECONDS * 4,
+            )
         return True
 
     async def get_audit_entry(self, request: GetAuditEntryRequest) -> AuditEntryView:

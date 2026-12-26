@@ -691,6 +691,63 @@ async def test_a_stream_writes_one_entry_when_it_opens_and_one_when_it_closes(
         await service.close()
 
 
+async def test_a_stream_closing_after_its_service_closed_still_writes_its_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+    from collections.abc import AsyncGenerator
+    from types import SimpleNamespace
+    from typing import Any
+
+    from fastapi.sse import ServerSentEvent
+
+    from udl.interfaces import streams
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    caplog.set_level(logging.WARNING, logger="udl.audit.writer")
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+
+    async def authenticate(_request: object) -> None:
+        current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+
+    async def require(_service: object, _permission: str, _resource: str) -> None:
+        return None
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+    request: Any = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+
+    async def source() -> AsyncGenerator[ServerSentEvent]:
+        yield ServerSentEvent(event="event", data="one")
+
+    stream = streams.guarded_stream(request, service, "events.read", source())
+    closed = False
+    try:
+        first = await anext(stream)
+        assert first.data == "one"
+        await service.close()
+        closed = True
+        with pytest.raises(StopAsyncIteration):
+            await anext(stream)
+        assert "Could not write the audit entry for stream.closed" not in caplog.text
+        await service.db.connect()
+        try:
+            entries = await AuditLog(service.db, "hub").entries()
+        finally:
+            await service.db.close()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries] == ["stream.opened", "stream.closed"]
+        assert stream_entries[-1].request["items"] == 1
+    finally:
+        await stream.aclose()
+        if not closed:
+            await service.close()
+
+
 async def test_a_real_stream_with_ai_contents_off_writes_no_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

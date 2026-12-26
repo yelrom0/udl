@@ -162,6 +162,147 @@ async def test_write_checkpoint_signs_the_head_once() -> None:
         assert again.id == first.id
 
 
+async def test_write_checkpoint_accepts_the_same_head_already_signed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import AuditCheckpoint, write_checkpoint
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig
+    from udl.db.manager import DBManager
+    from udl.db.records import Record, RecordQuery
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    from pathlib import Path
+
+    clock = FakeClock()
+    db = DBManager(settings(Path(), connections=[connection]).db, registry(), clock=clock)
+    private = Ed25519PrivateKey.generate()
+    async with db:
+        log = AuditLog(db, "hub")
+        await log.append(_entry(1))
+        first = await write_checkpoint(db, "hub", private, clock)
+        assert first is not None
+        real_list = db.list_records
+        skipped = False
+
+        async def racing_list[R: Record](kind: type[R], query: RecordQuery) -> list[R]:
+            nonlocal skipped
+            if kind is AuditCheckpoint and not skipped:
+                skipped = True
+                return []
+            return await real_list(kind, query)
+
+        monkeypatch.setattr(db, "list_records", racing_list)
+        again = await write_checkpoint(db, "hub", private, clock)
+        assert again is not None
+        assert again.id == first.id
+        assert await db.list_records(AuditCheckpoint, RecordQuery()) == [first]
+
+
+async def test_write_checkpoint_refuses_a_different_checkpoint_for_the_same_seq(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import AuditCheckpoint, write_checkpoint
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig
+    from udl.db.manager import DBManager
+    from udl.db.records import Record, RecordQuery
+    from udl.errors import Conflict
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    from pathlib import Path
+
+    clock = FakeClock()
+    db = DBManager(settings(Path(), connections=[connection]).db, registry(), clock=clock)
+    private = Ed25519PrivateKey.generate()
+    async with db:
+        log = AuditLog(db, "hub")
+        await log.append(_entry(1))
+        await db.upsert_record(
+            AuditCheckpoint(
+                log="hub",
+                seq=1,
+                hash="f" * 64,
+                at=datetime(2026, 1, 2, tzinfo=UTC),
+                signature="other",
+            )
+        )
+        real_list = db.list_records
+        skipped = False
+
+        async def racing_list[R: Record](kind: type[R], query: RecordQuery) -> list[R]:
+            nonlocal skipped
+            if kind is AuditCheckpoint and not skipped:
+                skipped = True
+                return []
+            return await real_list(kind, query)
+
+        monkeypatch.setattr(db, "list_records", racing_list)
+        with pytest.raises(Conflict):
+            await write_checkpoint(db, "hub", private, clock)
+
+
+async def test_write_checkpoint_refuses_the_same_head_signed_differently(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from support.clock import FakeClock
+    from support.engine import registry, settings
+    from udl.audit.chain import AuditCheckpoint, write_checkpoint
+    from udl.audit.log import AuditLog
+    from udl.config import DBConnectionConfig
+    from udl.db.manager import DBManager
+    from udl.db.records import Record, RecordQuery
+    from udl.errors import Conflict
+
+    connection = DBConnectionConfig(name="local", plugin="memory", url="memory://", primary=True)
+    from pathlib import Path
+
+    clock = FakeClock()
+    db = DBManager(settings(Path(), connections=[connection]).db, registry(), clock=clock)
+    private = Ed25519PrivateKey.generate()
+    async with db:
+        log = AuditLog(db, "hub")
+        await log.append(_entry(1))
+        head = await log.head()
+        assert head is not None
+        await db.upsert_record(
+            AuditCheckpoint(
+                log="hub",
+                seq=head.seq,
+                hash=head.hash,
+                at=datetime(2026, 1, 2, tzinfo=UTC),
+                signature="another-key",
+            )
+        )
+        real_list = db.list_records
+        skipped = False
+
+        async def racing_list[R: Record](kind: type[R], query: RecordQuery) -> list[R]:
+            nonlocal skipped
+            if kind is AuditCheckpoint and not skipped:
+                skipped = True
+                return []
+            return await real_list(kind, query)
+
+        monkeypatch.setattr(db, "list_records", racing_list)
+        with pytest.raises(Conflict):
+            await write_checkpoint(db, "hub", private, clock)
+
+
 def test_the_hash_covers_by_proof_and_keep_until() -> None:
     from datetime import UTC, datetime
 
