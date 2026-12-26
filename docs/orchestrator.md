@@ -370,7 +370,9 @@ more than one in the list: with one, the agent waits as before. A session belong
 it started with; after a switch the task goes on in a new session in the same worktree, with the
 task's notes. `udl orch runners rename-sign-in`, `udl orch runners remove-sign-in` (it asks when
 agents use it) and `udl orch runners logout` take `--sign-in` too. A rule on
-`sign_in:<machine>/<harness>/<name>` keeps one plan for some people or agents.
+`sign_in:<machine>/<harness>/<name>` keeps one plan for some people or agents; changing an agent
+or a chat to a sign-in it may not use is refused. Usage is counted per sign-in, and the usage
+line names the sign-in its session uses.
 
 ### 3. The project, and its repo
 
