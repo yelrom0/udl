@@ -436,6 +436,43 @@ async def test_a_branch_set_back_to_an_older_commit_still_arrives_on_the_host(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(("first", "second"), [("fix", "fix/x"), ("fix/x", "fix")])
+async def test_a_fetch_replaces_one_branch_with_another_whose_name_contains_it(
+    service: UDLService,
+    tmp_path: Path,
+    server: _GitServer,
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    second: str,
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(checkout))
+    base = _git(checkout, "rev-parse", "HEAD")
+    bare = server.root / "acme" / "widgets.git"
+    _git(bare, "update-ref", f"refs/heads/{first}", base)
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
+    assert _git(checkout, "rev-parse", f"refs/remotes/origin/{first}") == base
+
+    _git(checkout, "config", "user.email", "a@b.test")
+    _git(checkout, "config", "user.name", "A")
+    (checkout / "second.txt").write_text("second\n")
+    _git(checkout, "add", "second.txt")
+    _git(checkout, "commit", "-m", "second")
+    moved = _git(checkout, "rev-parse", "HEAD")
+    _git(bare, "update-ref", "-d", f"refs/heads/{first}")
+    # (The host needs the commit: push it to the bare repo with a bundle, as GitHub would.)
+    _git(checkout, "push", str(bare), f"HEAD:refs/heads/{second}")
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
+
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(checkout, "rev-parse", "--verify", f"refs/remotes/origin/{first}")
+    assert _git(checkout, "rev-parse", f"refs/remotes/origin/{second}") == moved
+
+
+@pytest.mark.anyio
 async def test_a_fetch_prunes_only_deleted_origin_branches(
     service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

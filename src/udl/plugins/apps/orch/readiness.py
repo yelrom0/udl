@@ -215,6 +215,7 @@ def readiness(
     tasks: Mapping[str, str],
     manager: str | None = None,
     approval: ManagerVerdict | None = None,
+    app_slug: str | None = None,
 ) -> Readiness:
     """Whether `pull` may be merged for `task`, and why not.
 
@@ -229,6 +230,7 @@ def readiness(
         tasks=tasks,
         manager=manager,
         approval=approval,
+        app_slug=app_slug,
     )
     held = task.hold is not None and not blockers
     if task.hold is not None:
@@ -251,6 +253,7 @@ def _blockers(
     tasks: Mapping[str, str],
     manager: str | None = None,
     approval: ManagerVerdict | None = None,
+    app_slug: str | None = None,
 ) -> tuple[list[str], list[str], list[PendingKind]]:
     """Why `pull` may not be merged, in the order a person would look at them (before the
     hold, which is udl's own decision and not GitHub's), and which of them are only a matter of
@@ -290,7 +293,7 @@ def _blockers(
             )
         ]
         if bots:
-            who = pull.author or "the app's bot user"
+            who = pull.author or (f"{app_slug}[bot]" if app_slug else "the app's bot user")
             line += (
                 f" ({who} is not named in allowed_bots in {', '.join(bots)}:"
                 f" add {who} to allowed_bots in the workflow)"
