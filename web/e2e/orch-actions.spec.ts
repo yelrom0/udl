@@ -23,12 +23,11 @@ const COMMAND =
 	"udl --hub tracker-read --workspace default --project udl orch tasks show 45.20 --long-option=the-whole-command";
 
 const TEXT = [
-	"Run the check, then look at the result:",
+	"1. Run the check:",
 	"",
-	`\`\`\`\n${COMMAND}\n\`\`\``,
+	`   \`\`\`\n   ${COMMAND}\n   \`\`\``,
 	"",
-	"- one",
-	"- two",
+	"2. Look at the result.",
 	"",
 	"[the task](https://github.com/yelrom0/udl/issues/45)",
 ].join("\n");

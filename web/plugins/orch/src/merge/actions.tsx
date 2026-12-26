@@ -9,7 +9,7 @@
  */
 
 import type { UIContext } from "@udl/ui-sdk";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Markdown } from "../markdown";
 import type { Action } from "../model";
 import { workspaceHref } from "../workspace";
@@ -93,17 +93,36 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 	const [failed, setFailed] = useState<string | null>(null);
 	const [said, setSaid] = useState<string | null>(null);
 	// (Coming in at `#A-1`, from the inbox or the bell: the to-do is scrolled into view, also
-	// when the list only arrives after the page opened.)
+	// when the list only arrives after the page opened — once per address, so a later read of
+	// the list does not pull the page back while somebody reads or types elsewhere.)
+	const scrolled = useRef<string | null>(null);
 	useEffect(() => {
-		const hash = window.location.hash;
-		if (actions.length === 0 || !hash.startsWith("#")) {
-			return;
-		}
-		const id = decodeURIComponent(hash.slice(1));
-		if (!actions.some((one) => one.key === id)) {
-			return;
-		}
-		document.getElementById(id)?.scrollIntoView({ block: "center" });
+		const follow = (): void => {
+			const hash = window.location.hash;
+			if (actions.length === 0 || !hash.startsWith("#") || scrolled.current === hash) {
+				return;
+			}
+			let id: string;
+			try {
+				id = decodeURIComponent(hash.slice(1));
+			} catch {
+				return;
+			}
+			if (!actions.some((one) => one.key === id)) {
+				return;
+			}
+			const found = document.getElementById(id);
+			if (found === null) {
+				return;
+			}
+			scrolled.current = hash;
+			found.scrollIntoView({ block: "center" });
+		};
+		follow();
+		window.addEventListener("hashchange", follow);
+		return () => {
+			window.removeEventListener("hashchange", follow);
+		};
 	}, [actions]);
 
 	const finish = async (key: string, result: string): Promise<void> => {

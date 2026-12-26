@@ -77,4 +77,56 @@ describe("<Markdown>", () => {
 		const pre = screen.getByText("x".repeat(400)).closest("pre");
 		expect(pre?.className).toContain("overflow-x-auto");
 	});
+
+	it("gives each block in a numbered list its own button and keeps the list whole", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(
+			<Markdown
+				text={[
+					"1. Run this:",
+					"",
+					"   ```",
+					"   first",
+					"   ```",
+					"",
+					"2. Then this:",
+					"",
+					"   ```",
+					"   second",
+					"   ```",
+				].join("\n")}
+			/>,
+		);
+
+		expect(screen.getAllByRole("listitem")).toHaveLength(2);
+		const blocks = screen.getAllByRole("button", { name: "Copy code block" });
+		const first = blocks[0];
+		const second = blocks[1];
+		if (first === undefined || second === undefined) {
+			throw new Error("both code blocks have a copy button");
+		}
+		fireEvent.click(first);
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("first\n");
+		});
+		expect(first.getAttribute("aria-label")).toBe("Copied");
+		expect(second.getAttribute("aria-label")).toBe("Copy code block");
+		fireEvent.click(second);
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("second\n");
+		});
+		expect(second.getAttribute("aria-label")).toBe("Copied");
+	});
+
+	it("gives a code block in a quote its button too", async () => {
+		const writeText = vi.fn(async () => undefined);
+		clipboard({ writeText });
+		render(<Markdown text={"> Note:\n>\n> ```\n> quoted\n> ```"} />);
+
+		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith("quoted\n");
+		});
+	});
 });

@@ -595,6 +595,43 @@ describe("To action, coming in at a to-do (#A-1) (45.20)", () => {
 			expect(scrolled).toContain("A-1");
 		});
 	});
+
+	it("scrolls once per address, not at every refresh, and again when the address changes", async () => {
+		const scrolled = scrolls();
+		window.history.replaceState({}, "", "/ui/p/orch/actions#A-1");
+		const fake = draw();
+		const { rerender } = render(
+			<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />,
+		);
+		await waitFor(() => {
+			expect(scrolled).toEqual(["A-1"]);
+		});
+		// (The list is read again: a new row appears, and the page stays where it is.)
+		rerender(
+			<Actions
+				actions={[ACTION, { ...ACTION, key: "A-2", title: "Another one" }]}
+				ctx={fake.ctx}
+				project="udl"
+				refresh={again(fake)}
+			/>,
+		);
+		expect(scrolled).toEqual(["A-1"]);
+		// (The address changes while the page is open: it follows the new one.)
+		window.history.replaceState({}, "", "/ui/p/orch/actions#A-2");
+		window.dispatchEvent(new Event("hashchange"));
+		await waitFor(() => {
+			expect(scrolled).toEqual(["A-1", "A-2"]);
+		});
+	});
+
+	it("draws the page when the address is broken (#%)", () => {
+		scrolls();
+		window.history.replaceState({}, "", "/ui/p/orch/actions#%");
+		const fake = draw();
+		render(<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />);
+
+		expect(screen.getByText("Look at the pull")).toBeTruthy();
+	});
 });
 
 /** The inbox the page reads, as `orch_inbox` sends it. */
