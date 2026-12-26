@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { gotoWorkspace, SIGNED_IN, SIGNED_OUT } from "./helpers";
 
@@ -70,7 +71,9 @@ for (const size of [
 test.describe("signed out", () => {
 	test.use({ storageState: SIGNED_OUT });
 
-	test("the login page draws the logo as its udl heading and names the icons", async ({ page }) => {
+	test("the login page draws the logo as its udl heading and names the icons", async ({
+		page,
+	}, testInfo) => {
 		await page.goto("/ui/login");
 
 		const heading = page.getByRole("heading", { level: 1, name: "udl", exact: true });
@@ -78,5 +81,19 @@ test.describe("signed out", () => {
 		await expect(heading.locator('svg[role="img"][aria-label="udl"]')).toBeVisible();
 		await expect(heading).not.toContainText("udl");
 		await iconLinksLoad(page);
+		const shots = process.env.UDL_E2E_SHOTS?.trim();
+		if (shots) {
+			mkdirSync(shots, { recursive: true });
+			const theme =
+				(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) ??
+				testInfo.project.name;
+			for (const width of [1280, 360]) {
+				await page.setViewportSize({ width, height: width === 360 ? 800 : 900 });
+				await page.screenshot({
+					path: `${shots}/45.17-final-sign-in-${width}-${theme}.png`,
+					fullPage: true,
+				});
+			}
+		}
 	});
 });
