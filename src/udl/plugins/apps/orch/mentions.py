@@ -740,9 +740,7 @@ class Mentions:
             allowed = await self._may_run(run) if is_harness else await self._may_read(run)
             if not allowed:
                 return None
-            asker = run.asker or await reading.principal_for(
-                self._service, self._records, run.asked_by
-            )
+            asker = await reading.principal_for(self._service, self._records, run.asked_by)
             if asker is None:
                 return None
             return PeoplePrincipal(
