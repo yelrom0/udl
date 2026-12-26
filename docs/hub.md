@@ -173,9 +173,9 @@ docker compose exec udl udl hosts check buildbox
 ```
 
 `udl hosts check` says whether it could reach the host, what system it runs, and which of `git`,
-`gh`, `claude` and `opencode` are installed there. When it cannot check, it says which of the
-three is missing: no `ssh` program on the hub's machine, the name is not in `/data/.ssh/config`,
-or the host refused the key.
+`gh`, `claude` and `opencode` are installed there. When it recognises the cause, it names it: no
+`ssh` program on the hub's machine, the name is not in `/data/.ssh/config`, or the host refused
+the key. Otherwise it shows what ssh said.
 
 ## Data, backups and restores
 

@@ -175,6 +175,7 @@ class Hosts:
     async def check(self, name: str) -> HostCheck:
         """Run `uname -a` on the host, then look for the tools the runners need: whether udl can
         act there at all, and what it has."""
+        self._service.require_local()
         host = await self.get(name)
         if host.transport is HostTransport.SSH and shutil.which("ssh") is None:
             return HostCheck(
@@ -185,7 +186,7 @@ class Hosts:
                     "Install an SSH client (the udl image includes one)."
                 ),
             )
-        shell = await self.shell(name)
+        shell = self.shell_of(host)
         try:
             uname = await shell.run(["uname", "-a"])
         except Exception as e:  # noqa: BLE001 - (any failure is reported, not raised)
@@ -247,11 +248,15 @@ class Hosts:
     @staticmethod
     def _ssh_failure(host: Host, said: str) -> str | None:
         """What an SSH failure means, in words, or None to keep ssh's own words: a refused key,
-        or an unresolved name that has no Host entry in the ssh config. The connection is always
+        or an unresolved name that has no Host entry in the ssh config. Only a connection that
+        ssh itself refused is explained (its messages start with `Could not reach the host over
+        SSH`); a command that ran on a reached host keeps its own words. The connection is always
         tried first, since ssh also reaches a host through an Include, a Match block, Host * or
-        a plain name or address."""
+        a plain name or address; Include files are not read here, so the answer says so."""
+        if not said.startswith("Could not reach the host over SSH"):
+            return None
         ssh_name = host.ssh or host.name
-        if "Permission denied" in said or "publickey" in said:
+        if "Permission denied (" in said:
             return (
                 f"The SSH key for {ssh_name!r} was refused by the host (Permission denied)."
                 f" Put the key's public half in the other computer's authorized_keys, and"
@@ -261,8 +266,9 @@ class Hosts:
             config = _ssh_config_path()
             if _ssh_config_names(ssh_name, config) is False:
                 return (
-                    f"The name {ssh_name!r} is not in {config}: add a 'Host {ssh_name}' entry "
-                    f"there (with HostName, User and IdentityFile). ssh said: {said}"
+                    f"The name {ssh_name!r} has no 'Host {ssh_name}' entry in {config} "
+                    f"(included files are not read): add one there (with HostName, User and "
+                    f"IdentityFile). ssh said: {said}"
                 )
         return None
 
@@ -294,11 +300,10 @@ def _ssh_config_path() -> Path:
 
 
 def _ssh_config_names(name: str, config: Path) -> bool | None:
-    """Whether `config` has a Host entry naming `name` (a wildcard `*` alone is not a name).
-    None when the config cannot be read (no permission, a folder)."""
+    """Whether `config` has a Host entry naming `name` (a wildcard `*` alone is not a name, and
+    a negated pattern excludes a host). None when the config cannot be read (no permission, a
+    folder). Include files are not read."""
     try:
-        if not config.exists():
-            return False
         text = config.read_text(errors="replace")
     except FileNotFoundError:
         return False
@@ -309,9 +314,14 @@ def _ssh_config_names(name: str, config: Path) -> bool | None:
         parts = line.split(None, 1)
         if len(parts) != 2 or parts[0].lower() != "host":
             continue
+        matched = False
+        excluded = False
         for pattern in parts[1].split():
-            if pattern == "*":
-                continue
-            if fnmatch.fnmatchcase(name, pattern):
-                return True
+            if pattern.startswith("!"):
+                if fnmatch.fnmatchcase(name, pattern[1:]):
+                    excluded = True
+            elif pattern != "*" and fnmatch.fnmatchcase(name, pattern):
+                matched = True
+        if matched and not excluded:
+            return True
     return False

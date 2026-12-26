@@ -56,6 +56,7 @@ from udl.process import (
     ProcessResult,
     close_pipes,
     run_process,
+    start_process,
     stop_process,
     wait_ended,
 )
@@ -657,13 +658,16 @@ async def _started(
     *argv: str, stdin: bytes | None, env: Mapping[str, str] | None, cwd: str | None
 ) -> asyncio.subprocess.Process:
     """A program started to be read as it prints (its stderr with its stdout, in order)."""
-    return await asyncio.create_subprocess_exec(
-        *argv,
-        stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        env=None if env is None else dict(env),
-        cwd=cwd,
+    return await start_process(
+        lambda: asyncio.create_subprocess_exec(
+            *argv,
+            stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=None if env is None else dict(env),
+            cwd=cwd,
+        ),
+        grace=GRACE.total_seconds(),
     )
 
 
@@ -712,8 +716,23 @@ async def _stopped(process: asyncio.subprocess.Process) -> None:
     and close its pipes once it has ended: a child it started can still hold the write end of
     its output, so asyncio would never see EOF and would leave the pipe's transport open until
     garbage collection (a ResourceWarning, 23.8)."""
-    await stop_process(process, GRACE.total_seconds())
-    close_pipes(process)
+
+    async def stop() -> None:
+        try:
+            await stop_process(process, GRACE.total_seconds())
+        finally:
+            close_pipes(process)
+
+    task = asyncio.ensure_future(stop())
+    interrupted: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as error:
+            interrupted = error
+    task.result()
+    if interrupted is not None:
+        raise interrupted
 
 
 def _checked(result: ProcessResult, *, program: str, via_ssh: bool = False) -> ProcessResult:
@@ -752,11 +771,14 @@ async def _forwarded_ssh(host: Host, port: int) -> AsyncGenerator[str]:
     # open — and a ProxyCommand or ProxyJump helper from ~/.ssh/config can hold one open long
     # after ssh itself has ended, which is a warning at the next collection, not a tunnel.)
     with tempfile.TemporaryFile() as errors:
-        process = await asyncio.create_subprocess_exec(
-            *argv,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=errors,
+        process = await start_process(
+            lambda: asyncio.create_subprocess_exec(
+                *argv,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=errors,
+            ),
+            grace=GRACE.total_seconds(),
         )
         try:
             await _tunnel_up(process, errors, local)
@@ -1087,13 +1109,16 @@ class LocalShell:
         """Start a program on this machine to be talked to."""
         command = _command(argv, cwd, env, secret_env, None)
         _check_cwd(command)
-        process = await asyncio.create_subprocess_exec(
-            *command.argv,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            env=_environment(command, self.host),
-            cwd=command.cwd,
+        process = await start_process(
+            lambda: asyncio.create_subprocess_exec(
+                *command.argv,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                env=_environment(command, self.host),
+                cwd=command.cwd,
+            ),
+            grace=GRACE.total_seconds(),
         )
         # (A local program reads its secrets from its environment, so nothing is written first.)
         return _Interaction(process, within or DEFAULT_TIMEOUT)
@@ -1226,11 +1251,14 @@ class SshShell:
     ) -> Interaction:
         """Start a program on the host to be talked to (over SSH)."""
         command = _command(argv, cwd, env, secret_env, None)
-        process = await asyncio.create_subprocess_exec(
-            *ssh_argv(self.host, command),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
+        process = await start_process(
+            lambda: asyncio.create_subprocess_exec(
+                *ssh_argv(self.host, command),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            ),
+            grace=GRACE.total_seconds(),
         )
         await _write(process, _secrets(command))  # (the remote shell's secret lines)
         return _Interaction(process, within or DEFAULT_TIMEOUT)

@@ -249,6 +249,9 @@ def _apt_problems(text: str) -> list[str]:
         problems.append("apt-get without a fixed Debian snapshot archive")
     if not re.search(r"\[signed-by=/usr/share/keyrings/debian-archive-keyring\.gpg\]", text):
         problems.append("the snapshot source is not checked by Debian's archive keyring")
+    for url in re.findall(r"(?<![\w.])deb\s+(?:\[[^\]]*\]\s+)?(\S+)", text):
+        if not re.fullmatch(r"https://snapshot\.debian\.org/archive/debian/\d{8}T\d{6}Z/", url):
+            problems.append(f"an apt source is not the fixed Debian snapshot: {url}")
     for line in text.splitlines():
         match = re.search(r"apt-get\s+install\b(.*)", line)
         if not match:
@@ -283,6 +286,32 @@ def test_an_unpinned_apt_line_still_fails(line: str, bad: bool) -> None:
     problems = _apt_problems(text)
 
     assert any("not pinned by version" in problem for problem in problems) is bad
+
+
+@pytest.mark.parametrize(
+    ("extra", "bad"),
+    [
+        ("", False),
+        (
+            ' && echo "deb http://deb.debian.org/debian trixie main"'
+            " > /etc/apt/sources.list.d/extra.list",
+            True,
+        ),
+    ],
+)
+def test_another_apt_source_beside_the_snapshot_fails(extra: str, bad: bool) -> None:
+    text = (
+        "RUN echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] "
+        "https://snapshot.debian.org/archive/debian/20261201T000000Z/ trixie main' "
+        "> /etc/apt/sources.list \\\n"
+        " && apt-get install -y openssh-client=1:10.0p1-7+deb13u4 \\\n"
+        " && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*"
+        f"{extra}\n"
+    )
+
+    problems = _apt_problems(text)
+
+    assert any("fixed Debian snapshot" in problem for problem in problems) is bad
 
 
 def test_an_apt_line_not_from_a_snapshot_fails() -> None:
