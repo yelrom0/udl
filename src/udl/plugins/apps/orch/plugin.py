@@ -361,19 +361,26 @@ from udl.plugins.apps.orch.usage import (
 )
 from udl.plugins.registry import AI
 from udl.plugins.runners.manage import (
+    AddSignInRequest,
     Harnesses,
     InstallRunnerRequest,
     ListRunnersRequest,
+    ListSignInsRequest,
     LoginAttempt,
     LoginReplyRequest,
     LoginStatus,
     LoginStatusRequest,
     LogoutRunnerRequest,
+    RemoveSignInRequest,
+    RenameSignInRequest,
     RunnerInstalled,
     RunnerSetup,
     RunnerSignedOut,
     RunnerStatusList,
     SetupRunnerRequest,
+    SignInInfo,
+    SignInList,
+    SignInRemoved,
     StartLoginRequest,
 )
 from udl.plugins.secrets.base import SecretField, SecretStore, load_secrets
@@ -1229,6 +1236,28 @@ def _set_agent_resource(request: BaseModel) -> Touches:
     return Touches(on=on, beside=tuple(beside))
 
 
+async def _sign_ins_anywhere_resource(service: PermissionService, request: BaseModel) -> str:
+    """Listing sign-ins: the operation filters its own answer to what the caller may read."""
+    del service, request
+    return ANYWHERE
+
+
+async def _sign_in_resource(service: PermissionService, request: BaseModel) -> str:
+    """A sign-in's own resource: `sign_in:<machine>/<harness>/<name>`."""
+    del service
+    host = getattr(request, "host", None)
+    runner = getattr(request, "runner", None)
+    name = getattr(request, "sign_in", None) or getattr(request, "name", None) or "Default"
+    if isinstance(host, str) and host and isinstance(runner, str) and runner:
+        return f"sign_in:{host}/{runner}/{name}"
+    return WORKSPACE
+
+
+async def _sign_in_login_resource(service: PermissionService, request: BaseModel) -> str:
+    """A sign-in attempt or sign-out, by its sign-in resource."""
+    return await _sign_in_resource(service, request)
+
+
 async def _login_host_resource(service: PermissionService, request: BaseModel) -> str:
     """A sign-in attempt's host, looked up from the attempt id (workspace when unknown)."""
     id_ = getattr(request, "id", None)
@@ -1440,6 +1469,12 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     ),
     "runner_login_reply": _login_host_resource,
     "runner_login_status": _login_host_resource,
+    "list_sign_ins": _sign_ins_anywhere_resource,
+    "add_sign_in": _sign_in_resource,
+    "rename_sign_in": _sign_in_resource,
+    "remove_sign_in": _sign_in_resource,
+    "runner_login": _sign_in_login_resource,
+    "runner_logout": _sign_in_login_resource,
     # Sessions: the agent's and the project's.
     "get_session": _session_resource,
     "stop_session": _session_resource,
@@ -1955,6 +1990,49 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=OperationHints(admin=True, destructive=True, local=True),
                 cli=CLISpec(path=(*_RUNNERS, "logout"), arguments=("host", "runner", "confirm")),
                 ui=UISpec(group="Machines", order=6),
+            ),
+            cls.operation(
+                "list_sign_ins",
+                title="List harness sign-ins",
+                hints=OperationHints(
+                    read_only=True, open_world=True, local=True, filters_itself=True
+                ),
+                cli=CLISpec(
+                    path=(*_RUNNERS, "sign-ins"),
+                    options={"host": "--host", "runner": "--runner"},
+                ),
+                ui=UISpec(group="Machines", order=7),
+            ),
+            cls.operation(
+                "add_sign_in",
+                title="Add a sign-in",
+                hints=OperationHints(local=True),
+                cli=CLISpec(
+                    path=(*_RUNNERS, "add-sign-in"),
+                    arguments=("host", "runner", "name"),
+                ),
+                ui=UISpec(group="Machines", order=8),
+            ),
+            cls.operation(
+                "rename_sign_in",
+                title="Rename a sign-in",
+                hints=OperationHints(local=True),
+                cli=CLISpec(
+                    path=(*_RUNNERS, "rename-sign-in"),
+                    arguments=("host", "runner", "name", "new_name"),
+                ),
+                ui=UISpec(group="Machines", order=9),
+            ),
+            cls.operation(
+                "remove_sign_in",
+                title="Remove a sign-in",
+                hints=OperationHints(destructive=True, local=True),
+                cli=CLISpec(
+                    path=(*_RUNNERS, "remove-sign-in"),
+                    arguments=("host", "runner", "name"),
+                    options={"force": "--force"},
+                ),
+                ui=UISpec(group="Machines", order=10),
             ),
             cls.operation(
                 "host_health",
@@ -2763,6 +2841,25 @@ class Orch(AppPlugin[OrchSettings]):
             raise ConfigError(
                 f"The model {merged_model!r} cannot also be one of {request.name!r}'s fallbacks"
             )
+        if request.sign_ins is not None:
+            if len(set(request.sign_ins)) != len(request.sign_ins):
+                raise NotAllowed("sign_ins may not repeat a sign-in")
+            if "Default" in request.sign_ins:
+                raise NotAllowed(
+                    "'Default' is the harness's present sign-in, not a named one",
+                    hint="Leave sign_ins empty to use Default, or name added sign-ins.",
+                )
+            check_host = request.host or (found.host if found is not None else "local")
+            check_runner = request.runner or (found.runner if found is not None else None)
+            if check_runner is not None:
+                for sign_in in request.sign_ins:
+                    try:
+                        await self.harnesses.sign_in_record(check_host, check_runner, sign_in)
+                    except DoesNotExist as error:
+                        raise NotAllowed(
+                            f"There is no sign-in {sign_in!r} for {check_runner} on {check_host}",
+                            hint="Add it first with orch_add_sign_in, or use Default.",
+                        ) from error
         if found is None:
             if request.title is None or request.runner is None:
                 raise NotAllowed(
@@ -3322,6 +3419,26 @@ class Orch(AppPlugin[OrchSettings]):
     async def runner_logout(self, request: LogoutRunnerRequest) -> RunnerSignedOut:
         """Sign a harness out (its `confirm` names `<host>/<runner>`, so it is never a typo)."""
         return await self.harnesses.logout(request)
+
+    async def list_sign_ins(self, request: ListSignInsRequest) -> SignInList:
+        """Every harness sign-in on the requested machines and harnesses, with its folder,
+        health and the agents that use it (62.12)."""
+        return await self.harnesses.list_sign_ins(request)
+
+    async def add_sign_in(self, request: AddSignInRequest) -> SignInInfo:
+        """Make a named harness sign-in with its own folder under
+        `~/.local/share/udl/sign-ins/<harness>/<name>`, mode 0700 (62.12)."""
+        return await self.harnesses.add_sign_in(request)
+
+    async def rename_sign_in(self, request: RenameSignInRequest) -> SignInInfo:
+        """Rename a named harness sign-in: its folder moves with it, and the agents that use
+        it follow (62.12)."""
+        return await self.harnesses.rename_sign_in(request)
+
+    async def remove_sign_in(self, request: RemoveSignInRequest) -> SignInRemoved:
+        """Remove a named harness sign-in and its folder; refuses while agents use it unless
+        `force` (62.12)."""
+        return await self.harnesses.remove_sign_in(request)
 
     async def provider_keys(self, db: DBManager, secrets: SecretStore) -> dict[str, str]:
         """The provider keys a harness's environment is given when it is set up: the ones of the

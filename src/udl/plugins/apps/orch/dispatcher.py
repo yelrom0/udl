@@ -1436,9 +1436,10 @@ class Dispatcher:
             memory=self._settings.session_memory,
             unit=unit_name("udl-session", agent.name),
         )
-        runner = await self._harnesses.runner(agent.host, agent.runner)
+        sign_in = agent.sign_ins[0] if agent.sign_ins else "Default"
+        runner = await self._harnesses.runner(agent.host, agent.runner, sign_in)
         ref = await runner.start(spec)
-        self._harnesses.started(agent.host, agent.runner, ref.id, on=runner)
+        self._harnesses.started(agent.host, agent.runner, ref.id, on=runner, sign_in=sign_in)
         made = await sessions.save_session(
             stored.AgentSession(
                 agent=agent.name,
@@ -2222,7 +2223,10 @@ class Dispatcher:
         """Whether the session's harness has stopped it: a runner udl cannot reach, or a stop it
         refuses, is logged and answered `False` (the next turn's end tries again)."""
         try:
-            runner = await self._harnesses.runner_for(agent.host, agent.runner, session.ref.id)
+            sign_in = agent.sign_ins[0] if agent.sign_ins else "Default"
+            runner = await self._harnesses.runner_for(
+                agent.host, agent.runner, session.ref.id, sign_in
+            )
             await runner.stop(session.ref)
         except PluginError, UDLError:
             log.warning("stopping %s's session failed", agent.name, exc_info=True)
@@ -2488,7 +2492,8 @@ class Turns:
         session = await sessions.save_session(
             current.model_copy(update={"state": SessionState.RUNNING})
         )
-        runner = await self._harnesses.runner_for(agent.host, agent.runner, session.ref.id)
+        sign_in = agent.sign_ins[0] if agent.sign_ins else "Default"
+        runner = await self._harnesses.runner_for(agent.host, agent.runner, session.ref.id, sign_in)
         ended: TurnEnded | None = None
         limited: RunnerLimited | None = None
         failed: RunnerFailed | None = None

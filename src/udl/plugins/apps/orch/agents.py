@@ -50,7 +50,7 @@ from pydantic import (
 # Local Imports
 from udl.config import Duration
 from udl.db.models import JsonObject, utcnow
-from udl.db.records import Name
+from udl.db.records import Name, SignInName
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch.models import (
     AgentRole,
@@ -257,6 +257,8 @@ class Agent(_Model):
     """How it is shown (e.g. deepseek-b)."""
     runner: Name
     """The runner plugin that starts its sessions (e.g. claude-code)."""
+    sign_ins: list[SignInName] = Field(default_factory=list[SignInName])
+    """The named sign-ins its sessions may use (62.12); empty: only the Default one."""
     runner_options: JsonObject = Field(default_factory=dict)
     """What its runner is given (its own options' fields; a secret is a reference)."""
     model: str = ""
@@ -560,6 +562,8 @@ class SetAgentRequest(_Model):
     """How it is shown."""
     runner: Name | None = None
     """The runner plugin that starts its sessions (e.g. claude-code)."""
+    sign_ins: list[SignInName] | None = None
+    """The named sign-ins its sessions may use (62.12); empty: only the Default one."""
     runner_options: JsonObject | None = None
     """What its runner is given (its own options' fields; a secret is a reference)."""
     model: str | None = None

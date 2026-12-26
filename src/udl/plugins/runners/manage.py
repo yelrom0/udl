@@ -16,10 +16,13 @@ the program is here or on another machine.
 
 # System Imports
 import asyncio
+import contextlib
 import re
+import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 from uuid import uuid4
 
@@ -27,8 +30,17 @@ from uuid import uuid4
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 # Local Imports
-from udl.errors import ConfigError, DoesNotExist, NotAllowed, PluginError, ToolUnavailable
-from udl.hosts.shell import DEFAULT_TIMEOUT, Host
+from udl.db.records import RecordQuery, SignInName
+from udl.errors import (
+    ConfigError,
+    DoesNotExist,
+    NotAllowed,
+    PluginError,
+    ToolUnavailable,
+    UDLError,
+)
+from udl.hosts.shell import DEFAULT_TIMEOUT, Host, HostShell, HostTransport
+from udl.plugins.apps.base import AppRecords
 from udl.plugins.registry import RUNNERS
 from udl.plugins.runners.base import (
     AnAgentRunner,
@@ -36,26 +48,35 @@ from udl.plugins.runners.base import (
     RunnerHealth,
     RunnerModel,
     RunnerOptions,
+    signed_in_shell,
 )
+from udl.plugins.runners.records import SignIn
 
 if TYPE_CHECKING:
     from udl.core.service import UDLService
     from udl.hosts.shell import Interaction
 
 __all__ = [
+    "AddSignInRequest",
     "Harnesses",
     "InstallRunnerRequest",
     "ListRunnersRequest",
+    "ListSignInsRequest",
     "LoginAttempt",
     "LoginReplyRequest",
     "LoginStatus",
     "LoginStatusRequest",
     "LogoutRunnerRequest",
+    "RemoveSignInRequest",
+    "RenameSignInRequest",
     "RunnerInstalled",
     "RunnerSetup",
     "RunnerStatus",
     "RunnerStatusList",
     "SetupRunnerRequest",
+    "SignInInfo",
+    "SignInList",
+    "SignInRemoved",
     "StartLoginRequest",
 ]
 
@@ -98,6 +119,99 @@ class ListRunnersRequest(_Model):
     """Only this host's (None: every host)."""
 
 
+class SignInInfo(_Model):
+    """One harness sign-in on one machine (62.12): its folder, health, and who uses it."""
+
+    host: str
+    """The machine it is on."""
+    runner: str
+    """The harness (`claude-code`, `codex`, `opencode`)."""
+    name: SignInName
+    """Its name; `Default` is the harness's present folder."""
+    folder: str = ""
+    """Its own folder (empty for Default)."""
+    default: bool = False
+    """Whether this is the built-in Default sign-in."""
+    signed_in: bool = False
+    """Whether the harness says it is signed in."""
+    account: str = ""
+    """The account the harness says it is signed in as."""
+    plan: str = ""
+    """The plan the harness says it is on."""
+    problems: list[str] = Field(default_factory=lambda: list[str]())
+    """What the harness's own doctor says is wrong."""
+    agents: list[str] = Field(default_factory=lambda: list[str]())
+    """The agents that use this sign-in."""
+    health: RunnerHealth | None = None
+    """The full health of this sign-in's folder, when it could be asked."""
+
+
+class SignInList(_Model):
+    """Every sign-in of the requested machines and harnesses."""
+
+    items: list[SignInInfo] = Field(default_factory=lambda: list[SignInInfo]())
+    """The sign-ins, by machine, harness, then name (Default first)."""
+
+
+class ListSignInsRequest(_Model):
+    """List harness sign-ins (62.12)."""
+
+    host: str | None = None
+    """Only this machine (None: every machine)."""
+    runner: str | None = None
+    """Only this harness (None: every harness)."""
+
+
+class AddSignInRequest(_Model):
+    """Make a named sign-in with its own folder under `~/.local/share/udl/sign-ins`."""
+
+    host: str
+    """The machine it is on."""
+    runner: str
+    """The harness."""
+    name: SignInName
+    """What it is called (`Work`, `Personal Plan`)."""
+
+
+class RenameSignInRequest(_Model):
+    """Rename a named sign-in; its folder moves with it."""
+
+    host: str
+    """The machine it is on."""
+    runner: str
+    """The harness."""
+    name: SignInName
+    """Its present name."""
+    new_name: SignInName
+    """Its new name."""
+
+
+class RemoveSignInRequest(_Model):
+    """Remove a named sign-in and its folder."""
+
+    host: str
+    """The machine it is on."""
+    runner: str
+    """The harness."""
+    name: SignInName
+    """Its name."""
+    force: bool = False
+    """Remove even when agents still use it (the answer names them first)."""
+
+
+class SignInRemoved(_Model):
+    """What removing a sign-in did."""
+
+    host: str
+    """The machine it was on."""
+    runner: str
+    """The harness."""
+    name: SignInName
+    """Its name."""
+    removed: bool = True
+    """Whether it is removed."""
+
+
 class RunnerStatus(_Model):
     """One harness on one host: what it is, whether it is signed in, and what it can run."""
 
@@ -109,6 +223,8 @@ class RunnerStatus(_Model):
     """Whether it is there, its version and account, and what is wrong."""
     models: list[RunnerModel] = Field(default_factory=lambda: list[RunnerModel]())
     """What it can run there (empty: it could not say)."""
+    sign_ins: list[SignInInfo] = Field(default_factory=lambda: list[SignInInfo]())
+    """The harness's sign-ins on this host (62.12)."""
 
 
 class RunnerStatusList(_Model):
@@ -175,6 +291,8 @@ class StartLoginRequest(_Model):
     """The runner's name."""
     provider: str | None = None
     """The provider to sign in to (an OAuth one), when the runner has several."""
+    sign_in: SignInName = "Default"
+    """Which sign-in to sign in to (`Default`: the harness's present folder)."""
 
 
 class LoginAttempt(_Model):
@@ -196,6 +314,8 @@ class LoginAttempt(_Model):
     """Whether it ended signed in (None: it has not ended)."""
     command: str | None = None
     """The command to run on the host, when the harness cannot be driven without a terminal."""
+    sign_in: SignInName = "Default"
+    """Which sign-in this attempt is for."""
 
 
 class LoginReplyRequest(_Model):
@@ -229,7 +349,10 @@ class LogoutRunnerRequest(_Model):
     runner: str
     """The runner's name."""
     confirm: str
-    """`<host>/<runner>`, so a sign-out is never a typo away."""
+    """`<host>/<runner>`, or `<host>/<runner>/<name>` for a named sign-in, so a sign-out is
+    never a typo away."""
+    sign_in: SignInName = "Default"
+    """Which sign-in to sign out of (`Default`: the harness's present folder)."""
 
 
 class RunnerSignedOut(_Model):
@@ -241,6 +364,8 @@ class RunnerSignedOut(_Model):
     """The runner's name."""
     signed_out: bool = True
     """Whether it is signed out now."""
+    sign_in: SignInName = "Default"
+    """Which sign-in was signed out."""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -263,6 +388,7 @@ class _Attempt:
         self.id = id_
         self.host = host
         self.runner = runner
+        self.sign_in = attempt.sign_in
         self.interaction = interaction
         self.attempt = attempt
         self.said = attempt.prompt
@@ -293,19 +419,21 @@ class Harnesses:
     def __init__(self, service: UDLService) -> None:
         self._service = service
         self._attempts: dict[str, _Attempt] = {}
-        self._limited: dict[tuple[str, str], AwareDatetime] = {}
-        """When each (host, runner)'s quota is back, as the dispatcher last saw it (27.7)."""
-        self._sessions: dict[tuple[str, str], set[str]] = {}
-        """The sessions running on each (host, runner): an update waits for them to end, and a
-        turn or a stop goes to the object the session is on (27.7)."""
-        self._runners: dict[tuple[str, str], _Made] = {}
-        """One runner object per (host, runner), with the options and host it was made from
-        (27.7): a real runner keeps each session's spec on the object, so a turn sent through a
+        self._limited: dict[tuple[str, str, str], AwareDatetime] = {}
+        """When each (host, runner, sign-in)'s quota is back, as the dispatcher last saw it."""
+        self._sessions: dict[tuple[str, str, str], set[str]] = {}
+        """The sessions running on each (host, runner, sign-in): an update waits for them to end,
+        and a turn or a stop goes to the object the session is on."""
+        self._runners: dict[tuple[str, str, str], _Made] = {}
+        """One runner object per (host, runner, sign-in), with the options and host it was made
+        from: a real runner keeps each session's spec on the object, so a turn sent through a
         second object would not find the session the first one started."""
-        self._retired: dict[tuple[str, str], list[_Made]] = {}
-        """The objects a change replaced, in order, each kept while its sessions run (27.7)."""
-        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
-        """One lock per (host, runner): two callers that arrive together make one object."""
+        self._retired: dict[tuple[str, str, str], list[_Made]] = {}
+        """The objects a change replaced, in order, each kept while its sessions run."""
+        self._locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+        """One lock per (host, runner, sign-in): two callers that arrive together make one."""
+        self._sign_in_checks: dict[tuple[str, str, str], RunnerHealth] = {}
+        """The health last read for each named sign-in, kept on the record (62.12)."""
 
     # -- reading -------------------------------------------------------------------------------
 
@@ -320,8 +448,15 @@ class Harnesses:
         for host in hosts:
             for name in self._names():
                 health, models = await self._checked(host.name, name)
+                sign_ins = await self._sign_ins_for(host.name, name)
                 items.append(
-                    RunnerStatus(host=host.name, runner=name, health=health, models=models)
+                    RunnerStatus(
+                        host=host.name,
+                        runner=name,
+                        health=health,
+                        models=models,
+                        sign_ins=sign_ins,
+                    )
                 )
         # (Every harness has its row, whatever went wrong: what could not be asked is in its
         # health's problems, where the listing shows it, not dropped from the listing.)
@@ -345,6 +480,9 @@ class Harnesses:
             health = RunnerHealth(
                 installed=False, problems=[f"udl could not ask it: {_why(failure)}"]
             )
+        health = health.model_copy(
+            update={"capabilities": sorted(getattr(runner, "capabilities", ()))}
+        )
         models: list[RunnerModel] = []
         try:
             models = await runner.models()
@@ -358,27 +496,29 @@ class Harnesses:
         """The runners udl has, sorted."""
         return [info.name for info in self._service.registry.plugins(RUNNERS)]
 
-    async def runner(self, host: str, name: str) -> AnAgentRunner:
-        """The runner called `name`, on the host called `host`, made from its settings. Raises
-        DoesNotExist for a host or runner there is not, ConfigError for settings that do not fit
-        it.
+    async def runner(self, host: str, name: str, sign_in: str = "Default") -> AnAgentRunner:
+        """The runner called `name`, on the host called `host`, made from its settings, for
+        `sign_in` (`Default`: the harness's present folder). Raises DoesNotExist for a host,
+        runner or named sign-in there is not, ConfigError for settings that do not fit it.
 
-        One object per (host, runner), kept for as long as its options and its host's record say
-        the same (27.7): a real runner keeps each session's spec on the object, so a second object
-        would not know the session the first one started. The lock is per (host, runner), so two
-        callers that arrive together do not each make one."""
-        key = (host, name)
+        One object per (host, runner, sign-in), kept for as long as its options and its host's
+        record say the same (27.7): a real runner keeps each session's spec on the object, so a
+        second object would not know the session the first one started. The lock is per
+        (host, runner, sign-in), so two callers that arrive together do not each make one."""
+        key = (host, name, sign_in)
         async with self._lock(key):
-            return await self._runner(key, host, name)
+            return await self._runner(key, host, name, sign_in)
 
-    def _lock(self, key: tuple[str, str]) -> asyncio.Lock:
+    def _lock(self, key: tuple[str, str, str]) -> asyncio.Lock:
         """The lock for `key` (made the first time it is asked for)."""
         lock = self._locks.get(key)
         if lock is None:
             lock = self._locks[key] = asyncio.Lock()
         return lock
 
-    async def _runner(self, key: tuple[str, str], host: str, name: str) -> AnAgentRunner:
+    async def _runner(
+        self, key: tuple[str, str, str], host: str, name: str, sign_in: str = "Default"
+    ) -> AnAgentRunner:
         """The object for `key`, made once and kept while its options and host say the same."""
         cls = self._service.registry.get(RUNNERS, name)
         try:
@@ -408,45 +548,83 @@ class Harnesses:
         # object it began on, and a new session begins on the new one.)
         if kept is not None:
             self._retired.setdefault(key, []).append(kept)
-        runner = cls(made, shell=self._service.hosts.shell_of(found), clock=self._service.clock)
+        shell = self._service.hosts.shell_of(found)
+        if sign_in != "Default":
+            record = await self._sign_in_record(host, name, sign_in)
+            variable = getattr(cls, "sign_in_variable", None)
+            if variable is None:
+                raise NotAllowed(f"{name} cannot hold several sign-ins")
+            shell = signed_in_shell(
+                shell,
+                variable=variable,
+                folder=record.folder,
+                drop=frozenset(getattr(cls, "auth_variables", ())),
+            )
+        runner = cls(made, shell=shell, clock=self._service.clock)
         self._runners[key] = _Made(runner=runner, options=made, host=found)
         return runner
 
-    async def runner_for(self, host: str, name: str, session: str) -> AnAgentRunner:
+    async def runner_for(
+        self, host: str, name: str, session: str, sign_in: str = "Default"
+    ) -> AnAgentRunner:
         """The runner a session belongs to: the object it was started on, when that one was
         replaced (27.7). A session udl does not know gets the current one.
 
         The current object is settled first (`_runner`, which retires the old one when the
         settings or the host changed), so a session whose turn is the first call after a change is
         routed to the object it began on, not to the new one."""
-        key = (host, name)
+        key = (host, name, sign_in)
         async with self._lock(key):
-            current = await self._runner(key, host, name)
+            current = await self._runner(key, host, name, sign_in)
             for made in self._retired.get(key, ()):
                 if session in made.sessions:
                     return made.runner
+            kept_current = self._runners.get(key)
+            if kept_current is not None and session in kept_current.sessions:
+                return current
+            # (A session started before a sign-in was renamed keeps its old object, which may be
+            # under any sign-in's key; look through the rest too.)
+            for other, retired in self._retired.items():
+                if other[:2] == (host, name) and other != key:
+                    for made in retired:
+                        if session in made.sessions:
+                            return made.runner
+            for other, made in self._runners.items():
+                if other[:2] == (host, name) and other != key and session in made.sessions:
+                    return made.runner
             return current
 
-    async def _health(self, host: str, name: str, runner: AnAgentRunner) -> RunnerHealth:
+    async def _health(
+        self, host: str, name: str, runner: AnAgentRunner, sign_in: str = "Default"
+    ) -> RunnerHealth:
         """The runner's health, with what the dispatcher last saw of its quota (27.7)."""
         health = await runner.health()
-        return health.model_copy(update={"limited_until": self._limited.get((host, name))})
+        return health.model_copy(update={"limited_until": self._limited.get((host, name, sign_in))})
 
-    def limited(self, host: str, runner: str, until: AwareDatetime | None) -> None:
+    def limited(
+        self, host: str, runner: str, until: AwareDatetime | None, sign_in: str = "Default"
+    ) -> None:
         """Note that the harness on `host` is out of quota until `until` (what the dispatcher
         sees, 27.7); None forgets it."""
+        key = (host, runner, sign_in)
         if until is None:
-            self._limited.pop((host, runner), None)
+            self._limited.pop(key, None)
         else:
-            self._limited[(host, runner)] = until
+            self._limited[key] = until
 
     def started(
-        self, host: str, runner: str, session: str, *, on: AnAgentRunner | None = None
+        self,
+        host: str,
+        runner: str,
+        session: str,
+        *,
+        on: AnAgentRunner | None = None,
+        sign_in: str = "Default",
     ) -> None:
         """Note that a session is running there (an update waits for it to end) and which object
         it is on — the one that started it, when the caller names it (27.7): a change settled
         between the start and this call must not move the session to the new object."""
-        key = (host, runner)
+        key = (host, runner, sign_in)
         self._sessions.setdefault(key, set()).add(session)
         if on is not None:
             # (The object that started it, by identity. `ended` may have pruned an empty retired
@@ -454,6 +632,10 @@ class Harnesses:
             # host says that object is not the current one, and `runner_for` only reads `sessions`.)
             for made in (self._runners.get(key), *self._retired.get(key, ())):
                 if made is not None and made.runner is on:
+                    made.sessions.add(session)
+                    return
+            for other, made in self._runners.items():
+                if other[:2] == (host, runner) and made.runner is on:
                     made.sessions.add(session)
                     return
             self._retired.setdefault(key, []).append(
@@ -466,26 +648,366 @@ class Harnesses:
 
     def ended(self, host: str, runner: str, session: str) -> None:
         """Note that a session has ended, and let a replaced object go when its last one does."""
-        key = (host, runner)
-        running = self._sessions.get(key)
-        if running is not None:
-            running.discard(session)
-        for made in self._retired.get(key, ()):
-            made.sessions.discard(session)
-        if not self._sessions.get(key):
-            self._retired.pop(key, None)
-        else:
-            self._retired[key] = [made for made in self._retired.get(key, ()) if made.sessions]
-            if not self._retired[key]:
-                self._retired.pop(key, None)
+        for key in list(self._sessions):
+            if key[:2] == (host, runner):
+                self._sessions[key].discard(session)
+                for made in self._retired.get(key, ()):
+                    made.sessions.discard(session)
+                if not self._sessions.get(key):
+                    self._retired.pop(key, None)
+                else:
+                    self._retired[key] = [
+                        made for made in self._retired.get(key, ()) if made.sessions
+                    ]
+                    if not self._retired[key]:
+                        self._retired.pop(key, None)
 
-    def retired(self, host: str, runner: str) -> bool:
+    def retired(self, host: str, runner: str, sign_in: str = "Default") -> bool:
         """Whether a replaced object is still kept for its running sessions (27.7)."""
-        return (host, runner) in self._retired
+        return any(key[:2] == (host, runner) for key in self._retired)
 
-    def running(self, host: str, runner: str) -> int:
-        """How many sessions are running there."""
-        return len(self._sessions.get((host, runner), ()))
+    def running(self, host: str, runner: str, sign_in: str | None = None) -> int:
+        """How many sessions are running there (all sign-ins unless one is named)."""
+        return sum(
+            len(sessions)
+            for key, sessions in self._sessions.items()
+            if key[:2] == (host, runner) and (sign_in is None or key[2] == sign_in)
+        )
+
+    # -- named sign-ins (62.12) ----------------------------------------------------------------
+
+    def _records(self) -> AppRecords:
+        """The app records where sign-ins are kept."""
+        return AppRecords(self._service.db)
+
+    async def _sign_in_records(self, host: str, runner: str) -> list[SignIn]:
+        """Every named sign-in of one harness on one machine."""
+        found = await self._records().list(
+            SignIn, RecordQuery(where={"machine": host, "harness": runner})
+        )
+        return sorted(found, key=lambda one: one.name.casefold())
+
+    async def _sign_in_record(self, host: str, runner: str, name: str) -> SignIn:
+        """One named sign-in, or DoesNotExist (never a fallback to Default)."""
+        for one in await self._sign_in_records(host, runner):
+            if one.name == name:
+                return one
+        raise DoesNotExist(
+            f"There is no sign-in {name!r} for {runner} on {host}",
+            hint="Add it first, or use the Default sign-in.",
+        )
+
+    async def sign_in_record(self, host: str, runner: str, name: str) -> SignIn:
+        """One named sign-in (raises DoesNotExist when there is none)."""
+        return await self._sign_in_record(host, runner, name)
+
+    def _capabilities(self, name: str) -> frozenset[str]:
+        """What the runner plugin says it can do beyond a turn."""
+        cls = self._service.registry.get(RUNNERS, name)
+        return frozenset(getattr(cls, "capabilities", ()))
+
+    async def _agents_using(self, host: str, runner: str, name: str) -> list[str]:
+        """The agents whose sessions use this sign-in."""
+        from udl.plugins.apps.orch import records as orch_records
+
+        agents = await self._records().list(orch_records.Agent)
+        return sorted(
+            agent.name
+            for agent in agents
+            if agent.host == host and agent.runner == runner and name in agent.sign_ins
+        )
+
+    async def _home(self, found: Host, shell: HostShell) -> str:
+        """The home folder of the host's user."""
+        if found.transport is HostTransport.LOCAL:
+            return str(Path.home())
+        made = await shell.run(["sh", "-c", 'printf "%s" "$HOME"'])
+        home = made.stdout.strip()
+        if not home.startswith("/"):
+            raise UDLError(f"Could not find the home folder on {found.name}")
+        return home
+
+    async def _make_folder(self, found: Host, shell: HostShell, folder: str) -> None:
+        """Make a sign-in's folder, mode 0700."""
+        if found.transport is HostTransport.LOCAL:
+
+            def make() -> None:
+                path = Path(folder)
+                path.mkdir(parents=True, exist_ok=True)
+                path.chmod(0o700)
+
+            await asyncio.to_thread(make)
+            return
+        await shell.run(
+            ["sh", "-c", 'umask 077; mkdir -p -- "$1" && chmod 700 -- "$1"', "sh", folder]
+        )
+
+    async def _move_folder(self, found: Host, shell: HostShell, old: str, new: str) -> None:
+        """Move a sign-in's folder to its new name."""
+        if found.transport is HostTransport.LOCAL:
+            await asyncio.to_thread(Path(old).rename, new)
+            return
+        await shell.run(["sh", "-c", 'mv -- "$1" "$2"', "sh", old, new])
+
+    async def _remove_folder(self, found: Host, shell: HostShell, folder: str) -> None:
+        """Remove a sign-in's folder (only under udl's sign-ins folder)."""
+        marker = "/.local/share/udl/sign-ins/"
+        if marker not in folder or ".." in Path(folder).parts:
+            raise NotAllowed(f"Refusing to remove {folder!r}: not a udl sign-in folder")
+        if found.transport is HostTransport.LOCAL:
+            await asyncio.to_thread(shutil.rmtree, folder, True)
+            return
+        await shell.run(["sh", "-c", 'rm -rf -- "$1"', "sh", folder])
+
+    async def _refresh_sign_in(self, record: SignIn) -> SignIn:
+        """Ask the harness about one named sign-in and keep what it says on the record."""
+        try:
+            runner = await self.runner(record.machine, record.harness, record.name)
+            health = await self._health(record.machine, record.harness, runner, record.name)
+        except _ASK_FAILED:
+            return record
+        updated = record.model_copy(
+            update={
+                "signed_in": health.signed_in,
+                "account": health.account or "",
+                "plan": health.plan or "",
+            }
+        )
+        if updated.model_dump(exclude={"updated_at", "created_at"}) != record.model_dump(
+            exclude={"updated_at", "created_at"}
+        ):
+            return await self._records().save(updated)
+        return record
+
+    async def _sign_ins_for(
+        self, host: str, runner: str, *, include_health: bool = True
+    ) -> list[SignInInfo]:
+        """The Default and named sign-ins of one harness on one machine, filtered to what the
+        caller may see (62.12)."""
+        items: list[SignInInfo] = []
+        allowed = await self._allowed_sign_ins()
+        if allowed is None or f"sign_in:{host}/{runner}/Default" in allowed:
+            health: RunnerHealth | None = None
+            if include_health:
+                try:
+                    default = await self.runner(host, runner)
+                    health = await self._health(host, runner, default)
+                except _ASK_FAILED:
+                    health = None
+            items.append(
+                SignInInfo(
+                    host=host,
+                    runner=runner,
+                    name="Default",
+                    default=True,
+                    signed_in=bool(health and health.signed_in),
+                    account=(health.account or "") if health else "",
+                    plan=(health.plan or "") if health else "",
+                    problems=list(health.problems) if health else [],
+                    health=health,
+                )
+            )
+        records = await self._sign_in_records(host, runner)
+        for record in records:
+            if allowed is not None and f"sign_in:{host}/{runner}/{record.name}" not in allowed:
+                continue
+            if include_health:
+                record = await self._refresh_sign_in(record)
+            health = None
+            if include_health:
+                try:
+                    one = await self.runner(host, runner, record.name)
+                    health = await self._health(host, runner, one, record.name)
+                except _ASK_FAILED:
+                    health = None
+            items.append(
+                SignInInfo(
+                    host=host,
+                    runner=runner,
+                    name=record.name,
+                    folder=record.folder,
+                    signed_in=bool(health.signed_in) if health else record.signed_in,
+                    account=(health.account or record.account) if health else record.account,
+                    plan=(health.plan or record.plan) if health else record.plan,
+                    problems=list(health.problems) if health else [],
+                    agents=await self._agents_using(host, runner, record.name),
+                    health=health,
+                )
+            )
+        return items
+
+    async def _allowed_sign_ins(self) -> frozenset[str] | None:
+        """The `sign_in:<host>/<runner>/<name>` resources the current caller may read, or None
+        when they may read the whole workspace (or there is no permission check)."""
+        from udl.people import principals
+        from udl.people.grants import ResourceFilter, needs_permission_check, statements_for
+
+        who = principals.current_principal.get()
+        if who is None or not needs_permission_check(who):
+            return None
+        statements = await statements_for(
+            who,
+            self._service.workspace,
+            hub=self._service.hub_db,
+            db=self._service.db,
+            registry=self._service.registry,
+        )
+        filter_ = ResourceFilter(statements, "orch.read")
+        if filter_.may_see("workspace"):
+            return None
+        # (A caller allowed sign-ins somewhere sees only those the filter lets through.)
+        allowed: set[str] = set()
+        for host in await self._service.hosts.all():
+            for runner in self._names():
+                for name in [
+                    "Default",
+                    *[r.name for r in await self._sign_in_records(host.name, runner)],
+                ]:
+                    resource = f"sign_in:{host.name}/{runner}/{name}"
+                    if filter_.may_see(resource):
+                        allowed.add(resource)
+        return frozenset(allowed)
+
+    async def list_sign_ins(self, request: ListSignInsRequest) -> SignInList:
+        """List harness sign-ins, with their folders, health and the agents that use them."""
+        hosts = (
+            [await self._service.hosts.get(request.host)]
+            if request.host
+            else (await self._service.hosts.all())
+        )
+        names = [request.runner] if request.runner else self._names()
+        items: list[SignInInfo] = []
+        for found in hosts:
+            for name in names:
+                items.extend(await self._sign_ins_for(found.name, name))
+        return SignInList(items=items)
+
+    async def add_sign_in(self, request: AddSignInRequest) -> SignInInfo:
+        """Make a named sign-in with its own folder, mode 0700, under
+        `~/.local/share/udl/sign-ins/<harness>/<name>`."""
+        if "several_sign_ins" not in self._capabilities(request.runner):
+            raise NotAllowed(
+                f"{request.runner} cannot hold several sign-ins",
+                hint="It keeps its one sign-in (Default).",
+            )
+        if request.name == "Default":
+            raise NotAllowed(
+                "'Default' is the harness's present sign-in",
+                hint="Pick another name for a new sign-in.",
+            )
+        existing = await self._sign_in_records(request.host, request.runner)
+        if any(one.name == request.name for one in existing):
+            raise NotAllowed(
+                f"There is already a sign-in {request.name!r} for {request.runner} on "
+                f"{request.host}",
+                hint="Pick another name, or sign in to it.",
+            )
+        found = await self._service.hosts.get(request.host)
+        shell = self._service.hosts.shell_of(found)
+        home = await self._home(found, shell)
+        folder = f"{home}/.local/share/udl/sign-ins/{request.runner}/{request.name}"
+        await self._make_folder(found, shell, folder)
+        saved = await self._records().save(
+            SignIn(
+                machine=request.host,
+                harness=request.runner,
+                name=request.name,
+                folder=folder,
+            )
+        )
+        return SignInInfo(
+            host=saved.machine,
+            runner=saved.harness,
+            name=saved.name,
+            folder=saved.folder,
+            signed_in=saved.signed_in,
+            account=saved.account,
+            plan=saved.plan,
+            agents=[],
+        )
+
+    async def rename_sign_in(self, request: RenameSignInRequest) -> SignInInfo:
+        """Rename a named sign-in, moving its folder and keeping the agents that use it."""
+        if request.name == "Default":
+            raise NotAllowed("The Default sign-in cannot be renamed")
+        record = await self._sign_in_record(request.host, request.runner, request.name)
+        if request.new_name == "Default":
+            raise NotAllowed("'Default' is the harness's present sign-in")
+        if request.new_name == request.name:
+            return await self._sign_in_info(record)
+        existing = await self._sign_in_records(request.host, request.runner)
+        if any(one.name == request.new_name for one in existing):
+            raise NotAllowed(
+                f"There is already a sign-in {request.new_name!r} for {request.runner} on "
+                f"{request.host}"
+            )
+        found = await self._service.hosts.get(request.host)
+        shell = self._service.hosts.shell_of(found)
+        folder = f"{Path(record.folder).parent}/{request.new_name}"
+        await self._move_folder(found, shell, record.folder, folder)
+        updated = await self._records().save(
+            record.model_copy(update={"name": request.new_name, "folder": folder})
+        )
+        from udl.plugins.apps.orch import records as orch_records
+
+        agents = await self._records().list(orch_records.Agent)
+        for agent in agents:
+            if request.name in agent.sign_ins:
+                names = [request.new_name if one == request.name else one for one in agent.sign_ins]
+                await self._records().save(agent.model_copy(update={"sign_ins": names}))
+        chats = await self._records().list(orch_records.Chat)
+        for chat in chats:
+            if (
+                chat.host == request.host
+                and chat.runner == request.runner
+                and chat.sign_in == request.name
+            ):
+                await self._records().save(chat.model_copy(update={"sign_in": request.new_name}))
+        return await self._sign_in_info(updated)
+
+    async def _sign_in_info(self, record: SignIn) -> SignInInfo:
+        """One named sign-in's info, with fresh health."""
+        health: RunnerHealth | None = None
+        try:
+            runner = await self.runner(record.machine, record.harness, record.name)
+            health = await self._health(record.machine, record.harness, runner, record.name)
+        except _ASK_FAILED:
+            health = None
+        return SignInInfo(
+            host=record.machine,
+            runner=record.harness,
+            name=record.name,
+            folder=record.folder,
+            signed_in=bool(health.signed_in) if health else record.signed_in,
+            account=(health.account or record.account) if health else record.account,
+            plan=(health.plan or record.plan) if health else record.plan,
+            problems=list(health.problems) if health else [],
+            agents=await self._agents_using(record.machine, record.harness, record.name),
+            health=health,
+        )
+
+    async def remove_sign_in(self, request: RemoveSignInRequest) -> SignInRemoved:
+        """Remove a named sign-in and its folder; refuses while agents use it unless `force`."""
+        if request.name == "Default":
+            raise NotAllowed(
+                "The Default sign-in is the harness's own and cannot be removed",
+                hint="Sign it out instead, or remove a named sign-in.",
+            )
+        record = await self._sign_in_record(request.host, request.runner, request.name)
+        agents = await self._agents_using(request.host, request.runner, request.name)
+        if agents and not request.force:
+            raise NotAllowed(
+                f"The sign-in {request.name!r} is used by " + ", ".join(agents),
+                hint="Change those agents to another sign-in first, or pass force to remove it "
+                "anyway.",
+            )
+        found = await self._service.hosts.get(request.host)
+        shell = self._service.hosts.shell_of(found)
+        await self._remove_folder(found, shell, record.folder)
+        await self._records().delete(SignIn, record.id)
+        return SignInRemoved(
+            host=request.host, runner=request.runner, name=request.name, removed=True
+        )
 
     # -- installing and setting up --------------------------------------------------------------
 
@@ -541,12 +1063,16 @@ class Harnesses:
         Raises NotAllowed while another attempt is running."""
         self._forget_finished()
         for attempt in self._attempts.values():
-            if (attempt.host, attempt.runner) == (request.host, request.runner):
+            if (attempt.host, attempt.runner, attempt.sign_in) == (
+                request.host,
+                request.runner,
+                request.sign_in,
+            ):
                 raise NotAllowed(
                     f"{request.runner} is already signing in on {request.host}",
                     hint=f"Its attempt is {attempt.id}: answer it, or wait for it to end.",
                 )
-        runner = await self.runner(request.host, request.runner)
+        runner = await self.runner(request.host, request.runner, request.sign_in)
         try:
             interaction = await runner.login(request.provider)
         except LoginByHand as by_hand:
@@ -556,6 +1082,7 @@ class Harnesses:
                 id=str(uuid4()),
                 host=request.host,
                 runner=request.runner,
+                sign_in=request.sign_in,
                 done=True,
                 ok=False,
                 prompt="\n".join(part for part in (by_hand.message, by_hand.hint) if part),
@@ -569,7 +1096,12 @@ class Harnesses:
                 attempt=attempt,
             )
             return attempt
-        attempt = LoginAttempt(id=str(uuid4()), host=request.host, runner=request.runner)
+        attempt = LoginAttempt(
+            id=str(uuid4()),
+            host=request.host,
+            runner=request.runner,
+            sign_in=request.sign_in,
+        )
         running = _Attempt(
             id_=attempt.id,
             host=request.host,
@@ -597,15 +1129,24 @@ class Harnesses:
         return LoginStatus(attempt=await self._read(running))
 
     async def logout(self, request: LogoutRunnerRequest) -> RunnerSignedOut:
-        """Sign a harness out. `confirm` must be `<host>/<runner>`, so it is never a typo."""
-        if request.confirm != f"{request.host}/{request.runner}":
+        """Sign a harness out. `confirm` must be `<host>/<runner>`, or `<host>/<runner>/<name>`
+        for a named sign-in, so it is never a typo."""
+        expected = f"{request.host}/{request.runner}"
+        if request.sign_in != "Default":
+            expected = f"{expected}/{request.sign_in}"
+        if request.confirm != expected:
             raise NotAllowed(
-                f"confirm says {request.confirm!r}, not {request.host}/{request.runner}",
-                hint="A sign-out names the host and runner it signs out.",
+                f"confirm says {request.confirm!r}, not {expected}",
+                hint="A sign-out names the host and runner (and sign-in, when named) it signs out.",
             )
-        runner = await self.runner(request.host, request.runner)
+        runner = await self.runner(request.host, request.runner, request.sign_in)
         await runner.logout()
-        return RunnerSignedOut(host=request.host, runner=request.runner)
+        if request.sign_in != "Default":
+            record = await self._sign_in_record(request.host, request.runner, request.sign_in)
+            await self._records().save(
+                record.model_copy(update={"signed_in": False, "account": "", "plan": ""})
+            )
+        return RunnerSignedOut(host=request.host, runner=request.runner, sign_in=request.sign_in)
 
     def attempt_host(self, id_: str) -> str | None:
         """The host a running sign-in attempt is on, or None when there is no such attempt."""
@@ -662,6 +1203,12 @@ class Harnesses:
             running.attempt = running.attempt.model_copy(
                 update={"prompt": running.said, "done": True, "ok": ok}
             )
+            if running.sign_in != "Default":
+                with contextlib.suppress(UDLError, PluginError):
+                    record = await self._sign_in_record(
+                        running.host, running.runner, running.sign_in
+                    )
+                    await self._refresh_sign_in(record)
 
     async def stop(self) -> None:
         """End every sign-in that is running (the service is going down)."""

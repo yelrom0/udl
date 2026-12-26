@@ -40,6 +40,7 @@ from typing import Annotated, Any, ClassVar, Final, Self, cast
 # Package Imports
 import pydantic
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -90,6 +91,7 @@ _UDL_KINDS: Final = (
     "udl.automations.schedules",
     # (An app's records: udl's own work tracking, kept like any other record.)
     "udl.plugins.apps.orch.records",
+    "udl.plugins.runners.records",
     "udl.fetch.ladder",
     "udl.fetch.models",
     "udl.hosts.shell",
@@ -106,6 +108,24 @@ NAME_LENGTH: Final = 100
 type Name = Annotated[str, StringConstraints(pattern=NAME_PATTERN, max_length=NAME_LENGTH)]
 """What names a record the user names (a subscription, an action...): letters, digits, `_`,
 `.`, `:` and `-`, starting with a letter or digit."""
+
+SIGN_IN_NAME_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$"
+
+
+def _no_dot_dot(value: str) -> str:
+    """A sign-in's name may not contain `..` (it is a folder name)."""
+    if ".." in value:
+        raise ValueError("a sign-in's name may not contain '..'")
+    return value
+
+
+type SignInName = Annotated[
+    str,
+    StringConstraints(pattern=SIGN_IN_NAME_PATTERN, max_length=64),
+    AfterValidator(_no_dot_dot),
+]
+"""A sign-in's name (62.12): letters, digits, spaces, `_`, `.` and `-`, up to 64; no `..`
+and no slash, since it is a folder name under `sign-ins/<harness>/`."""
 
 
 class Record(SQLModel):

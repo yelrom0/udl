@@ -168,6 +168,11 @@ class ClaudeCode(AgentRunner[ClaudeCodeOptions]):
     """Claude Code as a runner."""
 
     supports_only_udl_tools: ClassVar[bool] = True
+    capabilities: ClassVar[frozenset[str]] = frozenset({"several_sign_ins"})
+    sign_in_variable: ClassVar[str | None] = "CLAUDE_CONFIG_DIR"
+    auth_variables: ClassVar[frozenset[str]] = frozenset(
+        {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
+    )
 
     name: ClassVar[str] = "claude-code"
     options_model: ClassVar[type[RunnerOptions]] = ClaudeCodeOptions

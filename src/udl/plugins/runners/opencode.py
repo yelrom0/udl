@@ -390,6 +390,9 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
     """OpenCode 2 as a runner."""
 
     name: ClassVar[str] = "opencode"
+    capabilities: ClassVar[frozenset[str]] = frozenset({"several_sign_ins"})
+    sign_in_variable: ClassVar[str | None] = "XDG_DATA_HOME"
+    auth_variables: ClassVar[frozenset[str]] = frozenset()
     options_model: ClassVar[type[RunnerOptions]] = OpenCodeOptions
     requires: ClassVar[tuple[Requirement, ...]] = (Requirement.binary("opencode"),)
 
@@ -821,8 +824,19 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
     def _variables(self, spec: SessionSpec) -> dict[str, str]:
         """The session's environment: the spec's own, its secrets, and udl's MCP token. They are
         set on the session, never in a file, and a secret is in no argv."""
-        variables = dict(spec.env)
-        variables |= {name: secret.get_secret_value() for name, secret in spec.secret_env.items()}
+        from udl.plugins.runners.base import sign_in_env_of
+
+        variables = {
+            name: value
+            for name, value in spec.env.items()
+            if name not in self.auth_variables and name != self.sign_in_variable
+        }
+        variables |= {
+            name: secret.get_secret_value()
+            for name, secret in spec.secret_env.items()
+            if name not in self.auth_variables and name != self.sign_in_variable
+        }
+        variables |= dict(sign_in_env_of(self.shell))
         if spec.mcp is not None and spec.mcp.token is not None:
             variables[_TOKEN] = spec.mcp.token.get_secret_value()
         return variables
