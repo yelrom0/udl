@@ -72,6 +72,7 @@ NO_BUILD: Final = """\
 	<head>
 		<meta charset="utf-8" />
 		<title>udl</title>
+		<link rel="stylesheet" href="/api-docs/font.css" />
 	</head>
 	<body>
 		<h1>udl</h1>

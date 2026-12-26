@@ -118,6 +118,8 @@ from udl.plugins.apps.orch.checkout import CHECKOUT_BEHIND
 from udl.plugins.apps.orch.checkout import follow as follow_checkouts
 from udl.plugins.apps.orch.dispatcher import Dispatcher, Outcome, Turns
 from udl.plugins.apps.orch.events import (
+    ACTION_DROPPED,
+    ACTION_FINISHED,
     ACTION_NEEDED,
     AGENT_CHANGED,
     AGENT_IDLE,
@@ -128,6 +130,7 @@ from udl.plugins.apps.orch.events import (
     MODEL_SWITCHED,
     QUESTION_ANSWERED,
     QUESTION_ASKED,
+    QUESTION_CLOSED,
     TASK_BLOCKED,
     TASK_CHANGED,
     AgentChanged,
@@ -1532,7 +1535,10 @@ class Orch(AppPlugin[OrchSettings]):
             CHECKOUT_BEHIND,
             QUESTION_ASKED,
             QUESTION_ANSWERED,
+            QUESTION_CLOSED,
             ACTION_NEEDED,
+            ACTION_FINISHED,
+            ACTION_DROPPED,
             AGENT_LIMITED,
             USAGE_LOW,
             USAGE_OUT,
@@ -4211,6 +4217,7 @@ class Orch(AppPlugin[OrchSettings]):
                 project=project,
                 key=request.key,
                 result=request.result,
+                by=_principal(),
             )
         except DoesNotExist:
             if request.key.startswith("model-"):
@@ -4230,6 +4237,7 @@ class Orch(AppPlugin[OrchSettings]):
                 project=project,
                 key=request.key,
                 reason=request.reason,
+                by=_principal(),
             )
         except DoesNotExist:
             if request.key.startswith("model-"):
@@ -4347,6 +4355,7 @@ class Orch(AppPlugin[OrchSettings]):
             project=project,
             key=request.key,
             outcome=request.outcome,
+            by=_principal(),
         )
         return _question(found)
 

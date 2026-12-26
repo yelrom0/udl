@@ -3,7 +3,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { isRefusal, messageOf } from "../json";
 import { type Inbox, inboxOf } from "../model";
 import { setQuestionCount } from "../navCount";
-import { coalesced, on } from "./once";
+import { coalesced, on, whenLiveBack } from "./once";
 
 /** What the inbox store holds: the inbox, or what reading it failed with. */
 export interface InboxState {
@@ -40,7 +40,10 @@ const WATCHED: readonly string[] = [
 	"orch.agent.model_switched",
 	"orch.question.asked",
 	"orch.question.answered",
+	"orch.question.closed",
 	"orch.action.needed",
+	"orch.action.finished",
+	"orch.action.dropped",
 	"orch.agent.idle",
 ];
 
@@ -85,9 +88,14 @@ export function inboxStore(
 			}
 		},
 	);
-	const unsubscribes = on(ctx, WATCHED, () => {
-		void reads.ask();
-	});
+	const unsubscribes = [
+		...on(ctx, WATCHED, () => {
+			void reads.ask();
+		}),
+		whenLiveBack(ctx, () => {
+			void reads.ask();
+		}),
+	];
 	void reads.ask();
 	return {
 		store,

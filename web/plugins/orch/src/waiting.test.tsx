@@ -310,6 +310,36 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		});
 	});
 
+	it("reads again on the three 45.17 events and when the live connection comes back", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 })),
+		);
+		const fake = fakeCtx(async () => ({ lines: [] }));
+		render(<Lines ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_waiting")).toBe(true);
+		});
+		for (const event of ["orch.action.finished", "orch.action.dropped", "orch.question.closed"]) {
+			const before = fake.calls.filter((one) => one.name === "orch_waiting").length;
+			fake.emit(event, { project: "udl" });
+			await waitFor(() => {
+				expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBeGreaterThan(
+					before,
+				);
+			});
+		}
+		const before = fake.calls.filter((one) => one.name === "orch_waiting").length;
+		fake.setConnection("connecting");
+		fake.setConnection("live");
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBeGreaterThan(
+				before,
+			);
+		});
+	});
+
 	it("reads once for ten events at once, and a slow old answer never replaces a newer one", async () => {
 		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
 		vi.stubGlobal(

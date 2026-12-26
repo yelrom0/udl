@@ -92,3 +92,40 @@ export async function orNone<T>(read: Promise<T>): Promise<T | undefined> {
 		return undefined;
 	}
 }
+
+/** The live connection's state, when it is one (`live`, `connecting`, `offline`). */
+function connectionOf(state: unknown): string | null {
+	if (typeof state !== "object" || state === null || !("connection" in state)) {
+		return null;
+	}
+	const connection = (state as { connection?: unknown }).connection;
+	return typeof connection === "string" ? connection : null;
+}
+
+/**
+ * Call `ask` once when the page's live connection is live again after a break (it was live, went
+ * away, and came back): what was missed while it was away has to be read again. The first time it
+ * opens is not a break: the store's first read already covers it.
+ */
+export function whenLiveBack(ctx: UIContext, ask: () => void): () => void {
+	const live = ctx.stores.live;
+	if (live === undefined) {
+		return () => {};
+	}
+	let wasLive = connectionOf(live.getState()) === "live";
+	let away = false;
+	return live.subscribe((state) => {
+		const connection = connectionOf(state);
+		if (connection === "live") {
+			if (wasLive && away) {
+				ask();
+			}
+			wasLive = true;
+			away = false;
+			return;
+		}
+		if (wasLive) {
+			away = true;
+		}
+	});
+}
