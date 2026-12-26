@@ -42,14 +42,14 @@ async function openLatest(page: Page, width: number): Promise<void> {
 	await call(page, "set_project", { name: "udl", title: "udl" });
 }
 
-async function picture(page: Page, width: number, theme: string): Promise<void> {
+async function picture(page: Page, width: number, theme: string, part = ""): Promise<void> {
 	const shots = process.env.UDL_E2E_SHOTS?.trim();
 	if (!shots) {
 		return;
 	}
 	mkdirSync(shots, { recursive: true });
 	await page.screenshot({
-		path: `${shots}/45.33-latest-${width}-${theme}.png`,
+		path: `${shots}/45.33-latest-${width}-${theme}${part === "" ? "" : `-${part}`}.png`,
 		fullPage: true,
 	});
 }
@@ -70,10 +70,12 @@ test("the dashboard opens with the newest report and stays on an older one when 
 	await expect(latest).toBeVisible({ timeout: 15_000 });
 	await expect(latest).toContainText(`Summary three ${stamp}`);
 	await expect(latest).toContainText("1 of 3");
+	await picture(page, 1280, testInfo.project.name, "first");
 
 	await latest.getByRole("button", { name: "Older", exact: true }).click();
 	await expect(latest).toContainText(`Summary two ${stamp}`);
 	await expect(latest).toContainText("2 of 3");
+	await picture(page, 1280, testInfo.project.name, "second");
 
 	const fourth = `## Summary four ${stamp}\n\nThe fourth report.`;
 	await writeReport(page, fourth);
@@ -116,6 +118,7 @@ test("at 360 an older report stays while a new one arrives and a table does not 
 	const latest = page.locator('[aria-label="Latest"]');
 	await expect(latest).toBeVisible({ timeout: 15_000 });
 	await expect(latest).toContainText(`Third ${stamp}`);
+	await picture(page, 360, testInfo.project.name, "first");
 
 	const titleBox = await latest.getByRole("heading", { name: "Latest" }).boundingBox();
 	const dateBox = await latest.getByLabel("Go to a day").boundingBox();
@@ -129,6 +132,7 @@ test("at 360 an older report stays while a new one arrives and a table does not 
 	await latest.getByRole("button", { name: "Older", exact: true }).click();
 	await expect(latest).toContainText(`Second ${stamp}`);
 	await expect(latest.getByRole("button", { name: "Newest", exact: true })).toBeVisible();
+	await picture(page, 360, testInfo.project.name, "second");
 
 	const fourth = `## Fourth ${stamp}\n\nThe fourth report.`;
 	await writeReport(page, fourth);
