@@ -1113,6 +1113,21 @@ test("signs in with another device from two browsers at 1280 and 360", async ({
 					page.getByRole("heading", { level: 2, name: "Sign in with another device" }),
 				).toBeVisible();
 				await expect(page).not.toHaveURL(/#/);
+				const leaked = await page.evaluate((secret) => {
+					const held = [
+						window.location.href,
+						...Array.from(
+							{ length: sessionStorage.length },
+							(_, at) => sessionStorage.getItem(sessionStorage.key(at) ?? "") ?? "",
+						),
+						...Array.from(
+							{ length: localStorage.length },
+							(_, at) => localStorage.getItem(localStorage.key(at) ?? "") ?? "",
+						),
+					];
+					return held.some((value) => value.includes(secret));
+				}, startedBody.link);
+				expect(leaked).toBe(false);
 				await expect(page.getByText("Chrome on Linux")).toBeVisible();
 				await expect(page.getByText("127.0.0.1")).toBeVisible();
 				await expect(

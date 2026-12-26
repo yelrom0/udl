@@ -15,7 +15,15 @@ const PERSON_KEY = "udl.visited.person";
 const MOST = 30;
 
 /** The pages that never go into the trail. */
-const NEVER: readonly string[] = ["/login", "/pair", "/invite", "/reset", "/authorize", "/device"];
+const NEVER: readonly string[] = [
+	"/login",
+	"/pair",
+	"/invite",
+	"/reset",
+	"/authorize",
+	"/device",
+	"/another-device",
+];
 
 /** The workspace the open page is showing (a workspace-free page is the default one). */
 function currentWorkspaceOfPage(): string {
