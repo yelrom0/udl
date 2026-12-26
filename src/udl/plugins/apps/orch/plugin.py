@@ -7428,11 +7428,15 @@ class Orch(AppPlugin[OrchSettings]):
         service = self.service
         if service is None or task.repo is None:
             return None
-        repo = await stored.RepoRecords(self.records).repo(project, task.repo)
+        records = stored.RepoRecords(self.records)
+        repo = await records.repo(project, task.repo)
         if repo is None:
             return None
+        account_ref = await records.account_for(project, repo.github, service=service)
+        if account_ref is None:
+            return None
         try:
-            account = await service.accounts.get(repo.account)
+            account = await service.accounts.get(account_ref)
         except DoesNotExist:
             return None
         slug = account.options.get("app_slug")
