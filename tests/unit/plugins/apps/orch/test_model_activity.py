@@ -407,6 +407,35 @@ async def test_a_comment_answer_is_a_recent_row_with_its_item_title(
     assert [row.kind for row in only.recent] == ["comment"]
 
 
+async def test_model_activity_reads_the_sessions_of_open_tasks_in_one_query(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agents = AgentRecords(AppRecords(service.db))
+    agent = await agents.agent("deepseek-a")
+    assert agent is not None
+    await agents.save_agent(agent.model_copy(update={"model": "openrouter/deepseek/x"}))
+    for key in ("26.1", "26.2", "26.3"):
+        await add_task(service, key, f"Task {key}")
+        await add_session(service, task=key, state=SessionState.RUNNING)
+
+    calls = 0
+    original = service.db.list_records
+
+    async def counting(kind: type[Record], query: RecordQuery) -> list[Record]:
+        nonlocal calls
+        if kind is AgentSession and (
+            "task" in query.where or "agent" in query.where or "task" in query.among
+        ):
+            calls += 1
+        return list(await original(kind, query))
+
+    monkeypatch.setattr(service.db, "list_records", counting)
+    found = await service.call("orch_model_activity", {"model": "openrouter/deepseek/x"})
+    assert isinstance(found, ModelActivity)
+    assert len(found.now) == 3
+    assert calls == 1
+
+
 async def test_models_in_use_lists_models_with_a_row_or_an_agent_on_them(
     service: UDLService,
 ) -> None:

@@ -3012,29 +3012,52 @@ class Orch(AppPlugin[OrchSettings]):
                     for one in tasks_in_progress
                     if one.assignee == agent.name and one.state == IN_PROGRESS and visible_task(one)
                 ]
-                for open_task in await self._open_tasks(agent, assigned):
+                assigned_keys = frozenset(one.key for one in assigned)
+                found_sessions = (
+                    await self.records.list(
+                        stored.AgentSession,
+                        RecordQuery(
+                            where={"agent": agent.name},
+                            among={"task": assigned_keys},
+                        ),
+                    )
+                    if assigned_keys
+                    else []
+                )
+                open_sessions: dict[tuple[str, str], stored.AgentSession] = {}
+                match_sessions: dict[tuple[str, str], stored.AgentSession] = {}
+                for task in assigned:
+                    matching_sessions = [
+                        one
+                        for one in found_sessions
+                        if one.task == task.key and one.project in (task.project, "")
+                    ]
+                    opened = next(
+                        (
+                            one
+                            for one in matching_sessions
+                            if one.state in stored.UNENDED_SESSION_STATES
+                        ),
+                        None,
+                    )
+                    if opened is not None:
+                        open_sessions[(task.project, task.key)] = opened
+                    matched = next(
+                        (one for one in matching_sessions if one.state is not SessionState.ENDED),
+                        None,
+                    )
+                    if matched is None and matching_sessions:
+                        matched = matching_sessions[0]
+                    if matched is not None:
+                        match_sessions[(task.project, task.key)] = matched
+                for open_task in await self._open_tasks(
+                    agent, assigned, sessions_by_task=open_sessions
+                ):
                     task = in_progress_by_key.get((open_task.project, open_task.key))
                     if task is None or not visible_task(task):
                         continue
                     now_keys.add((open_task.project, open_task.key))
-                    found = await self.records.list(
-                        stored.AgentSession,
-                        RecordQuery(where={"agent": agent.name, "task": open_task.key}),
-                    )
-                    match = next(
-                        (
-                            one
-                            for one in found
-                            if one.project in (open_task.project, "")
-                            and one.state is not SessionState.ENDED
-                        ),
-                        None,
-                    )
-                    if match is None:
-                        match = next(
-                            (one for one in found if one.project in (open_task.project, "")),
-                            None,
-                        )
+                    match = match_sessions.get((open_task.project, open_task.key))
                     now_rows.append(
                         ModelActivityRow(
                             kind="task",
@@ -4559,7 +4582,11 @@ class Orch(AppPlugin[OrchSettings]):
         return found
 
     async def _open_tasks(
-        self, agent: stored.Agent, tasks: Sequence[stored.Task]
+        self,
+        agent: stored.Agent,
+        tasks: Sequence[stored.Task],
+        *,
+        sessions_by_task: Mapping[tuple[str, str], stored.AgentSession] | None = None,
     ) -> list[OpenTask]:
         """The open tasks of `agent` (63.5): what each is doing, or what it waits for and since
         when, its job and its pull."""
@@ -4570,7 +4597,11 @@ class Orch(AppPlugin[OrchSettings]):
         questions = stored.QuestionRecords(self.records)
         items: list[OpenTask] = []
         for task in tasks:
-            session = await sessions.of_task(agent.name, task.key, task.project)
+            session = (
+                sessions_by_task.get((task.project, task.key))
+                if sessions_by_task is not None
+                else await sessions.of_task(agent.name, task.key, task.project)
+            )
             found_pull = await links.pull_of(task.project, task.key)
             pull = found_pull.url if found_pull is not None else None
             job = await jobs.active(task.project, task.key)
