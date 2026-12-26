@@ -120,6 +120,8 @@ from udl.plugins.apps.orch.checkout import CHECKOUT_BEHIND
 from udl.plugins.apps.orch.checkout import follow as follow_checkouts
 from udl.plugins.apps.orch.dispatcher import Dispatcher, Outcome, Turns
 from udl.plugins.apps.orch.events import (
+    ACTION_DROPPED,
+    ACTION_FINISHED,
     ACTION_NEEDED,
     AGENT_CHANGED,
     AGENT_IDLE,
@@ -132,6 +134,7 @@ from udl.plugins.apps.orch.events import (
     NOTE_ADDED,
     QUESTION_ANSWERED,
     QUESTION_ASKED,
+    QUESTION_CLOSED,
     TASK_BLOCKED,
     TASK_CHANGED,
     AgentChanged,
@@ -1587,7 +1590,10 @@ class Orch(AppPlugin[OrchSettings]):
             CHECKOUT_BEHIND,
             QUESTION_ASKED,
             QUESTION_ANSWERED,
+            QUESTION_CLOSED,
             ACTION_NEEDED,
+            ACTION_FINISHED,
+            ACTION_DROPPED,
             AGENT_LIMITED,
             USAGE_LOW,
             USAGE_OUT,
@@ -2595,7 +2601,7 @@ class Orch(AppPlugin[OrchSettings]):
                     hint="Use one of the roles there are: " + ", ".join(sorted(known)) + ".",
                 )
             given["access"] = access
-            given["manages"] = await powers_for_access(access)
+            given["manages"] = powers_for_access(access)
         elif found is not None and (
             (request.role is not None and request.role != found.role)
             or (request.manages is not None and request.manages != found.manages)
@@ -2614,7 +2620,7 @@ class Orch(AppPlugin[OrchSettings]):
                 kept = [name for name in found.access if name not in built_in_agent_roles]
                 access = kept + access
             given["access"] = access
-            given["manages"] = await powers_for_access(access)
+            given["manages"] = powers_for_access(access)
         owner_given = request.owner is not None
         new_owner: str | None = None
         if owner_given:
@@ -2671,7 +2677,7 @@ class Orch(AppPlugin[OrchSettings]):
                     )
                 )
                 given["access"] = access
-                given["manages"] = await powers_for_access(access)
+                given["manages"] = powers_for_access(access)
             found = stored.Agent(name=request.name, **given)
         else:
             if owner_given and new_owner != found.owner:
@@ -4590,6 +4596,7 @@ class Orch(AppPlugin[OrchSettings]):
                 project=project,
                 key=request.key,
                 result=request.result,
+                by=_principal(),
             )
         except DoesNotExist:
             if request.key.startswith("model-"):
@@ -4609,6 +4616,7 @@ class Orch(AppPlugin[OrchSettings]):
                 project=project,
                 key=request.key,
                 reason=request.reason,
+                by=_principal(),
             )
         except DoesNotExist:
             if request.key.startswith("model-"):
@@ -4726,6 +4734,7 @@ class Orch(AppPlugin[OrchSettings]):
             project=project,
             key=request.key,
             outcome=request.outcome,
+            by=_principal(),
         )
         return _question(found)
 

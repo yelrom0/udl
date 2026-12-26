@@ -10,11 +10,17 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { MergeList, MergeRow } from "../model";
 import { fakeCtx } from "../testing/fake";
 import { Actions } from "./actions";
 import { Merge } from "./merge";
+import { ActionsPageView } from "./page";
+
+afterEach(() => {
+	window.history.replaceState({}, "", "/");
+	Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+});
 
 /** A merge list, as `orch_inbox` sends one. */
 function list(extra: Partial<MergeList> = {}): MergeList {
@@ -465,6 +471,170 @@ describe("To action (29.8)", () => {
 		await waitFor(() => {
 			expect(screen.queryByRole("alert")?.textContent).toContain("not a person's to finish");
 		});
+	});
+
+	it("draws a to-do's text as markdown, keeping a script or a handler as text", () => {
+		const fake = draw();
+		const text = [
+			"- one",
+			"- two",
+			"",
+			"[the spec](https://example.com/spec)",
+			"",
+			"```",
+			"udl --help",
+			"```",
+			"",
+			"<script>alert(1)</script><img src=x onerror=alert(2)>",
+		].join("\n");
+		render(
+			<Actions
+				actions={[{ ...ACTION, text }]}
+				ctx={fake.ctx}
+				project="udl"
+				refresh={again(fake)}
+			/>,
+		);
+
+		expect(screen.getAllByRole("listitem").length).toBeGreaterThanOrEqual(3);
+		expect(screen.getByRole("link", { name: "the spec" }).getAttribute("href")).toBe(
+			"https://example.com/spec",
+		);
+		expect(screen.getByText("udl --help").tagName).toBe("CODE");
+		expect(document.querySelector("script")).toBeNull();
+		expect(document.querySelector("img")?.getAttribute("onerror")).toBeNull();
+	});
+
+	it("gives each to-do an id of its key and shows the key", () => {
+		const fake = draw();
+		render(<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />);
+
+		expect(document.getElementById("A-1")?.textContent).toContain("Look at the pull");
+		expect(screen.getByText("A-1")).toBeTruthy();
+	});
+});
+
+/** The inbox page's answer, with `actions`. */
+function pageInbox(actions: JsonObject[]): JsonObject {
+	return {
+		project: "udl",
+		who: "me",
+		auto_merge: false,
+		merger: null,
+		merge: {
+			project: "udl",
+			auto_merge: false,
+			merger: null,
+			ready: [],
+			coming: [],
+			held: [],
+			done: [],
+		},
+		questions: [],
+		actions,
+		agents: [],
+		updated_at: "2026-12-26T10:00:00Z",
+	};
+}
+
+/** Record which element `scrollIntoView` was called on, by its id. */
+function scrolls(): string[] {
+	const scrolled: string[] = [];
+	Object.defineProperty(Element.prototype, "scrollIntoView", {
+		configurable: true,
+		writable: true,
+		value: function (this: Element) {
+			scrolled.push(this.id);
+		},
+	});
+	return scrolled;
+}
+
+describe("To action, coming in at a to-do (#A-1) (45.20)", () => {
+	it("scrolls to it when the answer is already there", async () => {
+		const scrolled = scrolls();
+		window.history.replaceState({}, "", "/ui/p/orch/actions#A-1");
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "udl" }] };
+			}
+			if (name === "orch_inbox") {
+				return pageInbox([ACTION]);
+			}
+			return {};
+		});
+		render(<ActionsPageView ctx={fake.ctx} path="actions" params={{}} search={{}} />);
+
+		await screen.findByText("Look at the pull");
+		await waitFor(() => {
+			expect(scrolled).toContain("A-1");
+		});
+	});
+
+	it("scrolls to it when the answer arrives later", async () => {
+		const scrolled = scrolls();
+		window.history.replaceState({}, "", "/ui/p/orch/actions#A-1");
+		let release = (_value: JsonObject) => {};
+		const answer = new Promise<JsonObject>((resolve) => {
+			release = resolve;
+		});
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "udl" }] };
+			}
+			if (name === "orch_inbox") {
+				return answer;
+			}
+			return {};
+		});
+		render(<ActionsPageView ctx={fake.ctx} path="actions" params={{}} search={{}} />);
+
+		await waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_inbox")).toBe(true);
+		});
+		expect(scrolled).toEqual([]);
+		release(pageInbox([ACTION]));
+		await screen.findByText("Look at the pull");
+		await waitFor(() => {
+			expect(scrolled).toContain("A-1");
+		});
+	});
+
+	it("scrolls once per address, not at every refresh, and again when the address changes", async () => {
+		const scrolled = scrolls();
+		window.history.replaceState({}, "", "/ui/p/orch/actions#A-1");
+		const fake = draw();
+		const { rerender } = render(
+			<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />,
+		);
+		await waitFor(() => {
+			expect(scrolled).toEqual(["A-1"]);
+		});
+		// (The list is read again: a new row appears, and the page stays where it is.)
+		rerender(
+			<Actions
+				actions={[ACTION, { ...ACTION, key: "A-2", title: "Another one" }]}
+				ctx={fake.ctx}
+				project="udl"
+				refresh={again(fake)}
+			/>,
+		);
+		expect(scrolled).toEqual(["A-1"]);
+		// (The address changes while the page is open: it follows the new one.)
+		window.history.replaceState({}, "", "/ui/p/orch/actions#A-2");
+		window.dispatchEvent(new Event("hashchange"));
+		await waitFor(() => {
+			expect(scrolled).toEqual(["A-1", "A-2"]);
+		});
+	});
+
+	it("draws the page when the address is broken (#%)", () => {
+		scrolls();
+		window.history.replaceState({}, "", "/ui/p/orch/actions#%");
+		const fake = draw();
+		render(<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />);
+
+		expect(screen.getByText("Look at the pull")).toBeTruthy();
 	});
 });
 
