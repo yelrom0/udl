@@ -9,7 +9,7 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useState } from "react";
 import { asArray, asObject, asText, isRefusal, messageOf } from "./json";
-import { coalesced, on } from "./stores/once";
+import { coalesced, on, whenLiveBack } from "./stores/once";
 import { openWorkspace, workspaceHrefIn } from "./workspace";
 
 export { openWorkspace };
@@ -56,7 +56,10 @@ const WATCHED: readonly string[] = [
 	"orch.agent.model_switched",
 	"orch.question.asked",
 	"orch.question.answered",
+	"orch.question.closed",
 	"orch.action.needed",
+	"orch.action.finished",
+	"orch.action.dropped",
 	"orch.agent.idle",
 ];
 
@@ -135,6 +138,9 @@ export function waitingHref(line: WaitingLine): string {
 		const hash = line.task === null ? "" : `#merge-${encodeURIComponent(line.task)}`;
 		return `${base("/p/orch/merge")}${hash}`;
 	}
+	if (line.kind === "action") {
+		return `${base("/p/orch/actions")}#${encodeURIComponent(line.key)}`;
+	}
 	if (line.kind === "answer") {
 		const pages: Readonly<Record<string, string>> = {
 			task: "tasks",
@@ -142,10 +148,11 @@ export function waitingHref(line: WaitingLine): string {
 			question: "questions",
 			action: "actions",
 		};
-		const page =
-			line.owner_kind === null || line.owner_kind === undefined
-				? undefined
-				: pages[line.owner_kind];
+		const owner = line.owner_kind ?? undefined;
+		if (owner === "action") {
+			return `${base("/p/orch/actions")}#${encodeURIComponent(line.key)}`;
+		}
+		const page = owner === undefined ? undefined : pages[owner];
 		if (page !== undefined) {
 			return base(`/p/orch/${page}/${encodeURIComponent(line.key)}`);
 		}
@@ -265,9 +272,14 @@ export function useWaiting(ctx: UIContext): WaitingState {
 		});
 
 		void allReads.ask();
-		const unsubscribes = on(ctx, WATCHED, () => {
-			void openReads.ask();
-		});
+		const unsubscribes = [
+			...on(ctx, WATCHED, () => {
+				void openReads.ask();
+			}),
+			whenLiveBack(ctx, () => {
+				void allReads.ask();
+			}),
+		];
 		const visible = (): void => {
 			if (document.visibilityState === "visible") {
 				void allReads.ask();

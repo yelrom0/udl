@@ -300,7 +300,7 @@ function Layout() {
 							☰
 						</button>
 					</div>
-					<Link to="/" className="btn btn-ghost px-2 text-xl">
+					<Link to="/" aria-label="udl" className="btn btn-ghost px-2 text-xl">
 						<Logo className="h-5 w-auto" />
 					</Link>
 					{wide && <WorkspaceMenu />}
