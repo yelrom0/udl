@@ -43,14 +43,14 @@ POWERS: Final = {
 }
 
 
-def test_access_and_manages_agree_with_each_other() -> None:
+async def test_access_and_manages_agree_with_each_other() -> None:
     from udl.plugins.apps.orch.agents import Agent, AgentRole, ManagerPowers, powers_for_access
 
     worker = Agent(name="a", title="A", runner="fake", access=["agent-worker"])
     assert worker.powers() == ManagerPowers()
     planner = Agent(name="b", title="B", runner="fake", access=["agent-supervisor", "agent-plans"])
     assert planner.powers() == ManagerPowers(plan=True)
-    assert powers_for_access(["agent-assigns"]).assign
+    assert (await powers_for_access(["agent-assigns"])).assign
     old = Agent(
         name="c",
         title="C",
