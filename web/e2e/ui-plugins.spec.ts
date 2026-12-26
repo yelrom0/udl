@@ -81,10 +81,10 @@ test("a plugin's widget is on the dashboard", async ({ page }) => {
 
 	// (Five: this plugin's, 18.10's two — the shadcn/ui example and the template, which is loaded
 	// the same way, so the starting point is proven in the shell it starts from — the
-	// orchestrator's own, 29.2's, and its bell, 29.16; the hidden project menu with one project
-	// is a slot that draws nothing, 45.12.)
+	// orchestrator's own, 29.2's, its bell, 29.16, and its Latest section, 45.33; the hidden
+	// project menu with one project is a slot that draws nothing, 45.12.)
 	const widgets = page.locator(".udl-plugin-slot");
-	await expect(widgets).toHaveCount(6);
+	await expect(widgets).toHaveCount(7);
 	await expect
 		.poll(async () =>
 			widgets.evaluateAll((hosts) => hosts.map((host) => host.shadowRoot?.textContent ?? "")),
