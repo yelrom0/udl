@@ -161,47 +161,49 @@ class Hosts:
         """Run `uname -a` on the host, then look for the tools the runners need: whether udl can
         act there at all, and what it has."""
         host = await self.get(name)
-        if host.transport is HostTransport.SSH:
-            missing = self._ssh_problem(host)
-            if missing is not None:
-                return HostCheck(host=name, ok=False, problem=missing)
+        if host.transport is HostTransport.SSH and shutil.which("ssh") is None:
+            return HostCheck(
+                host=name,
+                ok=False,
+                problem=(
+                    "ssh is not installed on this machine, so udl cannot reach another computer. "
+                    "Install an SSH client (the udl image includes one)."
+                ),
+            )
         shell = await self.shell(name)
         try:
             uname = await shell.run(["uname", "-a"])
         except Exception as e:  # noqa: BLE001 - (any failure is reported, not raised)
             said = str(e)
-            if host.transport is HostTransport.SSH and (
-                "Permission denied" in said or "publickey" in said
-            ):
-                return HostCheck(
-                    host=name,
-                    ok=False,
-                    problem=(
-                        f"The SSH key for {host.ssh!r} was refused by the host (Permission denied)."
-                        f" Put the key's public half in the other computer's authorized_keys, and"
-                        f" check IdentityFile in {_ssh_config_path()}."
-                    ),
-                )
+            if host.transport is HostTransport.SSH:
+                problem = self._ssh_failure(host, said)
+                if problem is not None:
+                    return HostCheck(host=name, ok=False, problem=problem)
             return HostCheck(host=name, ok=False, problem=said)
         return HostCheck(
             host=name, ok=True, uname=uname.stdout.strip(), tools=await self.tools(shell)
         )
 
     @staticmethod
-    def _ssh_problem(host: Host) -> str | None:
-        """Why an SSH host cannot even be tried, in words: no ssh program, or its name is not in
-        the ssh config. None when both are there."""
-        if shutil.which("ssh") is None:
+    def _ssh_failure(host: Host, said: str) -> str | None:
+        """What an SSH failure means, in words, or None to keep ssh's own words: a refused key,
+        or an unresolved name that has no Host entry in the ssh config. The connection is always
+        tried first, since ssh also reaches a host through an Include, a Match block, Host * or
+        a plain name or address."""
+        ssh_name = host.ssh or host.name
+        if "Permission denied" in said or "publickey" in said:
             return (
-                "ssh is not installed on this machine, so udl cannot reach another computer. "
-                "Install an SSH client (the udl image includes one)."
+                f"The SSH key for {ssh_name!r} was refused by the host (Permission denied)."
+                f" Put the key's public half in the other computer's authorized_keys, and"
+                f" check IdentityFile in {_ssh_config_path()}."
             )
-        config = _ssh_config_path()
-        if not _ssh_config_names(host.ssh or host.name, config):
-            return (
-                f"The name {host.ssh or host.name!r} is not in {config}: add a 'Host "
-                f"{host.ssh or host.name}' entry there (with HostName, User and IdentityFile)."
-            )
+        if "Could not resolve hostname" in said:
+            config = _ssh_config_path()
+            if _ssh_config_names(ssh_name, config) is False:
+                return (
+                    f"The name {ssh_name!r} is not in {config}: add a 'Host {ssh_name}' entry "
+                    f"there (with HostName, User and IdentityFile). ssh said: {said}"
+                )
         return None
 
     @staticmethod
@@ -231,11 +233,18 @@ def _ssh_config_path() -> Path:
     return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".ssh" / "config"
 
 
-def _ssh_config_names(name: str, config: Path) -> bool:
-    """Whether `config` has a Host entry naming `name` (a wildcard `*` alone is not a name)."""
-    if not config.exists():
+def _ssh_config_names(name: str, config: Path) -> bool | None:
+    """Whether `config` has a Host entry naming `name` (a wildcard `*` alone is not a name).
+    None when the config cannot be read (no permission, a folder)."""
+    try:
+        if not config.exists():
+            return False
+        text = config.read_text(errors="replace")
+    except FileNotFoundError:
         return False
-    for raw in config.read_text(errors="replace").splitlines():
+    except OSError:
+        return None
+    for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
         parts = line.split(None, 1)
         if len(parts) != 2 or parts[0].lower() != "host":
