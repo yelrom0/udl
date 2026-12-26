@@ -9,6 +9,36 @@ import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 test.use({ storageState: SIGNED_IN });
 
+/** What a test opened: its tasks, cancelled after each test, also after a failure. */
+const openedByPage = new WeakMap<Page, string[]>();
+function opened(page: Page): string[] {
+	let found = openedByPage.get(page);
+	if (found === undefined) {
+		found = [];
+		openedByPage.set(page, found);
+	}
+	return found;
+}
+
+test.afterEach(async ({ page }) => {
+	const mine = openedByPage.get(page);
+	if (mine === undefined) {
+		return;
+	}
+	openedByPage.delete(page);
+	const headers = { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin };
+	for (const key of mine) {
+		try {
+			await page.request.post("/plugins/orch/move_task", {
+				data: { project: "udl", key, to: "cancelled" },
+				headers,
+			});
+		} catch {
+			// (A page gone after a failure leaves nothing to cancel through it.)
+		}
+	}
+});
+
 async function call(page: Page, name: string, body: unknown): Promise<void> {
 	const answer = await page.request.post(`/plugins/orch/${name}`, {
 		data: body,
@@ -29,6 +59,7 @@ async function seed(page: Page, run: string): Promise<string> {
 		feature,
 		title: "A task the model worked on",
 	});
+	opened(page).push(task);
 	return task;
 }
 
