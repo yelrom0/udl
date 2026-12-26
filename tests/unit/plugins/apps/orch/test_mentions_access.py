@@ -35,6 +35,7 @@ from udl.plugins.apps.orch.events import NOTE_ADDED, NoteAdded
 from udl.plugins.apps.orch.models import (
     AnswersSeen,
     Mention,
+    MentionableList,
     MentionState,
     MergePolicy,
     NoteKind,
@@ -329,3 +330,97 @@ async def test_reads_leave_seen_at_alone_and_the_mark_operation_sets_only_own_an
             )
     finally:
         current_principal.reset(token)
+
+
+async def test_harness_models_are_offered_accepted_and_retried_only_with_workspace_rights(
+    hub_service: tuple[UDLService, DBManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from udl.plugins.runners.base import RunnerHealth, RunnerModel
+    from udl.plugins.runners.manage import RunnerStatus, RunnerStatusList
+
+    service, hub = hub_service
+    records = AppRecords(service.db)
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    op = service.operations.get("orch_list_runners")
+
+    async def offered(_service: UDLService, _request: Any) -> RunnerStatusList:
+        return RunnerStatusList(
+            items=[
+                RunnerStatus(
+                    host="local",
+                    runner="claude-code",
+                    health=RunnerHealth(installed=True, signed_in=True),
+                    models=[RunnerModel(id="claude-sonnet", name="sonnet")],
+                )
+            ]
+        )
+
+    monkeypatch.setitem(service.operations._ops, "orch_list_runners", replace(op, method=offered))
+    task = await TaskRecords(records).task("udl", "26.1")
+    assert task is not None
+    note = await NoteRecords(records).add(
+        Note(
+            owner_kind=OwnerKind.TASK,
+            owner=task.id,
+            note_kind=NoteKind.PROGRESS,
+            text="Ask @sonnet.",
+            author="user:alice",
+            asked_by="user:alice",
+        )
+    )
+    failed = await records.save(
+        MentionRun(
+            project="udl",
+            note=note.id,
+            owner_kind=OwnerKind.TASK,
+            owner=task.id,
+            owner_key="26.1",
+            model=Mention(runner="claude-code", host="local", model="claude-sonnet", name="sonnet"),
+            name="sonnet",
+            state=MentionState.FAILED,
+            asked_by="user:alice",
+        )
+    )
+
+    async def check(role: Role, may: bool) -> None:
+        membership = (await hub.list_records(Membership, RecordQuery(where={"user": "alice"})))[0]
+        await hub.update_record(membership.model_copy(update={"role": role}))
+        token = current_principal.set(Principal(kind=PrincipalKind.USER, name="alice"))
+        try:
+            listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
+            assert ("sonnet" in [one.name for one in listed.models]) is may
+            if may:
+                made = await service.call(
+                    "orch_add_note",
+                    {
+                        "owner_kind": "task",
+                        "owner": "26.1",
+                        "text": "Ask @sonnet.",
+                        "mentions": ["sonnet"],
+                    },
+                )
+                assert made.mentions
+                retried = await service.call("orch_retry_mention", {"run": str(failed.id)})
+                assert retried.state == MentionState.WAITING
+                await records.save(failed.model_copy(update={"state": MentionState.FAILED}))
+            else:
+                with pytest.raises(NotAllowed):
+                    await service.call(
+                        "orch_add_note",
+                        {
+                            "owner_kind": "task",
+                            "owner": "26.1",
+                            "text": "Ask @sonnet.",
+                            "mentions": ["sonnet"],
+                        },
+                    )
+                with pytest.raises(NotAllowed):
+                    await service.call("orch_retry_mention", {"run": str(failed.id)})
+        finally:
+            current_principal.reset(token)
+
+    await check(Role.MEMBER, True)
+    await check(Role.GUEST, False)
