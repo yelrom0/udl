@@ -7,7 +7,7 @@ export interface LogoProps {
 	readonly className?: string;
 }
 
-export function Logo({ className = "h-6 w-auto" }: LogoProps) {
+export function Logo({ className = "mb-2 h-6 w-auto" }: LogoProps) {
 	return (
 		<svg
 			xmlns="http://www.w3.org/2000/svg"

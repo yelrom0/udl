@@ -22,6 +22,7 @@ const context: UIContext = {
 	navigate: () => {},
 	lastAddress: () => null,
 	cameFrom: () => null,
+	remember: () => {},
 	setNavCount: () => {},
 	toast: () => {},
 	confirm: async () => true,

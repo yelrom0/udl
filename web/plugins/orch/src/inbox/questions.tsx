@@ -1,4 +1,5 @@
 import { KeyLink } from "../keyLink";
+import { Markdown } from "../markdown";
 import type { Question } from "../model";
 import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
@@ -95,7 +96,11 @@ export function Pinned({ question, answering, answer }: QuestionProps) {
 				>
 					{question.title}
 				</a>
-				{question.text !== "" && <p className="text-sm opacity-80">{question.text}</p>}
+				{question.text !== "" && question.text !== question.title && (
+					<div className="text-sm opacity-80">
+						<Markdown compact text={question.text} />
+					</div>
+				)}
 				<About question={question} />
 				<Answers answer={answer} answering={answering} question={question} />
 			</div>

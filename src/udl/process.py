@@ -54,29 +54,60 @@ class CancelToken:
             raise Cancelled(message)
 
 
+CLEANUP_GRACE: Final[float] = 2.5
+"""How long `cancellable` waits for the cancelled work to clean up before leaving it in the
+background (a page that is still stopping Chromium must not hold a person's cancel for ever)."""
+
+
+def _finished_in_background[T](task: asyncio.Future[T]) -> None:
+    """Log what a cancelled task that outlived its cleanup grace ended with."""
+    if task.cancelled():
+        return
+    failure = task.exception()
+    if failure is not None:
+        log.warning("cancelled work failed while finishing in the background", exc_info=failure)
+
+
 async def cancellable[T](
     awaitable: Awaitable[T],
     cancel: CancelToken,
     *,
     interval: float = 0.1,
+    grace: float = CLEANUP_GRACE,
     message: str = _DOWNLOAD_CANCELLED,
 ) -> T:
     """Await `awaitable`, stopping it (and raising Cancelled, saying `message`) within `interval`
     seconds of `cancel` being cancelled, even if it is stuck waiting (e.g. on a stalled server).
-    If the awaiting task is cancelled, `cancel` is cancelled too."""
+    It waits at most `grace` seconds for the cancelled work to clean up; work still going after
+    that is logged and left to finish in the background. If the awaiting task is cancelled,
+    `cancel` is cancelled too."""
     task = asyncio.ensure_future(awaitable)
     try:
         while not cancel.cancelled:
             if (await asyncio.wait([task], timeout=interval))[0]:
                 return task.result()
         task.cancel()  # (before its first step, if it never started)
-        await asyncio.wait([task])
+        await _stop_within(task, grace)
     except asyncio.CancelledError:
         cancel.cancel()
         task.cancel()
-        await asyncio.wait([task])
+        await _stop_within(task, grace)
         raise
     raise Cancelled(message)
+
+
+async def _stop_within[T](task: asyncio.Future[T], grace: float) -> None:
+    """Wait up to `grace` seconds for a cancelled task to finish; log and leave it behind if it
+    does not."""
+    done, _ = await asyncio.wait({task}, timeout=grace)
+    if done:
+        if not task.cancelled():
+            task.exception()  # (consumed: a cancelled work's own failure is not the caller's)
+        return
+    log.warning(
+        "cancelled work is still cleaning up after %.1f seconds: left in the background", grace
+    )
+    task.add_done_callback(_finished_in_background)
 
 
 class ProcessResult(BaseModel):

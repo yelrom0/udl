@@ -3227,7 +3227,7 @@ async def _call_statements(
     )
 
 
-def operation_workspace(service: PermissionService) -> str | None:
+def operation_workspace(service: UDLService | PermissionService) -> str | None:
     """The workspace whose statements apply to an operation call: the service's own, or
     `default` on a standalone node (which has no hub and no workspace name). On a hub an
     app's own service without a workspace belongs to no workspace and has no workspace's

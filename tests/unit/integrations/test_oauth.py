@@ -423,11 +423,11 @@ async def test_the_listener_catches_the_redirect_on_this_machine(
     assert urlsplit(redirect.uri).hostname == "127.0.0.1"
     assert landed.status_code == 200
     assert "close" in landed.text.lower()
-    assert '<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />' in landed.text
+    assert "<link" not in landed.text
     assert found.access_token.get_secret_value() in server.access_tokens
 
 
-async def test_the_listener_s_pages_name_the_icon() -> None:
+async def test_the_listener_s_pages_link_no_icon() -> None:
     async with loopback_redirect(answer_within=5) as redirect:
         async with httpx.AsyncClient() as browser:
             refused = await browser.get(f"{redirect.uri}?error=access_denied")
@@ -435,7 +435,7 @@ async def test_the_listener_s_pages_name_the_icon() -> None:
 
     assert refused.status_code == 200
     assert "The authorization was refused" in refused.text
-    assert '<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />' in refused.text
+    assert "<link" not in refused.text
 
 
 async def test_the_listener_listens_on_127_0_0_1_only() -> None:

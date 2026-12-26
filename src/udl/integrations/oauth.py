@@ -332,8 +332,7 @@ def _described(answer: httpx.Response, error: str) -> str:
 # ---------------------------------------------------------------------------------------------
 
 _DONE: Final = (
-    '<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>udl</title>'
-    '<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" /></head>'
+    '<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>udl</title></head>'
     "<body><p>udl has the answer. You can close this tab.</p></body></html>"
 )
 
@@ -419,8 +418,7 @@ async def _answer(
 
 def _refused(error: str) -> str:
     return (
-        '<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>udl</title>'
-        '<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" /></head>'
+        '<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>udl</title></head>'
         f"<body><p>The authorization was refused ({html.escape(error)}). "
         "You can close this tab.</p></body></html>"
     )

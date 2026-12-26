@@ -26,6 +26,8 @@ export interface ThreadProps {
  */
 export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps) {
 	const { question, thread, tasks, features, notes } = found;
+	const ownText = question.text !== "" ? question.text : question.title;
+	const said = thread[0]?.text === ownText ? thread.slice(1) : thread;
 	const { answering, refused, answer } = useAnswer(ctx, project, refresh);
 	const commentSource = useCommentSource(ctx, project);
 	const [typing, setTyping] = useState<string | null>(null);
@@ -159,12 +161,12 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 				</p>
 			)}
 
-			<Card count={thread.length} title="Thread">
-				{thread.length === 0 ? (
+			<Card count={said.length} title="Thread">
+				{said.length === 0 ? (
 					<p className="text-sm opacity-70">Nothing has been said yet.</p>
 				) : (
 					<ul className="flex flex-col gap-3">
-						{thread.map((one, index) => (
+						{said.map((one, index) => (
 							<li className="flex flex-col gap-1" key={`${one.at}-${index}`}>
 								<span className="text-xs opacity-70">{one.author}</span>
 								<Markdown text={one.text} />

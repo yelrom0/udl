@@ -31,10 +31,13 @@ IMPLEMENTER: Final = frozenset(
         "orch_stop_test",
         "orch_ready",
         "orch_merge",
+        "orch_reports",
         "github_get_pull",
     }
 )
-MANAGER: Final = IMPLEMENTER | frozenset({"orch_escalate", "orch_close_question"})
+MANAGER: Final = IMPLEMENTER | frozenset(
+    {"orch_escalate", "orch_close_question", "orch_report", "orch_delete_report"}
+)
 POWERS: Final = {
     "agent-assigns": ("orch_assign", "orch_reorder_queue", "orch_suggest"),
     "agent-answers": ("orch_answer",),

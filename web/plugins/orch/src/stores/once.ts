@@ -98,7 +98,7 @@ function connectionOf(state: unknown): string | null {
 	if (typeof state !== "object" || state === null || !("connection" in state)) {
 		return null;
 	}
-	const connection = (state as { connection?: unknown }).connection;
+	const connection = state.connection;
 	return typeof connection === "string" ? connection : null;
 }
 

@@ -4,15 +4,19 @@
  * close it and give the focus back to its button.
  */
 
-import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
+import {
+	type MouseEvent,
+	type KeyboardEvent as ReactKeyboardEvent,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useSyncExternalStore,
+} from "react";
 
 let openId: string | null = null;
 const listeners = new Set<() => void>();
 
 function setOpen(next: string | null): void {
-	if (openId === next) {
-		return;
-	}
 	openId = next;
 	for (const listener of [...listeners]) {
 		listener();
@@ -89,6 +93,19 @@ export function HeaderPopout({ id, label, panelLabel, badge, icon, children }: H
 		[id],
 	);
 
+	const onPanelClick = (event: MouseEvent<HTMLDivElement>): void => {
+		const target = event.target;
+		if (target instanceof Element && target.closest("a") !== null) {
+			setOpen(null);
+		}
+	};
+	const onPanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+		const target = event.target;
+		if (event.key === "Enter" && target instanceof Element && target.closest("a") !== null) {
+			setOpen(null);
+		}
+	};
+
 	const shown = badge > 99 ? "99+" : String(badge);
 	return (
 		<div ref={root} className="relative inline-flex">
@@ -116,7 +133,9 @@ export function HeaderPopout({ id, label, panelLabel, badge, icon, children }: H
 				<div
 					role="dialog"
 					aria-label={panelLabel}
-					className="rounded-box bg-base-200 absolute top-full right-0 z-30 mt-2 flex max-h-[70vh] w-80 max-w-[calc(100vw-1rem)] flex-col overflow-x-hidden overflow-y-auto p-2 shadow max-sm:fixed max-sm:inset-x-2 max-sm:top-14 max-sm:mt-0 max-sm:w-auto"
+					onClick={onPanelClick}
+					onKeyDown={onPanelKeyDown}
+					className="rounded-box bg-base-200 absolute top-full right-0 z-30 mt-2 flex max-h-[70vh] w-80 max-w-[calc(100vw-1rem)] flex-col overflow-x-hidden overflow-y-auto p-2 whitespace-normal shadow max-sm:fixed max-sm:inset-x-2 max-sm:top-14 max-sm:mt-0 max-sm:w-auto"
 				>
 					{children}
 				</div>

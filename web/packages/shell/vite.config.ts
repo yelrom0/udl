@@ -35,6 +35,10 @@ function apiDocs(): Plugin {
 			for (const file of ["inter-latin-wght-normal.woff2", "inter-latin-wght-italic.woff2"]) {
 				copyFileSync(resolve(fonts, file), resolve(out, file));
 			}
+			copyFileSync(resolve(fonts, "LICENSE"), resolve(out, "LICENSE"));
+			const assets = resolve(repo, "src/udl/interfaces/web/dist/assets");
+			mkdirSync(assets, { recursive: true });
+			copyFileSync(resolve(fonts, "LICENSE"), resolve(assets, "LICENSE"));
 		},
 	};
 }

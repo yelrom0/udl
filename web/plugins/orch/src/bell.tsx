@@ -91,7 +91,8 @@ function Lines({
 								className="line-clamp-2 min-w-0 max-w-full text-sm [overflow-wrap:anywhere]"
 								title={one.title}
 							>
-								<span className="font-mono">{one.key}</span> {one.title}
+								{one.kind !== "answer" && <span className="font-mono">{one.key}</span>}{" "}
+								{one.title}
 							</span>
 							<span className="block min-w-0 max-w-full truncate text-xs opacity-60" title={place}>
 								{place}
@@ -168,7 +169,7 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 				icon={<BellIcon />}
 			>
 				{waiting.loaded && total === 0 && (
-					<li className="px-2 py-1 text-sm opacity-70">Nothing waits on you</li>
+					<p className="px-2 py-1 text-sm opacity-70">Nothing waits on you</p>
 				)}
 				<Lines lines={shown} workspaces={waiting.workspaces} />
 				<Failed failed={waiting.failed} />
@@ -205,7 +206,7 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 				icon={<QuestionsIcon />}
 			>
 				{waiting.loaded && questions.length === 0 && (
-					<li className="px-2 py-1 text-sm opacity-70">No questions wait for an answer</li>
+					<p className="px-2 py-1 text-sm opacity-70">No questions wait for an answer</p>
 				)}
 				<Lines lines={shownQuestions} workspaces={waiting.workspaces} />
 				<Failed failed={waiting.failed} />

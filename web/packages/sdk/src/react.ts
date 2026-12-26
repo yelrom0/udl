@@ -105,35 +105,28 @@ export function Breadcrumbs({
 		flex: "0 1 auto",
 		maxWidth: "100%",
 	};
-	const items: ReactNode[] = [];
+	const entries: { key: string; content: ReactNode }[] = [];
 	if (back !== undefined) {
-		items.push(
-			createElement(
-				"li",
-				{ key: "back", style: itemStyle },
-				createElement(
-					"a",
-					{
-						href: back.href,
-						title: back.label,
-						style: linkStyle(narrow ? "100%" : "12rem"),
-					},
-					`← ${back.label}`,
-				),
+		entries.push({
+			key: "back",
+			content: createElement(
+				"a",
+				{
+					href: back.href,
+					title: back.label,
+					style: linkStyle(narrow ? "100%" : "12rem"),
+				},
+				`← ${back.label}`,
 			),
-		);
+		});
 	}
 	for (const [index, crumb] of crumbs.entries()) {
 		const last = index === crumbs.length - 1;
 		const middle = !last && index > 0;
 		const text = crumb.label;
-		items.push(
-			createElement(
-				"li",
-				{
-					key: `${crumb.label} ${String(index)}`,
-					style: itemStyle,
-				},
+		entries.push({
+			key: `${crumb.label} ${String(index)}`,
+			content:
 				crumb.href === undefined
 					? createElement(
 							"span",
@@ -154,31 +147,33 @@ export function Breadcrumbs({
 							},
 							middle && narrow ? "…" : text,
 						),
-			),
-		);
+		});
 	}
-	const spaced: ReactNode[] = [];
-	for (const [index, item] of items.entries()) {
-		if (index > 0) {
-			spaced.push(
-				createElement(
-					"span",
-					{
-						key: `separator ${String(index)}`,
-						"aria-hidden": "true",
-						style: {
-							flex: "none",
-							marginLeft: "0.35rem",
-							marginRight: "0.35rem",
-							opacity: 0.6,
-						},
-					},
-					"›",
-				),
-			);
-		}
-		spaced.push(item);
-	}
+	const items: ReactNode[] = entries.map((entry, index) =>
+		createElement(
+			"li",
+			{ key: entry.key, style: itemStyle },
+			...(index > 0
+				? [
+						createElement(
+							"span",
+							{
+								key: "separator",
+								"aria-hidden": "true",
+								style: {
+									flex: "none",
+									marginLeft: "0.35rem",
+									marginRight: "0.35rem",
+									opacity: 0.6,
+								},
+							},
+							"›",
+						),
+						entry.content,
+					]
+				: [entry.content]),
+		),
+	);
 	return createElement(
 		"nav",
 		{
@@ -206,7 +201,7 @@ export function Breadcrumbs({
 					padding: 0,
 				},
 			},
-			spaced,
+			items,
 		),
 	);
 }

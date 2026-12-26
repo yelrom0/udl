@@ -11,5 +11,6 @@ describe("Logo", () => {
 		expect(logo.getAttribute("aria-label")).toBe("udl");
 		expect(logo.textContent).toBe("");
 		expect(logo.querySelector("path")?.getAttribute("fill")).toBe("currentColor");
+		expect(logo.getAttribute("class")).toContain("mb-2");
 	});
 });

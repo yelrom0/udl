@@ -12,6 +12,7 @@ import "./index.css";
 import { Bell } from "./bell";
 import { ChatPanel } from "./chat/chat";
 import { ImportReportView } from "./import/report";
+import { LatestWidget } from "./latest";
 import { Machines } from "./machines/machines";
 import { ProjectMenu } from "./ProjectMenu";
 import { pages } from "./pages";
@@ -27,7 +28,7 @@ for (const [route, Page] of Object.entries(pages)) {
  * pages it draws itself (29.9): the machines, and an import's report. */
 export default defineUIPlugin({
 	routes,
-	widgets: { orch: react(Widget) },
+	widgets: { orch: react(Widget), latest: react(LatestWidget) },
 	panels: { chat: react(ChatPanel) },
 	header: { bell: react(Bell), project: react(ProjectMenu) },
 	operationViews: { orch_list_runners: react<OperationViewProps>(Machines) },
