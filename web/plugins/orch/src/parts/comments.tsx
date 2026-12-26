@@ -17,6 +17,50 @@ const KINDS: readonly string[] = ["progress", "decision", "finding", "review"];
 export interface MentionSource {
 	readonly models: readonly Mentionable[];
 	readonly keys: readonly string[];
+	readonly renewing?: boolean;
+}
+
+const MODELS_CACHE = "udl-comment-models:";
+
+function modelsCacheKey(project: string): string {
+	return scopedKey(`${MODELS_CACHE}${project}`);
+}
+
+function cachedModelNames(project: string): readonly string[] | null {
+	try {
+		const raw = localStorage.getItem(modelsCacheKey(project));
+		if (raw === null) return null;
+		const names: unknown = JSON.parse(raw);
+		return Array.isArray(names) && names.every((one) => typeof one === "string")
+			? (names as readonly string[])
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+function rememberModelNames(project: string, models: readonly Mentionable[]): void {
+	try {
+		localStorage.setItem(modelsCacheKey(project), JSON.stringify(models.map((one) => one.name)));
+	} catch {
+		// (Private mode: no cache.)
+	}
+}
+
+function forgetModelCaches(): void {
+	try {
+		for (const key of Object.keys(localStorage)) {
+			if (key.startsWith(MODELS_CACHE)) localStorage.removeItem(key);
+		}
+	} catch {
+		// (Private mode: nothing to forget.)
+	}
+}
+
+function personId(value: unknown): string | null {
+	if (typeof value !== "object" || value === null || !("id" in value)) return null;
+	const id = (value as { readonly id?: unknown }).id;
+	return typeof id === "string" ? id : null;
 }
 
 export interface CommentDraft {
@@ -73,7 +117,11 @@ export function useCommentSource(ctx: UIContext, project: string): () => Promise
 	const keys = useKeys(ctx);
 	return useCallback(async () => {
 		const listed = await ctx.call("orch_list_mentionable", { project });
-		return { models: mentionablesOf(listed), keys };
+		return {
+			models: mentionablesOf(listed),
+			keys,
+			renewing: asObject(listed).renewing === true,
+		};
 	}, [ctx, project, keys]);
 }
 
@@ -454,22 +502,60 @@ export function Comments({
 	);
 	const found = completing(text, caret);
 	const asking = picking && found !== null && found.kind === "@" ? found : null;
+	const isAsking = asking !== null;
 
 	useEffect(() => {
-		if (asking === null || offered !== null || source === undefined) return;
+		if (ctx === undefined) return;
+		const person = ctx.stores.person;
+		if (person === undefined) return;
+		let was = personId(person.getState());
+		return person.subscribe((next) => {
+			const now = personId(next);
+			if (now !== was) {
+				was = now;
+				forgetModelCaches();
+			}
+		});
+	}, [ctx]);
+
+	useEffect(() => {
+		if (!isAsking || source === undefined) return;
+		const cached = project === undefined ? null : cachedModelNames(project);
+		if (cached !== null) {
+			setOffered((old) => (old !== null ? old : { models: cached.map(mentionFromName), keys: [] }));
+		}
 		let stopped = false;
-		void (async () => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const readAgain = async (): Promise<void> => {
 			try {
 				const read = await source();
-				if (!stopped) setOffered(read);
+				if (stopped) return;
+				setOffered(read);
+				if (project !== undefined) rememberModelNames(project, read.models);
+				if (read.renewing === true) {
+					timer = setTimeout(() => {
+						void (async () => {
+							try {
+								const again = await source();
+								if (stopped) return;
+								setOffered(again);
+								if (project !== undefined) rememberModelNames(project, again.models);
+							} catch (failure) {
+								if (!stopped) setError(messageOf(failure));
+							}
+						})();
+					}, 3000);
+				}
 			} catch (failure) {
 				if (!stopped) setError(messageOf(failure));
 			}
-		})();
+		};
+		void readAgain();
 		return () => {
 			stopped = true;
+			if (timer !== undefined) clearTimeout(timer);
 		};
-	}, [asking, offered, source]);
+	}, [isAsking, source, project]);
 
 	const modelNames = useMemo(() => (offered?.models ?? []).map((one) => one.name), [offered]);
 	const shownModels = useMemo(() => {
@@ -542,20 +628,26 @@ export function Comments({
 	};
 
 	const chatSource = useCallback(async (): Promise<MentionSource> => {
-		if (source !== undefined) return source();
-		if (ctx !== undefined && project !== undefined) {
+		let read: MentionSource = { models: [], keys: [] };
+		if (source !== undefined) {
+			read = await source();
+		} else if (ctx !== undefined && project !== undefined) {
 			const listed = await ctx.call("orch_list_mentionable", { project });
-			return { models: mentionablesOf(listed), keys: [] };
+			read = {
+				models: mentionablesOf(listed),
+				keys: [],
+				renewing: asObject(listed).renewing === true,
+			};
 		}
-		return { models: [], keys: [] };
+		if (project !== undefined) rememberModelNames(project, read.models);
+		return read;
 	}, [ctx, project, source]);
 
 	const addMentionsFrom = async (next: string): Promise<void> => {
-		let models: readonly Mentionable[] = [];
-		try {
-			models = (await chatSource()).models;
-		} catch {
-			models = [];
+		let models: readonly Mentionable[] = offered?.models ?? [];
+		if (models.length === 0 && project !== undefined) {
+			const cached = cachedModelNames(project);
+			if (cached !== null) models = cached.map(mentionFromName);
 		}
 		const found = models.filter((one) => hasMention(next, one.name));
 		if (found.length > 0) {

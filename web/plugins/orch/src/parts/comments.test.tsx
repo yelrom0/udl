@@ -144,6 +144,29 @@ describe("<Comments>", () => {
 		expect(within(keys).getByRole("button", { name: "@26.1" })).toBeTruthy();
 	});
 
+	it("opens @ at once with the names remembered here, then corrects them", async () => {
+		localStorage.setItem("udl-comment-models:udl", JSON.stringify(["remembered"]));
+		let finish: ((read: MentionSource) => void) | undefined;
+		const source = vi.fn(
+			() =>
+				new Promise<MentionSource>((resolve) => {
+					finish = resolve;
+				}),
+		);
+		render(
+			<Comments notes={[]} onAdd={async () => {}} item="task:9" project="udl" source={source} />,
+		);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+		const models = await screen.findByRole("region", { name: "Models" });
+		expect(within(models).getByRole("button", { name: /remembered/ })).toBeTruthy();
+		finish?.({ models: [MODEL], keys: [] });
+		await waitFor(() => {
+			expect(within(models).getByRole("button", { name: /sonnet/ })).toBeTruthy();
+		});
+		expect(localStorage.getItem("udl-comment-models:udl")).toBe(JSON.stringify(["sonnet"]));
+	});
+
 	it("opens the comment chat, inserts an answer at the cursor and adds its mention", async () => {
 		const fake = fakeCtx(chatAnswer());
 		render(
