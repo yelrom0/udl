@@ -1832,6 +1832,15 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             user_agent=pending.browser,
             signed_in_with="another_device",
         )
+        await audit_device_sign_in(
+            state=services.audit_state,
+            db=hub,
+            log_name="hub",
+            audit=settings.audit,
+            clock=clock,
+            who=Principal(kind=PrincipalKind.USER, name=user.handle, user_id=user.id),
+            handle=user.handle,
+        )
         try:
             await record_access_notice(
                 hub,
@@ -1912,15 +1921,6 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             )
         pending.approved_by = user.id
         pending.approver_session = session.id
-        await audit_device_sign_in(
-            state=services.audit_state,
-            db=hub,
-            log_name="hub",
-            audit=settings.audit,
-            clock=clock,
-            who=current_principal.get(),
-            handle=user.handle,
-        )
         return answer(
             request,
             {"approved": True, "browser": pending.browser, "address": pending.address},

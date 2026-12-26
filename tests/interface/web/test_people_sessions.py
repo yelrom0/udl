@@ -3761,6 +3761,11 @@ async def test_the_audit_log_names_the_person_for_a_device_sign_in_and_never_the
             headers=write_headers(cookie),
         )
         assert approved.status_code == 200, approved.text
+        before = await AuditLog(hub, "hub").entries()
+        assert not [one for one in before if one.action == "account.signed_in_with_device"]
+        claimed = await device_status(client, waiting)
+        assert claimed.status_code == 200, claimed.text
+        assert claimed.json()["state"] == "signed_in"
         entries = await AuditLog(hub, "hub").entries()
     signed_in = [one for one in entries if one.action == "account.signed_in_with_device"]
     assert len(signed_in) == 1
@@ -3770,6 +3775,7 @@ async def test_the_audit_log_names_the_person_for_a_device_sign_in_and_never_the
     assert entry.target.kind == "user"
     assert entry.target.key == "bob"
     assert entry.request == {}
+    assert entry.origin.user_agent == FIREFOX_UA
     text = entry.model_dump_json()
     for value in (link, waiting, code, code.replace("-", "")):
         assert value not in text
@@ -3794,6 +3800,9 @@ async def test_the_audit_log_leaves_out_device_sign_in_when_sign_ins_are_off(
             headers=write_headers(cookie),
         )
         assert approved.status_code == 200, approved.text
+        claimed = await device_status(client, started["waiting"])
+        assert claimed.status_code == 200, claimed.text
+        assert claimed.json()["state"] == "signed_in"
         entries = await AuditLog(hub, "hub").entries()
     assert not [one for one in entries if one.action == "account.signed_in_with_device"]
 
@@ -3846,14 +3855,75 @@ async def test_two_people_approving_at_once_approve_once_and_audit_once(tmp_path
             first.text,
             second.text,
         )
-        entries = await AuditLog(hub, "hub").entries()
-        signed = [one for one in entries if one.action == "account.signed_in_with_device"]
-        assert len(signed) == 1
         claimed = await device_status(client, started["waiting"])
         assert claimed.status_code == 200, claimed.text
         assert claimed.json()["state"] == "signed_in"
+        entries = await AuditLog(hub, "hub").entries()
+        signed = [one for one in entries if one.action == "account.signed_in_with_device"]
+        assert len(signed) == 1
         records = await hub.list_records(PersonSession, RecordQuery())
         assert len([one for one in records if one.signed_in_with == "another_device"]) == 1
+
+
+async def test_the_audit_log_records_a_device_sign_in_only_when_the_waiting_browser_signs_in(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.log import AuditLog
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        turned_on = await client.post("/hub/audit", json={"enabled": True}, headers=HEADERS)
+        assert turned_on.status_code == 200, turned_on.text
+        bob, cookie = await passkey_person(client, hub, auth)
+        sessions = await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))
+        assert len(sessions) == 1
+        approver_session = sessions[0]
+        # Approved, then the approver signed out before the waiting browser asked again.
+        ended_start = await start_device_sign_in(client)
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": ended_start["link"], "number": ended_start["number"]},
+            headers=write_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        ended = await client.delete(
+            f"/auth/account/sessions/{approver_session.id}", headers=write_headers(cookie)
+        )
+        assert ended.status_code == 200, ended.text
+        refused = await device_status(client, ended_start["waiting"])
+        assert refused.status_code == 401, refused.text
+        entries = await AuditLog(hub, "hub").entries()
+        assert not [one for one in entries if one.action == "account.signed_in_with_device"]
+        # Approved, and the waiting browser never asks again.
+        signed = await sign_in(client, clock)
+        assert signed.status_code == 200, signed.text
+        alice_cookie = session_cookie(signed)
+        client.cookies.clear()
+        never_start = await start_device_sign_in(client)
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": never_start["link"], "number": never_start["number"]},
+            headers=write_headers(alice_cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        entries = await AuditLog(hub, "hub").entries()
+        assert not [one for one in entries if one.action == "account.signed_in_with_device"]
+        # The good way: the waiting browser asks again and signs in.
+        good = await start_device_sign_in(client)
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": good["link"], "number": good["number"]},
+            headers=write_headers(alice_cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        claimed = await device_status(client, good["waiting"])
+        assert claimed.status_code == 200, claimed.text
+        assert claimed.json()["state"] == "signed_in"
+        entries = await AuditLog(hub, "hub").entries()
+        signed_in = [one for one in entries if one.action == "account.signed_in_with_device"]
+        assert len(signed_in) == 1
+        assert signed_in[0].actor == "user:alice"
+        assert signed_in[0].origin.user_agent == FIREFOX_UA
 
 
 async def test_starting_again_from_the_same_browser_replaces_its_waiting_request(
