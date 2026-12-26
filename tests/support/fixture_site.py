@@ -11,6 +11,7 @@ tests/fixtures/site.
 """
 
 # System Imports
+import errno
 import ipaddress
 import mimetypes
 import socket
@@ -152,21 +153,46 @@ class FixtureSite:
         return (SITE_DIR / _FILES[page][0]).read_bytes()
 
 
+def has_ipv6_loopback() -> bool:
+    """Whether this machine has the IPv6 loopback address ::1."""
+    try:
+        probe = _ipv6_loopback_probe(0)
+    except OSError:
+        return False
+    probe.close()
+    return True
+
+
+def _ipv6_loopback_probe(port: int) -> socket.socket:
+    """A socket bound to ::1 on `port`, or OSError when this machine has no ::1."""
+    probe = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    try:
+        probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        probe.bind(("::1", port))
+    except BaseException:
+        probe.close()
+        raise
+    return probe
+
+
 def _loopback_servers(site: FixtureSite) -> list[HTTPServer]:
-    """Two HTTP servers, on 127.0.0.1 and ::1, sharing one free port and site."""
+    """HTTP servers on 127.0.0.1 and ::1 (where the machine has it), sharing one free port and
+    site."""
     for _ in range(20):
         primary = HTTPServer(host="127.0.0.1", threaded=True)
         _register(primary, site)
         primary.start()
         port = primary.port
-        probe = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-        probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         try:
-            probe.bind(("::1", port))
-        except OSError:  # (taken on ::1: another port)
-            probe.close()
+            probe = _ipv6_loopback_probe(port)
+        except OSError as error:
+            if error.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+                primary.host = "localhost"
+                return [primary]
             primary.stop()
-            continue
+            if error.errno == errno.EADDRINUSE:  # (taken on ::1: another port)
+                continue
+            raise
         probe.close()
         secondary = HTTPServer(host="::1", port=port, threaded=True)
         _register(secondary, site)
