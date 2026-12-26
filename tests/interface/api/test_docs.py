@@ -58,6 +58,8 @@ async def test_docs_pages_use_bundled_assets_and_their_own_csp(tmp_path: Path) -
             assert "font-src 'self'" in policy
             for address in addresses:
                 assert address in answer.text
+            assert '<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />' in answer.text
+            assert "img-src 'self'" in policy
         asset = await client.get("/api-docs/swagger-ui-bundle.js")
         assert asset.status_code == 200
         etag = asset.headers["etag"]
@@ -91,15 +93,21 @@ async def test_docs_pages_say_when_the_bundle_is_not_built(tmp_path: Path) -> No
             answer = await client.get(page)
             assert answer.status_code == 200
             assert "make web" in answer.text
+            assert '<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />' in answer.text
             policy = answer.headers["content-security-policy"]
             assert "base-uri 'none'" in policy
             assert "object-src 'none'" in policy
+            assert "img-src 'self'" in policy
 
 
 async def test_every_file_both_pages_name_is_in_the_build_list(tmp_path: Path) -> None:
     listed = json.loads(FILES.read_text())
     copied = set(listed["swagger"]) | set(listed["redoc"]) | set(listed["starts"])
-    names = set(re.findall(r'(?:src|href)="([^"]+)"', SWAGGER_PAGE + REDOC_PAGE))
+    names = {
+        address
+        for address in re.findall(r'(?:src|href)="([^"]+)"', SWAGGER_PAGE + REDOC_PAGE)
+        if not address.startswith("/ui/")
+    }
     assert names
     for address in names:
         assert "://" not in address
