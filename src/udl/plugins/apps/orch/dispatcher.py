@@ -83,6 +83,7 @@ from udl.plugins.apps.orch.models import (
     MergeList,
     MergeRow,
     MergerState,
+    NoteKind,
     OwnerKind,
     PendingKind,
     Principal,
@@ -439,6 +440,7 @@ class Dispatcher:
         self._idle: set[str] = set()
         """The agents already told they have nothing to do (28.5), for this stretch of it."""
         self._failing: dict[str, str] = {}
+        self._denied: dict[str, str] = {}
         """The agents already logged as failing: logged once, until a step works again."""
         self._idle_stretches: dict[str, int] = {}
         """How many idle stretches each agent has had: what makes each one's event its own."""
@@ -591,6 +593,7 @@ class Dispatcher:
             # not the watcher's next read — can be what dispatches to it.)
             self._listening.set()
             async for _ in changed:
+                self._denied.clear()
                 self._changed.set()
 
     async def _pruned(self) -> None:
@@ -666,7 +669,15 @@ class Dispatcher:
                 if fresh is None:
                     return  # (it was deleted: nothing to dispatch to)
                 agent = fresh
+                if agent.name in self._denied:
+                    await self._rest(agent)
+                    continue
                 await self._step(agent)
+            except NotAllowed as error:
+                said = str(error)
+                if self._denied.get(agent.name) != said:
+                    self._denied[agent.name] = said
+                    log.warning("dispatching to %s: %s", agent.name, said)
             except Exception as error:  # noqa: BLE001 - (one agent's trouble is not another's)
                 said = _described(error)
                 if self._failing.get(agent.name) != said:
@@ -731,6 +742,7 @@ class Dispatcher:
             if task is None:
                 await self._end(agent, running)
                 return
+            await self._check_session_sign_in(agent, running, task)
             await self._work(agent, task, running, resume=True)
             return
         # (A host in trouble holds what would *start* here: a turn the harness is still running
@@ -1103,9 +1115,16 @@ class Dispatcher:
                             await stored.WaitRecords(self._records).opening(
                                 task.id, "limit", at=self._clock.now()
                             )
-                        if sign_wait is not None and sign_wait != session.limited_until:
+                        current_model = session.model or agent.model
+                        picked_wait = await self._choose_model(agent, current_model=current_model)
+                        model_wait = (
+                            picked_wait.until if isinstance(picked_wait, models.Wait) else None
+                        )
+                        waits = [one for one in (sign_wait, model_wait) if one is not None]
+                        wait_until = min(waits) if waits else None
+                        if wait_until is not None and wait_until != session.limited_until:
                             session = await stored.SessionRecords(self._records).save_session(
-                                session.model_copy(update={"limited_until": sign_wait})
+                                session.model_copy(update={"limited_until": wait_until})
                             )
                 recent = await self._recent_switches(agent, session.task)
                 if len(recent) > len(agent.fallbacks) + 1:
@@ -1422,6 +1441,32 @@ class Dispatcher:
         next usable one when it is, or None and the earliest time one is back (62.12)."""
         return next_sign_in(self._harnesses, self._clock, agent, current)
 
+    async def _check_session_sign_in(
+        self, agent: stored.Agent, session: stored.AgentSession, task: stored.Task
+    ) -> None:
+        """Refuse a session whose sign-in the agent may no longer use, with its reason on the
+        task (62.12): a right taken away stops the next turn."""
+        from udl.plugins.apps.orch import reading as orch_reading
+
+        sign_in = session.sign_in or "Default"
+        principal = await orch_reading.principal_for(self._service, self._records, agent.name)
+        if await orch_reading.may_use_sign_in(
+            self._service, principal, agent.host, agent.runner, sign_in
+        ):
+            return
+        reason = (
+            f"The agent {agent.name!r} may not use the sign-in {sign_in!r} for "
+            f"{agent.runner} on {agent.host}"
+        )
+        notes = stored.NoteRecords(self._records)
+        existing = await notes.for_owner(OwnerKind.TASK, task.id)
+        if not any(one.note_kind is NoteKind.SYSTEM and one.text == reason for one in existing):
+            await notes.system(OwnerKind.TASK, task.id, reason)
+        raise NotAllowed(
+            reason,
+            hint="Ask a workspace admin for access to it, or choose another sign-in.",
+        )
+
     async def _session_for(
         self,
         agent: stored.Agent,
@@ -1439,6 +1484,7 @@ class Dispatcher:
         if model is None and sign_in is None:
             existing = await self._session_on(agent.name, task)
             if existing is not None:
+                await self._check_session_sign_in(agent, existing, task)
                 if end_current and current is not None and current.id != existing.id:
                     await self._put_aside(agent, current, beside=task)
                 if existing.state is SessionState.WAITING:
@@ -1747,9 +1793,15 @@ class Dispatcher:
                     if made is None or note is None:
                         return session, None, False
                     return made, note, True
-                wait_until = sign_wait
-                if wait_until is None and isinstance(picked, models.Wait):
-                    wait_until = picked.until
+                waits = [
+                    one
+                    for one in (
+                        sign_wait,
+                        picked.until if isinstance(picked, models.Wait) else None,
+                    )
+                    if one is not None
+                ]
+                wait_until = min(waits) if waits else None
                 sessions = stored.SessionRecords(self._records)
                 found = await sessions.session(session.id)
                 if found is not None and found.state not in (
@@ -2782,10 +2834,15 @@ class Turns:
             picked = await self._choose_for(agent, current)
             if isinstance(picked, models.Use) and picked.model != current_model:
                 return Outcome.SWITCH
-            if sign_wait is not None:
-                wait_until = sign_wait
-            else:
-                wait_until = picked.until if isinstance(picked, models.Wait) else until
+            waits = [
+                one
+                for one in (
+                    sign_wait,
+                    picked.until if isinstance(picked, models.Wait) else None,
+                )
+                if one is not None
+            ]
+            wait_until = min(waits) if waits else until
             if sign_wait is None:
                 self._harnesses.limited(agent.host, agent.runner, wait_until, current_sign_in)
             session = (

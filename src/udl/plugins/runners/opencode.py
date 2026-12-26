@@ -51,7 +51,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 # Local Imports
 from udl.clock import Clock
-from udl.errors import ConfigError, NotAllowed, PluginError, PluginFailed, ToolUnavailable
+from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
 from udl.hosts.shell import HostShell, Interaction
 from udl.plugins.requirements import Requirement
 from udl.plugins.runners.base import (
@@ -417,16 +417,8 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
             "KONG_API_KEY",
             "KONG_TOKEN",
             "OPENCODE_API_KEY",
-            "GITHUB_TOKEN",
             "NVIDIA_API_KEY",
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_SESSION_TOKEN",
-            "AWS_BEARER_TOKEN_BEDROCK",
-            "AWS_PROFILE",
             "GOOGLE_APPLICATION_CREDENTIALS",
-            "GOOGLE_CLOUD_PROJECT",
-            "GOOGLE_CLOUD_LOCATION",
             "GOOGLE_VERTEX_PROJECT",
             "GOOGLE_VERTEX_LOCATION",
         }
@@ -453,6 +445,22 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
         self._private_url: str | None = None
         self._private_password: str | None = None
         self._private_interaction: Interaction | None = None
+        self._private_lock = asyncio.Lock()
+
+    async def close(self) -> None:
+        """Close this sign-in's own server, when it was started."""
+        async with self._private_lock:
+            await self._close_private()
+
+    async def _close_private(self) -> None:
+        """Close this sign-in's own server and forget it, so a later use starts a fresh one."""
+        interaction = self._private_interaction
+        self._private_interaction = None
+        self._private_url = None
+        self._private_password = None
+        if interaction is not None:
+            with suppress(Exception):
+                await interaction.close()
 
     # -- the service ------------------------------------------------------------------------
 
@@ -1129,34 +1137,39 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
 
     async def _start_private(self) -> tuple[str, str]:
         """Start this sign-in's own `opencode serve` once, under its shell's environment."""
-        if self._private_url is not None and self._private_password is not None:
-            return self._private_url, self._private_password
-        try:
-            password = await self._password()
-        except ToolUnavailable, PluginError:
+        async with self._private_lock:
+            if (
+                self._private_url is not None
+                and self._private_password is not None
+                and self._private_interaction is not None
+                and self._private_interaction.running
+            ):
+                return self._private_url, self._private_password
+            await self._close_private()
+            # (Its own password always: never the shared service's.)
             password = secrets.token_urlsafe(24)
-        interaction = await self.shell.interact(
-            [*self.options.cli, "serve", "--hostname", "127.0.0.1"],
-            env={"OPENCODE_PASSWORD": password, "OPENCODE_SERVER_PASSWORD": password},
-            within=timedelta(days=1),
-        )
-        url: str | None = None
-        for _ in range(50):
-            said = await interaction.read()
-            found = re.search(r"https?://[^\s]+", said)
-            if found is not None:
-                url = found.group(0)
-                break
-            if not interaction.running:
-                break
-            await asyncio.sleep(0.1)
-        if url is None:
-            await interaction.close()
-            raise ToolUnavailable("opencode's private server did not say its URL")
-        self._private_url = url
-        self._private_password = password
-        self._private_interaction = interaction
-        return url, password
+            interaction = await self.shell.interact(
+                [*self.options.cli, "serve", "--hostname", "127.0.0.1"],
+                env={"OPENCODE_PASSWORD": password, "OPENCODE_SERVER_PASSWORD": password},
+                within=timedelta(days=1),
+            )
+            url: str | None = None
+            for _ in range(50):
+                said = await interaction.read()
+                found = re.search(r"https?://[^\s]+", said)
+                if found is not None:
+                    url = found.group(0)
+                    break
+                if not interaction.running:
+                    break
+                await asyncio.sleep(0.1)
+            if url is None:
+                await interaction.close()
+                raise ToolUnavailable("opencode's private server did not say its URL")
+            self._private_url = url
+            self._private_password = password
+            self._private_interaction = interaction
+            return url, password
 
     @asynccontextmanager
     async def _api(self) -> AsyncGenerator[httpx.AsyncClient]:

@@ -595,6 +595,9 @@ class AgentRunner[O: RunnerOptions](ABC):
         """Sign its account out (25.11). A runner that cannot sign out itself says so."""
         raise PluginError(f"{self.name} cannot sign out by itself")
 
+    async def close(self) -> None:  # noqa: B027 - (optional: most runners start nothing)
+        """Release anything the runner started for itself (a private server, a process)."""
+
     @abstractmethod
     async def start(self, spec: SessionSpec) -> SessionRef:
         """Start a session with `spec`, and give what it takes to send it turns."""

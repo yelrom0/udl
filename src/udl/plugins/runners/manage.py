@@ -548,6 +548,7 @@ class Harnesses:
         # back for their turns and their stop: a session started before the change ends on the
         # object it began on, and a new session begins on the new one.)
         if kept is not None:
+            await kept.runner.close()
             self._retired.setdefault(key, []).append(kept)
         shell = self._service.hosts.shell_of(found)
         if sign_in != "Default":
@@ -751,7 +752,7 @@ class Harnesses:
         for agent in await self._records().list(orch_records.Agent):
             if agent.host != host or agent.runner != runner:
                 continue
-            for name in agent.sign_ins:
+            for name in agent.sign_ins or ["Default"]:
                 found.setdefault(name, []).append(agent.name)
         return {name: sorted(names) for name, names in found.items()}
 
@@ -776,13 +777,23 @@ class Harnesses:
 
     async def _make_folder(self, found: Host, shell: HostShell, folder: str) -> None:
         """Make a sign-in's folder, mode 0700 from the start (never through a link)."""
+        marker = "/.local/share/udl/sign-ins/"
+        at = folder.find(marker)
+        if at < 0 or ".." in Path(folder).parts:
+            raise NotAllowed(f"Refusing to make {folder!r}: not a udl sign-in folder")
+        base = folder[: at + len(marker)]
+        below = folder[len(base) :]
         if found.transport is HostTransport.LOCAL:
 
             def make() -> None:
-                path = Path(folder)
-                parts = path.parts
-                current = Path(parts[0])
-                for part in parts[1:]:
+                # (Only what is at or below udl's own sign-ins folder is checked for links:
+                # a home folder may lie behind a link, as Fedora's `/home` does.)
+                root = Path(base)
+                root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if root.is_symlink() or not root.is_dir():
+                    raise NotAllowed(f"Refusing to make {folder!r}: {root} is a link")
+                current = root
+                for part in Path(below).parts:
                     current = current / part
                     if current.is_symlink():
                         raise NotAllowed(f"Refusing to make {folder!r}: {current} is a link")
@@ -807,32 +818,11 @@ class Harnesses:
             ]
         )
 
-    async def _move_folder(self, found: Host, shell: HostShell, old: str, new: str) -> None:
-        """Move a sign-in's folder to its new name (never through a link)."""
-        if found.transport is HostTransport.LOCAL:
-
-            def move() -> None:
-                if Path(old).is_symlink() or Path(new).is_symlink():
-                    raise NotAllowed("Refusing to move a sign-in folder that is a link")
-                Path(old).rename(new)
-
-            await asyncio.to_thread(move)
-            return
-        await shell.run(
-            [
-                "sh",
-                "-c",
-                'if [ -L "$1" ] || [ -L "$2" ]; then exit 1; fi; mv -- "$1" "$2"',
-                "sh",
-                old,
-                new,
-            ]
-        )
-
     async def _remove_folder(self, found: Host, shell: HostShell, folder: str) -> None:
         """Remove a sign-in's folder (only under udl's sign-ins folder)."""
         marker = "/.local/share/udl/sign-ins/"
-        if marker not in folder or ".." in Path(folder).parts:
+        at = folder.find(marker)
+        if at < 0 or ".." in Path(folder).parts or len(folder) <= at + len(marker):
             raise NotAllowed(f"Refusing to remove {folder!r}: not a udl sign-in folder")
         if found.transport is HostTransport.LOCAL:
 
@@ -918,7 +908,7 @@ class Harnesses:
                     account=(health.account or "") if health else "",
                     plan=(health.plan or "") if health else "",
                     problems=list(health.problems) if health else [],
-                    agents=[],
+                    agents=agents.get("Default", []),
                     health=health,
                 )
             )
@@ -1104,24 +1094,24 @@ class Harnesses:
                 f"{request.host}"
             )
         updated = await self._records().save(record.model_copy(update={"name": request.new_name}))
+        await self._close_sign_in_runner(request.host, request.runner, request.name)
         from udl.plugins.apps.orch import records as orch_records
 
         agents = await self._records().list(orch_records.Agent)
-        renamed_agents: set[str] = set()
         for agent in agents:
             if agent.host != request.host or agent.runner != request.runner:
                 continue
             if request.name in agent.sign_ins:
-                renamed_agents.add(agent.name)
                 names = [request.new_name if one == request.name else one for one in agent.sign_ins]
                 await self._records().save(agent.model_copy(update={"sign_ins": names}))
-        if renamed_agents:
-            sessions = await self._records().list(orch_records.AgentSession)
-            for session in sessions:
-                if session.agent in renamed_agents and session.sign_in == request.name:
-                    await self._records().save(
-                        session.model_copy(update={"sign_in": request.new_name})
-                    )
+        sessions = await self._records().list(orch_records.AgentSession)
+        for session in sessions:
+            if (
+                session.sign_in == request.name
+                and session.ref.host == request.host
+                and session.ref.runner == request.runner
+            ):
+                await self._records().save(session.model_copy(update={"sign_in": request.new_name}))
         chats = await self._records().list(orch_records.Chat)
         for chat in chats:
             if (
@@ -1176,6 +1166,7 @@ class Harnesses:
         found = await self._service.hosts.get(request.host)
         shell = self._service.hosts.shell_of(found)
         folder = await self._folder_path(found, shell, record.folder)
+        await self._close_sign_in_runner(request.host, request.runner, request.name)
         await self._remove_folder(found, shell, folder)
         await self._records().delete(SignIn, record.id)
         return SignInRemoved(
@@ -1314,6 +1305,7 @@ class Harnesses:
             )
         runner = await self.runner(request.host, request.runner, request.sign_in)
         await runner.logout()
+        await runner.close()
         if request.sign_in != "Default":
             record = await self._sign_in_record(request.host, request.runner, request.sign_in)
             await self._records().save(
@@ -1383,8 +1375,16 @@ class Harnesses:
                     )
                     await self._refresh_sign_in(record)
 
+    async def _close_sign_in_runner(self, host: str, runner: str, sign_in: str) -> None:
+        """Close the current runner object of one sign-in, if there is one."""
+        key = (host, runner, sign_in)
+        kept = self._runners.pop(key, None)
+        if kept is not None:
+            await kept.runner.close()
+
     async def stop(self) -> None:
-        """End every sign-in that is running (the service is going down)."""
+        """End every sign-in that is running and close every runner (the service is going
+        down)."""
         for running in self._attempts.values():
             if running.task is not None and not running.task.done():
                 running.task.cancel()
@@ -1392,6 +1392,13 @@ class Harnesses:
             *(running.task for running in self._attempts.values() if running.task is not None),
             return_exceptions=True,
         )
+        for made in list(self._runners.values()):
+            await made.runner.close()
+        self._runners.clear()
+        for retired in self._retired.values():
+            for made in retired:
+                await made.runner.close()
+        self._retired.clear()
 
 
 class _Ended:
