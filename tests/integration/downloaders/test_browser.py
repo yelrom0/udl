@@ -10,6 +10,9 @@ persistent profile that keeps logins
 
 # System Imports
 import asyncio
+import contextlib
+import fcntl
+import os
 import threading
 import time
 from collections.abc import Iterator
@@ -18,6 +21,7 @@ from pathlib import Path
 
 # Package Imports
 import pytest
+from playwright.async_api import BrowserContext, async_playwright
 from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
@@ -27,13 +31,68 @@ from support.downloaders import Lookup
 from support.fixture_site import COOKIE_NAME, FixtureSite, Page
 from udl.config import data_dir
 from udl.errors import Cancelled, ErrorCode
+from udl.plugins.downloaders import browser as browser_module
 from udl.plugins.downloaders.base import CancelToken, DownloadContext, ProbeContext
 from udl.plugins.downloaders.browser import (
     BrowserDownloader,
     BrowserOptions,
     chromium,
+    keep_session_cookies,
+    playwright_private,
     profile_cookies,
 )
+
+
+async def test_ending_a_process_without_proc_uses_the_process_it_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeProcess:
+        pid = 12345
+        returncode: int | None = None
+
+        def __init__(self) -> None:
+            self.terminated = False
+            self.killed = False
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = -9
+
+    def no_children(pid: int) -> list[int]:
+        return []
+
+    fake = FakeProcess()
+    monkeypatch.setattr(browser_module, "_descendants", no_children)
+    await browser_module.end_processes(fake)
+
+    assert fake.terminated
+    assert fake.killed
+
+
+def test_alive_without_proc_asks_the_kernel_three_ways(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_proc(self: Path) -> bool:
+        return False
+
+    monkeypatch.setattr("pathlib.Path.exists", no_proc)
+
+    def alive(_pid: int, _signal: int) -> None:
+        return None
+
+    def gone(_pid: int, _signal: int) -> None:
+        raise ProcessLookupError
+
+    def denied(_pid: int, _signal: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr("os.kill", alive)
+    assert browser_module._alive(12345) is True  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr("os.kill", gone)
+    assert browser_module._alive(12345) is False  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr("os.kill", denied)
+    assert browser_module._alive(12345) is True  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.fixture
@@ -68,6 +127,54 @@ def slow_server() -> Iterator[HTTPServer]:
     yield server
     server.clear()
     server.stop()
+
+
+def _descendants() -> list[int]:
+    """Every process this test process started, directly or through another."""
+    found: list[int] = []
+    pending = [os.getpid()]
+    while pending:
+        parent = pending.pop()
+        try:
+            children = Path(f"/proc/{parent}/task/{parent}/children").read_text().split()
+        except OSError:
+            continue
+        for child in children:
+            pid = int(child)
+            found.append(pid)
+            pending.append(pid)
+    return found
+
+
+def _leftovers(profile: Path | None = None) -> list[tuple[int, str]]:
+    """Playwright drivers and Chromium processes of this test still alive (for `profile`, only
+    those using that profile)."""
+    left: list[tuple[int, str]] = []
+    for pid in _descendants():
+        try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode()
+        except OSError:
+            continue
+        if (
+            "run-driver" in cmdline
+            or "playwright/driver" in cmdline
+            or ("chrom" in cmdline.lower() and (profile is None or str(profile) in cmdline))
+        ):
+            left.append((pid, cmdline))
+    return left
+
+
+def _profile_free(profile: Path) -> bool:
+    """Whether the profile's lock can be taken now (nobody holds it)."""
+    lock_file = profile.with_name(f"{profile.name}.lock")
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    with lock_file.open("ab") as held:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(held, fcntl.LOCK_UN)
+        return True
 
 
 def page(body: str) -> str:
@@ -246,6 +353,143 @@ async def test_cancelling_stops_a_page_that_is_loading(
     with pytest.raises(Cancelled):
         await task
     assert time.monotonic() - start < 3
+
+
+@pytest.mark.parametrize("delay", [0.0, 0.01, 0.05, 0.15, 0.3])
+async def test_cancelling_chromium_at_any_point_leaves_no_process_or_lock(
+    tmp_path: Path, delay: float
+) -> None:
+    profile = tmp_path / "profile"
+
+    async def open_it() -> None:
+        async with chromium(profile_dir=profile, headless=True, cancel=CancelToken()) as context:
+            await context.new_page()
+            await asyncio.sleep(10)
+
+    task = asyncio.create_task(open_it())
+    await asyncio.sleep(delay)
+    task.cancel()
+    start = time.monotonic()
+    with contextlib.suppress(asyncio.CancelledError):
+        await asyncio.wait_for(task, 5)
+    assert time.monotonic() - start < 3
+    assert _leftovers(profile) == []
+    assert _profile_free(profile)
+
+
+async def test_cancelling_a_probe_while_chromium_starts_ends_within_three_seconds(
+    browser: BrowserDownloader, slow_server: HTTPServer, tmp_path: Path
+) -> None:
+    profile = tmp_path / "profile"
+    browser = BrowserDownloader(BrowserOptions(profile_dir=profile, wait=0.5))
+    token = CancelToken()
+    task = asyncio.create_task(
+        browser.probe(ProbeContext(url=slow_server.url_for("/slow.html"), cancel=token))
+    )
+    await asyncio.sleep(0)  # Chromium is just starting
+    token.cancel()
+    start = time.monotonic()
+    with pytest.raises(Cancelled):
+        await task
+    assert time.monotonic() - start < 3
+    assert _leftovers(profile) == []
+    assert _profile_free(profile)
+
+
+async def test_playwrights_private_attributes_are_the_ones_udl_reads() -> None:
+    manager = async_playwright()
+    await manager.start()
+    try:
+        proc, exited = playwright_private(manager)
+        assert proc is not None
+        assert proc.returncode is None
+        assert exited is False
+    finally:
+        await manager.__aexit__(None, None, None)
+
+
+async def test_ending_one_page_leaves_another_page_working(httpserver: HTTPServer) -> None:
+    needs_chromium()
+    httpserver.expect_request("/ok.html").respond_with_data(
+        "<title>ok</title>", content_type="text/html"
+    )
+    url = httpserver.url_for("/ok.html")
+
+    async def open_page(opened: asyncio.Event, hold: float) -> str:
+        async with chromium(profile_dir=None, headless=True, cancel=CancelToken()) as context:
+            tab = await context.new_page()
+            await tab.goto(url)
+            opened.set()
+            await asyncio.sleep(hold)
+            return await tab.title()
+
+    first_opened = asyncio.Event()
+    first = asyncio.create_task(open_page(first_opened, 10))
+    await asyncio.wait_for(first_opened.wait(), 20)
+    second_opened = asyncio.Event()
+    second = asyncio.create_task(open_page(second_opened, 0.5))
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert await asyncio.wait_for(second, 20) == "ok"
+    assert _leftovers() == []
+
+
+async def test_ten_pages_at_once_with_every_second_one_cancelled(httpserver: HTTPServer) -> None:
+    needs_chromium()
+    httpserver.expect_request("/ok.html").respond_with_data(
+        "<title>ok</title>", content_type="text/html"
+    )
+    url = httpserver.url_for("/ok.html")
+    release = asyncio.Event()
+    opened = [asyncio.Event() for _ in range(10)]
+
+    async def one(index: int) -> str:
+        async with chromium(profile_dir=None, headless=True, cancel=CancelToken()) as context:
+            tab = await context.new_page()
+            await tab.goto(url)
+            opened[index].set()
+            await release.wait()
+            return await tab.title()
+
+    tasks = [asyncio.create_task(one(index)) for index in range(10)]
+    await asyncio.wait_for(asyncio.gather(*(event.wait() for event in opened)), 60)
+    for index in range(1, 10, 2):
+        tasks[index].cancel()
+    release.set()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    for index, result in enumerate(results):
+        if index % 2:
+            assert isinstance(result, asyncio.CancelledError)
+        else:
+            assert result == "ok"
+    assert _leftovers() == []
+
+
+async def test_a_normal_close_keeps_a_session_cookie_when_saving_takes_three_seconds(
+    httpserver: HTTPServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    needs_chromium()
+    profile = tmp_path / "profile"
+    httpserver.expect_request("/login").respond_with_data(
+        "<p>in</p>", content_type="text/html", headers={"Set-Cookie": "sid=1; Path=/"}
+    )
+
+    async def slow_keep(context: BrowserContext) -> None:
+        await asyncio.sleep(3)
+        await keep_session_cookies(context)
+
+    monkeypatch.setattr(browser_module, "keep_session_cookies", slow_keep)
+    start = time.monotonic()
+    async with chromium(profile_dir=profile, headless=True, cancel=CancelToken()) as context:
+        tab = await context.new_page()
+        await tab.goto(httpserver.url_for("/login"))
+    assert time.monotonic() - start >= 3
+    monkeypatch.setattr(browser_module, "keep_session_cookies", keep_session_cookies)
+    [kept] = await profile_cookies(profile)
+    assert kept.name == "sid"
+    assert kept.expires is not None
+    assert kept.expires - datetime.now(UTC) > timedelta(days=29)
 
 
 # ---------------------------------------------------------------------------------------------

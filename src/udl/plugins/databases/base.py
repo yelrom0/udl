@@ -142,6 +142,21 @@ class DatabasePlugin(ABC):
         indexed."""
 
     @abstractmethod
+    async def count_records[R: Record](self, kind: type[R], query: RecordQuery) -> int:
+        """How many records of `kind` match `query`, without reading their text."""
+
+    @abstractmethod
+    async def record_ids(self, kind: type[Record], query: RecordQuery) -> set[UUID]:
+        """The ids of the records of `kind` matching `query`, without reading their text."""
+
+    @abstractmethod
+    async def oldest_record_at[R: Record](
+        self, kind: type[R], query: RecordQuery, field: str
+    ) -> datetime | None:
+        """The smallest `field` among the records of `kind` matching `query`, without reading
+        their text; None when none match."""
+
+    @abstractmethod
     async def upsert_record[R: Record](self, record: R) -> R:
         """Store a record, matched by id. Replacing one keeps its stored created_at (the
         caller stamps the times, from its clock: DBManager). Returns the stored record. Raises

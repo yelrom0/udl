@@ -1479,6 +1479,99 @@
         "title": "AgentLine",
         "type": "object"
       },
+      "AgentReportInfo": {
+        "additionalProperties": false,
+        "description": "A supervisor's report as an operation answers it (45.33).",
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent that wrote it, when an agent did."
+          },
+          "at": {
+            "description": "When it was written.",
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "author": {
+            "default": "",
+            "description": "Who wrote it: an agent's name, or `user:<handle>`.",
+            "title": "Author",
+            "type": "string"
+          },
+          "id": {
+            "description": "Its id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "period_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The start of the period it covers.",
+            "title": "Period From"
+          },
+          "period_to": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The end of the period it covers.",
+            "title": "Period To"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project it is about."
+          },
+          "session": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The session the agent wrote it in, when it has one.",
+            "title": "Session"
+          },
+          "text": {
+            "description": "What it says, as markdown.",
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project",
+          "text",
+          "at"
+        ],
+        "title": "AgentReportInfo",
+        "type": "object"
+      },
       "AgentRole": {
         "description": "What an agent does: implements tasks, manages agents, or reviews their work.",
         "enum": [
@@ -4712,6 +4805,23 @@
           "name"
         ],
         "title": "DeleteRepoRequest",
+        "type": "object"
+      },
+      "DeleteReportRequest": {
+        "additionalProperties": false,
+        "description": "Deleting a supervisor's report (45.33).",
+        "properties": {
+          "id": {
+            "description": "The report's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "DeleteReportRequest",
         "type": "object"
       },
       "Deleted": {
@@ -14190,6 +14300,175 @@
           "account"
         ],
         "title": "Repo",
+        "type": "object"
+      },
+      "ReportRequest": {
+        "additionalProperties": false,
+        "description": "Writing a supervisor's report (45.33).",
+        "properties": {
+          "period_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The start of the period it covers.",
+            "title": "Period From"
+          },
+          "period_to": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The end of the period it covers.",
+            "title": "Period To"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project (None: the only one, while udl has one)."
+          },
+          "session": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent's session, when it writes from one.",
+            "title": "Session"
+          },
+          "text": {
+            "description": "What it says, as markdown (1 to 16 KiB).",
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ReportRequest",
+        "type": "object"
+      },
+      "Reports": {
+        "additionalProperties": false,
+        "description": "Supervisor reports, newest first (45.33).",
+        "properties": {
+          "newer": {
+            "default": 0,
+            "description": "How many reports are newer than `until` (0 without `until`).",
+            "minimum": 0.0,
+            "title": "Newer",
+            "type": "integer"
+          },
+          "oldest_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The oldest report's time, for a date field's first day.",
+            "title": "Oldest At"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project asked for, or None for every project."
+          },
+          "reports": {
+            "description": "The page of reports, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/AgentReportInfo"
+            },
+            "title": "Reports",
+            "type": "array"
+          },
+          "total": {
+            "default": 0,
+            "description": "How many reports there are in all, before the page.",
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "Reports",
+        "type": "object"
+      },
+      "ReportsRequest": {
+        "additionalProperties": false,
+        "description": "Asking for supervisor reports, newest first, in pages (45.33).",
+        "properties": {
+          "limit": {
+            "default": 50,
+            "description": "How many to list at most (at most 100).",
+            "exclusiveMinimum": 0.0,
+            "maximum": 100.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "How many to skip first.",
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project they are of (None: every project the caller may read)."
+          },
+          "until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only reports whose `at` is before this time (the end of a local day).",
+            "title": "Until"
+          }
+        },
+        "title": "ReportsRequest",
         "type": "object"
       },
       "RequestURL": {
@@ -33865,6 +34144,103 @@
         ]
       }
     },
+    "/plugins/orch/delete_report": {
+      "post": {
+        "description": "Delete a supervisor's report (45.33): its author or somebody who may write to its\nproject may do so.",
+        "operationId": "orch_delete_report",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete a supervisor's report (45.33): its author or somebody who may write to its",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/drop_action": {
       "post": {
         "description": "Drop something that is not going to be done, with the reason.",
@@ -37817,6 +38193,200 @@
           }
         ],
         "summary": "Add a follow-up to a question's thread, from either side.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/report": {
+      "post": {
+        "description": "Write a supervisor's report (45.33): what is going on, for the project's dashboard.",
+        "operationId": "orch_report",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentReportInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Write a supervisor's report (45.33): what is going on, for the project's dashboard.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/reports": {
+      "post": {
+        "description": "Supervisor reports, newest first, in pages (45.33), for one project or for every\nproject the caller may read (whole projects only).",
+        "operationId": "orch_reports",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reports"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Supervisor reports, newest first, in pages (45.33), for one project or for every",
         "tags": [
           "orch"
         ]

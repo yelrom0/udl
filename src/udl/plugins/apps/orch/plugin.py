@@ -35,7 +35,14 @@ from udl.automations.events import EventType
 from udl.clock import Clock
 from udl.core.contracts import PermissionService
 from udl.core.models import Deleted
-from udl.core.operations import CLISpec, Operation, OperationHints, Touches, UISpec
+from udl.core.operations import (
+    CLISpec,
+    Operation,
+    OperationHints,
+    Touches,
+    UISpec,
+    project_resource,
+)
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import Name, Record, RecordQuery
@@ -131,9 +138,11 @@ from udl.plugins.apps.orch.events import (
     QUESTION_ANSWERED,
     QUESTION_ASKED,
     QUESTION_CLOSED,
+    REPORT_WRITTEN,
     TASK_BLOCKED,
     TASK_CHANGED,
     AgentChanged,
+    ReportWritten,
 )
 from udl.plugins.apps.orch.importer import (
     PLAN_KEY,
@@ -170,6 +179,7 @@ from udl.plugins.apps.orch.models import (
     AddLinkRequest,
     AddNoteRequest,
     AgentLine,
+    AgentReportInfo,
     AnswerRequest,
     AQuestion,
     AskRequest,
@@ -178,6 +188,7 @@ from udl.plugins.apps.orch.models import (
     CloseQuestionRequest,
     DeleteProjectRequest,
     DeleteRepoRequest,
+    DeleteReportRequest,
     DropActionRequest,
     EscalateRequest,
     Estimate,
@@ -261,6 +272,9 @@ from udl.plugins.apps.orch.models import (
     ReorderQueueRequest,
     ReplyRequest,
     Repo,
+    ReportRequest,
+    Reports,
+    ReportsRequest,
     Reviewed,
     ReviewRequest,
     RunChecksRequest,
@@ -557,9 +571,12 @@ _AGENT_WORK_OPS: frozenset[str] = frozenset(
         "stop_test",
         "ready",
         "merge",
+        "reports",
     }
 )
-_AGENT_SUPERVISE_OPS: frozenset[str] = _AGENT_WORK_OPS | frozenset({"escalate", "close_question"})
+_AGENT_SUPERVISE_OPS: frozenset[str] = _AGENT_WORK_OPS | frozenset(
+    {"escalate", "close_question", "report", "delete_report"}
+)
 _AGENT_POWER_OPS: dict[str, frozenset[str]] = {
     "orch.assigns": frozenset({"assign", "reorder_queue", "suggest"}),
     "orch.answers": frozenset({"answer"}),
@@ -1264,6 +1281,17 @@ async def _gate_resource(service: PermissionService, request: BaseModel) -> str:
     return WORKSPACE
 
 
+async def _report_resource(service: PermissionService, request: BaseModel) -> str:
+    """A report's own project; anywhere when it is missing (the operation then answers
+    DoesNotExist)."""
+    report_id = getattr(request, "id", None)
+    if isinstance(report_id, UUID):
+        found = await AppRecords(service.db).get(stored.AgentReport, report_id)
+        if found is not None and found.project:
+            return f"project:{found.project}"
+    return ANYWHERE
+
+
 async def _found_test_resource(service: PermissionService, request: BaseModel) -> str:
     """A found test's own project, or the workspace when it has none (or is missing)."""
     test_id = getattr(request, "test", None)
@@ -1416,6 +1444,9 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     # is readable (57.3).
     "list_tasks": _list_tasks_resource,
     "list_questions": _list_questions_resource,
+    "report": _project_resource,
+    "reports": _filtered_project_resource,
+    "delete_report": _report_resource,
     "list_features": _filtered_project_resource,
     "list_actions": _filtered_project_resource,
     "merge_list": _filtered_project_resource,
@@ -1567,6 +1598,7 @@ class Orch(AppPlugin[OrchSettings]):
             QUESTION_ASKED,
             QUESTION_ANSWERED,
             QUESTION_CLOSED,
+            REPORT_WRITTEN,
             ACTION_NEEDED,
             ACTION_FINISHED,
             ACTION_DROPPED,
@@ -1992,6 +2024,23 @@ class Orch(AppPlugin[OrchSettings]):
                 "add_note",
                 title="Write a note on a task or a feature",
                 cli=CLISpec(path=("orch", "note"), arguments=("owner", "text")),
+            ),
+            cls.operation(
+                "report",
+                title="Write a supervisor's report",
+                cli=CLISpec(path=("orch", "report")),
+            ),
+            cls.operation(
+                "reports",
+                title="List supervisor reports",
+                hints=OperationHints(read_only=True, filters_itself=True),
+                cli=CLISpec(path=("orch", "reports")),
+            ),
+            cls.operation(
+                "delete_report",
+                title="Delete a supervisor report",
+                hints=OperationHints(destructive=True, idempotent=True, resource=project_resource),
+                cli=CLISpec(path=("orch", "reports", "rm"), arguments=("id",)),
             ),
             cls.operation(
                 "import_plan",
@@ -3896,6 +3945,105 @@ class Orch(AppPlugin[OrchSettings]):
             )
         )
         return as_shape(NoteInfo, note)
+
+    async def report(self, request: ReportRequest) -> AgentReportInfo:
+        """Write a supervisor's report (45.33): what is going on, for the project's dashboard."""
+        project = await self._project(request.project)
+        who = _caller()
+        author = _by(who).who
+        person = _behind(who)
+        agent = person.name if person is not None and person.is_agent else None
+        session = request.session
+        if agent is not None and session is None:
+            sessions = await self.records.list(
+                stored.AgentSession, RecordQuery(where={"agent": agent})
+            )
+            active = [
+                one
+                for one in sessions
+                if one.state in (SessionState.RUNNING, SessionState.STARTING)
+            ]
+            if active:
+                session = max(active, key=lambda one: one.updated_at).id
+        saved = await stored.ReportRecords(self.records).add(
+            stored.AgentReport(
+                project=project,
+                author=author,
+                agent=agent,
+                session=session,
+                text=request.text,
+                period_from=request.period_from,
+                period_to=request.period_to,
+            )
+        )
+        service = self.service
+        if service is not None:
+            events = AppEvents(service.bus, self.name, self.event_types())
+            await events.emit(
+                REPORT_WRITTEN.name,
+                ReportWritten(project=project, author=author, id=str(saved.id)),
+                dedupe_key=str(saved.id),
+            )
+        return as_shape(AgentReportInfo, saved)
+
+    async def reports(self, request: ReportsRequest) -> Reports:
+        """Supervisor reports, newest first, in pages (45.33), for one project or for every
+        project the caller may read (whole projects only)."""
+        read = await self._read_filter()
+        known = await stored.ProjectRecords(self.records).projects()
+        if request.project is not None:
+            if request.project not in {one.name for one in known} or not read.allows(
+                f"project:{request.project}"
+            ):
+                raise DoesNotExist(
+                    f"There is no project called {request.project!r}",
+                    hint="List the projects you may read.",
+                )
+            projects = frozenset({request.project})
+        else:
+            projects = frozenset(one.name for one in known if read.allows(f"project:{one.name}"))
+        reports = stored.ReportRecords(self.records)
+        total = await reports.count(projects=projects)
+        filtered = (
+            await reports.count(projects=projects, until=request.until)
+            if request.until is not None
+            else total
+        )
+        page = await reports.reports(
+            projects=projects,
+            until=request.until,
+            limit=request.limit,
+            offset=request.offset,
+        )
+        return Reports(
+            project=request.project,
+            reports=[as_shape(AgentReportInfo, one) for one in page],
+            total=total,
+            newer=total - filtered if request.until is not None else 0,
+            oldest_at=await reports.oldest_at(projects=projects),
+        )
+
+    async def delete_report(self, request: DeleteReportRequest) -> Deleted:
+        """Delete a supervisor's report (45.33): its author or somebody who may write to its
+        project may do so."""
+        reports = stored.ReportRecords(self.records)
+        found = await reports.get(request.id)
+        if found is None:
+            raise DoesNotExist(
+                f"There is no report with id {request.id}",
+                hint="List the reports you may read to see their ids.",
+            )
+        author = _by(_caller()).who
+        may_write = False
+        if self.service is not None:
+            write = await readable_for(self.service, "orch.write")
+            may_write = write.allows(f"project:{found.project}")
+        if author != found.author and not may_write:
+            raise NotAllowed(
+                "Only the report's author or somebody who may write to its project may delete it",
+                hint="Ask its author or a project contributor to delete it.",
+            )
+        return Deleted(deleted=await reports.delete(request.id))
 
     async def _require_feature(self, project: str, key: str) -> stored.Feature:
         """The feature `key` of `project`, or DoesNotExist."""
