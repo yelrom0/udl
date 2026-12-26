@@ -50,6 +50,7 @@ SWAGGER_PAGE: Final = """\
 \t\t<meta charset="utf-8" />
 \t\t<title>udl — Swagger UI</title>
 \t\t<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />
+\t\t<link rel="stylesheet" href="/api-docs/font.css" />
 \t\t<link rel="stylesheet" href="/api-docs/swagger-ui.css" />
 \t</head>
 \t<body>
@@ -68,6 +69,7 @@ REDOC_PAGE: Final = """\
 \t\t<meta charset="utf-8" />
 \t\t<title>udl — ReDoc</title>
 \t\t<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />
+\t\t<link rel="stylesheet" href="/api-docs/font.css" />
 \t\t<style>
 \t\t\timg[alt="redocly logo"] { display: none !important; }
 \t\t</style>

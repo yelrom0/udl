@@ -194,6 +194,7 @@ describe("the shell", () => {
 		await screen.findByRole("heading", { name: "Downloads" });
 
 		const link = screen.getByRole("link", { name: "udl" });
+		expect(link.getAttribute("aria-label")).toBe("udl");
 		const logo = link.querySelector('svg[role="img"][aria-label="udl"]');
 		expect(logo).not.toBeNull();
 		expect(logo?.querySelector("path")?.getAttribute("fill")).toBe("currentColor");
