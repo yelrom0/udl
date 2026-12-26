@@ -5571,6 +5571,7 @@
           "unauthorized",
           "secret_store_error",
           "template_failed",
+          "gate_capped",
           "reauth_required",
           "invalid_filter",
           "already_exists",
@@ -8944,6 +8945,16 @@
             ],
             "description": "Its memory limit in bytes (None: the host's gate limit).",
             "title": "Memory"
+          },
+          "network": {
+            "default": "open",
+            "description": "A container guard's network: open, or none.",
+            "enum": [
+              "open",
+              "none"
+            ],
+            "title": "Network",
+            "type": "string"
           },
           "on": {
             "default": "push",
