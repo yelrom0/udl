@@ -4876,7 +4876,7 @@ export interface components {
          * @description What kind of change to a person's access a notice is about.
          * @enum {string}
          */
-        AccessNoticeKind: "passkey_added" | "passkey_removed" | "sign_in_reset" | "member_added" | "role_changed" | "member_removed" | "hub_admin_given" | "hub_admin_taken";
+        AccessNoticeKind: "passkey_added" | "passkey_removed" | "sign_in_reset" | "member_added" | "role_changed" | "member_removed" | "hub_admin_given" | "hub_admin_taken" | "signed_in_elsewhere" | "password_added";
         /**
          * AccessNoticeList
          * @description The caller's access notices and how many are unseen.

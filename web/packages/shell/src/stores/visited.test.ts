@@ -52,6 +52,11 @@ describe("visited pages (45.14)", () => {
 	it("never keeps signing-in pages, nor an address with a code, token, access_token or id_token in query or hash", () => {
 		recordVisit({ path: "/login", address: "/ui/login", title: "Sign in" });
 		recordVisit({ path: "/authorize", address: "/ui/authorize", title: "Authorize" });
+		recordVisit({
+			path: "/another-device",
+			address: "/ui/another-device#abc",
+			title: "Sign in another device",
+		});
 		recordVisit({ path: "/accounts", address: "/ui/accounts?code=abc", title: "Accounts" });
 		recordVisit({ path: "/accounts", address: "/ui/accounts?TOKEN=abc", title: "Accounts" });
 		recordVisit({ path: "/accounts", address: "/ui/accounts?access_token=abc", title: "Accounts" });

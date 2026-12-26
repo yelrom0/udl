@@ -40,7 +40,13 @@ import {
 	settingsPages,
 	visiblePages,
 } from "../people/nav";
-import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
+import {
+	forgetAuthorizeRequest,
+	forgetDeviceLink,
+	rememberAuthorizeRequest,
+	rememberDeviceLink,
+	usePeople,
+} from "../people/store";
 import { shellTrail } from "../plugins/trails";
 import { BASE } from "../router";
 import { useLive } from "../stores/live";
@@ -71,7 +77,10 @@ export const Route = createRootRoute({
 			: location.pathname;
 		const path = withoutBase.replace(/^\/ui(?=\/)/, "") || "/";
 		const hash = window.location.hash.replace(/^#/, "");
-		if ((path === "/authorize" || path === "/device") && hash !== "") {
+		if (
+			(path === "/authorize" || path === "/device" || path === "/another-device") &&
+			hash !== ""
+		) {
 			window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
 			if (path === "/authorize") {
 				try {
@@ -80,13 +89,25 @@ export const Route = createRootRoute({
 					forgetAuthorizeRequest();
 				}
 			}
+			if (path === "/another-device") {
+				if (state === "signed-in") {
+					try {
+						rememberDeviceLink(decodeURIComponent(hash));
+					} catch {
+						forgetDeviceLink();
+					}
+				} else {
+					forgetDeviceLink();
+				}
+			}
 		}
 		if (
 			state === "signed-out" &&
 			path !== "/login" &&
 			path !== "/pair" &&
 			path !== "/invite" &&
-			path !== "/reset"
+			path !== "/reset" &&
+			path !== "/another-device"
 		) {
 			if (path === "/authorize" || path === "/device") {
 				const next = `/ui${location.pathname}${location.searchStr}`;
@@ -194,7 +215,8 @@ function Layout() {
 			path !== "/pair" &&
 			path !== "/login" &&
 			path !== "/invite" &&
-			path !== "/reset"
+			path !== "/reset" &&
+			path !== "/another-device"
 		) {
 			if (path === "/authorize" || path === "/device") {
 				const next = `${window.location.pathname}${window.location.search}`;
@@ -268,9 +290,9 @@ function Layout() {
 		return <Outlet />;
 	}
 
-	// (OAuth's consent and device pages are standalone like the login page: any person may allow
-	// a program, not only a hub admin.)
-	if (path === "/authorize" || path === "/device") {
+	// (OAuth's consent and device pages, and approving another browser's sign-in, are standalone
+	// like the login page: any person may allow a program or another device.)
+	if (path === "/authorize" || path === "/device" || path === "/another-device") {
 		return <Outlet />;
 	}
 

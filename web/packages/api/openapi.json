@@ -296,7 +296,9 @@
           "role_changed",
           "member_removed",
           "hub_admin_given",
-          "hub_admin_taken"
+          "hub_admin_taken",
+          "signed_in_elsewhere",
+          "password_added"
         ],
         "title": "AccessNoticeKind",
         "type": "string"

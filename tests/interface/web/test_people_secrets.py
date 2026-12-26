@@ -34,6 +34,7 @@ from pydantic import SecretStr
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
+from support.webauthn import SoftAuthenticator
 from udl.auth.passwords import hash_password
 from udl.auth.recovery import hash_recovery_code
 from udl.auth.totp import totp
@@ -43,7 +44,12 @@ from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
-from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
+from udl.interfaces.web.sessions import (
+    CSRF_HEADER,
+    CSRF_VALUE,
+    DEVICE_WAITING_COOKIE,
+    SESSION_COOKIE,
+)
 from udl.people.records import (
     Invite,
     Membership,
@@ -155,6 +161,15 @@ def session_cookie(answer: httpx.Response) -> str:
         if header.startswith(f"{SESSION_COOKIE}="):
             return header.split(";", 1)[0].split("=", 1)[1]
     raise AssertionError(f"no {SESSION_COOKIE} cookie in {answer.headers.get_list('set-cookie')}")
+
+
+def waiting_cookie(answer: httpx.Response) -> str:
+    for header in answer.headers.get_list("set-cookie"):
+        if header.startswith(f"{DEVICE_WAITING_COOKIE}="):
+            return header.split(";", 1)[0].split("=", 1)[1]
+    raise AssertionError(
+        f"no {DEVICE_WAITING_COOKIE} cookie in {answer.headers.get_list('set-cookie')}"
+    )
 
 
 def write_headers(cookie: str) -> dict[str, str]:
@@ -338,6 +353,43 @@ async def test_no_password_code_or_token_is_logged_or_stored(
         assert recovery.status_code == 200, recovery.text
         recovery_cookie = session_cookie(recovery)
         remember("session cookie from recovery sign-in", recovery_cookie)
+
+        # 2b. Signing in another device: its link, waiting cookie, code, number and session
+        # cookie.
+        device_started = await client.post(
+            "/auth/device/start",
+            json={},
+            headers={"Origin": ORIGIN, "User-Agent": "Firefox/120.0"},
+        )
+        assert device_started.status_code == 200, device_started.text
+        device_body = device_started.json()
+        device_link = device_body["link"]
+        device_code = device_body["code"]
+        device_number = device_body["number"]
+        device_waiting = waiting_cookie(device_started)
+        remember("device sign-in link", device_link)
+        remember("device sign-in waiting", device_waiting)
+        remember("device sign-in code", device_code)
+        remember("device sign-in raw code", device_code.replace("-", ""))
+        device_inspect = await client.post(
+            "/auth/device/inspect",
+            json={"code": device_code},
+            headers=write_headers(sign_in_cookie),
+        )
+        assert device_inspect.status_code == 200, device_inspect.text
+        device_approve = await client.post(
+            "/auth/device/approve",
+            json={"link": device_link, "number": device_number},
+            headers=write_headers(sign_in_cookie),
+        )
+        assert device_approve.status_code == 200, device_approve.text
+        device_claimed = await client.post(
+            "/auth/device/status",
+            json={},
+            headers={"Origin": ORIGIN, "Cookie": f"{DEVICE_WAITING_COOKIE}={device_waiting}"},
+        )
+        assert device_claimed.status_code == 200, device_claimed.text
+        remember("session cookie from another device", session_cookie(device_claimed))
 
         # 3. Changing the password, a new TOTP secret, new recovery codes, and signing in with
         # them.
@@ -659,12 +711,34 @@ async def test_no_password_code_or_token_is_logged_or_stored(
             # account
             ("/auth/account/password", {"new_password": "short"}),
             ("/auth/account/password", {"new_password": too_long_password}),
+            ("/auth/account/password/confirm", {"code": invalid_code}),
+            ("/auth/account/password/confirm", {"password": invalid_password}),
+            ("/auth/account/password/confirm", {"password": "short", "code": invalid_code}),
+            (
+                "/auth/account/password/confirm",
+                {"password": too_long_password, "code": invalid_code},
+            ),
+            (
+                "/auth/account/password/confirm",
+                {"password": invalid_password, "code": too_long_code},
+            ),
             ("/auth/account/totp/confirm", {}),
             ("/auth/account/totp/confirm", {"code": ""}),
             ("/auth/account/totp/confirm", {"code": too_long_code}),
             ("/auth/account/tokens", {}),
             ("/auth/account/tokens", {"name": ""}),
             ("/auth/account/tokens", {"name": too_long_name}),
+            # signing in another device
+            ("/auth/device/inspect", {}),
+            ("/auth/device/inspect", {"link": "", "code": ""}),
+            ("/auth/device/inspect", {"link": too_long_token}),
+            ("/auth/device/inspect", {"code": too_long_code}),
+            ("/auth/device/inspect", {"link": "x", "code": "y"}),
+            ("/auth/device/approve", {}),
+            ("/auth/device/approve", {"link": "", "code": ""}),
+            ("/auth/device/approve", {"link": too_long_token}),
+            ("/auth/device/approve", {"code": too_long_code}),
+            ("/auth/device/approve", {"link": "x", "code": "y"}),
             # passkeys
             ("/auth/passkeys/register/options", {}),
             ("/auth/passkeys/register/options", {"user": ""}),
@@ -740,6 +814,73 @@ async def test_no_password_code_or_token_is_logged_or_stored(
             for index, code in enumerate(reset_accepted.json()["recovery_codes"]):
                 remember(f"reset recovery code {index}", code)
             remember("session cookie from reset", session_cookie(reset_accepted))
+
+        # 9. A passkey-only person adds a password and authenticator app: its password, a wrong
+        # code, the TOTP secret and first code, and the ten recovery codes.
+        await hub.upsert_record(
+            User(
+                handle="carol",
+                display_name="Carol",
+                email="carol@example.com",
+                status=UserStatus.ACTIVE,
+                hub_admin=False,
+            )
+        )
+        await hub.upsert_record(Membership(user="carol", workspace="default", role=Role.MEMBER))
+        client.cookies.clear()
+        passkey_auth = SoftAuthenticator(origin=ORIGIN, rp_id="localhost")
+        register_options = await client.post(
+            "/auth/passkeys/register/options", json={"user": "carol"}, headers=HEADERS
+        )
+        assert register_options.status_code == 200, register_options.text
+        registered = await client.post(
+            "/auth/passkeys/register/verify",
+            json={
+                "user": "carol",
+                "credential": passkey_auth.register(register_options.json()),
+                "name": "Laptop",
+            },
+            headers=HEADERS,
+        )
+        assert registered.status_code == 200, registered.text
+        carol_options = await client.post("/auth/passkeys/sign-in/options", json={"user": "carol"})
+        assert carol_options.status_code == 200, carol_options.text
+        carol_signed = await client.post(
+            "/auth/passkeys/sign-in/verify",
+            json={"credential": passkey_auth.authenticate(carol_options.json())},
+        )
+        assert carol_signed.status_code == 200, carol_signed.text
+        carol_cookie = session_cookie(carol_signed)
+        remember("session cookie from passkey sign-in", carol_cookie)
+        add_setup = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(carol_cookie)
+        )
+        assert add_setup.status_code == 200, add_setup.text
+        add_secret = add_setup.json()["secret"]
+        remember("added password TOTP secret", add_secret)
+        await clock.advance(timedelta(seconds=30))
+        wrong_add_password = "Wrong Add Password 32.12 #10!"  # noqa: S105
+        wrong_add_code = "wrong-add-code-32.12-UNIQUE-11"
+        remember("wrong added password", wrong_add_password)
+        remember("wrong added code", wrong_add_code)
+        add_wrong = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": wrong_add_password, "code": wrong_add_code},
+            headers=write_headers(carol_cookie),
+        )
+        assert add_wrong.status_code == 401, add_wrong.text
+        add_code = totp(add_secret, at=clock.now())
+        remember("added password TOTP code", add_code)
+        add_password = "Added Password 32.12 #12!"  # noqa: S105
+        remember("added password", add_password)
+        add_confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": add_password, "code": add_code},
+            headers=write_headers(carol_cookie),
+        )
+        assert add_confirmed.status_code == 200, add_confirmed.text
+        for index, code in enumerate(add_confirmed.json()["recovery_codes"]):
+            remember(f"added password recovery code {index}", code)
 
         # (A workspace request makes sure the default workspace database exists too.)
         sites = await client.get("/sites", headers=write_headers(sign_in_cookie))
