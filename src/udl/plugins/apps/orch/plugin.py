@@ -2869,7 +2869,7 @@ class Orch(AppPlugin[OrchSettings]):
         for chat in chats:
             if not _chat_visible(chat, who) or not chat.model:
                 continue
-            ref = models_seen.model_ref(chat.model)
+            ref = models_seen.chat_ref(chat.model, chat.provider)
             window_refs.add(ref)
             touch(ref, chat.updated_at)
 
@@ -2920,6 +2920,13 @@ class Orch(AppPlugin[OrchSettings]):
                 (stored.Chat, RecordQuery(where={"model": value}, limit=1)),
             ):
                 found = await self.records.list(kind, query)
+                for one in found:
+                    touch(ref, one.updated_at)
+            if (ref.name, ref.provider) != (value, ""):
+                found = await self.records.list(
+                    stored.Chat,
+                    RecordQuery(where={"model": ref.name, "provider": ref.provider}, limit=1),
+                )
                 for one in found:
                     touch(ref, one.updated_at)
 
@@ -3031,9 +3038,11 @@ class Orch(AppPlugin[OrchSettings]):
         session_model_offset = 0
         session_switched_offset = 0
         chat_offset = 0
+        chat_provider_offset = 0
         exhausted_model = request.kind not in (None, "task")
         exhausted_switched = request.kind not in (None, "task")
         exhausted_chats = request.kind not in (None, "chat") or request.project is not None
+        exhausted_provider_chats = exhausted_chats or ref.provider == ""
         by_task: dict[tuple[str, str], stored.Task] = {}
         known_keys: set[str] = set()
         candidates: list[ModelActivityRow] = []
@@ -3074,6 +3083,19 @@ class Orch(AppPlugin[OrchSettings]):
                 if len(page) < page_size:
                     exhausted_chats = True
                 chat_offset += len(page)
+                new_chats.extend(page)
+            if not exhausted_provider_chats:
+                page = await self.records.list(
+                    stored.Chat,
+                    RecordQuery(
+                        where={"model": ref.name, "provider": ref.provider},
+                        limit=page_size,
+                        offset=chat_provider_offset,
+                    ),
+                )
+                if len(page) < page_size:
+                    exhausted_provider_chats = True
+                chat_provider_offset += len(page)
                 new_chats.extend(page)
             new_keys = {one.task for one, _, _ in new_sessions if one.task} - known_keys
             if new_keys:
@@ -3126,7 +3148,7 @@ class Orch(AppPlugin[OrchSettings]):
                 if (
                     not _chat_visible(chat, who)
                     or not chat.model
-                    or models_seen.model_ref(chat.model) != ref
+                    or models_seen.chat_ref(chat.model, chat.provider) != ref
                 ):
                     continue
                 ended = chat.state in (SessionState.ENDED, SessionState.FAILED)
@@ -3150,7 +3172,12 @@ class Orch(AppPlugin[OrchSettings]):
                 candidates.append(row)
             if len(candidates) >= needed:
                 break
-            if exhausted_model and exhausted_switched and exhausted_chats:
+            if (
+                exhausted_model
+                and exhausted_switched
+                and exhausted_chats
+                and exhausted_provider_chats
+            ):
                 break
 
         if request.kind is not None:
@@ -3184,8 +3211,18 @@ class Orch(AppPlugin[OrchSettings]):
                 total += await self.records.count(
                     stored.Chat, RecordQuery(where={"model": model_key})
                 )
+                if ref.provider != "":
+                    total += await self.records.count(
+                        stored.Chat,
+                        RecordQuery(where={"model": ref.name, "provider": ref.provider}),
+                    )
         else:
-            more = not (exhausted_model and exhausted_switched and exhausted_chats)
+            more = not (
+                exhausted_model
+                and exhausted_switched
+                and exhausted_chats
+                and exhausted_provider_chats
+            )
             total = (
                 request.offset
                 + len(page_rows)

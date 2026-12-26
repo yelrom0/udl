@@ -279,6 +279,34 @@ async def test_a_chat_is_a_row_only_for_its_own_person(service: UDLService) -> N
     assert "last_text" not in row.model_dump()
 
 
+async def test_a_provider_chat_is_the_provider_s_model_in_activity_and_in_use(
+    service: UDLService,
+) -> None:
+    chat = await AppRecords(service.db).save(
+        Chat(
+            owner="user:owner",
+            runner="ai",
+            provider="openrouter",
+            model="deepseek/x",
+            title="Provider chat",
+            state=SessionState.ENDED,
+            created_at=NOW,
+            updated_at=NOW + timedelta(minutes=3),
+        )
+    )
+
+    found = await service.call(
+        "orch_model_activity", {"model": "deepseek/x", "provider": "openrouter"}
+    )
+    assert isinstance(found, ModelActivity)
+    assert [(row.kind, row.key) for row in found.recent] == [("chat", str(chat.id))]
+
+    models = await service.call("orch_models_in_use", {})
+    assert isinstance(models, ModelsInUse)
+    assert {(one.provider, one.name) for one in models.models} == {("openrouter", "deepseek/x")}
+    assert models.models[0].last_used == chat.updated_at
+
+
 async def test_filters_limit_and_offset(service: UDLService, clock: FakeClock) -> None:
     for index in range(3):
         await clock.advance(timedelta(days=1))

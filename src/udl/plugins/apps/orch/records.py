@@ -1319,7 +1319,7 @@ class Chat(Record):
     harness that can ask stop and ask udl."""
 
     kind = "orch_chat"
-    indexed = ("owner", "state", "model")
+    indexed = ("owner", "state", "model", "provider")
     scope = RecordScope.RUNTIME
     sync = SyncRule.NEVER
 
