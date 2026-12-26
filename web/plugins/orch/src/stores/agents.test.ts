@@ -242,7 +242,7 @@ describe("the agents' store (29.6)", () => {
 		await settle();
 		expect(loaded.store.getState().canMake).toBe(true);
 		failing = true;
-		fake.emit("orch.agent.changed", { agent: "boss" });
+		fake.emitChange("orch_agent", "agent:boss");
 		await settle();
 		expect(loaded.store.getState().error).toBe("it is down");
 		expect(loaded.store.getState().canMake).toBe(false);
@@ -268,7 +268,7 @@ describe("the agents' store (29.6)", () => {
 		await settle();
 		expect(loaded.store.getState().canMake).toBe(true);
 		refusing = true;
-		fake.emit("orch.agent.changed", { agent: "boss" });
+		fake.emitChange("orch_agent", "agent:boss");
 		await settle();
 		expect(loaded.store.getState().refused).toBe(true);
 		expect(loaded.store.getState().canMake).toBe(false);
