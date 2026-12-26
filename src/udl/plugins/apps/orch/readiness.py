@@ -290,7 +290,7 @@ def _blockers(
             )
         ]
         if bots:
-            who = pull.author or "<slug>[bot]"
+            who = pull.author or "the app's bot user"
             line += (
                 f" ({who} is not named in allowed_bots in {', '.join(bots)}:"
                 f" add {who} to allowed_bots in the workflow)"
