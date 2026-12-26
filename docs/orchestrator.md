@@ -223,7 +223,7 @@ send` types into a session that is running.
 ### Agents that make agents
 
 An agent or automation given `orch.agents` may create and change agents
-(`udl orch agents set trial --like deepseek-a --title "…" --max-open-tasks 1`), within the rights
+(`udl orch agents set --name trial --like deepseek-a --title "…" --max-open-tasks 1`), within the rights
 it holds itself. Without `orch.admin` it is bound: it may only use `like` on itself, one below it
 or one it made, may hand on only roles, projects and powers it holds, cannot change the machine,
 harness, model connection or limits beyond the example's, and is counted against

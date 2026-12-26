@@ -2293,7 +2293,6 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=OperationHints(permission="orch.agents", idempotent=True),
                 cli=CLISpec(
                     path=(*_AGENTS, "set"),
-                    arguments=("name",),
                     options={"fallbacks": "--fallback", "max_open_tasks": "--max-open-tasks"},
                 ),
             ),
@@ -3780,31 +3779,20 @@ class Orch(AppPlugin[OrchSettings]):
         owner, or an agent over itself or its reports (26.8, 27.8). Refuses anyone else, naming
         the agent's owner."""
         who = _behind(_caller())
-        if who is None or who.is_owner or who.is_hub_admin:
+        if who is not None and who.is_agent and who.name == agent.name:
+            return
+        every = await stored.AgentRecords(self.records).agents()
+        by_name = {one.name: one for one in every}
+        if self._can_control(agent, every, by_name):
+            return
+        if who is None:
             return
         if who.is_agent:
-            if who.name == agent.name:
-                return
-            if agent.made_by == f"agent:{who.name}":
-                maker = await stored.AgentRecords(self.records).agent(who.name)
-                if maker is not None and agent.owner == maker.owner:
-                    return
-            if await in_subtree(stored.AgentRecords(self.records), who.name, agent.name):
-                return
             raise NotAllowed(
                 f"{agent.name!r} is not in {who.name}'s subtree",
                 hint="A manager acts for its own reports (27.8): an agent outside them is not "
                 "its to move, answer for or review.",
             )
-        person = who
-        if who.kind is principals.PrincipalKind.CHAT:
-            person = _behind(who.on_behalf_of)
-        if person is not None and (
-            person.is_owner
-            or person.is_hub_admin
-            or (person.kind is principals.PrincipalKind.USER and person.name == agent.owner)
-        ):
-            return
         if agent.owner:
             raise NotAllowed(
                 f"Only {agent.owner!r}, the owner of {agent.name!r}, may do that",

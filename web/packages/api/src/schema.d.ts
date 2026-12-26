@@ -5468,6 +5468,18 @@ export interface components {
             /** @description The agent. */
             agent: components["schemas"]["Agent"];
             /**
+             * Can Control
+             * @description Whether the caller may pause, edit, delete or issue a token for this agent.
+             * @default false
+             */
+            can_control: boolean;
+            /**
+             * Can Like
+             * @description Whether the caller may use this agent as `like` (62.14).
+             * @default false
+             */
+            can_like: boolean;
+            /**
              * Current Model
              * @description The model it is on now: its session's, or its first choice when it has none (44.2).
              * @default
@@ -5803,13 +5815,13 @@ export interface components {
             /**
              * Can Admin
              * @description Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited).
-             * @default true
+             * @default false
              */
             can_admin: boolean;
             /**
              * Can Make
              * @description Whether the caller may make or change agents (`orch.agents` on the workspace).
-             * @default true
+             * @default false
              */
             can_make: boolean;
             /**

@@ -605,7 +605,7 @@ async def test_a_chat_s_token_cannot_connect_an_account_or_change_an_agent(
     )
     try:
         for name, request in (
-            ("orch_set_agent", {"name": "claude", "on": False}),
+            ("orch_set_agent", {"name": "claude", "title": "x", "enabled": False}),
             ("connect_account", {"integration": "github", "name": "work", "method": "none"}),
             ("set_onepassword_token", {"token": "x"}),
         ):

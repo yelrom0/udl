@@ -1344,6 +1344,18 @@
             "$ref": "#/components/schemas/Agent",
             "description": "The agent."
           },
+          "can_control": {
+            "default": false,
+            "description": "Whether the caller may pause, edit, delete or issue a token for this agent.",
+            "title": "Can Control",
+            "type": "boolean"
+          },
+          "can_like": {
+            "default": false,
+            "description": "Whether the caller may use this agent as `like` (62.14).",
+            "title": "Can Like",
+            "type": "boolean"
+          },
           "current_model": {
             "default": "",
             "description": "The model it is on now: its session's, or its first choice when it has none (44.2).",
@@ -1887,13 +1899,13 @@
         "description": "Every agent, each as `AgentInfo` answers one.",
         "properties": {
           "can_admin": {
-            "default": true,
+            "default": false,
             "description": "Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited).",
             "title": "Can Admin",
             "type": "boolean"
           },
           "can_make": {
-            "default": true,
+            "default": false,
             "description": "Whether the caller may make or change agents (`orch.agents` on the workspace).",
             "title": "Can Make",
             "type": "boolean"
