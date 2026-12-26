@@ -27,6 +27,7 @@ from pydantic import JsonValue, SecretStr, ValidationError
 
 # Local Imports
 from support.downloaders import FakeDownloader, FakeMedia, FakeOptions, Lookup
+from udl import process
 from udl.errors import (
     AuthRequired,
     Cancelled,
@@ -595,8 +596,6 @@ async def test_cancellable_does_not_wait_for_cleanup_that_never_ends(
         await task
     assert time.monotonic() - start < 1
     assert "still cleaning up" in caplog.text
-    from udl import process
-
     assert len(process._BACKGROUND) == 1  # pyright: ignore[reportPrivateUsage]
     release.set()
     await asyncio.sleep(0.01)
