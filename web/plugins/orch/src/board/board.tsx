@@ -1,8 +1,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useEffect, useState } from "react";
 import { pageCrumbs } from "../crumbs";
-import { useBoard, usePageProject } from "../hooks";
+import { useBoard, usePageProject, useReading } from "../hooks";
 import { Page, Said } from "../page";
 import { Contents, entryOf } from "../sections";
 
@@ -59,20 +58,12 @@ export const BoardPage: Component<RouteProps> = ({ ctx, search }) => {
 		matches({ state: "open", title: one.title }, state, text),
 	);
 	const shownError = page.none ? null : (page.error ?? error);
-	const hasContent = project !== "" || features.length > 0 || tasks.length > 0 || agents.length > 0;
-	const [waited, setWaited] = useState(false);
-	useEffect(() => {
-		if (hasContent) {
-			return;
-		}
-		const timer = window.setTimeout(() => {
-			setWaited(true);
-		}, 150);
-		return () => {
-			window.clearTimeout(timer);
-		};
-	}, [hasContent]);
-	const reading = shownError === null && !page.none && !hasContent && waited;
+	const hasContent =
+		Object.values(arrived).some(Boolean) ||
+		features.length > 0 ||
+		tasks.length > 0 ||
+		agents.length > 0;
+	const reading = useReading(shownError === null && !page.none && !hasContent);
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Board")} title="Board">
 			{shownError !== null && <p className="text-error">{shownError}</p>}

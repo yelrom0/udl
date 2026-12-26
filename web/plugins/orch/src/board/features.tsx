@@ -166,7 +166,7 @@ function FeatureBlock({
 					{!tasksArrived ? (
 						<output
 							aria-label="Reading the tasks"
-							className="block min-h-10 rounded-lg bg-base-200/50"
+							className="min-h-10 rounded-lg bg-base-200/50 block"
 						/>
 					) : mine.length === 0 ? (
 						<p className="text-xs opacity-60">No tasks match.</p>
@@ -250,7 +250,7 @@ export function FeaturesPane({
 			{!featuresArrived ? (
 				<output
 					aria-label="Reading the features"
-					className="block min-h-24 rounded-xl bg-base-200/50"
+					className="min-h-24 rounded-xl bg-base-200/50 block"
 				/>
 			) : (
 				features.map((feature) => (

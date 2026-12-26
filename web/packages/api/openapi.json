@@ -22369,6 +22369,31 @@
         "title": "WaitForStep",
         "type": "object"
       },
+      "Waiting": {
+        "additionalProperties": false,
+        "description": "What waits on the person in this workspace (45.17), across every project they may see:\nthe open questions to people, the actions due, and the pulls ready to merge, by the inbox's\nown rule for `who=me`. It reads: nothing changes.",
+        "properties": {
+          "lines": {
+            "description": "The lines, blocking questions first and then newest first.",
+            "items": {
+              "$ref": "#/components/schemas/WaitingLine"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "updated_at": {
+            "description": "When this was read.",
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "updated_at"
+        ],
+        "title": "Waiting",
+        "type": "object"
+      },
       "WaitingChallenge": {
         "additionalProperties": false,
         "description": "A site whose URLs wait for a person to pass its anti-bot check.",
@@ -22428,6 +22453,92 @@
           "since"
         ],
         "title": "WaitingChallenge",
+        "type": "object"
+      },
+      "WaitingLine": {
+        "additionalProperties": false,
+        "description": "One thing that waits on the person, in a workspace (45.17): a question asked of people,\nan action due, a pull ready to merge, or an unseen answer to a mention (66.2).",
+        "properties": {
+          "blocking": {
+            "default": false,
+            "description": "Whether it blocks an agent (a blocking question).",
+            "title": "Blocking",
+            "type": "boolean"
+          },
+          "key": {
+            "description": "Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull).",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Which list it is from: an open question, a To action item, a pull Ready to merge, or an\nunseen mention answer.",
+            "enum": [
+              "question",
+              "action",
+              "merge",
+              "answer"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "owner_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OwnerKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What an answered mention's item is (66.2): a task, feature, question or action."
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project it is in."
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it began to wait: asked, added, or moved to ready.",
+            "title": "Since"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task it is about, when it is about one (an action's or a pull's task).",
+            "title": "Task"
+          },
+          "title": {
+            "description": "What it is, in a line.",
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "key",
+          "title",
+          "project"
+        ],
+        "title": "WaitingLine",
         "type": "object"
       },
       "WatcherState": {
@@ -42069,6 +42180,83 @@
           }
         ],
         "summary": "What each agent has left (27.14): a paid key's money, or a free model's requests",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/waiting": {
+      "post": {
+        "description": "What waits on the person in this workspace (45.17), across every project they may\nsee: the open questions to people, the actions due, and the pulls ready to merge, by\nthe inbox's own rule for `who=me`. It reads: nothing changes, and the reads do not grow\nwith the projects or tasks.\n\n(A merge line says \"ready\" only as far as udl knows: no pull is fetched here, so a pull\nthe inbox shows under \"coming\" \u2014 its checks still running \u2014 may still be listed here.)",
+        "operationId": "orch_waiting",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Waiting"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "What waits on the person in this workspace (45.17), across every project they may",
         "tags": [
           "orch"
         ]

@@ -2159,6 +2159,48 @@ class Inbox(_Model):
     """When this was read (the dispatcher and the watcher's events change it, 28.5)."""
 
 
+class WaitingRequest(_Model):
+    """Asking what waits on the person in this workspace (45.17): no arguments."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", populate_by_name=True, use_attribute_docstrings=True
+    )
+
+
+class WaitingLine(_Model):
+    """One thing that waits on the person, in a workspace (45.17): a question asked of people,
+    an action due, a pull ready to merge, or an unseen answer to a mention (66.2)."""
+
+    kind: Literal["question", "action", "merge", "answer"]
+    """Which list it is from: an open question, a To action item, a pull Ready to merge, or an
+    unseen mention answer."""
+    key: Key
+    """Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull)."""
+    title: Title
+    """What it is, in a line."""
+    project: Name
+    """The project it is in."""
+    blocking: bool = False
+    """Whether it blocks an agent (a blocking question)."""
+    since: AwareDatetime | None = None
+    """When it began to wait: asked, added, or moved to ready."""
+    task: Key | None = None
+    """The task it is about, when it is about one (an action's or a pull's task)."""
+    owner_kind: OwnerKind | None = None
+    """What an answered mention's item is (66.2): a task, feature, question or action."""
+
+
+class Waiting(_Model):
+    """What waits on the person in this workspace (45.17), across every project they may see:
+    the open questions to people, the actions due, and the pulls ready to merge, by the inbox's
+    own rule for `who=me`. It reads: nothing changes."""
+
+    lines: list[WaitingLine] = Field(default_factory=list[WaitingLine])
+    """The lines, blocking questions first and then newest first."""
+    updated_at: AwareDatetime
+    """When this was read."""
+
+
 class MergeListRequest(_Model):
     """Asking what there is to merge (28.3)."""
 

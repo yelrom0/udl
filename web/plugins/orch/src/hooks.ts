@@ -109,11 +109,11 @@ function useLoaded<T>(
 	initial: T,
 	kept = "",
 ): Refreshable<T> {
-	// (The workspace is checked before the first draw: another workspace leaves nothing behind.)
-	setKeptWorkspace(workspaceFromLocation() ?? "default");
 	// (The state is the store's, from the first draw: a page visited before draws what it kept
-	// at once, and reads anew behind it.)
-	const [state, setState] = useState<T>(() => (kept === "" ? initial : peekKept(kept, initial)));
+	// at once, and reads anew behind it. A first draw only reads; the effect sets the workspace.)
+	const [state, setState] = useState<T>(() =>
+		kept === "" ? initial : peekKept(kept, initial, workspaceFromLocation() ?? "default"),
+	);
 	const [refresh, setRefresh] = useState<() => Promise<void>>(() => async () => {});
 	useEffect(() => {
 		setKeptWorkspace(workspaceFromLocation() ?? "default");
