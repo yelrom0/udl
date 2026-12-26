@@ -802,6 +802,8 @@ class Agent(Record):
     unique = (("name",),)
 
     name: Name
+    made_by: Name | None = None
+    """The agent or person that made it (None: made before 62.14, or by udl itself)."""
     owner: Name | None = None
     """The handle of the user who owns it (None: the server's owner)."""
     title: Title
@@ -847,7 +849,7 @@ class Agent(Record):
 
         powers = tuple(
             power
-            for power in ("assign", "answer", "review", "plan")
+            for power in ("assign", "answer", "review", "plan", "agents")
             if getattr(self.manages, power)
         )
         return agent_access_roles(str(self.role), powers)

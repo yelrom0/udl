@@ -128,6 +128,7 @@ NAMED_PERMISSIONS: Final[tuple[PermissionInfo, ...]] = (
     ),
     _named("orch.work", "Do agent work", "Work on its own tasks: notes, pushes and readiness."),
     _named("orch.supervise", "Supervise reports", "Pass up and close its reports' questions."),
+    _named("orch.agents", "Make and change agents", "Create, pause, resume and delete agents."),
     _named("orch.assigns", "Assign work to agents", "Assign, reorder and suggest tasks."),
     _named("orch.answers", "Answer agent questions", "Answer questions agents ask."),
     _named("orch.review", "Review reports", "Review a report's work before it is ready."),
@@ -314,6 +315,7 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
                 "pages.publish",
                 "sessions.read",
                 "local.run",
+                "orch.agents",
                 MCP_CONNECT,
             )
         ),
@@ -324,7 +326,8 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
     # An agent's built-in roles (57.4): its role is one of these; they hold only the narrow
     # permissions and never the workspace, people or hub administration ones.
     "agent-worker": (_allow(("orch.work", "github.pull")),),
-    "agent-supervisor": (_allow(("orch.work", "github.pull", "orch.supervise")),),
+    "agent-supervisor": (_allow(("orch.work", "github.pull", "orch.supervise", "orch.agents")),),
+    "agent-makes-agents": (_allow(("orch.agents",)),),
     "agent-assigns": (_allow(("orch.assigns",)),),
     "agent-answers": (_allow(("orch.answers",)),),
     "agent-reviews": (_allow(("orch.review",)),),
@@ -354,6 +357,7 @@ BUILT_IN_ROLES: Final[Mapping[str, tuple[Statement, ...]]] = {
                 "decide.done",
                 "orch.work",
                 "orch.supervise",
+                "orch.agents",
                 "orch.assigns",
                 "orch.answers",
                 "orch.review",
@@ -371,6 +375,7 @@ _AGENT_POWER_ROLES: Final[Mapping[str, str]] = {
     "answer": "agent-answers",
     "review": "agent-reviews",
     "plan": "agent-plans",
+    "agents": "agent-makes-agents",
 }
 """The access role for each old manager power."""
 
