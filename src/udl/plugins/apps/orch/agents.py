@@ -567,7 +567,8 @@ class SetAgentRequest(_Model):
     """The agent's name (unique)."""
     like: Name | None = None
     """Take how it runs (machine, harness, options, model, fallbacks and limits) from this
-    agent. A maker without `orch.admin` may only use itself, one below it, or one of its own."""
+    agent; a new agent also takes its brief and projects unless given. A maker without
+    `orch.admin` may only use itself, one below it, or one of its own."""
     owner: Name | Literal[""] | None = None
     """The handle of the user who owns it. Left out: kept, or for a new agent whoever makes it;
     `""`: the server's owner (on a hub with an active admin, orch gives such an agent to the

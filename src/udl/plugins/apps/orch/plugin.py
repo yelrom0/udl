@@ -1604,16 +1604,27 @@ def _project_guard_lock(project: str) -> asyncio.Lock:
     return found
 
 
-_MAKING_LOCKS: dict[str, asyncio.Lock] = {}
-"""One lock per maker: two agents made at the same moment still obey `agents_per_maker`."""
+def _smallest_limit(*limits: int | None) -> int | None:
+    """The smallest of `limits` that is a real limit: None and 0 mean "none", the highest."""
+    real = [value for value in limits if value not in (None, 0)]
+    return min(real) if real else None
 
 
-def _making_lock(key: str) -> asyncio.Lock:
-    lock = _MAKING_LOCKS.get(key)
-    if lock is None:
-        lock = asyncio.Lock()
-        _MAKING_LOCKS[key] = lock
-    return lock
+def _parents_of(every: Sequence[stored.Agent]) -> dict[str, str | None]:
+    """Each agent's manager, by name: one parents map per call, to walk up a tree."""
+    return {one.name: one.manager for one in every}
+
+
+def _has_above(parents: Mapping[str, str | None], above: str, name: str) -> bool:
+    """Whether `name` is `above` or reports to it, walking up `manager` (a cycle stops)."""
+    seen: set[str] = set()
+    here: str | None = name
+    while here is not None and here not in seen:
+        if here == above:
+            return True
+        seen.add(here)
+        here = parents.get(here)
+    return False
 
 
 class Orch(AppPlugin[OrchSettings]):
@@ -1788,6 +1799,10 @@ class Orch(AppPlugin[OrchSettings]):
         """The gate jobs worker (63.1), while this app is served."""
         self._mentions: mentions.Mentions | None = None
         """The mention answer worker (66.2), while this app is served."""
+        self._making_lock = asyncio.Lock()
+        """One lock for making agents in this plugin instance: two agents made at the same
+        moment still obey `agents_per_maker`. (One udl process serves a workspace, so one lock
+        here covers it.)"""
 
     @property
     def harnesses(self) -> Harnesses:
@@ -2542,6 +2557,8 @@ class Orch(AppPlugin[OrchSettings]):
         statements = visibility.statements
         visible = set(visibility.projects)
         every = await stored.AgentRecords(self.records).agents()
+        by_name = {one.name: one for one in every}
+        parents = _parents_of(every)
         found = list(every)
         if request.project is not None:
             found = [one for one in found if not one.projects or request.project in one.projects]
@@ -2565,16 +2582,17 @@ class Orch(AppPlugin[OrchSettings]):
                     if task is not None and not visibility.reads_task(task):
                         hidden_names.add(one.name)
             found = [one for one in found if one.name not in hidden_names]
-        items = [await self._agent_info(one) for one in sorted(found, key=lambda one: one.name)]
+        items = [
+            await self._agent_info(one, every=every, by_name=by_name, parents=parents)
+            for one in sorted(found, key=lambda one: one.name)
+        ]
         free = await self._caller_is_free_maker()
         agent_maker_name, maker_handle = await self._maker_who()
-        by_name = {one.name: one for one in found}
-        every_by_name = {one.name: one for one in every}
         for at, item in enumerate(items):
             usable = free or await self._may_use_example(
-                by_name[item.agent.name], agent_maker_name, maker_handle
+                by_name[item.agent.name], agent_maker_name, maker_handle, parents=parents
             )
-            control = self._can_control(by_name[item.agent.name], every, every_by_name)
+            control = self._can_control(by_name[item.agent.name], by_name, parents)
             items[at] = item.model_copy(update={"can_like": usable, "can_control": control})
         if not full:
             items = _redact_agent_list(
@@ -2808,7 +2826,7 @@ class Orch(AppPlugin[OrchSettings]):
             return f"user:{who.name}"
         return f"{who.kind}:{who.name}"
 
-    async def _maker_statements(self, agent_maker: stored.Agent | None) -> list[Statement]:
+    async def _maker_statements(self) -> list[Statement]:
         """The statements the maker holds, for checking that it hands on no more than it has."""
         from udl.core.service import operation_workspace
         from udl.people.grants import statements_for
@@ -2868,10 +2886,7 @@ class Orch(AppPlugin[OrchSettings]):
             with contextlib.suppress(UDLError, PluginError):
                 names.update(catalogue(service.operations))
                 return sorted(names)
-        for area in areas:
-            for action in ("read", "write", "admin"):
-                names.add(f"{area}.{action}")
-        for area in ("orch", "github", "downloads"):
+        for area in (*areas, "orch", "github", "downloads"):
             for action in ("read", "write", "admin"):
                 names.add(f"{area}.{action}")
         return sorted(names)
@@ -2914,12 +2929,12 @@ class Orch(AppPlugin[OrchSettings]):
         needed: Statement,
         maker: Sequence[Statement],
         ceiling: Sequence[Statement] | None,
+        universe: Sequence[str],
     ) -> bool:
         from udl.people.policy import matches_permission
 
         if needed.effect == "deny":
             return True
-        universe = self._permission_names()
         for pattern in needed.permissions:
             names = [name for name in universe if matches_permission(pattern, name, "allow")]
             if not names:
@@ -2940,6 +2955,7 @@ class Orch(AppPlugin[OrchSettings]):
         roles: Sequence[str],
         ceiling: list[Statement] | None = None,
     ) -> None:
+        universe = self._permission_names()
         for name in roles:
             statements = await self._role_statements_of(name)
             if statements is None:
@@ -2948,7 +2964,7 @@ class Orch(AppPlugin[OrchSettings]):
                     hint="Use one of the roles there are.",
                 )
             for needed in statements:
-                if not self._hand_on_allowed(needed, maker, ceiling):
+                if not self._hand_on_allowed(needed, maker, ceiling, universe):
                     raise NotAllowed(
                         f"You cannot give the role {name!r}: it holds more than you have",
                         hint="Only a role whose every statement you hold yourself can be "
@@ -2964,11 +2980,18 @@ class Orch(AppPlugin[OrchSettings]):
         return first.split("/", 1)[0] == second.split("/", 1)[0]
 
     async def _may_use_example(
-        self, example: stored.Agent, agent_maker: str | None, maker_handle: str | None
+        self,
+        example: stored.Agent,
+        agent_maker: str | None,
+        maker_handle: str | None,
+        *,
+        parents: Mapping[str, str | None] | None = None,
     ) -> bool:
         if agent_maker is not None:
             if example.name == agent_maker or example.made_by == f"agent:{agent_maker}":
                 return True
+            if parents is not None:
+                return _has_above(parents, agent_maker, example.name)
             return await in_subtree(stored.AgentRecords(self.records), agent_maker, example.name)
         if maker_handle is None:
             return example.owner is None
@@ -3174,8 +3197,6 @@ class Orch(AppPlugin[OrchSettings]):
         if request.manager is not None:
             found = found.model_copy(update={"manager": request.manager or None})
         if not free:
-            if was_new and original is None:
-                found = found.model_copy(update={"enabled": True, "paused": False})
             allowed_fields = {
                 "name",
                 "like",
@@ -3280,7 +3301,7 @@ class Orch(AppPlugin[OrchSettings]):
                     }
                 )
             # Rights: only roles whose every statement the maker holds itself.
-            maker_statements = await self._maker_statements(agent_maker)
+            maker_statements = await self._maker_statements()
             ceiling = await self._maker_ceiling()
             await self._may_hand_on_roles(maker_statements, found.access or [], ceiling)
             # Projects: ones named by the caller must all be allowed; ones taken over from
@@ -3290,17 +3311,22 @@ class Orch(AppPlugin[OrchSettings]):
             )
             if narrowed_projects != found.projects:
                 found = found.model_copy(update={"projects": narrowed_projects})
-            limit_tasks = baseline.max_open_tasks if baseline is not None else None
+            maker_tasks, maker_nudges = await self._maker_limits(agents, agent_maker)
+            limit_tasks = _smallest_limit(
+                baseline.max_open_tasks if baseline is not None else None, maker_tasks
+            )
             if limit_tasks is not None and found.max_open_tasks > limit_tasks:
                 raise NotAllowed(
-                    f"{found.max_open_tasks} open tasks is more than {limit_tasks}",
-                    hint="Not above the agent it is like (or its maker).",
+                    f"max_open_tasks {found.max_open_tasks} is more than {limit_tasks}",
+                    hint="Not above the agent it is like, its maker, or the makers above it.",
                 )
-            limit_nudges = baseline.max_nudges if baseline is not None else None
+            limit_nudges = _smallest_limit(
+                baseline.max_nudges if baseline is not None else None, maker_nudges
+            )
             if limit_nudges is not None and found.max_nudges > limit_nudges:
                 raise NotAllowed(
-                    f"{found.max_nudges} nudges is more than {limit_nudges}",
-                    hint="Not above the agent it is like (or its maker).",
+                    f"max_nudges {found.max_nudges} is more than {limit_nudges}",
+                    hint="Not above the agent it is like, its maker, or the makers above it.",
                 )
         if owner_changed:
             # (Delete the old owner's tokens before saving: if that fails, the owner stays as it
@@ -3314,7 +3340,7 @@ class Orch(AppPlugin[OrchSettings]):
             if count_limit > 0:
                 chain = await self._maker_chain(agents, maker_key)
                 if chain:
-                    async with _making_lock(chain[-1]):
+                    async with self._making_lock:
                         chain = await self._maker_chain(agents, maker_key)
                         for key in chain:
                             made = await self._agents_made_by(agents, key)
@@ -3388,6 +3414,29 @@ class Orch(AppPlugin[OrchSettings]):
             return who.is_hub_admin
         found = await readable_for(service, "orch.admin")
         return found.allows(WORKSPACE)
+
+    async def _maker_limits(
+        self, agents: stored.AgentRecords, agent_maker: stored.Agent | None
+    ) -> tuple[int | None, int | None]:
+        """The smallest `max_open_tasks` and `max_nudges` of `agent_maker` and every agent
+        above it in `made_by`: the most it may hand on. None means no limit."""
+        if agent_maker is None:
+            return None, None
+        tasks: list[int] = []
+        nudges: list[int] = []
+        seen: set[str] = set()
+        here: stored.Agent | None = agent_maker
+        while here is not None and here.name not in seen:
+            seen.add(here.name)
+            if here.max_open_tasks not in (None, 0):
+                tasks.append(here.max_open_tasks)
+            if here.max_nudges not in (None, 0):
+                nudges.append(here.max_nudges)
+            made_by = here.made_by
+            if made_by is None or not made_by.startswith("agent:"):
+                break
+            here = await agents.agent(made_by[len("agent:") :])
+        return _smallest_limit(*tasks), _smallest_limit(*nudges)
 
     async def _maker_chain(self, agents: stored.AgentRecords, key: str) -> list[str]:
         """The maker keys whose `agents_per_maker` limits a new agent by `key` counts under:
@@ -3711,11 +3760,12 @@ class Orch(AppPlugin[OrchSettings]):
     def _can_control(
         self,
         agent: stored.Agent,
-        every: Sequence[stored.Agent],
         by_name: Mapping[str, stored.Agent],
+        parents: Mapping[str, str | None],
     ) -> bool:
         """Whether the caller may pause, edit, delete or issue a token for `agent`, worked out
-        from the agents already read (no read per agent). An agent never controls itself."""
+        from the agents already read and their one parents map (no read per agent). An agent
+        never controls itself."""
         who = _behind(_caller())
         if who is None or who.is_owner or who.is_hub_admin:
             return True
@@ -3726,22 +3776,7 @@ class Orch(AppPlugin[OrchSettings]):
                 maker = by_name.get(who.name)
                 if maker is not None and agent.owner == maker.owner:
                     return True
-            children: dict[str, list[str]] = {}
-            for one in every:
-                if one.manager:
-                    children.setdefault(one.manager, []).append(one.name)
-            seen: set[str] = {who.name}
-            frontier = [who.name]
-            while frontier:
-                here = frontier.pop()
-                for child in children.get(here, []):
-                    if child in seen:
-                        continue
-                    if child == agent.name:
-                        return True
-                    seen.add(child)
-                    frontier.append(child)
-            return False
+            return _has_above(parents, who.name, agent.name)
         person = who
         if who.kind is principals.PrincipalKind.CHAT:
             person = _behind(who.on_behalf_of)
@@ -3757,22 +3792,43 @@ class Orch(AppPlugin[OrchSettings]):
     async def _may_control_agent(self, agent: stored.Agent) -> None:
         """Whether the caller may use `agent` (32.8): its owner, a hub admin, the server's
         owner, or an agent over itself or its reports (26.8, 27.8). Refuses anyone else, naming
-        the agent's owner."""
+        the agent's owner. For an agent caller it walks up from `agent` through `manager`
+        rather than reading every agent."""
         who = _behind(_caller())
-        if who is not None and who.is_agent and who.name == agent.name:
-            return
-        every = await stored.AgentRecords(self.records).agents()
-        by_name = {one.name: one for one in every}
-        if self._can_control(agent, every, by_name):
-            return
-        if who is None:
+        if who is None or who.is_owner or who.is_hub_admin:
             return
         if who.is_agent:
+            if who.name == agent.name:
+                return
+            agents = stored.AgentRecords(self.records)
+            if agent.made_by == f"agent:{who.name}":
+                maker = await agents.agent(who.name)
+                if maker is not None and agent.owner == maker.owner:
+                    return
+            seen: set[str] = set()
+            here: stored.Agent | None = agent
+            while here is not None and here.name not in seen:
+                seen.add(here.name)
+                manager = here.manager
+                if manager is None:
+                    break
+                if manager == who.name:
+                    return
+                here = await agents.agent(manager)
             raise NotAllowed(
                 f"{agent.name!r} is not in {who.name}'s subtree",
                 hint="A manager acts for its own reports (27.8): an agent outside them is not "
                 "its to move, answer for or review.",
             )
+        person = who
+        if who.kind is principals.PrincipalKind.CHAT:
+            person = _behind(who.on_behalf_of)
+        if person is not None and (
+            person.is_owner
+            or person.is_hub_admin
+            or (person.kind is principals.PrincipalKind.USER and person.name == agent.owner)
+        ):
+            return
         if agent.owner:
             raise NotAllowed(
                 f"Only {agent.owner!r}, the owner of {agent.name!r}, may do that",
@@ -3873,6 +3929,9 @@ class Orch(AppPlugin[OrchSettings]):
         agent: stored.Agent,
         *,
         line: str = "",
+        every: Sequence[stored.Agent] | None = None,
+        by_name: Mapping[str, stored.Agent] | None = None,
+        parents: Mapping[str, str | None] | None = None,
     ) -> AgentInfo:
         """`agent`, as the operations answer with it: its status, its session, its queue (in
         every project: a task's key is only unique within one) and its reports.
@@ -3880,7 +3939,8 @@ class Orch(AppPlugin[OrchSettings]):
         `line` is the agent's usage as one line (27.14), read by the caller: a list of agents
         is polled and leaves it empty (the line costs a transcript read — `orch_usage` is the
         operation for the whole list), while `orch_get_agent` passes the line `orch_usage`
-        gives, so the two never disagree."""
+        gives, so the two never disagree. A list passes the agents it read once (`every`,
+        `by_name`, `parents`); alone, this reads them once."""
         sessions = stored.SessionRecords(self.records)
         session = await sessions.current_or_waiting(agent.name)
         assigned = await self.records.list(stored.Task, RecordQuery(where={"assignee": agent.name}))
@@ -3904,9 +3964,13 @@ class Orch(AppPlugin[OrchSettings]):
                 status = AgentStatus.WORKING
             elif open_tasks and all(one.state in ("waiting", "set_aside") for one in open_tasks):
                 status = AgentStatus.WAITING
-        every = await stored.AgentRecords(self.records).agents()
-        every_by_name = {one.name: one for one in every}
-        can_control = self._can_control(agent, every, every_by_name)
+        if every is None:
+            every = await stored.AgentRecords(self.records).agents()
+        if by_name is None:
+            by_name = {one.name: one for one in every}
+        if parents is None:
+            parents = _parents_of(every)
+        can_control = self._can_control(agent, by_name, parents)
         return AgentInfo(
             agent=shape,
             can_control=can_control,
@@ -3915,9 +3979,7 @@ class Orch(AppPlugin[OrchSettings]):
             queue=[_entry(one) for one in queue],
             open=open_tasks,
             limit=agent.max_open_tasks,
-            reports=[
-                one.name for one in await stored.AgentRecords(self.records).reports(agent.name)
-            ],
+            reports=[one.name for one in every if one.manager == agent.name],
             usage=line,
             current_model=(session.model if session is not None and session.model else agent.model),
             switched_from=session.switched_from if session is not None else "",
