@@ -10,6 +10,10 @@ persistent profile that keeps logins
 
 # System Imports
 import asyncio
+import contextlib
+import fcntl
+import os
+import threading
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -47,13 +51,18 @@ def browser(options: BrowserOptions) -> BrowserDownloader:
     return BrowserDownloader(options)
 
 
+_ASKED = threading.Event()
+
+
 @pytest.fixture
 def slow_server() -> Iterator[HTTPServer]:
     """A server whose /slow.html takes 10 seconds (on a thread of its own, so other requests
-    are not held up)."""
+    are not held up), and says when it was asked for it."""
+    _ASKED.clear()
     server = HTTPServer(threaded=True)
 
     def slow(_: Request) -> Response:
+        _ASKED.set()
         time.sleep(10)
         return Response("<p>at last</p>", mimetype="text/html")
 
@@ -62,6 +71,54 @@ def slow_server() -> Iterator[HTTPServer]:
     yield server
     server.clear()
     server.stop()
+
+
+def _descendants() -> list[int]:
+    """Every process this test process started, directly or through another."""
+    found: list[int] = []
+    pending = [os.getpid()]
+    while pending:
+        parent = pending.pop()
+        try:
+            children = Path(f"/proc/{parent}/task/{parent}/children").read_text().split()
+        except OSError:
+            continue
+        for child in children:
+            pid = int(child)
+            found.append(pid)
+            pending.append(pid)
+    return found
+
+
+def _leftovers(profile: Path | None = None) -> list[tuple[int, str]]:
+    """Playwright drivers and Chromium processes of this test still alive (for `profile`, only
+    those using that profile)."""
+    left: list[tuple[int, str]] = []
+    for pid in _descendants():
+        try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode()
+        except OSError:
+            continue
+        if (
+            "run-driver" in cmdline
+            or "playwright/driver" in cmdline
+            or ("chrom" in cmdline.lower() and (profile is None or str(profile) in cmdline))
+        ):
+            left.append((pid, cmdline))
+    return left
+
+
+def _profile_free(profile: Path) -> bool:
+    """Whether the profile's lock can be taken now (nobody holds it)."""
+    lock_file = profile.with_name(f"{profile.name}.lock")
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    with lock_file.open("ab") as held:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(held, fcntl.LOCK_UN)
+        return True
 
 
 def page(body: str) -> str:
@@ -232,7 +289,7 @@ async def test_cancelling_stops_a_page_that_is_loading(
     task = asyncio.create_task(
         browser.probe(ProbeContext(url=slow_server.url_for("/slow.html"), cancel=token))
     )
-    await asyncio.sleep(1)  # Chromium is up and waiting for the page
+    await asyncio.to_thread(_ASKED.wait, 20)  # Chromium asked for the page
 
     token.cancel()
     start = time.monotonic()
@@ -240,6 +297,47 @@ async def test_cancelling_stops_a_page_that_is_loading(
     with pytest.raises(Cancelled):
         await task
     assert time.monotonic() - start < 3
+
+
+@pytest.mark.parametrize("delay", [0.0, 0.01, 0.05, 0.15, 0.3])
+async def test_cancelling_chromium_at_any_point_leaves_no_process_or_lock(
+    tmp_path: Path, delay: float
+) -> None:
+    profile = tmp_path / "profile"
+
+    async def open_it() -> None:
+        async with chromium(profile_dir=profile, headless=True, cancel=CancelToken()) as context:
+            await context.new_page()
+            await asyncio.sleep(10)
+
+    task = asyncio.create_task(open_it())
+    await asyncio.sleep(delay)
+    task.cancel()
+    start = time.monotonic()
+    with contextlib.suppress(asyncio.CancelledError):
+        await asyncio.wait_for(task, 5)
+    assert time.monotonic() - start < 3
+    assert _leftovers(profile) == []
+    assert _profile_free(profile)
+
+
+async def test_cancelling_a_probe_while_chromium_starts_ends_within_three_seconds(
+    browser: BrowserDownloader, slow_server: HTTPServer, tmp_path: Path
+) -> None:
+    profile = tmp_path / "profile"
+    browser = BrowserDownloader(BrowserOptions(profile_dir=profile, wait=0.5))
+    token = CancelToken()
+    task = asyncio.create_task(
+        browser.probe(ProbeContext(url=slow_server.url_for("/slow.html"), cancel=token))
+    )
+    await asyncio.sleep(0)  # Chromium is just starting
+    token.cancel()
+    start = time.monotonic()
+    with pytest.raises(Cancelled):
+        await task
+    assert time.monotonic() - start < 3
+    assert _leftovers(profile) == []
+    assert _profile_free(profile)
 
 
 # ---------------------------------------------------------------------------------------------
