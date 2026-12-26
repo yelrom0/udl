@@ -645,15 +645,6 @@ def moved_at(changes: Sequence[StateChange]) -> datetime | None:
     return _when(changes, MERGED)
 
 
-def merged_at(task: Task, changes: Sequence[StateChange]) -> datetime | None:
-    """When a task merged for a feature's count: its move's time, or — for one imported as merged
-    or done — when it was last written, since a plan's `[x]` is what says so. Only a feature's
-    points read it this way: what a merge cost, and when, is what its history says."""
-    if task.state in (MERGED, DONE):
-        return _when(changes, MERGED) or task.updated_at
-    return _when(changes, MERGED)
-
-
 def _when(changes: Sequence[StateChange], state: str) -> datetime | None:
     """When a task last moved to `state` (None: it never did)."""
     for change in reversed(changes):
