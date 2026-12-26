@@ -33,7 +33,7 @@ from support.clock import FakeClock
 from support.opencode import FakeOpenCode, FakeShell
 from support.runners import FakeRunner, FakeRunnerOptions, RecordingShell, Sessions, wait_for_stop
 from udl.errors import NotAllowed, PluginError
-from udl.hosts.shell import Host, LocalShell
+from udl.hosts.shell import Host, HostShell, LocalShell
 from udl.plugins.requirements import Requirement
 from udl.plugins.runners.base import (
     AgentEvent,
@@ -47,6 +47,7 @@ from udl.plugins.runners.base import (
     SessionSpec,
     TurnEnded,
     TurnReason,
+    signed_in_shell,
 )
 from udl.plugins.runners.claude_code import ClaudeCode, ClaudeCodeOptions
 from udl.plugins.runners.codex import Codex, CodexOptions, CodexSessions
@@ -63,7 +64,7 @@ _BASE_INSTALL: Final = vars(AgentRunner)["install"]
 _BASE_LOGIN: Final = vars(AgentRunner)["login"]
 """The sign-in every runner starts with (a runner that signs itself in replaces it)."""
 
-type Build = Callable[[RecordingShell, Sessions], AnAgentRunner]
+type Build = Callable[[HostShell, Sessions], AnAgentRunner]
 """A runner of a plugin class, made with a shell and a session store."""
 
 
@@ -107,7 +108,7 @@ COMMAND = CommandRunnerOptions(
 """A command runner's harness: the fake one, so its slow, limited and failing turns are the same."""
 
 
-def _command(shell: RecordingShell, store: Sessions) -> AnAgentRunner:
+def _command(shell: HostShell, store: Sessions) -> AnAgentRunner:
     return CommandRunner(
         COMMAND,
         shell=shell,
@@ -117,7 +118,7 @@ def _command(shell: RecordingShell, store: Sessions) -> AnAgentRunner:
     )
 
 
-def _fake(shell: RecordingShell, store: Sessions) -> AnAgentRunner:
+def _fake(shell: HostShell, store: Sessions) -> AnAgentRunner:
     return FakeRunner(
         FakeRunnerOptions(),
         shell=shell,
@@ -133,7 +134,7 @@ CLAUDE = ClaudeCodeOptions(cli=[sys.executable, str(HARNESS)], turn_within=ENDLE
 not from a timeout)."""
 
 
-def _claude(shell: RecordingShell, store: Sessions) -> AnAgentRunner:
+def _claude(shell: HostShell, store: Sessions) -> AnAgentRunner:
     return ClaudeCode(CLAUDE, shell=shell, clock=FakeClock(), sessions=store.specs)
 
 
@@ -145,7 +146,7 @@ def _claude_case() -> Case:
 CODEX = CodexOptions(cli=[sys.executable, str(CODEX_HARNESS)])
 
 
-def _codex(shell: RecordingShell, store: Sessions) -> AnAgentRunner:
+def _codex(shell: HostShell, store: Sessions) -> AnAgentRunner:
     return Codex(
         CODEX,
         shell=shell,
@@ -177,7 +178,7 @@ def _opencode_case() -> Case:
     # contract looks for what reached the harness.)
     service.record_into = store.secret_envs
 
-    def build(given: RecordingShell, _: Sessions) -> AnAgentRunner:
+    def build(given: HostShell, _: Sessions) -> AnAgentRunner:
         return OpenCode(
             OpenCodeOptions(),
             shell=given,
@@ -274,6 +275,39 @@ async def test_a_prompt_gives_agent_events_and_ends_in_exactly_one_turn_ended(
     assert isinstance(events[-1], TurnEnded)
     assert events[-1].reason is TurnReason.DONE
     assert sum(isinstance(event, TurnEnded) for event in events) == 1
+
+
+@pytest.mark.asyncio
+async def test_two_sign_ins_reach_their_own_folders_and_never_each_other(
+    case: Case, spec: SessionSpec
+) -> None:
+    variable = case.plugin.sign_in_variable
+    if variable is None:
+        pytest.skip("this runner keeps its one sign-in")
+    first = case.build(
+        signed_in_shell(
+            case.shell, variable=variable, folder="/sign-ins/one", drop=case.plugin.auth_variables
+        ),
+        case.store,
+    )
+    second = case.build(
+        signed_in_shell(
+            case.shell, variable=variable, folder="/sign-ins/two", drop=case.plugin.auth_variables
+        ),
+        case.store,
+    )
+    await first.health()
+    session = await first.start(spec)
+    await _turn(first, session, "hello")
+    await first.stop(session)
+    await second.health()
+    seen = [env.get(variable) for env in case.shell.envs]
+    assert "/sign-ins/one" in seen
+    assert "/sign-ins/two" in seen
+    assert not any(one not in ("/sign-ins/one", "/sign-ins/two", None) for one in seen)
+    assert all(
+        env.get(variable) != "/sign-ins/two" for env in case.shell.envs[: len(case.shell.envs) // 2]
+    )
 
 
 @pytest.mark.asyncio

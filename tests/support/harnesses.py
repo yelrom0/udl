@@ -78,6 +78,8 @@ class ScriptedShell(HostShell):
         """Every argv it was asked to run, in order."""
         self.secret_envs: list[dict[str, str]] = []
         """Every secret environment it was given, in order."""
+        self.envs: list[dict[str, str]] = []
+        """Every environment it was given, in order (the runner's sign-in variables included)."""
         self.files: dict[str, str] = {}
         """Every file written through it (its path, and what was written)."""
         self.interactions: list[ScriptedInteraction] = []
@@ -116,6 +118,7 @@ class ScriptedShell(HostShell):
     ) -> ProcessResult:
         self.runs.append(list(argv))
         self.secret_envs.append(dict(secret_env or {}))
+        self.envs.append(dict(env or {}))
         command = " ".join(argv)
         if command in self.hanging:
             raise TimeoutError
@@ -150,6 +153,7 @@ class ScriptedShell(HostShell):
         unit: str | None = None,
     ) -> AsyncIterator[bytes]:
         self.runs.append(list(argv))
+        self.envs.append(dict(env or {}))
         said = self.answers.get(" ".join(argv))
         return self._chunks(said.stdout if said is not None else "")
 
@@ -168,6 +172,7 @@ class ScriptedShell(HostShell):
         within: timedelta | None = None,
     ) -> Interaction:
         self.starts.append(list(argv))
+        self.envs.append(dict(env or {}))
         started = ScriptedInteraction(self.says)
         self.interactions.append(started)
         return started

@@ -37,12 +37,16 @@ from udl.plugins.registry import APPS, PluginRegistry
 from udl.plugins.runners.base import AnAgentRunner, RunnerHealth, RunnerModel
 from udl.plugins.runners.manage import (
     TAIL,
+    AddSignInRequest,
     Harnesses,
     InstallRunnerRequest,
     ListRunnersRequest,
+    ListSignInsRequest,
     LoginReplyRequest,
     LoginStatusRequest,
     LogoutRunnerRequest,
+    RemoveSignInRequest,
+    RenameSignInRequest,
     SetupRunnerRequest,
     StartLoginRequest,
 )
@@ -705,3 +709,162 @@ def test_a_sign_in_is_never_an_mcp_tool() -> None:
     assert hints["orch_runner_login_reply"].mcp is False
     assert hints["orch_runner_logout"].mcp is True
     assert hints["orch_runner_logout"].destructive is True
+
+
+# ---------------------------------------------------------------------------------------------
+# Named sign-ins (62.12)
+# ---------------------------------------------------------------------------------------------
+
+
+def _use_home(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
+    """Make `Path.home()` answer `home` in a test."""
+
+    def fake_home() -> Path:
+        return home
+
+    monkeypatch.setattr(Path, "home", fake_home)
+
+
+async def test_a_named_sign_in_gets_its_own_folder_and_variables(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work Plan")
+    )
+    assert made.folder == str(
+        tmp_path / ".local" / "share" / "udl" / "sign-ins" / "claude-code" / "Work Plan"
+    )
+    folder = Path(made.folder)
+    assert await asyncio.to_thread(folder.is_dir)
+    mode = await asyncio.to_thread(lambda: folder.stat().st_mode & 0o777)
+    assert mode == 0o700
+    # Two named sign-ins, each with its own folder, and no variable of one reaching the other.
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Personal")
+    )
+    work = await hosts.harnesses.runner("local", "claude-code", "Work Plan")
+    personal = await hosts.harnesses.runner("local", "claude-code", "Personal")
+    await work.health()
+    assert hosts.shell("local").envs[-1] == {"CLAUDE_CONFIG_DIR": made.folder}
+    await personal.health()
+    assert hosts.shell("local").envs[-1] == {
+        "CLAUDE_CONFIG_DIR": str(
+            tmp_path / ".local" / "share" / "udl" / "sign-ins" / "claude-code" / "Personal"
+        )
+    }
+
+
+async def test_a_named_sign_in_missing_is_refused_not_default(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    with pytest.raises(DoesNotExist):
+        await hosts.harnesses.runner("local", "claude-code", "Gone")
+
+
+async def test_names_with_spaces_work_and_dotdot_slash_and_long_are_refused(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work Plan")
+    )
+    assert made.name == "Work Plan"
+    from pydantic import ValidationError
+
+    for bad in ("..", "a/b", "x" * 200):
+        with pytest.raises(ValidationError, match=r"String should|sign-in"):
+            AddSignInRequest(host="local", runner="claude-code", name=bad)
+    with pytest.raises(NotAllowed):
+        await hosts.harnesses.add_sign_in(
+            AddSignInRequest(host="local", runner="claude-code", name="Default")
+        )
+
+
+async def test_a_runner_without_the_capability_keeps_its_one(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_home(monkeypatch, tmp_path)
+    with pytest.raises(NotAllowed):
+        await hosts.harnesses.add_sign_in(
+            AddSignInRequest(host="local", runner="command", name="Work")
+        )
+
+
+async def test_rename_moves_the_folder_and_follows_agents(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.db.records import RecordQuery
+    from udl.plugins.apps.orch import records as orch_records
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    agent = orch_records.Agent(name="a1", title="A1", runner="claude-code", sign_ins=["Work"])
+    await hosts.service.db.upsert_record(agent)
+    renamed = await hosts.harnesses.rename_sign_in(
+        RenameSignInRequest(host="local", runner="claude-code", name="Work", new_name="Office")
+    )
+    assert not await asyncio.to_thread(Path(made.folder).exists)
+    assert await asyncio.to_thread(Path(renamed.folder).is_dir)
+    saved = await hosts.service.db.list_records(
+        orch_records.Agent, RecordQuery(where={"name": "a1"})
+    )
+    assert saved[0].sign_ins == ["Office"]
+
+
+async def test_remove_refuses_while_an_agent_uses_it_and_force_removes(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import records as orch_records
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    await hosts.service.db.upsert_record(
+        orch_records.Agent(name="a1", title="A1", runner="claude-code", sign_ins=["Work"])
+    )
+    with pytest.raises(NotAllowed) as refused:
+        await hosts.harnesses.remove_sign_in(
+            RemoveSignInRequest(host="local", runner="claude-code", name="Work")
+        )
+    assert "a1" in str(refused.value)
+    assert await asyncio.to_thread(Path(made.folder).is_dir)
+    removed = await hosts.harnesses.remove_sign_in(
+        RemoveSignInRequest(host="local", runner="claude-code", name="Work", force=True)
+    )
+    assert removed.removed
+    assert not await asyncio.to_thread(Path(made.folder).exists)
+
+
+async def test_logout_keeps_the_folder_and_sign_in_uses_its_variables(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    attempt = await hosts.harnesses.login(
+        StartLoginRequest(host="local", runner="claude-code", sign_in="Work")
+    )
+    assert attempt.sign_in == "Work"
+    assert hosts.shell("local").envs[-1] == {"CLAUDE_CONFIG_DIR": made.folder}
+    await hosts.harnesses.logout(
+        LogoutRunnerRequest(
+            host="local", runner="claude-code", confirm="local/claude-code/Work", sign_in="Work"
+        )
+    )
+    assert await asyncio.to_thread(Path(made.folder).is_dir)
+    listed = await hosts.harnesses.list_sign_ins(
+        ListSignInsRequest(host="local", runner="claude-code")
+    )
+    assert [one.name for one in listed.items] == ["Default", "Work"]
