@@ -711,9 +711,7 @@ async def test_interact_keeps_the_container_until_it_ends_or_is_closed(tmp_path:
     assert any(one[0] == "rm" for one in calls)
 
 
-async def test_only_oomkilled_137_is_the_memory_cap(tmp_path: Path) -> None:
-    from udl.errors import OverCap, PluginFailed
-
+def _cap_shell(tmp_path: Path, *, memory: int | None) -> tuple[ContainerShell, Path]:
     engine = fake_engine(tmp_path)
     copy = tmp_path / "copy"
     copy.mkdir()
@@ -726,21 +724,54 @@ async def test_only_oomkilled_137_is_the_memory_cap(tmp_path: Path) -> None:
         copy=str(copy),
         env={},
         user="1000:1000",
-        memory=1024**3,
+        memory=memory,
     )
-    import os
+    return shell, copy
 
-    os.environ["FAKE_EXIT"] = "137"
-    os.environ["FAKE_OOM"] = "false"
-    try:
-        with pytest.raises(PluginFailed, match="137"):
-            await shell.run(["true"], cwd=str(copy))
-        os.environ["FAKE_OOM"] = "true"
-        with pytest.raises(OverCap, match="memory cap"):
-            await shell.run(["true"], cwd=str(copy))
-    finally:
-        os.environ.pop("FAKE_EXIT", None)
-        os.environ.pop("FAKE_OOM", None)
+
+async def test_a_capped_137_is_the_memory_cap_even_without_the_engines_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.errors import OverCap
+
+    shell, copy = _cap_shell(tmp_path, memory=1024**3)
+    monkeypatch.setenv("FAKE_EXIT", "137")
+    monkeypatch.setenv("FAKE_OOM", "false")
+    with pytest.raises(OverCap, match="memory cap"):
+        await shell.run(["true"], cwd=str(copy))
+    result = await shell.run(["true"], cwd=str(copy), check=False)
+    assert result.oom is True
+    assert result.returncode == 137
+
+
+async def test_a_137_without_a_cap_is_an_ordinary_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.errors import PluginFailed
+
+    shell, copy = _cap_shell(tmp_path, memory=None)
+    monkeypatch.setenv("FAKE_EXIT", "137")
+    monkeypatch.setenv("FAKE_OOM", "false")
+    with pytest.raises(PluginFailed, match="exit code 137"):
+        await shell.run(["true"], cwd=str(copy))
+    result = await shell.run(["true"], cwd=str(copy), check=False)
+    assert result.oom is False
+    monkeypatch.setenv("FAKE_EXIT", "1")
+    monkeypatch.setenv("FAKE_OOM", "true")
+    with pytest.raises(PluginFailed, match="exit code 1"):
+        await shell.run(["true"], cwd=str(copy))
+
+
+async def test_the_engines_oom_flag_still_counts_with_a_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.errors import OverCap
+
+    shell, copy = _cap_shell(tmp_path, memory=1024**3)
+    monkeypatch.setenv("FAKE_EXIT", "1")
+    monkeypatch.setenv("FAKE_OOM", "true")
+    with pytest.raises(OverCap, match="memory cap"):
+        await shell.run(["true"], cwd=str(copy))
 
 
 async def test_udl_id_is_kept_once_with_mode_600(
