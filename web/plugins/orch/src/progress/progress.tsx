@@ -222,6 +222,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 			: Math.round(
 					Math.abs(Date.parse(forecast.late) - Date.parse(forecast.early)) / 2 / 86_400_000,
 				);
+	const reading = useReading(!shownLoaded && shownError === null);
 	return (
 		<Page ctx={ctx} crumbs={pageCrumbs("Progress")} title="Progress">
 			<div className="flex flex-wrap items-end justify-between gap-2">
@@ -250,7 +251,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 				</div>
 			</div>
 			{shownError !== null && <p className="text-error">{shownError}</p>}
-			{useReading(!shownLoaded && shownError === null) && <Said>Reading the progress…</Said>}
+			{reading && <Said>Reading the progress…</Said>}
 			{shownLoaded && shownError === null && report === null && (
 				<Said>No project yet, so there is nothing to measure.</Said>
 			)}

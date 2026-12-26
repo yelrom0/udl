@@ -173,9 +173,9 @@ describe("pages kept while the tab is open", () => {
 		const fake = fakeCtx((name) => {
 			if (name === "orch_list_features" && refuse) {
 				throw Object.assign(new Error("no"), {
-				status: 403,
-				info: { code: "not_allowed", message: "no" },
-			});
+					status: 403,
+					info: { code: "not_allowed", message: "no" },
+				});
 			}
 			return ANSWERS[name] as never;
 		});

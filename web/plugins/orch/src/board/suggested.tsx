@@ -61,7 +61,10 @@ export function SuggestedPane({
 				<p className="text-error text-xs">{partErrors.suggestions}</p>
 			)}
 			{!(arrived?.suggestions ?? true) ? (
-				<div aria-label="Reading the suggestions" className="min-h-24 rounded-xl bg-base-200/50" />
+				<output
+					aria-label="Reading the suggestions"
+					className="block min-h-24 rounded-xl bg-base-200/50"
+				/>
 			) : suggestions.length === 0 ? (
 				<p className="text-xs opacity-60">Nothing is ready to start.</p>
 			) : (

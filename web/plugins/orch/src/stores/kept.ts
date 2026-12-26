@@ -12,6 +12,14 @@ const entries = new Map<string, Entry>();
 let workspace = "default";
 const watching = new WeakSet<UIContext>();
 
+/** A store opened by hovering a link, stopped after a while unless its page takes it over. */
+interface Warm {
+	readonly loaded: Loaded<unknown>;
+	readonly timer: ReturnType<typeof setTimeout>;
+}
+
+const warm = new Map<string, Warm>();
+
 /** What a shell store says when it is one the kept stores are emptied for. */
 interface ShellStore {
 	getState?: () => unknown;
@@ -40,6 +48,11 @@ function watchShell(ctx: UIContext): void {
 
 /** Forget every kept store (signing out, another person, another workspace). */
 export function clearKept(): void {
+	for (const held of warm.values()) {
+		clearTimeout(held.timer);
+		held.loaded.stop();
+	}
+	warm.clear();
 	entries.clear();
 }
 
@@ -77,6 +90,18 @@ export function openKept<T>(
 	make: (start: T) => Loaded<T>,
 ): Loaded<T> {
 	watchShell(ctx);
+	const warmed = warm.get(key);
+	if (warmed !== undefined) {
+		warm.delete(key);
+		clearTimeout(warmed.timer);
+		const known = entries.get(key);
+		if (known !== undefined) {
+			// (Touched: the least recently visited goes first.)
+			entries.delete(key);
+			entries.set(key, known);
+		}
+		return warmed.loaded as Loaded<T>;
+	}
 	const known = entries.get(key);
 	if (known) {
 		// (Touched: the least recently visited goes first.)
@@ -122,4 +147,27 @@ export function openKept<T>(
 			entry.state = (last as { refused?: boolean }).refused === true ? initial : last;
 		},
 	};
+}
+
+/**
+ * Open a page's store before the person clicks it, so the click finds it warm. Nothing happens
+ * when the store is already kept or warm; otherwise it is opened and stopped after `hold` ms,
+ * with what it had still kept.
+ */
+export function warmKept<T>(
+	ctx: UIContext,
+	key: string,
+	initial: T,
+	make: (start: T) => Loaded<T>,
+	hold = 10_000,
+): void {
+	if (entries.has(key) || warm.has(key)) {
+		return;
+	}
+	const loaded = openKept(ctx, key, initial, make);
+	const timer = setTimeout(() => {
+		warm.delete(key);
+		loaded.stop();
+	}, hold);
+	warm.set(key, { loaded: loaded as Loaded<unknown>, timer });
 }

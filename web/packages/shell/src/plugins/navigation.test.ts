@@ -53,6 +53,12 @@ describe("a plugin's navigation", () => {
 		);
 		expect(pushed).toEqual(["/ui/p/orch/tasks/29.2?x=1"]);
 
+		const otherWorkspace = document.createElement("a");
+		otherWorkspace.href = "/ui/w/two/p/orch/board";
+		document.body.append(otherWorkspace);
+		otherWorkspace.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+		expect(pushed).toHaveLength(1);
+
 		const outside = document.createElement("a");
 		outside.href = "https://example.com/elsewhere";
 		document.body.append(outside);
@@ -66,7 +72,26 @@ describe("a plugin's navigation", () => {
 		blank.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 		expect(pushed).toHaveLength(1);
 		host.remove();
+		otherWorkspace.remove();
 		outside.remove();
 		blank.remove();
+	});
+
+	it("leaves a link to another workspace to the browser under a workspace base", () => {
+		const pushed: string[] = [];
+		anchorClicks({ push: (path: string) => pushed.push(path) }, "/ui/w/one");
+		const other = document.createElement("a");
+		other.href = "/ui/w/two/p/orch/board";
+		document.body.append(other);
+		other.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+		expect(pushed).toEqual([]);
+
+		const own = document.createElement("a");
+		own.href = "/ui/w/one/p/orch/board";
+		document.body.append(own);
+		own.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+		expect(pushed).toEqual(["/ui/w/one/p/orch/board"]);
+		other.remove();
+		own.remove();
 	});
 });
