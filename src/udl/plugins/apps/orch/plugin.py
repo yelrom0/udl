@@ -5184,6 +5184,10 @@ class Orch(AppPlugin[OrchSettings]):
             )
             stored, had = self._stored_reference_for(ref, [url], state, ("file",))
             if stored is not None:
+                if parsed.fragment:
+                    return stored.model_copy(
+                        update={"url": f"{stored.url.partition('#')[0]}#{parsed.fragment}"}
+                    )
                 return stored
             if had or not self._may_read_github(state, url):
                 return None
@@ -5348,6 +5352,10 @@ class Orch(AppPlugin[OrchSettings]):
             return None
         stored, had = self._stored_reference_for(ref, [url], state, kinds)
         if stored is not None:
+            if address.kind == "file" and address.fragment:
+                return stored.model_copy(
+                    update={"url": f"{stored.url.partition('#')[0]}#{address.fragment}"}
+                )
             return stored
         if had or not self._may_read_github(state, url):
             return None
