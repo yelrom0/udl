@@ -21,6 +21,7 @@ from pathlib import Path
 
 # Package Imports
 import pytest
+from playwright.async_api import BrowserContext, async_playwright
 from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
@@ -30,11 +31,14 @@ from support.downloaders import Lookup
 from support.fixture_site import COOKIE_NAME, FixtureSite, Page
 from udl.config import data_dir
 from udl.errors import Cancelled, ErrorCode
+from udl.plugins.downloaders import browser as browser_module
 from udl.plugins.downloaders.base import CancelToken, DownloadContext, ProbeContext
 from udl.plugins.downloaders.browser import (
     BrowserDownloader,
     BrowserOptions,
     chromium,
+    keep_session_cookies,
+    playwright_private,
     profile_cookies,
 )
 
@@ -338,6 +342,102 @@ async def test_cancelling_a_probe_while_chromium_starts_ends_within_three_second
     assert time.monotonic() - start < 3
     assert _leftovers(profile) == []
     assert _profile_free(profile)
+
+
+async def test_playwrights_private_attributes_are_the_ones_udl_reads() -> None:
+    manager = async_playwright()
+    await manager.start()
+    try:
+        proc, exited = playwright_private(manager)
+        assert proc is not None
+        assert proc.returncode is None
+        assert exited is False
+    finally:
+        await manager.__aexit__(None, None, None)
+
+
+async def test_ending_one_page_leaves_another_page_working(httpserver: HTTPServer) -> None:
+    needs_chromium()
+    httpserver.expect_request("/ok.html").respond_with_data(
+        page("<title>ok</title>"), content_type="text/html"
+    )
+    url = httpserver.url_for("/ok.html")
+
+    async def open_page(opened: asyncio.Event, hold: float) -> str:
+        async with chromium(profile_dir=None, headless=True, cancel=CancelToken()) as context:
+            tab = await context.new_page()
+            await tab.goto(url)
+            opened.set()
+            await asyncio.sleep(hold)
+            return await tab.title()
+
+    first_opened = asyncio.Event()
+    first = asyncio.create_task(open_page(first_opened, 10))
+    await asyncio.wait_for(first_opened.wait(), 20)
+    second_opened = asyncio.Event()
+    second = asyncio.create_task(open_page(second_opened, 0.5))
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert await asyncio.wait_for(second, 20) == "ok"
+    assert _leftovers() == []
+
+
+async def test_ten_pages_at_once_with_every_second_one_cancelled(httpserver: HTTPServer) -> None:
+    needs_chromium()
+    httpserver.expect_request("/ok.html").respond_with_data(
+        page("<title>ok</title>"), content_type="text/html"
+    )
+    url = httpserver.url_for("/ok.html")
+    release = asyncio.Event()
+    opened = [asyncio.Event() for _ in range(10)]
+
+    async def one(index: int) -> str:
+        async with chromium(profile_dir=None, headless=True, cancel=CancelToken()) as context:
+            tab = await context.new_page()
+            await tab.goto(url)
+            opened[index].set()
+            await release.wait()
+            return await tab.title()
+
+    tasks = [asyncio.create_task(one(index)) for index in range(10)]
+    await asyncio.wait_for(asyncio.gather(*(event.wait() for event in opened)), 60)
+    for index in range(1, 10, 2):
+        tasks[index].cancel()
+    release.set()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    for index, result in enumerate(results):
+        if index % 2:
+            assert isinstance(result, asyncio.CancelledError)
+        else:
+            assert result == "ok"
+    assert _leftovers() == []
+
+
+async def test_a_normal_close_keeps_a_session_cookie_when_saving_takes_three_seconds(
+    httpserver: HTTPServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    needs_chromium()
+    profile = tmp_path / "profile"
+    httpserver.expect_request("/login").respond_with_data(
+        "<p>in</p>", content_type="text/html", headers={"Set-Cookie": "sid=1; Path=/"}
+    )
+
+    async def slow_keep(context: BrowserContext) -> None:
+        await asyncio.sleep(3)
+        await keep_session_cookies(context)
+
+    monkeypatch.setattr(browser_module, "keep_session_cookies", slow_keep)
+    start = time.monotonic()
+    async with chromium(profile_dir=profile, headless=True, cancel=CancelToken()) as context:
+        tab = await context.new_page()
+        await tab.goto(httpserver.url_for("/login"))
+    assert time.monotonic() - start >= 3
+    monkeypatch.setattr(browser_module, "keep_session_cookies", keep_session_cookies)
+    [kept] = await profile_cookies(profile)
+    assert kept.name == "sid"
+    assert kept.expires is not None
+    assert kept.expires - datetime.now(UTC) > timedelta(days=29)
 
 
 # ---------------------------------------------------------------------------------------------
