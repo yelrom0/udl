@@ -218,10 +218,10 @@ def _folder_state(folder: Path) -> tuple[bool, list[str], bool]:
 async def test_a_harness_chat_with_no_folder_gets_an_empty_one_of_its_own(
     service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import udl.plugins.apps.orch.chat as chat_module
+    import udl.plugins.apps.orch.reading as reading_module
 
     root = tmp_path / "udl-tmp"
-    monkeypatch.setattr(chat_module, "data_dir", lambda: root)
+    monkeypatch.setattr(reading_module, "data_dir", lambda: root)
     token = as_owner()
     try:
         found: object = await service.call("orch_chat_start", {"runner": "fake", "model": "fake-1"})
@@ -352,6 +352,24 @@ async def test_a_provider_model_chats_through_the_same_chats_interface(
     tool_names = {tool.name for tool in requests[0].tools}
     assert "orch_get_task" in tool_names
     assert "orch_add_note" not in tool_names
+
+
+async def test_a_provider_chat_with_no_item_is_offered_no_tools(service: UDLService) -> None:
+    await service.db.upsert_record(
+        AIProviderConnection(name="fake", plugin="fake", options={"url": DEFAULT_URL}, enabled=True)
+    )
+    token = as_owner()
+    try:
+        made: object = await service.call(
+            "orch_chat_start", {"provider": "fake", "model": "fake-1"}
+        )
+    finally:
+        current_principal.reset(token)
+    assert isinstance(made, ChatInfo)
+    await service.call("orch_chat_send", {"chat": made.id, "text": "Hello."})
+    await settled(service, made)
+    assert RecordingAI.seen
+    assert RecordingAI.seen[0].tools == []
 
 
 async def test_a_provider_model_gets_the_chats_earlier_turns(service: UDLService) -> None:
