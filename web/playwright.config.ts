@@ -93,7 +93,9 @@ const url = `http://127.0.0.1:${port}`;
 // (The fake GitHub's address and token, written by the harness where this run alone can see:
 // a path of this run's own, so two runs — two worktrees — never overwrite each other's. Set in
 // the environment, as the ports are, so the workers' re-import of this file reads the same one.)
-const githubFile = process.env.UDL_E2E_GITHUB ?? join(tmpdir(), `udl-e2e-github-${port}.json`);
+const uid = typeof process.getuid === "function" ? process.getuid() : "unknown";
+const githubFile =
+	process.env.UDL_E2E_GITHUB ?? join(tmpdir(), `udl-e2e-github-${uid}-${port}.json`);
 process.env.UDL_E2E_GITHUB = githubFile;
 
 // The harness's control API (what a test asks a fake to answer with next), on a port of its own:
@@ -106,13 +108,14 @@ const controls = Number(process.env.UDL_E2E_CONTROLS);
 const hubPort = Number(process.env.UDL_E2E_HUB_PORT);
 const hubControls = Number(process.env.UDL_E2E_HUB_CONTROLS);
 const hubGithubFile =
-	process.env.UDL_E2E_HUB_GITHUB ?? join(tmpdir(), `udl-e2e-hub-github-${hubPort}.json`);
+	process.env.UDL_E2E_HUB_GITHUB ?? join(tmpdir(), `udl-e2e-hub-github-${uid}-${hubPort}.json`);
 process.env.UDL_E2E_HUB_GITHUB = hubGithubFile;
 
 // Playwright's version is pinned to the Python Playwright's (uv.lock: 1.63.0), so both use the
 // one Chromium in ~/.cache/ms-playwright.
 export default defineConfig({
 	testDir: "./e2e",
+	globalTeardown: "./e2e/global-teardown.ts",
 	fullyParallel: false,
 	workers: 1,
 	use: {

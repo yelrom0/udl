@@ -598,6 +598,20 @@ def _access_changed(data: AccessChangedData) -> str:
     return f"{data.who} changed {data.whom} in {data.workspace}: {data.what}"
 
 
+class AutomationOwnerMissingData(_Data):
+    """An automation's owner can no longer run it: automation.owner.missing (57.4)."""
+
+    action: str
+    """The action's name."""
+    workspace: str | None = None
+    """The workspace the action is in."""
+
+
+def _automation_owner_missing(data: AutomationOwnerMissingData) -> str:
+    where = f" in {data.workspace}" if data.workspace else ""
+    return f"The automation {data.action!r}{where} has no available owner"
+
+
 class ScheduleFiredData(_Data):
     """A schedule that came due: schedule.fired."""
 
@@ -823,6 +837,13 @@ UDL_TYPES: Final[tuple[EventType[Any], ...]] = (
             what="binding added",
         ),
         subject=_access_changed,
+    ),
+    EventType(
+        name="automation.owner.missing",
+        data=AutomationOwnerMissingData,
+        summary="An automation's owner can no longer run it; orch makes a to-do for its admins.",
+        example=AutomationOwnerMissingData(action="digest", workspace="acme"),
+        subject=_automation_owner_missing,
     ),
     EventType(
         name="schedule.fired",

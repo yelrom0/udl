@@ -51,7 +51,10 @@ const KINDS: readonly string[] = [
 	"orch_link",
 	"orch_action",
 	"orch_question",
+	"orch_message",
+	"orch_note",
 	"orch_agent",
+	"orch_agent_session",
 	"orch_state_change",
 	"orch_wait",
 ];

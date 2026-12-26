@@ -368,3 +368,47 @@ async def test_a_blocking_question_s_move_is_published(service: UDLService) -> N
         ("open", "blocked"),
         ("blocked", "queued"),
     ]
+
+
+async def test_finishing_and_dropping_an_action_are_published(service: UDLService) -> None:
+    """(45.17: the bell reads again when a to-do is finished or dropped — key, project and by,
+    never what was written in it.)"""
+    records = records_of(service)
+    actions_of = actions.ActionRecords(records)
+    first = await actions.set_action(
+        actions_of, project="udl", title="Send the key", when=ActionWhen.NOW
+    )
+    second = await actions.set_action(
+        actions_of, project="udl", title="Another", when=ActionWhen.NOW
+    )
+    by = Principal(kind="human", name="user:claude")
+
+    await actions.finish(actions_of, project="udl", key=first.key, result="secret result", by=by)
+    await actions.drop(actions_of, project="udl", key=second.key, reason="secret reason", by=by)
+
+    finished = await events_of(service, "orch.action.finished")
+    assert len(finished) == 1
+    assert finished[0].data == {"project": "udl", "action": first.key, "by": "user:claude"}
+    dropped = await events_of(service, "orch.action.dropped")
+    assert len(dropped) == 1
+    assert dropped[0].data == {"project": "udl", "action": second.key, "by": "user:claude"}
+
+
+async def test_closing_a_question_is_published(service: UDLService) -> None:
+    """(45.17: the bell and Q&A read again when a question is closed — key, project and by, never
+    the outcome.)"""
+    records = records_of(service)
+    asked = await questions.ask(
+        QuestionRecords(records), project="udl", task="26.1", title="Which?", asked_by="deepseek-a"
+    )
+    await questions.close(
+        QuestionRecords(records),
+        project="udl",
+        key=asked.key,
+        outcome="secret outcome",
+        by=Principal(kind="human", name="user:claude"),
+    )
+
+    closed = await events_of(service, "orch.question.closed")
+    assert len(closed) == 1
+    assert closed[0].data == {"project": "udl", "question": asked.key, "by": "user:claude"}

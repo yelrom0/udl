@@ -17,7 +17,14 @@ import pytest
 # Local Imports
 from support.clock import FakeClock
 from udl.config import DBConnectionConfig, DBSettings, WritePolicy
-from udl.db.changes import UNDRAWN, ChangeFeed, ChangeNotice, change_resource, drawn_kinds
+from udl.db.changes import (
+    UNDRAWN,
+    ChangeFeed,
+    ChangeKind,
+    ChangeNotice,
+    change_resource,
+    drawn_kinds,
+)
 from udl.db.manager import DBManager
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import Feature, Project, Task
@@ -243,13 +250,15 @@ async def test_a_reader_that_stops_reading_lags_instead_of_growing() -> None:
         feed.publish(
             ChangeNotice(workspace="default", kind="orch_task", resource=f"feature:P/F{index}")
         )
-    await asyncio.sleep(0.05)
-    # (At most the bounded queue is kept; the rest are coalesced into lagged.)
-    queues = list(feed._queues)
-    assert all(listener.queue.qsize() <= LISTENER_LIMIT for listener in queues)
+    for _ in range(100):
+        if any(one.kind == "*" for one in seen):
+            break
+        await asyncio.sleep(0.01)
     feed.close()
     await asyncio.wait_for(task, 1)
-    assert any(one.kind == "*" for one in seen) or len(seen) <= LISTENER_LIMIT
+    # (The bounded queue overflows into a lagged wildcard notice, not ten thousand notices.)
+    assert any(one.kind == "*" for one in seen)
+    assert len(seen) <= LISTENER_LIMIT + 1
 
 
 async def test_a_write_after_the_listener_started_is_not_lost() -> None:
@@ -283,11 +292,11 @@ async def test_the_last_write_time_wins_when_a_notice_is_already_waiting() -> No
 
     listener = asyncio.create_task(listen())
     await asyncio.sleep(0)
-    # (A delivered, then B of the same record while A is waiting in the listener's queue.)
+    # (The same record written twice before the delay is delivered once, at its last write time.)
     base = asyncio.get_running_loop().time()
-    feed._enqueue(base + 10, notice)
-    feed._enqueue(base + 20, notice)
-    await asyncio.sleep(0.01)
+    feed.publish(notice, at=base + 10)
+    feed.publish(notice, at=base + 20)
+    await asyncio.sleep(0.1)
     feed.close()
     await asyncio.wait_for(listener, 1)
     assert heard == [notice]
@@ -296,17 +305,16 @@ async def test_the_last_write_time_wins_when_a_notice_is_already_waiting() -> No
 def test_drawn_kinds_are_cached_per_registry_and_refreshed_on_register(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import udl.db.changes as changes
-
     calls = 0
-    original = changes._declared
+    original = Orch.change_kinds
 
-    def counted(registry: PluginRegistry | None) -> dict[str, changes.ChangeKind]:
+    def counted(cls: type[Orch]) -> tuple[ChangeKind, ...]:
+        del cls
         nonlocal calls
         calls += 1
-        return original(registry)
+        return tuple(original())
 
-    monkeypatch.setattr(changes, "_declared", counted)
+    monkeypatch.setattr(Orch, "change_kinds", classmethod(counted))
     registry = make_registry()
     first = drawn_kinds(registry)
     second = drawn_kinds(registry)

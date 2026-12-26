@@ -110,7 +110,9 @@ def agent_roles(role: AgentRole, powers: ManagerPowers | None = None) -> tuple[s
     given: tuple[str, ...] = ()
     if powers is not None:
         given = tuple(
-            power for power in ("assign", "answer", "review", "plan") if getattr(powers, power)
+            power
+            for power in ("assign", "answer", "review", "plan", "agents")
+            if getattr(powers, power)
         )
     return agent_access_roles(str(role), given)
 
