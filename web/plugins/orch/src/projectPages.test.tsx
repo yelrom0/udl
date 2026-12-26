@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { BoardPage } from "./board/board";
 import { InboxPage } from "./inbox/inbox";
@@ -466,6 +466,45 @@ describe("the bell, the question page and their links (45.12)", () => {
 		await waitFor(() => expect(screen.queryByRole("button", { name: "one" })).toBeNull());
 		expect(screen.getByRole("button")).toBeTruthy();
 		expect(lists).toBe(2);
+		view.unmount();
+		window.history.replaceState({}, "", "/");
+	});
+
+	it("draws no old list and warns nothing when the workspace changes with two readers", async () => {
+		const fake = fakeCtx((name, request) => {
+			if (name === "orch_list_projects") {
+				return {
+					projects: [
+						{ name: "one", title: "One" },
+						{ name: "two", title: "Two" },
+					],
+				};
+			}
+			if (name === "orch_inbox") {
+				return emptyInbox(String(request.project ?? ""));
+			}
+			return {};
+		});
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		window.history.replaceState({}, "", "/ui/w/a/board");
+		const { ProjectMenu } = await import("./ProjectMenu");
+		const view = render(
+			<>
+				<ProjectMenu ctx={fake.ctx} />
+				<ProjectMenu ctx={fake.ctx} />
+			</>,
+		);
+		await waitFor(() => expect(screen.getAllByRole("button", { name: "one" }).length).toBe(2));
+		window.history.replaceState({}, "", "/ui/w/b/board");
+		view.rerender(
+			<>
+				<ProjectMenu ctx={fake.ctx} />
+				<ProjectMenu ctx={fake.ctx} />
+			</>,
+		);
+		await waitFor(() => expect(screen.queryAllByRole("button", { name: "one" })).toHaveLength(0));
+		expect(error).not.toHaveBeenCalled();
+		error.mockRestore();
 		view.unmount();
 		window.history.replaceState({}, "", "/");
 	});
