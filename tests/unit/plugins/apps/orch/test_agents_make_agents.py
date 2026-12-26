@@ -983,6 +983,54 @@ async def test_a_maker_cannot_raise_its_own_agents_limits_above_its_own(
     assert kept.max_nudges == 1
 
 
+async def test_a_maker_may_edit_the_brief_of_an_agent_with_a_higher_limit(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await _user(hub, "alice")
+    await _allow_making(hub, "user:alice")
+    maker = await _agent(
+        service,
+        "maker",
+        owner="alice",
+        role=AgentRole.MANAGER,
+        access=["agent-supervisor", "agent-makes-agents"],
+        max_open_tasks=2,
+        max_nudges=1,
+    )
+    await _agent(
+        service,
+        "helper",
+        owner="alice",
+        manager="maker",
+        made_by="agent:maker",
+        max_open_tasks=5,
+        max_nudges=4,
+    )
+    who = Principal(
+        kind=PrincipalKind.AGENT,
+        name="maker",
+        role="manager",
+        roles=tuple(maker.access_roles()),
+        on_behalf_of=Principal(kind=PrincipalKind.USER, name="alice"),
+    )
+    edited = await _call_as(
+        service, who, "orch_set_agent", {"name": "helper", "brief": "New brief"}
+    )
+    assert isinstance(edited, AgentShape)
+    assert edited.brief == "New brief"
+    assert edited.max_open_tasks == 5
+    assert edited.max_nudges == 4
+    with pytest.raises(NotAllowed, match=r"max_open_tasks.*2"):
+        await _call_as(service, who, "orch_set_agent", {"name": "helper", "max_open_tasks": 6})
+    lowered = await _call_as(
+        service, who, "orch_set_agent", {"name": "helper", "max_open_tasks": 1}
+    )
+    assert isinstance(lowered, AgentShape)
+    assert lowered.max_open_tasks == 1
+    assert lowered.max_nudges == 4
+
+
 async def test_a_bound_maker_keeps_enabled_and_paused_as_asked(
     hub_service: tuple[UDLService, DBManager],
 ) -> None:
