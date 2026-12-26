@@ -44,6 +44,7 @@ from udl.errors import (
     NotAllowed,
     RateLimited,
     SecretStoreError,
+    UDLError,
     Unauthorized,
 )
 from udl.hub.operations import HubOperations
@@ -57,6 +58,7 @@ from udl.interfaces.web.sessions import (
     clear_session_cookie,
     client_of,
     current_workspace_name,
+    is_https,
     renew_session_cookie,
     require_confirmed,
     set_person_session_cookie,
@@ -600,9 +602,6 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             if pending is None:
                 raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
             return pending, True
-        prune_device_sign_ins()
-        if not device_sign_ins:
-            raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
         async with lockout.attempt(user.handle, client) as attempt:
             found = pending_by_code(body.code or "")
             if found is None:
@@ -1733,8 +1732,15 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             path="/auth/device",
             httponly=True,
             samesite="strict",
-            secure=True,
+            secure=is_https(settings),
         )
+
+    def device_error(error: UDLError, status: int) -> Response:
+        response = JSONResponse(
+            error.to_info().model_dump(mode="json"), status_code=status, headers=_NO_STORE
+        )
+        clear_waiting_cookie(response)
+        return response
 
     async def device_start(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
@@ -1796,7 +1802,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             max_age=int(DEVICE_SIGN_IN_LIFETIME.total_seconds()),
             httponly=True,
             samesite="strict",
-            secure=True,
+            secure=is_https(settings),
             path="/auth/device",
         )
         return response
@@ -1806,7 +1812,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         waiting = request.cookies.get(DEVICE_WAITING_COOKIE)
         pending = pending_by_waiting(waiting) if waiting else None
         if pending is None:
-            raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
+            return device_error(DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT), 404)
         if pending.refused:
             device_sign_ins.pop(pending.waiting_hash, None)
             response = JSONResponse(
@@ -1817,7 +1823,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         if pending.approved_by is None:
             return JSONResponse({"state": "pending"}, headers=_NO_STORE)
         if device_sign_ins.pop(pending.waiting_hash, None) is not pending:
-            raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
+            return device_error(DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT), 404)
         user = await hub.get_record(User, pending.approved_by)
         now = clock.now()
         approver = (
@@ -1833,15 +1839,27 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             or approver.expires_at <= now
             or approver.created_at + PERSON_SESSION_MAX <= now
         ):
-            raise Unauthorized(
-                "This account's session is no longer valid",
-                hint="Sign in again.",
+            return device_error(
+                Unauthorized(
+                    "This account's session is no longer valid",
+                    hint="Sign in again.",
+                ),
+                401,
             )
         token = await person_sessions().sign_in(
             user,
             ip=pending.address,
             user_agent=pending.browser,
             signed_in_with="another_device",
+        )
+        await audit_device_sign_in(
+            state=services.audit_state,
+            db=hub,
+            log_name="hub",
+            audit=settings.audit,
+            clock=clock,
+            who=Principal(kind=PrincipalKind.USER, name=user.handle, user_id=user.id),
+            handle=user.handle,
         )
         try:
             await record_access_notice(
@@ -1923,15 +1941,6 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             )
         pending.approved_by = user.id
         pending.approver_session = session.id
-        await audit_device_sign_in(
-            state=services.audit_state,
-            db=hub,
-            log_name="hub",
-            audit=settings.audit,
-            clock=clock,
-            who=current_principal.get(),
-            handle=user.handle,
-        )
         return answer(
             request,
             {"approved": True, "browser": pending.browser, "address": pending.address},

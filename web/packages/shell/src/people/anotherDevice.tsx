@@ -10,7 +10,8 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmHost } from "../components/ConfirmHost";
 import { Logo } from "../components/Logo";
-import { session, useSession } from "../stores/session";
+import { useSession } from "../stores/session";
+import { basePath } from "../workspace";
 import {
 	answerDeviceSignIn,
 	type DeviceSignInInspect,
@@ -21,6 +22,7 @@ import {
 	startDeviceSignIn,
 } from "./api";
 import { QrCode } from "./QrCode";
+import { takeDeviceLink } from "./store";
 
 /** How often the waiting browser asks whether it was approved. */
 const POLL_MS = 2_000;
@@ -189,15 +191,11 @@ export function AnotherDevicePage() {
 			return;
 		}
 		read.current = true;
-		const link = window.location.hash.replace(/^#/, "");
-		if (link === "") {
+		const link = takeDeviceLink();
+		if (link === null || link === "") {
 			return;
 		}
-		// (The link secret is never sent to a server in an address or kept in the history.)
-		window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
-		if (session.getState().state === "signed-in") {
-			inspect({ link });
-		}
+		inspect({ link });
 	}, [inspect]);
 
 	const answer = (allow: boolean, number?: string) => {
@@ -219,8 +217,12 @@ export function AnotherDevicePage() {
 	if (state !== "signed-in") {
 		return (
 			<Frame>
-				<p>Sign in to udl on this device first, then open the link again or enter the code.</p>
-				<Link to="/login" className="btn btn-primary mt-4 w-full">
+				<p>Sign in to udl on this device first, then type the code here or scan the link again.</p>
+				<Link
+					to="/login"
+					search={{ next: `${basePath()}/another-device` }}
+					className="btn btn-primary mt-4 w-full"
+				>
 					Sign in
 				</Link>
 			</Frame>
