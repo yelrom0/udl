@@ -1230,82 +1230,6 @@ class GateJobs:
             services: Mapping[str, ServiceLike] | None = guard.services or None
 
             async def run_it(cf: str | None, svc: Mapping[str, ServiceLike] | None) -> GateRun:
-                if cf is not None and svc is not None:
-                    return await workspace.run_gate(
-                        task,
-                        repo=repo,
-                        host=host,
-                        shell=shell,
-                        service=self._service,
-                        within=timedelta(minutes=minutes),
-                        memory=guard.memory or self._settings.gate_memory,
-                        slots=self._settings.gates_per_host,
-                        unit=unit,
-                        holder=f"gate-job:{job.id}",
-                        lane=held_lane,
-                        argv=guard.command,
-                        job=view,
-                        job_provider=provider,
-                        on_invocation=remember,
-                        tmp_dir=tmp_dir,
-                        env=guard.env,
-                        run_in=run_in,
-                        image=image,
-                        sha=job.sha,
-                        network=guard.network,
-                        containerfile=cf,
-                        services=svc,
-                    )
-                if cf is not None:
-                    return await workspace.run_gate(
-                        task,
-                        repo=repo,
-                        host=host,
-                        shell=shell,
-                        service=self._service,
-                        within=timedelta(minutes=minutes),
-                        memory=guard.memory or self._settings.gate_memory,
-                        slots=self._settings.gates_per_host,
-                        unit=unit,
-                        holder=f"gate-job:{job.id}",
-                        lane=held_lane,
-                        argv=guard.command,
-                        job=view,
-                        job_provider=provider,
-                        on_invocation=remember,
-                        tmp_dir=tmp_dir,
-                        env=guard.env,
-                        run_in=run_in,
-                        image=image,
-                        sha=job.sha,
-                        network=guard.network,
-                        containerfile=cf,
-                    )
-                if svc is not None:
-                    return await workspace.run_gate(
-                        task,
-                        repo=repo,
-                        host=host,
-                        shell=shell,
-                        service=self._service,
-                        within=timedelta(minutes=minutes),
-                        memory=guard.memory or self._settings.gate_memory,
-                        slots=self._settings.gates_per_host,
-                        unit=unit,
-                        holder=f"gate-job:{job.id}",
-                        lane=held_lane,
-                        argv=guard.command,
-                        job=view,
-                        job_provider=provider,
-                        on_invocation=remember,
-                        tmp_dir=tmp_dir,
-                        env=guard.env,
-                        run_in=run_in,
-                        image=image,
-                        sha=job.sha,
-                        network=guard.network,
-                        services=svc,
-                    )
                 return await workspace.run_gate(
                     task,
                     repo=repo,
@@ -1328,6 +1252,8 @@ class GateJobs:
                     image=image,
                     sha=job.sha,
                     network=guard.network,
+                    containerfile=cf,
+                    services=svc,
                 )
 
             try:
