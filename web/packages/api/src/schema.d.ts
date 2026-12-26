@@ -12674,6 +12674,8 @@ export interface components {
              * @description The burn-up, a day at a time (from the day asked for, so the days before it are not here).
              */
             series?: components["schemas"]["SeriesPoint"][];
+            /** @description How many tasks it has, in all and in each state. */
+            tasks?: components["schemas"]["TaskCounts"];
         };
         /**
          * ProgressRequest
@@ -17144,6 +17146,25 @@ export interface components {
              * @description The worktree it is done in, once the dispatcher has made one.
              */
             worktree?: string | null;
+        };
+        /**
+         * TaskCounts
+         * @description How many tasks a project has, in all and in each state (45.24).
+         */
+        TaskCounts: {
+            /**
+             * By State
+             * @description The count of each state, every state present, in the order the states follow each other.
+             */
+            by_state?: {
+                [key: string]: number;
+            };
+            /**
+             * Total
+             * @description Every task the caller may read, cancelled ones too.
+             * @default 0
+             */
+            total: number;
         };
         /**
          * TaskInfo
