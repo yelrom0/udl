@@ -1,7 +1,8 @@
 name: Claude PR Review
 
 # Copied from Liively's (admin-2.0), with udl's branch and runner. The job is named `review`:
-# main's ruleset requires it beside CI's `check`.
+# main's ruleset requires it beside CI's `check`. Its actions are pinned by commit (61.4): this job
+# has a token that can write to pull requests, so a moved tag would be the worst one to follow.
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -24,14 +25,14 @@ jobs:
           exit 1
 
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 1
 
       # ---- FULL REVIEW on PR open/reopen ----
       - name: Full PR Review
         if: github.event.action == 'opened' || github.event.action == 'reopened'
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23  # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           use_sticky_comment: true
@@ -71,7 +72,7 @@ jobs:
       # ---- VERIFICATION REVIEW on subsequent pushes ----
       - name: Verify Fixes Review
         if: github.event.action == 'synchronize'
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23  # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           use_sticky_comment: true
