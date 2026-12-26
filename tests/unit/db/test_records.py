@@ -34,6 +34,9 @@ from udl.db.records import (
     record_kinds,
 )
 
+type Mode = Literal["a", "b"]
+type Mixed = Literal["a", 1]
+
 
 def test_every_kind_defined_is_known_by_name() -> None:
     kinds = record_kinds()
@@ -130,8 +133,6 @@ def test_an_indexed_field_may_be_typed_with_an_alias() -> None:
 
 
 def test_an_indexed_field_may_be_a_literal_of_texts() -> None:
-    type Mode = Literal["a", "b"]
-
     class Kind(Record):
         kind = "test_literal"
         indexed = ("mode",)
@@ -149,8 +150,6 @@ def test_an_indexed_field_may_be_a_literal_of_texts() -> None:
 
 
 def test_a_literal_that_is_not_only_texts_is_still_refused() -> None:
-    type Mixed = Literal["a", 1]
-
     with pytest.raises(TypeError, match="mixed cannot be indexed"):
         type(
             "Bad",
