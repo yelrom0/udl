@@ -14,10 +14,152 @@ progress).
 ## Contents
 
 - [The parts](#the-parts)
+- [Guards](#guards)
 - [A walkthrough](#a-walkthrough)
 - [Agents on another host](#agents-on-another-host)
 - [Events](#events)
 - [Settings](#settings)
+
+
+## Guards
+
+A **guard** is a command a repo runs to check a push, or on request. Each guard has a name, a title,
+its `command` (an argv, not a shell line), when it runs (`push` before a push, or `request` only when
+asked for), whether it is `required`, its `step`, an optional time limit (`within`, minutes), memory
+limit, `paths` globs and `env` values. A guard set on the project applies to every repo of it; a
+repo's own guard of the same name replaces it, and `off` switches it off for that repo.
+
+Guards in the same `step` run side by side; a step starts only when the step before it ended with no
+failed required guard. If a required guard fails, the others of its step are stopped, later steps are
+not run, and the push ends failed with that guard's exit code and the end of its output. A guard that
+is not required does not stop a push. A guard can be limited by time and memory; it is stopped at its
+limit. `paths` are git-style globs (`**`, `*`, a folder ending in `/`): a push guard whose paths match
+no changed file is left out and says so. On request a single guard can be run with `orch_run_checks`
+(`udl orch guards run 12.1 e2e`).
+
+A new repo starts with the defaults that fit its checkout (a Makefile, uv, pnpm, yarn or npm); see
+and change them under Settings → Guards or with `udl orch guards`. A repo that already exists keeps
+its guards; its page offers the defaults that fit with **Use these**, and nothing changes until
+then. When a repo's checkout can't be looked at, the Guards page says why in one line. **Back to the default** restores one guard to the default that fits. A repo's own
+guards and project-wide guards are edited in Settings → Guards, or with `udl orch guards list`,
+`udl orch guards set` and `udl orch guards remove`.
+
+A push whose branch changes one of the project's `guard_files` (by default `Makefile`,
+`package.json`, `pyproject.toml`, `Containerfile` and `.github/workflows/**`) goes on, and the pull
+request and Ready to merge say which files: "Changes its own checks: …". The task page shows the
+guards of the last push in plan order, with their result, time and the end of the output (open for
+the one that failed). A guard that passed for the same commit, base, host and settings is used again
+on the next push of that commit, marked "used again".
+
+A Python repo's guards:
+
+```sh
+udl orch guards set --project app --name format --guard '{"command":["uv","run","ruff","format","--check","."],"title":"Format","on":"push","step":1}'
+udl orch guards set --project app --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"step":2,"within":20,"paths":["src/**","tests/**"]}'
+udl orch guards list --project app
+```
+
+A web repo's guard:
+
+```sh
+udl orch guards set --project web --name lint --guard '{"command":["pnpm","lint"],"title":"Lint","on":"push","required":true,"step":1,"paths":["**/*.ts","**/*.tsx"]}'
+```
+
+A mixed repo, a Python API and a web client, in three steps:
+
+```sh
+udl orch guards set --project mixed --name lint-python --guard '{"command":["uv","run","ruff","check","."],"title":"Python lint","on":"push","required":true,"step":1}'
+udl orch guards set --project mixed --name lint-web --guard '{"command":["pnpm","lint"],"title":"Web lint","on":"push","required":true,"step":1}'
+udl orch guards set --project mixed --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"step":2}'
+udl orch guards set --project mixed --name build-web --guard '{"command":["pnpm","build"],"title":"Web build","on":"push","required":true,"step":2}'
+udl orch guards set --project mixed --name e2e --guard '{"command":["pnpm","e2e"],"title":"End to end","on":"push","required":false,"step":3,"paths":["web/**"]}'
+```
+
+The pull request's **Local gates** block lists each guard of the plan in order, with its result,
+exit code, time, "used again", "not required" and why one was left out.
+
+### Guards in containers
+
+A guard can run in a container instead of on the host: set `run_in` to `"container"` and give an
+`image` (a project or repo can set both as defaults for its guards; a guard's own value wins). The
+image reference is checked (a name with registry, port, path, tag or digest; never an option).
+
+What is inside: the container starts from the job's commit in a clean copy (its own `.git`, no
+remote, no alternates, hooks off, no filter or smudge programs), with a read-only root, a `tmpfs`
+at `/tmp` and `HOME=/tmp`, no added capabilities, `no-new-privileges`, a pid limit, the guard's
+memory cap (`--memory` and the same `--memory-swap`), the host user's uid and gid (rootless Docker
+uses `0:0`; Podman keeps the caller's id), and only the guard's environment (passed through
+`create --env-file /dev/stdin`, never in argv or the engine's own environment). `CI=1` is set.
+The host's home, SSH keys, udl's data, other tasks' worktrees, the engine socket, `/sys`, devices
+and the host's process list are not inside. Network is open unless the guard sets `network: "none"`.
+Without a network, the image a guard builds from its `containerfile` is built without one too
+(`--network=none`), and a build takes the guard's memory cap where the builder can limit it
+(Docker's buildx `--resource memory=…`, or Podman's `--memory`; where it cannot, the build's
+output says so). A guard without a network therefore needs an `image` that already has everything
+it runs, or a `containerfile` that needs no download: its bases and packages already there or
+copied from the repo.
+
+Caches: a container guard gets a cache volume at `/cache`, with `XDG_CACHE_HOME=/cache`,
+`UV_CACHE_DIR=/cache/uv`, `PIP_CACHE_DIR=/cache/pip`, `npm_config_store_dir=/cache/pnpm` and
+`UV_LINK_MODE=copy` unless the guard sets them itself. A run of the base branch writes the repo's
+cache; a task's run gets a task volume filled once from the repo's and never writes back. If a
+cache cannot be made ready the guard still runs, without a cache, and its output says so in one
+line. Task volumes are removed when the task is merged, done or cancelled and at start for
+finished tasks; a volume is only ever removed when it carries this udl's owner label.
+
+Which engine: each host chooses `auto` (rootless Podman first, else Docker), `podman` or `docker`;
+`udl hosts check` names both and Docker's socket. A chosen engine that is not there fails the guard
+and names it; it never falls back to the other. Containers are created, started, inspected for
+exit code and `OOMKilled`, and removed in a shielded `finally`, so a stop or restart leaves no
+container behind. `udl` removes stale containers on hosts where a container guard has run, only
+its own, and never a running job's.
+
+
+### A guard with its own image and services
+
+A container guard can build its own image from a `containerfile` in the repo (a path such as
+`containers/guard.Containerfile`; either `containerfile` or `image`, never both). The build reads
+the Containerfile from the job's commit out of the clean copy. It gets a folder of its own holding
+only the files its `COPY` and `ADD` lines name, is cached by the hash of the Containerfile, those
+files and its base images' digests, runs once per hash (others wait), has its own 20-minute limit,
+and a stop ends it. Built images carry `udl-image` and `udl-owner` labels and are removed after 14
+days without use; one without our label is never removed.
+
+udl refuses a Containerfile that uses `# syntax=`, `# escape=`, `# check=` or a JSON first line;
+heredocs or `ONBUILD`; `RUN` with any `--…` option, including `--mount=type=cache|secret|ssh`,
+`--network=host` and `--security=insecure`; a `COPY`/`ADD` source outside the repo (also through a
+symlink), or a pattern like `COPY . .` (name the files); or a base image without a digest. Only
+`FROM`, `RUN`, `COPY`, `ADD`, `ENV`, `ARG`, `WORKDIR`, `USER`, `LABEL`, `SHELL`, `EXPOSE`, `CMD`,
+`ENTRYPOINT`, `STOPSIGNAL`, `HEALTHCHECK` and `VOLUME` are allowed; `FROM scratch` and earlier
+stages are fine.
+
+A guard can also ask for helper services (`services`): each has an image by digest, plain `env`
+values (a name or value that looks like a secret is refused), a `port`, a `ready` command, an
+optional `memory` cap (1 GiB when nothing is said), `args` for the server itself after its image,
+and `in_memory` folders kept in memory (`--tmpfs <path>:rw,size=<n>`, absolute paths only, no `:`
+or `,`, at most 2 GiB each; an entry may be `path=size`, default 2g). Every guard and service
+container gets `--ulimit nofile=64000:64000`, and `USER` and `LOGNAME` are `udl` inside. A service
+runs on the job's own network, with no published port, the same hardening as the guard as far as
+the image allows (only the named extra rights a known database image needs), and is gone with the
+job. When the guard's network is `none`, the job's network is internal. The guard gets
+`UDL_SERVICE_<NAME>_HOST` and `UDL_SERVICE_<NAME>_PORT` for each service. Service names match
+`[a-z][a-z0-9-]{0,30}`.
+
+A complete example: a PostgreSQL-backed test guard with its own image:
+
+```sh
+udl orch guards set --project app --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"run_in":"container","containerfile":"containers/guard.Containerfile","within":20,"memory":4294967296,"services":{"postgres":{"image":"postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5","env":{"POSTGRES_USER":"udl","POSTGRES_PASSWORD":"udl"},"port":5432,"ready":["pg_isready","-h","127.0.0.1"],"memory":536870912,"args":[],"in_memory":["/var/lib/postgresql=1g"]}}}'
+```
+
+A MongoDB example with its cache limit, arguments and in-memory data:
+
+```sh
+udl orch guards set --project app --name unit --guard '{"command":["uv","run","pytest"],"title":"Unit tests","on":"push","required":true,"run_in":"container","image":"python:3.12-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76","services":{"mongo":{"image":"mongo:8@sha256:34be06c7f5c32c92e765027e9a06b6dd7765906e724a809e3e988155695bf236","port":27017,"ready":["mongosh","--quiet","--eval","1"],"args":["--wiredTigerCacheSizeGB","0.25"],"in_memory":["/data/db=2g","/data/configdb=64m"]}}}'
+```
+
+The Guard page shows whether a newer image is out only when you ask with **Check for a newer
+image**; it asks the registry without pulling (`docker buildx imagetools inspect` or `podman
+manifest inspect`) and shows "a newer one is out", "up to date", or the problem.
 
 ## The parts
 

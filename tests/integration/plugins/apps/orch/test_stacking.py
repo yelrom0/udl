@@ -30,6 +30,7 @@ from udl.plugins.apps.orch.models import (
     MERGED,
     QUEUED,
     READY,
+    Guard,
     OwnerKind,
     Principal,
     PullState,
@@ -81,7 +82,7 @@ async def store(tmp_path: Path, home: Path) -> AsyncIterator[tuple[AppRecords, R
         github="yelrom0/udl",
         account="github:yelrom0",
         base_branch="main",
-        gate=["true"],
+        guards={"gate": Guard(command=["true"])},
         checkouts={"local": str(home / "checkout")},
     )
     await RepoRecords(records).save_repo(repo)

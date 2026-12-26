@@ -23,7 +23,9 @@ from uuid import UUID
 # Package Imports
 from udl.errors import NotAllowed, PluginFailed, ToolUnavailable
 from udl.hosts.shell import LOCAL, HostShell, LocalShell, enforces, scope_of, unit_name
+from udl.plugins.apps.orch.guard_runs import GuardState
 from udl.plugins.apps.orch.models import GatePurpose, GateState
+from udl.plugins.apps.orch.records import GateJob
 
 log = logging.getLogger(__name__)
 
@@ -128,6 +130,52 @@ class Measures:
     """Whether the memory cap ended it."""
     gate_minutes: int | None = None
     """The gate/check time limit (None: the job's own `minutes`)."""
+
+
+@dataclass(frozen=True)
+class _GuardRun:
+    """One guard of a running job, seen as a job of its own: its unit and its clock."""
+
+    id: UUID
+    project: str
+    task: str
+    agent: str
+    purpose: GatePurpose
+    unit: str
+    invocation: str
+    started_at: datetime | None
+    state: GateState
+    minutes: int
+    waited: bool
+    waited_at: datetime | None
+
+
+def runs_of(job: GateJob) -> list[JobLike]:
+    """The running parts of `job`: the job itself when it has no guards, else one view for
+    each guard that is running, with its own run id, unit, invocation, start and time limit."""
+    if not job.guards:
+        return [job]
+    found: list[JobLike] = []
+    for guard in job.guards:
+        if guard.state is not GuardState.RUNNING or guard.run_id is None:
+            continue
+        found.append(
+            _GuardRun(
+                id=guard.run_id,
+                project=job.project,
+                task=job.task,
+                agent=job.agent,
+                purpose=job.purpose,
+                unit=guard.unit,
+                invocation=guard.invocation,
+                started_at=guard.started_at or job.started_at,
+                state=job.state,
+                minutes=guard.within or job.minutes,
+                waited=job.waited,
+                waited_at=job.waited_at,
+            )
+        )
+    return found
 
 
 def due(job: JobLike, measures: Measures, now: datetime) -> Reason | None:
@@ -275,7 +323,9 @@ class Reaper:
         for job in ended:
             try:
                 shell = await self._service.hosts.shell(job.host)
-                await end_run(shell, job)
+                for run in runs_of(job):
+                    if run.unit and run.invocation:
+                        await end_run(shell, run)
             except Exception:
                 log.warning("ending orphaned unit of job %s", job.id, exc_info=True)
 
@@ -428,20 +478,21 @@ class Reaper:
         tasks = stored.TaskRecords(self._records)
         now = self._clock.now()
         running = await job_records.running()
-        alive = {job.id for job in running}
+        runs = [(job, run) for job in running for run in runs_of(job)]
+        alive = {run.id for _, run in runs}
         self._samples = {key: value for key, value in self._samples.items() if key in alive}
         try:
             await self._reap_found()
         except Exception:
             log.warning("reaping found tests", exc_info=True)
-        for job in running:
+        for job, run in runs:
             try:
-                unit = unit_for(job)
+                unit = unit_for(run)
                 shell = await self._service.hosts.shell(job.host)
                 cpu_ns = await self._read_cpu(shell, unit, job.host)
                 window_seconds: float | None = None
                 if cpu_ns is not None:
-                    samples = self._samples.setdefault(job.id, [])
+                    samples = self._samples.setdefault(run.id, [])
                     samples.append((now, cpu_ns))
                     keep_after = now - timedelta(minutes=self._settings.test_quiet_minutes + 1)
                     samples[:] = [(at, value) for at, value in samples if at >= keep_after]
@@ -465,13 +516,17 @@ class Reaper:
                     quiet_minutes=self._settings.test_quiet_minutes,
                     task_state=None if task is None else str(task.state),
                     task_assignee=None if task is None else task.assignee,
-                    gate_minutes=self._settings.gate_minutes,
+                    gate_minutes=None if run.id != job.id else self._settings.gate_minutes,
                 )
-                reason = due(job, measures, now)
+                reason = due(run, measures, now)
                 if reason is None:
                     continue
-                await self._gates.stop(job.id, reason)
-                self._samples.pop(job.id, None)
+                name = next(
+                    (one.name for one in job.guards if one.run_id == run.id and run.id != job.id),
+                    "",
+                )
+                await self._gates.stop(job.id, f"{reason} ({name})" if name else reason)
+                self._samples.pop(run.id, None)
             except Exception:
                 log.warning("reaping gate job %s", job.id, exc_info=True)
 

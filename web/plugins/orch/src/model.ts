@@ -54,6 +54,8 @@ export interface MergeRow {
 	/** The tasks that needed it (what followed a merge: they rebase and push again). */
 	readonly followed: readonly string[];
 	readonly merger: string | null;
+	/** Guard files this task's push changed (it changes its own checks). */
+	readonly guard_files: readonly string[];
 }
 
 /** A project's merge list: ready, coming, held, and what merged lately. */
@@ -294,6 +296,28 @@ export interface TaskInfo {
 	readonly notes: readonly Note[];
 	readonly questions: readonly Question[];
 	readonly unblocks: readonly string[];
+	readonly last_push: LastPush | null;
+}
+
+/** One guard of a task's last push (62.4). */
+export interface PushGuard {
+	readonly name: string;
+	readonly title: string;
+	readonly state: string;
+	readonly required: boolean;
+	readonly exit_code: number | null;
+	readonly seconds: number | null;
+	readonly why: string;
+	readonly used_again: boolean;
+	readonly output: string;
+}
+
+/** A task's newest push job and its guards (62.4). */
+export interface LastPush {
+	readonly job: string;
+	readonly state: string;
+	readonly guard_files: readonly string[];
+	readonly guards: readonly PushGuard[];
 }
 
 /** What a task is expected to take, and what it has taken (27.10). */
@@ -682,6 +706,7 @@ function mergeRowOf(value: JsonValue, project: string): MergeRow {
 		blockers: asArray(row.blockers).map((one) => asText(one)),
 		followed: asArray(row.followed).map((one) => asText(one)),
 		merger: typeof row.merger === "string" ? row.merger : null,
+		guard_files: asArray(row.guard_files).map((one) => asText(one)),
 	};
 }
 
@@ -1667,6 +1692,35 @@ export function taskInfoOf(value: JsonValue | undefined, unblocks: readonly stri
 		notes: asArray(info.notes).map(noteOf),
 		questions: asArray(info.questions).map(questionOf),
 		unblocks,
+		last_push: lastPushOf(info.last_push),
+	};
+}
+
+function pushGuardOf(value: JsonValue): PushGuard {
+	const one = asObject(value);
+	return {
+		name: asText(one.name),
+		title: asText(one.title),
+		state: asText(one.state),
+		required: one.required !== false,
+		exit_code: typeof one.exit_code === "number" ? one.exit_code : null,
+		seconds: typeof one.seconds === "number" ? one.seconds : null,
+		why: asText(one.why),
+		used_again: one.used_again === true,
+		output: asText(one.output),
+	};
+}
+
+function lastPushOf(value: JsonValue | undefined): LastPush | null {
+	if (value === null || value === undefined) {
+		return null;
+	}
+	const one = asObject(value);
+	return {
+		job: asText(one.job),
+		state: asText(one.state),
+		guard_files: asArray(one.guard_files).map((part) => asText(part)),
+		guards: asArray(one.guards).map(pushGuardOf),
 	};
 }
 

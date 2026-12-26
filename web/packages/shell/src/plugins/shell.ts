@@ -36,6 +36,7 @@ export function registerPlugin(info: UIPluginInfo): void {
 			route: item.route,
 			area: info.plugin ?? null,
 			...(item.icon === null || item.icon === undefined ? {} : { icon: item.icon }),
+			...(item.section === null || item.section === undefined ? {} : { section: item.section }),
 		});
 	}
 	for (const route of contributes.routes ?? []) {

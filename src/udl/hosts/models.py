@@ -73,6 +73,8 @@ class HostInfo(_Model):
     """Where worktrees go on it."""
     env: dict[str, str] = Field(default_factory=dict)
     """The environment programs get on it (not secrets)."""
+    container_engine: str = "auto"
+    """The container engine for guards: auto, podman or docker."""
     enabled: bool = True
     """Whether udl uses it."""
 
@@ -85,6 +87,7 @@ class HostInfo(_Model):
             ssh=host.ssh,
             work_dir=host.work_dir,
             env=host.env,
+            container_engine=host.container_engine,
             enabled=host.enabled,
         )
 
@@ -109,6 +112,19 @@ class ToolStatus(_Model):
     """What `--version` says, when it is installed and told us."""
 
 
+class ContainerEngineInfo(_Model):
+    """A container engine on a host."""
+
+    name: str
+    """podman or docker."""
+    found: bool
+    """Whether the engine answers there."""
+    rootless: bool = False
+    """Whether it is rootless."""
+    socket: str | None = None
+    """The socket it uses (Docker's rootful socket is /var/run/docker.sock)."""
+
+
 class HostCheck(_Model):
     """What checking a host found: it answered, and what it has."""
 
@@ -120,5 +136,9 @@ class HostCheck(_Model):
     """What `uname -a` says there (the machine's system)."""
     tools: list[ToolStatus] = Field(default_factory=list[ToolStatus])
     """The tools the runners need, and whether each is installed there."""
+    containers: list[ContainerEngineInfo] = Field(default_factory=list[ContainerEngineInfo])
+    """The container engines found there."""
+    container_engine: str | None = None
+    """The engine udl would choose there."""
     problem: str | None = None
     """Why it could not be checked, when it could not."""

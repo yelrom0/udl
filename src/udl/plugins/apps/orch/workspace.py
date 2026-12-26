@@ -15,7 +15,7 @@ remade: an agent's uncommitted work is never thrown away by asking where it work
 # System Imports
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
@@ -23,7 +23,7 @@ from typing import Final, Literal, Protocol, runtime_checkable
 from uuid import uuid4
 
 # Package Imports
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 # Local Imports
 from udl.clock import Clock, pause
@@ -33,21 +33,36 @@ from udl.db.manager import DBManager
 from udl.errors import (
     ConfigError,
     DoesNotExist,
+    GateCapped,
     NotAllowed,
     PluginFailed,
     ToolUnavailable,
 )
 from udl.hosts import Host, HostName, HostShell, HostTransport
+from udl.hosts.container import (
+    ContainerShell,
+    cache_mounts,
+    choose_engine,
+    docker_user,
+    make_copy,
+    remember_container_host,
+    remove_copy,
+    udl_id,
+)
+from udl.hosts.images import ensure_built_image, resolve_image
+from udl.hosts.services import ServiceLike, start_services, stop_services
 from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import appgit, job_tmp
+from udl.plugins.apps.orch.guard_runs import GuardResult
 from udl.plugins.apps.orch.links import pull_ref
 from udl.plugins.apps.orch.models import (
     CANCELLED,
     DONE,
     MERGED,
     GateRun,
+    Guard,
     OwnerKind,
     PushResult,
     render_branch,
@@ -59,6 +74,7 @@ from udl.plugins.integrations.github import signing
 from udl.process import ProcessResult
 
 __all__ = [
+    "GateCapped",
     "GateLane",
     "Worktree",
     "check_checks",
@@ -92,9 +108,11 @@ class RepoLike(Protocol):
     account: str
     sign_commits: bool | None
     base_branch: str
-    gate: list[str]
-    checks: dict[str, list[str]]
     checkouts: dict[str, str]
+
+    @property
+    def guards(self) -> Mapping[str, Guard | Literal["off"]]: ...
+
     branch_pattern: str
 
 
@@ -592,7 +610,7 @@ async def worktree_problem(
 async def stop_gate_unit(
     shell: HostShell,
     *,
-    job: JobLike,
+    job: JobLike | None,
     cleanup: Sequence[str] | None = None,
     path: str = "",
 ) -> str:
@@ -619,6 +637,13 @@ async def run_gate(
     job_provider: Callable[[], Awaitable[JobLike | None]] | None = None,
     on_invocation: Callable[[str], Awaitable[None]] | None = None,
     tmp_dir: str | None = None,
+    env: Mapping[str, str] | None = None,
+    run_in: str = "host",
+    image: str | None = None,
+    containerfile: str | None = None,
+    services: Mapping[str, ServiceLike] | None = None,
+    sha: str | None = None,
+    network: str = "open",
 ) -> GateRun:
     """Run `task`'s repo gate in its host's lane, with the memory cap and clean-up (27.12).
 
@@ -640,23 +665,138 @@ async def run_gate(
     limits = ResourceLimits(memory=memory, runtime_max=int(within.total_seconds()))
     started = service.clock.now()
 
-    chosen_argv = list(argv) if argv is not None else repo.gate
+    if argv is not None:
+        chosen_argv = list(argv)
+    else:
+        gate_guard = repo.guards.get("gate")
+        chosen_argv = list(gate_guard.command) if isinstance(gate_guard, Guard) else []
     created: str | None = None
+    copy_path: str | None = None
+    run_key = uuid4().hex[:8]
+    service_containers: list[str] = []
+    service_network: str | None = None
+    engine_binary: str | None = None
     temp_job_id = job.id if job is not None else uuid4()
-    if tmp_dir is None and task.worktree:
-        created = await job_tmp.create(
-            shell,
-            job_id=temp_job_id,
-            project=task.project,
-            task=task.key,
-            now=service.clock.now(),
-            same_task_cleanup=False,
-        )
-        tmp_dir = created
+    try:
+        if tmp_dir is None and task.worktree:
+            created = await job_tmp.create(
+                shell,
+                job_id=temp_job_id,
+                project=task.project,
+                task=task.key,
+                now=service.clock.now(),
+                same_task_cleanup=False,
+            )
+            tmp_dir = created
+
+        run_shell: HostShell = shell
+        cache_note: str | None = None
+        resolved_image: str | None = None
+        build_log = ""
+        if run_in == "container":
+            if not image and not containerfile:
+                raise NotAllowed("A guard that runs in a container needs an image")
+            if sha is None:
+                raise NotAllowed("A container guard needs the job's commit")
+            engine = await choose_engine(shell, host.container_engine)
+            engine_binary = engine.binary
+            remember_container_host(host.name)
+            if tmp_dir is None:
+                raise NotAllowed("A container guard needs the job's own folder")
+            copy_path = f"{tmp_dir}/copy-{run_key}"
+            await make_copy(shell, source=task.worktree or "", sha=sha, dest=copy_path)
+            chosen_image = image
+            if containerfile is not None:
+                chosen_image, build_log = await ensure_built_image(
+                    shell,
+                    engine=engine.binary,
+                    copy=copy_path,
+                    sha=sha,
+                    containerfile=containerfile,
+                    tmp_dir=tmp_dir,
+                    labels=[f"udl-guard={temp_job_id}"],
+                    network=network,
+                    memory=memory,
+                )
+            if not chosen_image:
+                raise NotAllowed("A guard that runs in a container needs an image")
+            resolved_image = await resolve_image(shell, engine=engine.binary, image=chosen_image)
+            if engine.name == "docker":
+                user = await docker_user(shell, engine=engine.binary)
+                if user is None:
+                    raise NotAllowed(
+                        "Could not tell this host user's uid and gid, so the container will not "
+                        "run as root",
+                        hint="Give the guard a user on the host, or use Podman.",
+                    )
+            else:
+                user = None
+            guard_env = dict(env or {})
+            job_network = "none" if network == "none" else "open"
+            if services:
+                svc_env, service_containers, service_network = await start_services(
+                    shell,
+                    engine=engine.binary,
+                    job_id=str(temp_job_id),
+                    services=services,
+                    network=network,
+                    internal=network == "none",
+                    user=user,
+                    owner_id=udl_id(),
+                    labels=[f"udl-guard={temp_job_id}"],
+                    run_key=run_key,
+                )
+                guard_env.update(svc_env)
+                job_network = service_network
+                started = service.clock.now()
+            mounts = await cache_mounts(
+                shell,
+                engine=engine.binary,
+                image=resolved_image,
+                project=task.project,
+                repo_name=repo.name,
+                task=task.key,
+                branch=task.branch or "",
+                base_branch=repo.base_branch,
+                owner=user,
+                job_id=str(temp_job_id),
+            )
+            cache_note = mounts.note
+            container_shell = ContainerShell(
+                shell,
+                engine=engine.binary,
+                engine_name=engine.name,
+                image=resolved_image,
+                job_id=str(temp_job_id),
+                copy=copy_path,
+                mounts=mounts,
+                env=guard_env,
+                network=job_network,
+                memory=memory,
+                user=user,
+                source_cwd=task.worktree,
+                owner_id=udl_id(),
+            )
+            run_shell = container_shell
+
+    except BaseException:
+        if service_network is not None and engine_binary is not None:
+            await stop_services(
+                shell,
+                engine=engine_binary,
+                containers=service_containers,
+                network=service_network,
+            )
+        if copy_path is not None:
+            await remove_copy(shell, copy_path)
+        if created is not None:
+            with contextlib.suppress(Exception):
+                await job_tmp.remove(shell, created, temp_job_id)
+        raise
 
     async def run() -> ProcessResult:
         return await _gate(
-            shell,
+            run_shell,
             chosen_argv,
             task.worktree or "",
             within=within,
@@ -667,7 +807,8 @@ async def run_gate(
             job=job,
             job_provider=job_provider,
             on_invocation=on_invocation,
-            tmp_dir=tmp_dir,
+            tmp_dir=None if run_in == "container" else tmp_dir,
+            env=env,
         )
 
     try:
@@ -677,24 +818,47 @@ async def run_gate(
             async with chosen.held():
                 gate = await run()
     except BaseException:
+        if service_network is not None and engine_binary is not None:
+            await stop_services(
+                shell,
+                engine=engine_binary,
+                containers=service_containers,
+                network=service_network,
+            )
+        if copy_path is not None:
+            await remove_copy(shell, copy_path)
         if created is not None:
             with contextlib.suppress(Exception):
                 await job_tmp.remove(shell, created, temp_job_id)
         raise
+    if service_network is not None and engine_binary is not None:
+        await stop_services(
+            shell,
+            engine=engine_binary,
+            containers=service_containers,
+            network=service_network,
+        )
+    if copy_path is not None:
+        await remove_copy(shell, copy_path)
     capped = over_cap(gate, limits)
     if created is not None and (capped is not None or gate.returncode == 0):
         await job_tmp.remove(shell, created, temp_job_id)
     output = _tails(gate.stdout, gate.stderr)
+    if build_log.strip():
+        output = _said(build_log, output)
+    if cache_note:
+        output = _said(output, cache_note)
     if capped is not None and cleanup:
         output = _said(output, await _cleanup(shell, cleanup, task.worktree or ""))
     ran = GateRun(
+        image=resolved_image,
         exit_code=gate.returncode,
         output=output,
         seconds=round((service.clock.now() - started).total_seconds(), 1),
         ended_at=service.clock.now(),
     )
     if capped is not None:
-        raise NotAllowed(
+        raise GateCapped(
             f"the gate passed its memory cap of {capped.words}",
             hint=_stopped_hint("memory", ran.output),
             exit_code=ran.exit_code,
@@ -706,6 +870,60 @@ async def run_gate(
             exit_code=gate.returncode,
         )
     return ran
+
+
+LOCAL_GATES_START = "<!-- udl:local-gates:start -->"
+LOCAL_GATES_END = "<!-- udl:local-gates:end -->"
+
+
+def strip_local_gates(text: str) -> str:
+    """Remove every Local gates block and lone marker from text a person or an agent wrote."""
+    cleaned = text
+    while True:
+        start = cleaned.find(LOCAL_GATES_START)
+        if start == -1:
+            break
+        end = cleaned.find(LOCAL_GATES_END, start)
+        if end == -1:
+            cleaned = cleaned[:start] + cleaned[start + len(LOCAL_GATES_START) :]
+            continue
+        cleaned = cleaned[:start] + cleaned[end + len(LOCAL_GATES_END) :]
+    cleaned = cleaned.replace(LOCAL_GATES_END, "")
+    return cleaned.strip("\n")
+
+
+def _guard_text(text: str) -> str:
+    """Guard text as one safe line: no line break, markup, block marker or @mention."""
+    cleaned = text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    for bad in "`*_~<>[]()#|":
+        cleaned = cleaned.replace(bad, "")
+    cleaned = cleaned.replace("@", " at ")
+    return " ".join(cleaned.split())
+
+
+def local_gates(guards: Sequence[GuardResult], guard_files: Sequence[str]) -> str:
+    """The pull request's Local gates block, one safe line per guard in plan order."""
+    lines = [LOCAL_GATES_START, "### Local gates", ""]
+    for one in guards:
+        title = _guard_text(one.title or one.name)
+        state = one.state.value.replace("_", " ")
+        parts = [state]
+        if one.exit_code is not None:
+            parts.append(f"exit {one.exit_code}")
+        if one.seconds is not None:
+            parts.append(f"{one.seconds:.1f}s")
+        if one.used_again:
+            parts.append("used again")
+        if not one.required:
+            parts.append("not required")
+        if one.why:
+            parts.append(_guard_text(one.why))
+        lines.append(f"- **{title}** — {', '.join(parts)}")
+    if guard_files:
+        names = ", ".join(_guard_text(file) for file in guard_files)
+        lines.extend(["", f"Changes its own checks: {names}"])
+    lines.append(LOCAL_GATES_END)
+    return "\n".join(lines)
 
 
 async def finish_push(
@@ -720,6 +938,8 @@ async def finish_push(
     body: str | None,
     ran: GateRun,
     max_mib: int = 512,
+    guards: Sequence[GuardResult] | None = None,
+    guard_files: Sequence[str] | None = None,
 ) -> PushResult:
     """Finish a push after its gate passed: git push with the lease pinned to origin's tip,
     `refs/udl/pushed`, the pull request and its link on the task (27.5)."""
@@ -755,14 +975,36 @@ async def finish_push(
         within=GIT_QUIET,
     )
     first = not await _has_pull(task, records=records)
+    account = await RepoRecords(records).account_for(repo.project, repo.github, service=service)
+    existing: str | None = None
+    if not first and guards is not None and body is None:
+        number = await _pull_number(task, records=records)
+        if number is not None:
+            request: dict[str, object] = {"repo": repo.github, "number": number}
+            if account is not None:
+                request["account"] = account
+            try:
+                detail = await _as_udl(service, "github_get_pull", request)
+            except DoesNotExist, PluginFailed, NotAllowed, ValidationError:
+                detail = None
+            if detail is not None:
+                raw = detail.model_dump().get("body")
+                existing = raw if isinstance(raw, str) else ""
+    clean_body = None if body is None else strip_local_gates(body)
+    text = await _body(task, clean_body, records=records) if body or first else None
+    if text is None and existing is not None:
+        text = strip_local_gates(existing)
+    if text is not None and guards is not None:
+        block = local_gates(guards, guard_files or ())
+        if block:
+            text = f"{text}\n\n{block}" if text else block
     open_request: dict[str, object] = {
         "repo": repo.github,
         "head": branch,
         "title": title or (task.title if first else None),
         "base": repo.base_branch,
-        "body": await _body(task, body, records=records) if body or first else None,
+        "body": text,
     }
-    account = await RepoRecords(records).account_for(repo.project, repo.github, service=service)
     if account is not None:
         open_request["account"] = account
     pull = await _as_udl(service, "github_open_pull", open_request)
@@ -882,6 +1124,17 @@ async def _has_pull(task: Task, *, records: AppRecords) -> bool:
     return any(link.link_kind == "pull" for link in links)
 
 
+async def _pull_number(task: Task, *, records: AppRecords) -> int | None:
+    """The number of the task's pull, when it has one."""
+    links = await LinkRecords(records).for_owner(task.project, OwnerKind.TASK, task.key)
+    for link in links:
+        if link.link_kind == "pull":
+            ref = pull_ref(link.url)
+            if ref is not None:
+                return ref[1]
+    return None
+
+
 async def _as_udl(service: UDLService, name: str, request: dict[str, object]) -> BaseModel:
     """Call an operation as udl itself, not as the agent whose push it is: opening the pull is
     udl's, on the agent's behalf (an agent may not call it itself)."""
@@ -967,6 +1220,7 @@ async def _gate(
     job_provider: Callable[[], Awaitable[JobLike | None]] | None = None,
     on_invocation: Callable[[str], Awaitable[None]] | None = None,
     tmp_dir: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> ProcessResult:
     """Run the repo's gate in the worktree, and answer how it ended: a failing gate is an
     answer, not an error (its exit code and the end of its output are what the agent is told),
@@ -985,7 +1239,11 @@ async def _gate(
         if present.returncode != 0:
             raise ToolUnavailable(f"{gate[0]} is not installed")
     try:
-        gate_env = {"TMPDIR": tmp_dir} if tmp_dir else None
+        gate_env: dict[str, str] | None = None
+        if env or tmp_dir:
+            gate_env = dict(env or {})
+            if tmp_dir:
+                gate_env["TMPDIR"] = tmp_dir
         running: asyncio.Future[ProcessResult] = asyncio.ensure_future(
             shell.run(
                 gate,
@@ -1043,7 +1301,12 @@ def over_cap(gate: ProcessResult, limits: ResourceLimits | None) -> ResourceLimi
     """The cap a gate ended at, when the kernel stopped it there: SIGKILL (137, or -9 from a
     shell) on a run whose cap the host enforced, which udl did not stop itself (a timeout stops
     the unit and says so, 27.12). None: it ended on its own, or the cap was not enforced."""
-    if limits is None or gate.limits != "enforced" or gate.returncode not in (137, -9):
+    if (
+        limits is None
+        or gate.limits != "enforced"
+        or gate.returncode not in (137, -9)
+        or not gate.oom
+    ):
         return None
     return limits
 
@@ -1110,6 +1373,11 @@ async def _stopped_gate(
     if cleanup is None:
         return said
     return _said(said, await _cleanup(shell, cleanup, path))
+
+
+async def cleanup_worktree(shell: HostShell, cleanup: Sequence[str], path: str) -> str:
+    """Run the repo's clean-up once in the worktree and answer the end of what it said."""
+    return await _cleanup(shell, cleanup, path)
 
 
 async def _cleanup(shell: HostShell, cleanup: Sequence[str], path: str) -> str:

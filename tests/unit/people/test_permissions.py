@@ -514,3 +514,11 @@ def test_allowed_anywhere_finds_what_a_deny_does_not_cover() -> None:
     assert not allowed_anywhere(
         [statement("allow", "feature:udl/42"), statement("deny", "feature:udl/42")], "orch.read"
     )
+
+
+def test_check_guard_image_has_the_same_roles_as_set_guard() -> None:
+    lines = FIXTURE.read_text().splitlines()
+    check = [line.split("\t") for line in lines if line.split("\t")[1] == "orch_check_guard_image"]
+    setting = [line.split("\t") for line in lines if line.split("\t")[1] == "orch_set_guard"]
+    assert check
+    assert [(one[0], *one[2:]) for one in check] == [(one[0], *one[2:]) for one in setting]

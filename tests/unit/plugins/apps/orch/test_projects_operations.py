@@ -11,6 +11,7 @@ A project is set by its name: one that is there is edited, and what is not given
 """
 
 # System Imports
+from pathlib import Path
 from typing import Any
 
 # Package Imports
@@ -20,13 +21,16 @@ import pytest
 from udl.core.models import Deleted as DeletedShape
 from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
-from udl.errors import DoesNotExist, NotAllowed
+from udl.errors import DoesNotExist, NotAllowed, ToolUnavailable
 from udl.people.principals import Principal as Caller
 from udl.people.principals import PrincipalKind, current_principal
+from udl.plugins.apps.base import AppRecords
+from udl.plugins.apps.orch import appgit
 from udl.plugins.apps.orch.models import (
     DeleteProjectRequest,
     DeleteRepoRequest,
     GetProjectRequest,
+    Guard,
     ListProjectsRequest,
     Project,
     ProjectInfo,
@@ -36,6 +40,8 @@ from udl.plugins.apps.orch.models import (
     SetRepoRequest,
 )
 from udl.plugins.apps.orch.plugin import Orch
+from udl.plugins.apps.orch.records import RepoRecords
+from udl.plugins.integrations.base import Account, ConnectMethod
 
 # (The operations this file is of, in the order the app offers them.)
 PROJECT_OPERATIONS: list[str] = [
@@ -205,7 +211,9 @@ async def test_setting_a_repo_again_edits_what_is_given(service: UDLService) -> 
 
     assert edited.base_branch == "rc"
     assert edited.github == "yelrom0/udl"
-    assert edited.gate == ["make", "check"]
+    gate_guard = edited.guards["gate"]
+    assert isinstance(gate_guard, Guard)
+    assert gate_guard.command == ["make", "check"]
 
 
 async def test_a_repo_keeps_its_named_checks_and_its_gate(service: UDLService) -> None:
@@ -214,12 +222,125 @@ async def test_a_repo_keeps_its_named_checks_and_its_gate(service: UDLService) -
         name="udl",
         checks={"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]},
     )
-    assert made.checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
-    assert made.gate == ["make", "check"]
+    made_checks = {
+        name: guard.command
+        for name, guard in made.guards.items()
+        if isinstance(guard, Guard) and guard.on == "request"
+    }
+    assert made_checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
+    made_gate = made.guards["gate"]
+    assert isinstance(made_gate, Guard)
+    assert made_gate.command == ["make", "check"]
     read = ProjectInfo.model_validate(await service.call("orch_get_project", {"name": "udl"}))
-    assert read.repos[0].checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
+    read_checks = {
+        name: guard.command
+        for name, guard in read.repos[0].guards.items()
+        if isinstance(guard, Guard) and guard.on == "request"
+    }
+    assert read_checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
     kept = await a_repo(service, name="udl", base_branch="rc")
-    assert kept.checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
+    kept_checks = {
+        name: guard.command
+        for name, guard in kept.guards.items()
+        if isinstance(guard, Guard) and guard.on == "request"
+    }
+    assert kept_checks == {"unit": ["make", "test-unit"], "e2e": ["make", "e2e"]}
+
+
+async def test_setting_a_gate_keeps_its_settings_and_other_guards(service: UDLService) -> None:
+    repos = RepoRecords(AppRecords(service.db))
+    found = await repos.repo("udl", "udl")
+    assert found is not None
+    await repos.save_repo(
+        found.model_copy(
+            update={
+                "guards": {
+                    "gate": Guard(
+                        command=["old"],
+                        title="gate",
+                        on="push",
+                        step=3,
+                        within=7,
+                        memory=1024,
+                        required=False,
+                    ),
+                    "deploy": Guard(command=["make", "deploy"], title="deploy", on="push", step=2),
+                    "unit": Guard(command=["make", "unit"], title="unit", on="request", step=4),
+                }
+            }
+        )
+    )
+    edited = await a_repo(service, name="udl", gate=["new", "gate"])
+    gate = edited.guards["gate"]
+    assert isinstance(gate, Guard)
+    assert gate.command == ["new", "gate"]
+    assert (gate.step, gate.within, gate.memory, gate.required) == (3, 7, 1024, False)
+    deploy = edited.guards["deploy"]
+    unit = edited.guards["unit"]
+    assert isinstance(deploy, Guard)
+    assert isinstance(unit, Guard)
+    assert deploy.command == ["make", "deploy"]
+    assert unit.command == ["make", "unit"]
+
+
+async def test_setting_checks_replaces_request_guards_and_keeps_same_name_settings(
+    service: UDLService,
+) -> None:
+    repos = RepoRecords(AppRecords(service.db))
+    found = await repos.repo("udl", "udl")
+    assert found is not None
+    await repos.save_repo(
+        found.model_copy(
+            update={
+                "guards": {
+                    "gate": Guard(command=["make", "check"], title="gate", on="push"),
+                    "deploy": Guard(command=["make", "deploy"], title="deploy", on="push"),
+                    "unit": Guard(
+                        command=["make", "unit"], title="unit", on="request", step=2, within=5
+                    ),
+                    "old": Guard(command=["make", "old"], title="old", on="request"),
+                }
+            }
+        )
+    )
+    edited = await a_repo(
+        service, name="udl", checks={"unit": ["make", "unit2"], "lint": ["make", "lint"]}
+    )
+    edited_checks = {
+        name: guard.command
+        for name, guard in edited.guards.items()
+        if isinstance(guard, Guard) and guard.on == "request"
+    }
+    assert set(edited_checks) == {"unit", "lint"}
+    assert edited_checks == {"unit": ["make", "unit2"], "lint": ["make", "lint"]}
+    unit = edited.guards["unit"]
+    assert isinstance(unit, Guard)
+    assert (unit.step, unit.within) == (2, 5)
+    assert "old" not in edited.guards
+    edited_gate = edited.guards["gate"]
+    assert isinstance(edited_gate, Guard)
+    assert edited_gate.command == ["make", "check"]
+    deploy = edited.guards["deploy"]
+    assert isinstance(deploy, Guard)
+    assert deploy.command == ["make", "deploy"]
+
+
+async def test_a_check_cannot_take_a_push_guards_name(service: UDLService) -> None:
+    repos = RepoRecords(AppRecords(service.db))
+    found = await repos.repo("udl", "udl")
+    assert found is not None
+    await repos.save_repo(
+        found.model_copy(
+            update={
+                "guards": {
+                    "gate": Guard(command=["make", "check"], title="gate", on="push"),
+                    "deploy": Guard(command=["make", "deploy"], title="deploy", on="push"),
+                }
+            }
+        )
+    )
+    with pytest.raises(NotAllowed, match="push guard"):
+        await a_repo(service, name="udl", checks={"deploy": ["make", "deploy"]})
 
 
 async def test_a_repo_keeps_its_test_commands(service: UDLService) -> None:
@@ -251,6 +372,53 @@ async def test_an_agent_cannot_set_a_repos_tests(service: UDLService) -> None:
 async def test_a_repo_of_a_project_that_is_not_there_is_refused(service: UDLService) -> None:
     with pytest.raises(DoesNotExist, match=r"liively"):
         await a_repo(service, project="liively", name="udl", github="x/y", account="github:yelrom0")
+
+
+async def test_a_repo_with_an_app_account_needs_git_on_this_machine(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.db.upsert_record(
+        Account(integration="github", name="work", method=ConnectMethod.APP)
+    )
+    monkeypatch.setenv("PATH", str(tmp_path / "no-git"))
+    with pytest.raises(ToolUnavailable, match=appgit.GIT_MISSING) as caught:
+        await a_repo(service, name="docs", github="acme/docs", account="github:work")
+    assert caught.value.hint == appgit.GIT_MISSING_HINT
+    read = ProjectInfo.model_validate(await service.call("orch_get_project", {"name": "udl"}))
+    assert [repo.name for repo in read.repos] == ["udl"]
+
+    # (An edit that moves an existing repo to an app account is refused too, and changes nothing.)
+    with pytest.raises(ToolUnavailable, match=appgit.GIT_MISSING):
+        await a_repo(service, name="udl", account="github:work")
+    read = ProjectInfo.model_validate(await service.call("orch_get_project", {"name": "udl"}))
+    assert read.repos[0].account == "github:yelrom0"
+
+
+async def test_a_repo_with_an_app_account_is_saved_with_git(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.db.upsert_record(
+        Account(integration="github", name="work", method=ConnectMethod.APP)
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    git = bin_dir / "git"
+    git.write_text("#!/bin/sh\nexit 0\n")
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    made = await a_repo(service, name="docs", github="acme/docs", account="github:work")
+    assert made.account == "github:work"
+
+
+async def test_a_repo_with_a_token_account_is_saved_without_git(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.db.upsert_record(
+        Account(integration="github", name="work", method=ConnectMethod.TOKENS)
+    )
+    monkeypatch.setenv("PATH", str(tmp_path / "no-git"))
+    made = await a_repo(service, name="docs", github="acme/docs", account="github:work")
+    assert made.account == "github:work"
 
 
 async def test_a_repo_is_deleted(service: UDLService) -> None:

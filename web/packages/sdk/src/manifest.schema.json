@@ -309,6 +309,23 @@
 					"default": null,
 					"description": "The icon's name (the shell maps it to lucide's).",
 					"title": "Icon"
+				},
+				"section": {
+					"anyOf": [
+						{
+							"enum": [
+								"main",
+								"settings"
+							],
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					],
+					"default": null,
+					"description": "Where the page sits: the main menu (the default) or the Settings list (45.7).",
+					"title": "Section"
 				}
 			},
 			"required": [
