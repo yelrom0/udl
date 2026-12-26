@@ -75,6 +75,79 @@ async function seed(page: Page, run: string, title = `A breadcrumb task ${run}`)
 	opened(page).tasks.push(`${feature}.1`);
 }
 
+async function expectSigns(page: Page): Promise<void> {
+	const nav = page.getByRole("navigation", { name: "Breadcrumb" });
+	await expect(nav).toBeVisible();
+	const crumbs = nav.locator("ul > li");
+	const signs = nav.locator('ul > span[aria-hidden="true"]');
+	await expect(crumbs.first()).toBeVisible();
+	const count = await crumbs.count();
+	expect(count).toBeGreaterThanOrEqual(2);
+	await expect(signs).toHaveCount(count - 1);
+	for (const sign of await signs.all()) {
+		await expect(sign).toHaveText("›");
+		await expect(sign).toBeVisible();
+	}
+	for (const crumb of await crumbs.all()) {
+		const before = await crumb.evaluate((element) => getComputedStyle(element, "::before").content);
+		expect(["none", "normal"]).toContain(before);
+	}
+}
+
+async function expectOneLine(page: Page, width: number): Promise<void> {
+	const nav = page.getByRole("navigation", { name: "Breadcrumb" });
+	const parts = nav.locator("ul > *");
+	const boxes = await parts.evaluateAll((elements) =>
+		elements.map((element) => {
+			const box = element.getBoundingClientRect();
+			return { top: box.top, bottom: box.bottom, left: box.left, right: box.right };
+		}),
+	);
+	expect(boxes.length).toBeGreaterThan(1);
+	const first = boxes[0];
+	expect(first).toBeDefined();
+	if (first === undefined) {
+		return;
+	}
+	const middle = (first.top + first.bottom) / 2;
+	for (const box of boxes) {
+		expect(Math.abs((box.top + box.bottom) / 2 - middle)).toBeLessThan(3);
+		expect(box.left).toBeGreaterThanOrEqual(0);
+		expect(box.right).toBeLessThanOrEqual(width + 1);
+	}
+	const frame = await nav.boundingBox();
+	expect(frame).not.toBeNull();
+	if (frame !== null) {
+		expect(frame.x).toBeGreaterThanOrEqual(0);
+		expect(frame.x + frame.width).toBeLessThanOrEqual(width + 1);
+		expect(frame.height).toBeLessThan(80);
+	}
+}
+
+for (const size of [
+	{ name: "computer", width: 1280, height: 800 },
+	{ name: "phone", width: 360, height: 780 },
+] as const) {
+	test(`breadcrumbs show one sign between each two crumbs on a shell page and Q&A (${size.name})`, async ({
+		page,
+	}, testInfo) => {
+		await page.setViewportSize({ width: size.width, height: size.height });
+		await seed(page, `${testInfo.project.name}-${size.name}-signs`);
+		await gotoWorkspace(page, "/ui/");
+		await gotoWorkspace(page, "/ui/accounts");
+		await expectSigns(page);
+		if (size.name === "phone") {
+			await expectOneLine(page, size.width);
+		}
+		await gotoWorkspace(page, "/ui/");
+		await gotoWorkspace(page, "/ui/p/orch/questions?project=udl");
+		await expectSigns(page);
+		if (size.name === "phone") {
+			await expectOneLine(page, size.width);
+		}
+	});
+}
+
 test("a filtered board's project crumb goes back to what it was filtered to", async ({
 	page,
 }, testInfo) => {

@@ -22,6 +22,7 @@ import { useEffect, useRef, useState } from "react";
 import { ConfirmHost } from "../components/ConfirmHost";
 import { HeaderPoint } from "../components/HeaderPoint";
 import { Icon } from "../components/Icon";
+import { Logo } from "../components/Logo";
 import { Menu } from "../components/Menu";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { SettingsNav } from "../components/SettingsNav";
@@ -236,7 +237,9 @@ function Layout() {
 		return (
 			<div className="flex min-h-screen items-center justify-center p-4">
 				<div className="card w-full max-w-sm bg-base-200 p-6 shadow">
-					<h1 className="card-title text-2xl">udl</h1>
+					<h1 className="card-title text-2xl">
+						<Logo />
+					</h1>
 					{identifyError === null ? (
 						<output className="mt-3">Checking your account…</output>
 					) : (
@@ -298,7 +301,7 @@ function Layout() {
 						</button>
 					</div>
 					<Link to="/" className="btn btn-ghost px-2 text-xl">
-						udl
+						<Logo className="h-5 w-auto" />
 					</Link>
 					{wide && <WorkspaceMenu />}
 				</div>

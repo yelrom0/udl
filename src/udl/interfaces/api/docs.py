@@ -33,6 +33,7 @@ NO_DOCS: Final = """\
 \t<head>
 \t\t<meta charset="utf-8" />
 \t\t<title>udl</title>
+\t\t<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />
 \t</head>
 \t<body>
 \t\t<h1>udl</h1>
@@ -48,6 +49,7 @@ SWAGGER_PAGE: Final = """\
 \t<head>
 \t\t<meta charset="utf-8" />
 \t\t<title>udl — Swagger UI</title>
+\t\t<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />
 \t\t<link rel="stylesheet" href="/api-docs/swagger-ui.css" />
 \t</head>
 \t<body>
@@ -65,6 +67,7 @@ REDOC_PAGE: Final = """\
 \t<head>
 \t\t<meta charset="utf-8" />
 \t\t<title>udl — ReDoc</title>
+\t\t<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />
 \t\t<style>
 \t\t\timg[alt="redocly logo"] { display: none !important; }
 \t\t</style>
