@@ -11,6 +11,7 @@ account, which is ambiguous as soon as a second GitHub account is connected (62.
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 # Package Imports
 import pytest
@@ -24,13 +25,14 @@ from support.github import BASE, FakeGitHub
 from support.interfaces import Harness
 from udl.core.service import UDLService
 from udl.hosts import Host
-from udl.integrations.models import ConnectAccountRequest
+from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.plugins.apps.base import AppEvent, AppRecords
 from udl.plugins.apps.orch.models import (
     IN_PROGRESS,
     READY,
     GateRun,
     OwnerKind,
+    Readiness,
 )
 from udl.plugins.apps.orch.models import Principal as Who
 from udl.plugins.apps.orch.plugin import Orch
@@ -47,6 +49,7 @@ from udl.plugins.apps.orch.records import (
 )
 from udl.plugins.apps.orch.workspace import PushCheck, finish_push
 from udl.plugins.integrations.base import AccountStatus, ConnectMethod
+from udl.plugins.integrations.github.models import GhCheckOutput, GhCheckRun, GhUser
 from udl.plugins.integrations.github.plugin import GitHubIntegration
 from udl.plugins.registry import APPS, INTEGRATIONS
 
@@ -247,3 +250,125 @@ async def test_an_unfinished_repo_account_goes_without_one(
     await service.call("orch_readiness", {"project": "udl", "key": "F-1.1"})
 
     assert asked_with(fake) == {f"Bearer {OTHER}"}
+
+
+async def _connect_app(service: UDLService, fake: FakeGitHub) -> None:
+    service.accounts.callback_url = "http://127.0.0.1:8765/accounts/callback"
+    connection = await service.connect_account(
+        ConnectAccountRequest(
+            integration="github",
+            name="work",
+            method=ConnectMethod.APP,
+            options={"api_url": BASE, "app_name": "udl-test", "app_workflows": False},
+        )
+    )
+    assert connection.authorization_url is not None
+    assert connection.manifest is not None
+    state = parse_qs(urlsplit(connection.authorization_url).query)["state"][0]
+    fake.manifest("code-1", connection.manifest)
+    done = await service.accounts.complete({"code": "code-1", "state": state})
+    assert done.account.status is AccountStatus.CONNECTED
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+
+
+def _failed_check_for_no_author(fake: FakeGitHub) -> None:
+    fake.pulls[REPO] = [
+        pull.model_copy(update={"user": GhUser(login="", id=0)}) if pull.number == 7 else pull
+        for pull in fake.pulls[REPO]
+    ]
+    fake.set_checks(
+        "abc1234",
+        GhCheckRun(
+            id=1,
+            name="claude-review",
+            status="completed",
+            conclusion="failure",
+            output=GhCheckOutput(
+                summary=(
+                    "Claude Code is not allowed to create pull requests for this repository; "
+                    "add the bot to allowed_bots."
+                )
+            ),
+        ),
+        repo=REPO,
+    )
+
+
+async def test_readiness_names_the_apps_bot_from_the_accounts_slug(
+    repo_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = repo_service
+    await _connect_app(service, fake)
+    _failed_check_for_no_author(fake)
+
+    answer = await service.call("orch_readiness", {"project": "udl", "key": "F-1.1"})
+    assert isinstance(answer, Readiness)
+
+    assert any("add udl-test[bot] to allowed_bots" in blocker for blocker in answer.blockers)
+
+
+async def test_readiness_without_an_app_slug_names_the_apps_bot_user(
+    repo_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = repo_service
+    await _connect_app(service, fake)
+    account = await service.accounts.get("github:work")
+    options = {key: value for key, value in account.options.items() if key != "app_slug"}
+    await service.accounts.save(account.model_copy(update={"options": options}))
+    _failed_check_for_no_author(fake)
+
+    answer = await service.call("orch_readiness", {"project": "udl", "key": "F-1.1"})
+    assert isinstance(answer, Readiness)
+
+    assert any(
+        "the app's bot user is not named in allowed_bots" in blocker for blocker in answer.blockers
+    )
+
+
+async def test_readiness_with_a_gone_app_account_names_the_apps_bot_user(
+    repo_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = repo_service
+    await _connect_app(service, fake)
+    await service.accounts.disconnect("github:work")
+    await connect(service, "other", OTHER)
+    _failed_check_for_no_author(fake)
+
+    answer = await service.call("orch_readiness", {"project": "udl", "key": "F-1.1"})
+    assert isinstance(answer, Readiness)
+
+    assert any(
+        "the app's bot user is not named in allowed_bots" in blocker for blocker in answer.blockers
+    )
+
+
+async def test_app_slug_handles_missing_pieces(
+    repo_service: tuple[UDLService, FakeGitHub], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, fake = repo_service
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    assert task is not None
+
+    assert (
+        await app._app_slug("udl", task.model_copy(update={"repo": None}))  # pyright: ignore[reportPrivateUsage]
+        is None
+    )
+    assert (
+        await app._app_slug("udl", task.model_copy(update={"repo": "missing"}))  # pyright: ignore[reportPrivateUsage]
+        is None
+    )
+
+    await _connect_app(service, fake)
+    account = await service.accounts.get("github:work")
+    await service.accounts.save(
+        account.model_copy(update={"options": {**account.options, "app_slug": 123}})
+    )
+    assert await app._app_slug("udl", task) is None  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(app, "service", None)
+    assert await app._app_slug("udl", task) is None  # pyright: ignore[reportPrivateUsage]
