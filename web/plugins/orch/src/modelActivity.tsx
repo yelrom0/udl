@@ -193,6 +193,7 @@ export const ModelActivity: Component<AIModelProps> = ({
 	const { projects } = useProjectList(ctx, true);
 	const state = useModelActivity(ctx, provider, name, kind, project, offset);
 	const reading = useReading(!state.loaded && state.error === null);
+	const answered = state.loaded && state.error === null;
 
 	return (
 		<section className="flex flex-col gap-4">
@@ -234,7 +235,9 @@ export const ModelActivity: Component<AIModelProps> = ({
 			<section className="flex flex-col gap-2">
 				<h2 className="text-lg font-semibold">Now</h2>
 				{state.now.length === 0 ? (
-					<p className="text-sm opacity-70">Nothing is running on this model now.</p>
+					answered && (
+						<p className="text-sm opacity-70">Nothing is running on this model now.</p>
+					)
 				) : (
 					<ul aria-label="Now" className="flex flex-col gap-1">
 						{state.now.map((row) => (
@@ -246,7 +249,7 @@ export const ModelActivity: Component<AIModelProps> = ({
 			<section className="flex flex-col gap-2">
 				<h2 className="text-lg font-semibold">Recently</h2>
 				{state.recent.length === 0 ? (
-					<p className="text-sm opacity-70">It has not worked on anything yet.</p>
+					answered && <p className="text-sm opacity-70">It has not worked on anything yet.</p>
 				) : (
 					<ul aria-label="Recently" className="flex flex-col gap-1">
 						{state.recent.map((row) => (
