@@ -3731,6 +3731,9 @@ export interface paths {
          *     see: the open questions to people, the actions due, and the pulls ready to merge, by
          *     the inbox's own rule for `who=me`. It reads: nothing changes, and the reads do not grow
          *     with the projects or tasks.
+         *
+         *     (A merge line says "ready" only as far as udl knows: no pull is fetched here, so a pull
+         *     the inbox shows under "coming" — its checks still running — may still be listed here.)
          */
         post: operations["orch_waiting"];
         delete?: never;
