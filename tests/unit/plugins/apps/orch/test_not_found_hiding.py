@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
 from support.engine import settings
 from support.orch import orch_registry
@@ -351,3 +352,85 @@ def test_a_request_naming_no_resource_is_not_missing() -> None:
     from udl.core.service import all_missing_resources
 
     assert all_missing_resources(()) is False
+
+
+class _Probe(BaseModel):
+    project: str | None = None
+    name: str | None = None
+    key: str | None = None
+    feature: str | None = None
+    agent: str | None = None
+
+
+async def test_a_task_list_of_a_missing_feature_is_not_found_and_a_hidden_one_refused(
+    audited_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = audited_service
+    user = await add_feature_guest(service, hub)
+    token = current_principal.set(principal_for_user(user, "guest"))
+    try:
+        with pytest.raises(DoesNotExist) as hidden:
+            await service.call("orch_list_tasks", {"project": "udl", "feature": "1"})
+        assert hidden.value.hidden is True
+        with pytest.raises(DoesNotExist) as missing:
+            await service.call("orch_list_tasks", {"project": "udl", "feature": "99"})
+        assert missing.value.hidden is False
+        assert hidden.value.code == missing.value.code
+        assert hidden.value.hint == missing.value.hint
+        assert hidden.value.exit_code == missing.value.exit_code
+        assert "hidden" not in hidden.value.to_info().model_dump_json()
+        assert "hidden" not in missing.value.to_info().model_dump_json()
+    finally:
+        current_principal.reset(token)
+    entries = [
+        one
+        for one in await AuditLog(service.db, service.audit_log).entries()
+        if one.action == "orch_list_tasks"
+    ]
+    assert [(one.request.get("feature"), one.outcome) for one in entries] == [
+        ("1", AuditOutcome.REFUSED),
+        ("99", AuditOutcome.NOT_FOUND),
+    ]
+
+
+async def test_every_resource_rule_asks_about_the_same_field_it_reads(
+    audited_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.plugins.apps.orch.plugin import Orch
+
+    service, _ = audited_service
+    await AgentRecords(AppRecords(service.db)).save_agent(
+        Agent(name="doer", title="Doer", runner="command")
+    )
+    base = {"project": "udl", "name": "doer", "key": "26", "feature": "26", "agent": "doer"}
+    fields: dict[str, tuple[tuple[str, str, str], ...]] = {
+        "_project_resource": (("project", "udl", "nope"),),
+        "_named_project_resource": (("name", "udl", "nope"),),
+        "_feature_resource": (("key", "26", "99"),),
+        "_list_tasks_resource": (("feature", "26", "99"),),
+        "_agent_resource": (("agent", "doer", "nobody"),),
+        "_named_agent_resource": (("name", "doer", "nobody"),),
+        "_filtered_project_resource": (("project", "udl", "nope"),),
+        "_guard_image_resource": (("project", "udl", "nope"),),
+        "_project_and_agent_resource": (("project", "udl", "nope"),),
+        "_project_and_account_resource": (("project", "udl", "nope"),),
+        "_promote_resource": (("project", "udl", "nope"),),
+        "_reorder_queue_resource": (("project", "udl", "nope"),),
+    }
+    checked = 0
+    for op in Orch.operations():
+        exists = op.hints.resource_exists
+        rule = op.hints.resource_async
+        if exists is None:
+            continue
+        assert rule is not None, op.name
+        assert rule.__name__ in fields, f"{op.name}: add its fields to this test"
+        for field, good_value, bad_value in fields[rule.__name__]:
+            bad = _Probe(**{**base, field: bad_value})
+            good = _Probe(**{**base, field: good_value})
+            assert await exists(service, bad) is False, f"{op.name}: missing {field} read as there"
+            assert await exists(service, good) is True, (
+                f"{op.name}: present {field} read as missing"
+            )
+        checked += 1
+    assert checked >= 10

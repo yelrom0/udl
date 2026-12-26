@@ -1059,16 +1059,22 @@ async def _feature_resource_for(service: PermissionService, project: object, key
     return f"project:{name}"
 
 
-async def _feature_exists(service: PermissionService, request: BaseModel) -> bool:
-    """Whether the feature a request's `project` and `key` name is there."""
-    name = await _resolve_project(service, getattr(request, "project", None))
-    key = getattr(request, "key", None)
+async def _feature_exists_for(service: PermissionService, project: object, key: object) -> bool:
+    """Whether the feature a `project` and `key` name is there."""
+    name = await _resolve_project(service, project)
     if not name or not isinstance(key, str) or not key:
         return True
     found = await AppRecords(service.db).list(
         stored.Feature, RecordQuery(where={"project": name, "key": key}, limit=1)
     )
     return bool(found)
+
+
+async def _feature_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the feature a request's `project` and `key` name is there."""
+    return await _feature_exists_for(
+        service, getattr(request, "project", None), getattr(request, "key", None)
+    )
 
 
 async def _feature_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1367,7 +1373,7 @@ async def _list_tasks_exists(service: PermissionService, request: BaseModel) -> 
     """Whether the feature or project a task list names is there."""
     feature = getattr(request, "feature", None)
     if isinstance(feature, str) and feature:
-        return await _feature_exists(service, request)
+        return await _feature_exists_for(service, getattr(request, "project", None), feature)
     return await _project_resource_exists(service, request)
 
 
@@ -4281,10 +4287,13 @@ class Orch(AppPlugin[OrchSettings]):
         if request.feature is not None and not read.may_see(
             _feature_resource_of(project, request.feature)
         ):
+            found_feature = await stored.FeatureRecords(self.records).feature(
+                project, request.feature
+            )
             raise DoesNotExist(
                 f"There is no feature {request.feature!r} in {project!r}",
                 hint="List the project's features to see its keys.",
-                hidden=True,
+                hidden=found_feature is not None,
             )
         found = [
             one
