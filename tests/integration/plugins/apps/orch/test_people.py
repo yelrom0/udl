@@ -32,7 +32,7 @@ from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import name_rewrite
 from udl.plugins.apps.orch.agents import Agent as AgentShape
 from udl.plugins.apps.orch.agents import AgentRole, SessionState
-from udl.plugins.apps.orch.models import Inbox, QuestionState, Waiting
+from udl.plugins.apps.orch.models import READY, Inbox, QuestionState, Waiting
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -44,6 +44,8 @@ from udl.plugins.apps.orch.records import (
     Feature,
     FeatureRecords,
     HumanAction,
+    Link,
+    OwnerKind,
     Project,
     ProjectRecords,
     Question,
@@ -961,6 +963,69 @@ async def test_waiting_matches_the_inbox_for_the_owner_a_member_and_a_guest(
     )
     await _waiting_matches_inbox_for(
         service, Principal(kind=PrincipalKind.USER, name="gina"), ["udl"]
+    )
+
+
+async def test_waiting_leaves_out_a_merge_for_a_member_without_decide_merge(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    """45.17: a member who may read a project but not merge it sees its questions and actions,
+    and no pull ready to merge; a maintainer sees the pull too."""
+    from udl.people.records import ProjectRole
+    from udl.plugins.apps.orch.records import ProjectMember as ProjectMemberRecord
+
+    service, hub = hub_service
+    await add_user(hub, "vera", role=Role.GUEST)
+    await add_user(hub, "matt", role=Role.GUEST)
+    records = AppRecords(service.db)
+    await records.save(Project(name="other", title="Other"))
+    await records.save(
+        ProjectMemberRecord(project="udl", user="vera", role=ProjectRole.CONTRIBUTOR)
+    )
+    await records.save(ProjectMemberRecord(project="udl", user="matt", role=ProjectRole.MAINTAINER))
+    await records.save(
+        ProjectMemberRecord(project="other", user="matt", role=ProjectRole.MAINTAINER)
+    )
+    tasks = TaskRecords(records)
+    for project, feature, key in [("udl", "F-1", "F-1.1"), ("other", "F-2", "F-2.1")]:
+        if project != "udl":
+            await records.save(Feature(project=project, key=feature, title="Other work"))
+            await tasks.save_task(
+                Task(project=project, feature=feature, key=key, title="Other task")
+            )
+        task = await tasks.task(project, key)
+        assert task is not None
+        await records.save(task.model_copy(update={"state": READY}))
+        await records.save(
+            Link(
+                project=project,
+                owner_kind=OwnerKind.TASK,
+                owner=key,
+                link_kind="pull",
+                url=f"https://github.com/acme/{project}/pull/1",
+                title=project,
+            )
+        )
+    await records.save(
+        HumanAction(project="udl", key="A-1", title="For vera", assignee="user:vera")
+    )
+    await records.save(
+        HumanAction(project="other", key="A-1", title="For matt", assignee="user:matt")
+    )
+
+    await _waiting_matches_inbox_for(
+        service, Principal(kind=PrincipalKind.USER, name="vera"), ["udl"]
+    )
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="vera"))
+    try:
+        waiting = await service.call("orch_waiting", {})
+        assert isinstance(waiting, Waiting)
+        assert not any(one.kind == "merge" for one in waiting.lines)
+        assert any(one.title == "For vera" for one in waiting.lines)
+    finally:
+        current_principal.reset(token)
+    await _waiting_matches_inbox_for(
+        service, Principal(kind=PrincipalKind.USER, name="matt"), ["udl", "other"]
     )
 
 
