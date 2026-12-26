@@ -2501,7 +2501,7 @@ class Orch(AppPlugin[OrchSettings]):
                     hint="Use one of the roles there are: " + ", ".join(sorted(known)) + ".",
                 )
             given["access"] = access
-            given["manages"] = await powers_for_access(access)
+            given["manages"] = powers_for_access(access)
         elif found is not None and (
             (request.role is not None and request.role != found.role)
             or (request.manages is not None and request.manages != found.manages)
@@ -2520,7 +2520,7 @@ class Orch(AppPlugin[OrchSettings]):
                 kept = [name for name in found.access if name not in built_in_agent_roles]
                 access = kept + access
             given["access"] = access
-            given["manages"] = await powers_for_access(access)
+            given["manages"] = powers_for_access(access)
         owner_given = request.owner is not None
         new_owner: str | None = None
         if owner_given:
@@ -2577,7 +2577,7 @@ class Orch(AppPlugin[OrchSettings]):
                     )
                 )
                 given["access"] = access
-                given["manages"] = await powers_for_access(access)
+                given["manages"] = powers_for_access(access)
             found = stored.Agent(name=request.name, **given)
         else:
             if owner_given and new_owner != found.owner:

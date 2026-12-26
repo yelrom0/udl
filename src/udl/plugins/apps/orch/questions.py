@@ -29,9 +29,6 @@ from pydantic import BaseModel
 
 # Local Imports
 from udl.clock import Clock
-
-if TYPE_CHECKING:
-    from udl.core.service import UDLService
 from udl.db.records import Record
 from udl.errors import DoesNotExist, InUse, NotAllowed
 from udl.plugins.apps.orch import queue as queues
@@ -69,6 +66,9 @@ from udl.plugins.apps.orch.records import (
     TaskRecords,
     move_note,
 )
+
+if TYPE_CHECKING:
+    from udl.core.service import UDLService
 
 __all__ = [
     "HUMANS",
