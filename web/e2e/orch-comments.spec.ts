@@ -286,7 +286,7 @@ test("a comment chat moves to the side panel, a window, and back to the box with
 	// (Another chat is picked in the panel before the box pops its own chat out.)
 	await inside(page, "Start a new chat").click();
 	await expect(inside(page, "A new chat")).toBeVisible();
-	await inside(page, "Harness").selectOption("scripted");
+	await inside(page, "Harness").selectOption("local/scripted");
 	await inside(page, "Folder").fill("/tmp");
 	await page.getByRole("button", { name: "Start the chat" }).click();
 	await expect(inside(page, "Transcript")).toBeVisible();
