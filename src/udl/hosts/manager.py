@@ -16,7 +16,11 @@ host uses, and neither does anything above it.
 
 # System Imports
 import asyncio
+import fnmatch
 import logging
+import os
+import shutil
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 # Package Imports
@@ -28,7 +32,7 @@ from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed
 from udl.hosts.models import HostCheck, HostInfo, HostList, SetHostRequest, ToolStatus
-from udl.hosts.shell import LOCAL, Host, HostShell, shell_for
+from udl.hosts.shell import LOCAL, SSH_CONFIG, Host, HostShell, HostTransport, shell_for
 
 if TYPE_CHECKING:
     from udl.core.service import UDLService
@@ -155,14 +159,49 @@ class Hosts:
     async def check(self, name: str) -> HostCheck:
         """Run `uname -a` on the host, then look for the tools the runners need: whether udl can
         act there at all, and what it has."""
+        host = await self.get(name)
+        if host.transport is HostTransport.SSH:
+            missing = self._ssh_problem(host)
+            if missing is not None:
+                return HostCheck(host=name, ok=False, problem=missing)
         shell = await self.shell(name)
         try:
             uname = await shell.run(["uname", "-a"])
         except Exception as e:  # noqa: BLE001 - (any failure is reported, not raised)
-            return HostCheck(host=name, ok=False, problem=str(e))
+            said = str(e)
+            if host.transport is HostTransport.SSH and (
+                "Permission denied" in said or "publickey" in said
+            ):
+                return HostCheck(
+                    host=name,
+                    ok=False,
+                    problem=(
+                        f"The SSH key for {host.ssh!r} was refused by the host (Permission denied)."
+                        f" Put the key's public half in the other computer's authorized_keys, and"
+                        f" check IdentityFile in {_ssh_config_path()}."
+                    ),
+                )
+            return HostCheck(host=name, ok=False, problem=said)
         return HostCheck(
             host=name, ok=True, uname=uname.stdout.strip(), tools=await self.tools(shell)
         )
+
+    @staticmethod
+    def _ssh_problem(host: Host) -> str | None:
+        """Why an SSH host cannot even be tried, in words: no ssh program, or its name is not in
+        the ssh config. None when both are there."""
+        if shutil.which("ssh") is None:
+            return (
+                "ssh is not installed on this machine, so udl cannot reach another computer. "
+                "Install an SSH client (the udl image includes one)."
+            )
+        config = _ssh_config_path()
+        if not _ssh_config_names(host.ssh or host.name, config):
+            return (
+                f"The name {host.ssh or host.name!r} is not in {config}: add a 'Host "
+                f"{host.ssh or host.name}' entry there (with HostName, User and IdentityFile)."
+            )
+        return None
 
     @staticmethod
     async def tools(shell: HostShell) -> list[ToolStatus]:
@@ -180,3 +219,26 @@ class Hosts:
             first = result.stdout.strip().splitlines()
             found.append(ToolStatus(name=tool, found=True, version=first[0] if first else None))
         return found
+
+
+def _ssh_config_path() -> Path:
+    """The ssh config udl's ssh reads: UDL_SSH_CONFIG when set, else ~/.ssh/config."""
+    named = os.environ.get(SSH_CONFIG)
+    return Path(named) if named else Path.home() / ".ssh" / "config"
+
+
+def _ssh_config_names(name: str, config: Path) -> bool:
+    """Whether `config` has a Host entry naming `name` (a wildcard `*` alone is not a name)."""
+    if not config.exists():
+        return False
+    for raw in config.read_text(errors="replace").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        parts = line.split(None, 1)
+        if len(parts) != 2 or parts[0].lower() != "host":
+            continue
+        for pattern in parts[1].split():
+            if pattern == "*":
+                continue
+            if fnmatch.fnmatchcase(name, pattern):
+                return True
+    return False

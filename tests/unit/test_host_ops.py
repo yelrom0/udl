@@ -21,7 +21,7 @@ from support.engine import connection, registry
 from udl.config import DBSettings, SecretsSettings, Settings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
-from udl.errors import DoesNotExist, NotAllowed
+from udl.errors import DoesNotExist, NotAllowed, PluginFailed
 from udl.hosts import Host, HostTransport
 from udl.hosts.models import HostCheck, HostInfo, HostRequest, ListHostsRequest, SetHostRequest
 from udl.plugins.secrets.memory import MemorySecretStore
@@ -148,3 +148,61 @@ async def test_checking_a_host_runs_uname_and_looks_for_the_tools(
 async def test_checking_a_host_that_is_not_there_says_so(service: UDLService) -> None:
     with pytest.raises(DoesNotExist):
         await service.check_host(HostRequest(host="nope"))
+
+
+async def test_checking_an_ssh_host_without_an_ssh_program_says_so(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.set_host(SetHostRequest(host=ssh_host()))
+    config = tmp_path / "config"
+    config.write_text("Host thevault\n  HostName 127.0.0.1\n")
+    monkeypatch.setenv("UDL_SSH_CONFIG", str(config))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+
+    report = await service.check_host(HostRequest(host="thevault"))
+
+    assert report.ok is False
+    assert "ssh" in (report.problem or "").lower()
+    assert (
+        "not installed" in (report.problem or "").lower()
+        or "not found" in (report.problem or "").lower()
+    )
+
+
+async def test_checking_an_ssh_host_without_its_name_in_the_config_says_so(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.set_host(SetHostRequest(host=ssh_host()))
+    config = tmp_path / "config"
+    config.write_text("Host another\n  HostName 127.0.0.1\n")
+    monkeypatch.setenv("UDL_SSH_CONFIG", str(config))
+
+    report = await service.check_host(HostRequest(host="thevault"))
+
+    assert report.ok is False
+    assert "not in" in (report.problem or "")
+    assert "thevault" in (report.problem or "")
+    assert str(config) in (report.problem or "")
+
+
+async def test_checking_an_ssh_host_whose_key_is_refused_says_so(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from udl.errors import PluginFailed
+
+    await service.set_host(SetHostRequest(host=ssh_host()))
+    config = tmp_path / "config"
+    config.write_text("Host thevault\n  HostName 127.0.0.1\n")
+    monkeypatch.setenv("UDL_SSH_CONFIG", str(config))
+
+    class Refusing:
+        async def run(self, *args: object, **kwargs: object) -> None:
+            raise PluginFailed("Could not reach the host over SSH: Permission denied (publickey).")
+
+    monkeypatch.setattr("udl.hosts.manager.shell_for", lambda *args, **kwargs: Refusing())
+
+    report = await service.check_host(HostRequest(host="thevault"))
+
+    assert report.ok is False
+    assert "key" in (report.problem or "").lower()
+    assert "refused" in (report.problem or "").lower()
