@@ -12,6 +12,7 @@ tests/fixtures/site.
 
 # System Imports
 import mimetypes
+import socket
 import sys
 import threading
 import time
@@ -103,7 +104,9 @@ class FixtureSite:
     @classmethod
     @contextmanager
     def serve(cls) -> Generator[Self]:
-        server = HTTPServer(threaded=True)
+        # (Listen on both loopback families: `localhost` resolves to ::1 first on some machines,
+        # and another process can hold the same port on ::1 while this one holds it on 127.0.0.1.)
+        server = HTTPServer(host="::" if socket.has_ipv6 else "localhost", threaded=True)
         server.no_handler_status_code = 404
         site = cls(server)
         for page, (name, private) in _FILES.items():
@@ -113,6 +116,7 @@ class FixtureSite:
         server.expect_request(Page.LOGIN).respond_with_handler(_login)
         server.expect_request(Page.SIGNED_IN).respond_with_handler(site._signed_in)
         server.start()
+        server.host = "localhost"  # (the URLs stay http://localhost:<port>/…)
         try:
             yield site
         finally:
