@@ -104,7 +104,8 @@ async def test_signing_in_ends_when_the_browser_is_closed(
         browser_login(fixture_site.url(Page.LOGIN), profile_dir=profile, headless=True)
     )
     [pid] = await asyncio.to_thread(chromium_started_by_this_process)
-    await asyncio.sleep(1.5)  # the login page signs in
+    await asyncio.to_thread(fixture_site.wait_for_login)
+    await asyncio.sleep(0.5)  # (let the page finish loading after the login response)
 
     os.kill(pid, signal.SIGTERM)  # as when the user closes its window
 

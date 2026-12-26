@@ -85,20 +85,32 @@ class FixtureSite:
 
     def __init__(self, server: HTTPServer) -> None:
         self._server = server
+        self.login_seen = threading.Event()
+
+    def _login(self, request: Request) -> Response:
+        response = _login(request)
+        self.login_seen.set()
+        return response
+
+    def wait_for_login(self, timeout: float = 10.0) -> None:
+        """Wait until the login page has been requested (its handler ran)."""
+        if not self.login_seen.wait(timeout):
+            raise TimeoutError("the fixture site never received a login request")
 
     @classmethod
     @contextmanager
     def serve(cls) -> Generator[Self]:
         server = HTTPServer(threaded=True)
         server.no_handler_status_code = 404
+        site = cls(server)
         for page, (name, private) in _FILES.items():
             handler = _serve_file(SITE_DIR / name, private=private)
             server.expect_request(page).respond_with_handler(handler)
         server.expect_request(Page.SLOW_FILE).respond_with_handler(_serve_slow)
-        server.expect_request(Page.LOGIN).respond_with_handler(_login)
+        server.expect_request(Page.LOGIN).respond_with_handler(site._login)
         server.start()
         try:
-            yield cls(server)
+            yield site
         finally:
             stopper = threading.Thread(target=server.stop, daemon=True)
             stopper.start()
