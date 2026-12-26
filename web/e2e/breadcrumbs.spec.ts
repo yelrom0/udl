@@ -16,7 +16,7 @@ async function call(page: Page, name: string, body: unknown): Promise<void> {
 	expect(answer.ok(), `${name}: ${await answer.text()}`).toBe(true);
 }
 
-async function seed(page: Page, run: string, title = "A thing worth doing"): Promise<void> {
+async function seed(page: Page, run: string, title = `A breadcrumb task ${run}`): Promise<void> {
 	await gotoWorkspace(page, "/ui/");
 	const feature = `e2e-bc-${run}`;
 	await call(page, "set_project", { name: "udl", title: "udl" });

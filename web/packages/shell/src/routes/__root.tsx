@@ -48,6 +48,7 @@ import { preferences, usePreferences } from "../stores/preferences";
 import { check, session, signOut, useSession } from "../stores/session";
 import { applyTheme, useTheme } from "../stores/theme";
 import { clearVisited, recordVisit } from "../stores/visited";
+import { basePath } from "../workspace";
 
 export const Route = createRootRoute({
 	beforeLoad: async ({ location }) => {
@@ -171,12 +172,16 @@ function Layout() {
 			return;
 		}
 		const trail = shellTrail(clean);
+		// (The router's location is under its base path; the trail keeps the browser's own address,
+		// with its workspace, so a crumb's last address is one the server can answer.)
+		const search = location.searchStr ?? "";
+		const hash = location.hash === "" ? "" : `#${location.hash}`;
 		recordVisit({
-			path: location.pathname,
-			address: `${location.pathname}${location.searchStr}${location.hash === "" ? "" : `#${location.hash}`}`,
+			path: clean,
+			address: `${basePath()}${location.pathname}${search}${hash}`,
 			title: trail?.title ?? "",
 		});
-	}, [state, path, location.pathname, location.searchStr, location.hash]);
+	}, [state, path, location.searchStr, location.hash, location.pathname]);
 
 	useEffect(() => {
 		applyTheme(theme);
