@@ -12,6 +12,7 @@ import inspect
 import re
 import uuid
 from collections.abc import Iterator
+from enum import Enum
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -79,6 +80,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
     "get_fetched_page": (
         {"DoesNotExist"},
         "names one fetched page; other records' requests name none",
+    ),
+    "get_group": (
+        {"DoesNotExist"},
+        "names one group; workspace b has none",
     ),
     "get_plugin_settings": (
         {"DoesNotExist"},
@@ -159,6 +164,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
         {"DoesNotExist"},
         "workspace b has no such AI provider to delete",
     ),
+    "delete_group": (
+        {"DoesNotExist"},
+        "names one group; workspace b has none",
+    ),
     "delete_cookies": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "delete_host": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "set_host": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
@@ -217,6 +226,13 @@ UNPROVEN: dict[str, str] = {
     "remote_hub": "the node's logged-in hubs; local to the node, never a workspace record",
     "ui_preference": "the owner's own menu; read by /session/preferences, not by an operation",
     "web_pairing": "one-time pairing codes are never listed; only their hashes are kept",
+    "audit_entry": "read only by the audit log's own operations (list_audit, get_audit_entry)",
+    "audit_content": "stored for the audit log's verification; no read-only operation lists it",
+    "audit_checkpoint": "written by the audit log's checkpointing; never listed by an operation",
+    "audit_genesis": "the audit log's genesis hash; internal to the chain, never returned",
+    "audit_log_keys": (
+        "public keys kept beside an exported or imported log; read only when the log is verified"
+    ),
 }
 
 MARK_FIELDS = (
@@ -356,7 +372,7 @@ def _mark(record: Record) -> Record:
         if field not in type(record).model_fields:
             continue
         value = getattr(record, field)
-        if not isinstance(value, str):
+        if not isinstance(value, str) or isinstance(value, Enum):
             continue
         if kind == "Project" and field == "name":
             continue
@@ -373,6 +389,8 @@ def _record_examples() -> list[Record]:
     records: dict[str, Record] = {}
     for kind in _udl_record_kinds():
         if kind.scope is RecordScope.HUB:
+            continue
+        if not (kind.__module__.startswith(("udl.", "support."))):
             continue
         if hasattr(kind, "example"):
             records[kind.kind] = _mark(kind.example())
@@ -564,6 +582,8 @@ async def _snapshot(
     for kind in _udl_record_kinds():
         if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
             continue
+        if not kind.__module__.startswith(("udl.", "support.")):
+            continue
         rows = await a.db.list_records(kind, RecordQuery())
         found[f"kind:{kind.kind}"] = "|".join(sorted(row.model_dump_json() for row in rows))
         assert found[f"kind:{kind.kind}"], f"workspace a's snapshot of {kind.kind} is empty"
@@ -598,6 +618,8 @@ async def _prove(
     if check_database:
         for kind in _udl_record_kinds():
             if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
+                continue
+            if not kind.__module__.startswith(("udl.", "support.")):
                 continue
             a_ids = {row.id for row in await a.db.list_records(kind, RecordQuery())}
             b_ids = {row.id for row in await b.db.list_records(kind, RecordQuery())}

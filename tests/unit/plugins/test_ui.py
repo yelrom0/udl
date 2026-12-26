@@ -75,6 +75,34 @@ def test_a_manifest_is_read_with_its_contribution_points(tmp_path: Path) -> None
     ]
 
 
+def test_a_header_item_stands_at_the_start_beside_the_workspace_or_at_the_end(
+    tmp_path: Path,
+) -> None:
+    found = of(
+        bundle(
+            tmp_path / "one",
+            contributes={
+                "header": [
+                    {"id": "project", "title": "Project", "place": "start"},
+                    {"id": "bell", "title": "What waits on you"},
+                ]
+            },
+        )
+    )
+
+    assert [(item.id, item.place) for item in found.manifest.contributes.header] == [
+        ("project", "start"),
+        ("bell", "end"),
+    ]
+    with pytest.raises(PluginError):
+        of(
+            bundle(
+                tmp_path / "two",
+                contributes={"header": [{"id": "x", "title": "X", "place": "middle"}]},
+            )
+        )
+
+
 def test_the_points_are_the_manifest_s_and_a_closed_set(tmp_path: Path) -> None:
     found = of(
         bundle(

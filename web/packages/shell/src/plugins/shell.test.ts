@@ -4,6 +4,7 @@
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
+import { usePeople } from "../people/store";
 import { plugins, type UIPluginInfo } from "../stores/plugins";
 import { OWN_NAV, registerOwn, registerPlugin, registerPlugins, shellRegistry, UDL } from "./shell";
 
@@ -27,12 +28,17 @@ const GMAIL: UIPluginInfo = {
 		actionEditors: ["gmail.send"],
 		widgets: [{ slot: "dashboard", id: "unread" }],
 		panels: [{ id: "chat", title: "Chat", icon: "message-square", shortcut: "Ctrl+J" }],
+		header: [
+			{ id: "project", title: "Project", place: "start" },
+			{ id: "bell", title: "Bell" },
+		],
 	},
 	plugin: "gmail",
 };
 
 beforeEach(() => {
 	shellRegistry.clear();
+	usePeople.setState({ hubAdmin: false });
 	plugins.setState({ manifests: [], problems: [], errors: [], nav: [] });
 });
 
@@ -54,6 +60,40 @@ describe("registering the shell's own pages", () => {
 		registerOwn(shellRegistry);
 
 		expect(shellRegistry.nav).toHaveLength(OWN_NAV.length);
+	});
+
+	it("shows the members' security key action only to a hub admin for an active account", () => {
+		registerOwn(shellRegistry);
+		const [contribution] = shellRegistry.point("rowActions").at("list_users");
+		const operation = {
+			name: "list_users",
+			title: "List users",
+			summary: "",
+			view: "list" as const,
+			hints: {},
+		};
+
+		usePeople.setState({ hubAdmin: false });
+		expect(
+			contribution?.visible?.({
+				operation,
+				row: { handle: "alice", status: "active" },
+			}),
+		).toBe(false);
+
+		usePeople.setState({ hubAdmin: true });
+		expect(
+			contribution?.visible?.({
+				operation,
+				row: { handle: "alice", status: "active" },
+			}),
+		).toBe(true);
+		expect(
+			contribution?.visible?.({
+				operation,
+				row: { handle: "alice", status: "disabled" },
+			}),
+		).toBe(false);
 	});
 });
 
@@ -98,6 +138,15 @@ describe("registering a plugin", () => {
 		expect(panel?.title).toBe("Chat");
 		expect(panel?.icon).toBe("message-square");
 		expect(panel?.shortcut).toBe("Ctrl+J");
+	});
+
+	it("puts a header contribution at the place its manifest names, end by default", () => {
+		registerPlugin(GMAIL);
+
+		const start = shellRegistry.point("header").at("gmail/project")[0];
+		const end = shellRegistry.point("header").at("gmail/bell")[0];
+		expect(start?.place).toBe("start");
+		expect(end?.place).toBe("end");
 	});
 
 	it("puts a widget under its slot, with the id its bundle has it by", () => {

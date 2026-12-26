@@ -577,6 +577,16 @@ class MongoDBPlugin(DatabasePlugin):
 
     async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
         found: Document = {name: _stored(value) for name, value in kind.where(query.where).items()}
+        among = kind.among(query.among)
+        if any(not options for options in among.values()):
+            return []
+        for name, options in among.items():
+            condition: Document = {"$in": [_stored(one) for one in options]}
+            if name in found:
+                found.setdefault("$and", []).append({name: found.pop(name)})
+                found["$and"].append({name: condition})
+            else:
+                found[name] = condition
         for name, value in kind.before(query.before).items():
             found[name] = {"$lt": _time(value)}
         made: Document = {}
@@ -587,11 +597,9 @@ class MongoDBPlugin(DatabasePlugin):
         if made:
             found["created_at"] = made
         collection = await self._records_of(kind)
-        cursor = (
-            collection.find(found)
-            .sort([("created_at", _DESCENDING), ("_id", _DESCENDING)])
-            .skip(query.offset)
-        )
+        field = query.order_field(kind)
+        order = [("created_at", _DESCENDING)] if field is None else [(field, _DESCENDING)]
+        cursor = collection.find(found).sort([*order, ("_id", _DESCENDING)]).skip(query.offset)
         if query.limit is not None:
             cursor = cursor.limit(query.limit)
         with self._errors():

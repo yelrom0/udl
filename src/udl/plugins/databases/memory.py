@@ -155,11 +155,15 @@ class MemoryDatabase(DatabasePlugin):
 
     async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
         where = kind.where(query.where)
+        among = kind.among(query.among)
+        if any(not options for options in among.values()):
+            return []
         before = kind.before(query.before)
         found = [
             record
             for record in self._of(kind).values()
             if all(getattr(record, name) == value for name, value in where.items())
+            and all(getattr(record, name) in options for name, options in among.items())
             and all(
                 getattr(record, name) is not None and getattr(record, name) < value
                 for name, value in before.items()
@@ -167,7 +171,18 @@ class MemoryDatabase(DatabasePlugin):
             and (query.since is None or record.created_at >= query.since)
             and (query.until is None or record.created_at < query.until)
         ]
-        found.sort(key=newest_first, reverse=True)
+        field = query.order_field(kind)
+        if field is None:
+            found.sort(key=newest_first, reverse=True)
+        else:
+            found.sort(
+                key=lambda record: (
+                    getattr(record, field) is not None,
+                    getattr(record, field),
+                    record.id,
+                ),
+                reverse=True,
+            )
         return [_copy(kind, record) for record in query.page(found)]
 
     async def upsert_record[R: Record](self, record: R) -> R:

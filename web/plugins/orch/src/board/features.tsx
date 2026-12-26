@@ -5,11 +5,12 @@ import type { Agent, Feature, MergeList, Progress, Task } from "../model";
 import { Section } from "../sections";
 import { SizeChip } from "../sizeChip";
 import { TagChips } from "../tagChip";
+import { workspaceHref } from "../workspace";
 import { carry, carrying, drop } from "./drops";
 
 /** Where a task's own page is (`29.5` draws it). */
 function pageOf(key: string): string {
-	return `/ui/p/orch/tasks/${encodeURIComponent(key)}`;
+	return workspaceHref(`/ui/p/orch/tasks/${encodeURIComponent(key)}`);
 }
 
 /** The pull a task's card shows while it is open: its URL, from the merge list (Q-8). */
@@ -114,6 +115,8 @@ function TaskCard({
 function FeatureBlock({
 	feature,
 	tasks,
+	tasksArrived,
+	progressArrived,
 	merge,
 	progress,
 	agents,
@@ -121,6 +124,8 @@ function FeatureBlock({
 }: {
 	readonly feature: Feature;
 	readonly tasks: readonly Task[];
+	readonly tasksArrived: boolean;
+	readonly progressArrived: boolean;
 	readonly merge: MergeList;
 	readonly progress: Progress;
 	readonly agents: readonly Agent[];
@@ -140,14 +145,16 @@ function FeatureBlock({
 					<h2 className="text-base font-semibold">
 						<a
 							className="link link-hover"
-							href={`/ui/p/orch/features/${encodeURIComponent(feature.key)}`}
+							href={workspaceHref(`/ui/p/orch/features/${encodeURIComponent(feature.key)}`)}
 						>
 							<span className="font-mono">{feature.key}</span> {feature.title}
 						</a>
 					</h2>
-					<span className="text-xs opacity-70">{`${merged} of ${total} points`}</span>
+					{progressArrived && (
+						<span className="text-xs opacity-70">{`${merged} of ${total} points`}</span>
+					)}
 				</summary>
-				{total > 0 && (
+				{progressArrived && total > 0 && (
 					<progress
 						aria-label={`${feature.key} merged`}
 						className="progress progress-success mt-2 w-full"
@@ -155,8 +162,13 @@ function FeatureBlock({
 						value={merged}
 					/>
 				)}
-				<div className="mt-2 flex flex-col gap-2">
-					{mine.length === 0 ? (
+				<div className="mt-2 flex min-h-12 flex-col gap-2">
+					{!tasksArrived ? (
+						<output
+							aria-label="Reading the tasks"
+							className="block min-h-10 rounded-lg bg-base-200/50"
+						/>
+					) : mine.length === 0 ? (
 						<p className="text-xs opacity-60">No tasks match.</p>
 					) : (
 						mine.map((task) => (
@@ -186,6 +198,8 @@ export function FeaturesPane({
 	project,
 	refresh,
 	onAssign,
+	arrived,
+	partErrors,
 }: {
 	readonly features: readonly Feature[];
 	readonly tasks: readonly Task[];
@@ -196,7 +210,11 @@ export function FeaturesPane({
 	readonly project: string;
 	readonly refresh: () => Promise<void>;
 	readonly onAssign: ((task: string, agent: string) => void) | undefined;
+	readonly arrived?: Readonly<Partial<Record<string, boolean>>>;
+	readonly partErrors?: Readonly<Partial<Record<string, string>>>;
 }) {
+	const featuresArrived = arrived?.features ?? true;
+	const tasksArrived = arrived?.tasks ?? true;
 	return (
 		<Section
 			id="features"
@@ -224,17 +242,31 @@ export function FeaturesPane({
 			page="board"
 			title="Features"
 		>
-			{features.map((feature) => (
-				<FeatureBlock
-					agents={agents}
-					feature={feature}
-					key={feature.key}
-					merge={merge}
-					onAssign={onAssign}
-					progress={progress}
-					tasks={tasks}
+			{partErrors?.features !== undefined && (
+				<p className="text-error text-xs">{partErrors.features}</p>
+			)}
+			{partErrors?.tasks !== undefined && <p className="text-error text-xs">{partErrors.tasks}</p>}
+			{partErrors?.merge !== undefined && <p className="text-error text-xs">{partErrors.merge}</p>}
+			{!featuresArrived ? (
+				<output
+					aria-label="Reading the features"
+					className="block min-h-24 rounded-xl bg-base-200/50"
 				/>
-			))}
+			) : (
+				features.map((feature) => (
+					<FeatureBlock
+						agents={agents}
+						feature={feature}
+						key={feature.key}
+						merge={merge}
+						onAssign={onAssign}
+						progress={progress}
+						progressArrived={arrived?.progress ?? true}
+						tasks={tasks}
+						tasksArrived={tasksArrived}
+					/>
+				))
+			)}
 		</Section>
 	);
 }

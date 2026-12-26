@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 29.15's proof, in a real browser: a task tagged `bug` shows its chip, the header's search box
@@ -26,7 +26,7 @@ async function call(page: Page, name: string, body: unknown): Promise<void> {
 
 /** Two tasks tagged `bug` and one that is not, in a feature of this run's own. */
 async function seed(page: Page, run: string): Promise<{ first: string; second: string }> {
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	const feature = `e2e-${run}`;
 	const first = `${feature}.1`;
 	const second = `${feature}.2`;
@@ -61,17 +61,17 @@ test("a search finds a task by a word and by its tag, and a chip goes to it (29.
 	const { first, second } = await seed(page, testInfo.project.name);
 
 	// (The task's own page: its tags are chips, each a link to the search for it.)
-	await page.goto(`/ui/p/orch/tasks/${first}`);
+	await gotoWorkspace(page, `/ui/p/orch/tasks/${first}`);
 	const chip = named(page, "Tags").getByRole("link", { name: "bug" });
-	await expect(chip).toHaveAttribute("href", "/ui/p/orch/search?q=tag%3Abug");
+	await expect(chip).toHaveAttribute("href", "/ui/w/default/p/orch/search?q=tag%3Abug");
 
 	// (The header's box, on every page: a word of a title.)
-	await page.goto("/ui/p/orch/board");
+	await gotoWorkspace(page, "/ui/p/orch/board");
 	const box = named(page, "Find a task, or tag:bug");
 	await box.fill("importer");
 	await box.press("Enter");
 
-	await expect(page).toHaveURL(/\/ui\/p\/orch\/search\?q=importer/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/search\?q=importer/);
 	await expect(
 		named(page, "Results").getByRole("link", { name: new RegExp(`^${first.replace(".", "\\.")}`) }),
 	).toBeVisible();
@@ -82,10 +82,10 @@ test("a search finds a task by a word and by its tag, and a chip goes to it (29.
 	).toHaveCount(0);
 
 	// (The chip's own link: the same search.)
-	await page.goto(`/ui/p/orch/tasks/${first}`);
+	await gotoWorkspace(page, `/ui/p/orch/tasks/${first}`);
 	await named(page, "Tags").getByRole("link", { name: "bug" }).click();
 
-	await expect(page).toHaveURL(/\/ui\/p\/orch\/search\?q=tag%3Abug/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/search\?q=tag%3Abug/);
 	const results = named(page, "Results");
 	await expect(
 		results.getByRole("link", { name: new RegExp(`^${first.replace(".", "\\.")}`) }),
@@ -104,17 +104,17 @@ test("a numeric task key is found as written, after reload, Back and Forward (29
 	await call(page, "set_task", { project: "udl", key: "1.1", feature: "1", title: "First" });
 	await call(page, "set_task", { project: "udl", key: "1.10", feature: "1", title: "Tenth" });
 
-	await page.goto("/ui/p/orch/board");
+	await gotoWorkspace(page, "/ui/p/orch/board");
 	const box = named(page, "Find a task, or tag:bug");
 	await box.fill("1.1");
 	await box.press("Enter");
-	await expect(page).toHaveURL(/\/ui\/p\/orch\/search\?q=1\.1$/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/search\?q=1\.1$/);
 	const results = named(page, "Results");
 	await expect(results.getByRole("link", { name: "1.1 First" })).toBeVisible();
 
 	await box.fill("1.10");
 	await box.press("Enter");
-	await expect(page).toHaveURL(/\/ui\/p\/orch\/search\?q=1\.10$/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/search\?q=1\.10$/);
 	await expect(results.getByRole("link", { name: "1.10 Tenth" })).toBeVisible();
 	await expect(results.getByRole("link", { name: "1.1 First" })).toHaveCount(0);
 
@@ -123,11 +123,11 @@ test("a numeric task key is found as written, after reload, Back and Forward (29
 	await expect(results.getByRole("link", { name: "1.1 First" })).toHaveCount(0);
 
 	await page.goBack();
-	await expect(page).toHaveURL(/\/ui\/p\/orch\/search\?q=1\.1$/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/search\?q=1\.1$/);
 	await expect(results.getByRole("link", { name: "1.1 First" })).toBeVisible();
 
 	await page.goForward();
-	await expect(page).toHaveURL(/\/ui\/p\/orch\/search\?q=1\.10$/);
+	await expect(page).toHaveURL(/\/ui\/w\/default\/p\/orch\/search\?q=1\.10$/);
 	await expect(results.getByRole("link", { name: "1.10 Tenth" })).toBeVisible();
 	await expect(results.getByRole("link", { name: "1.1 First" })).toHaveCount(0);
 });

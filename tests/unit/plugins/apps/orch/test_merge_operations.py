@@ -208,18 +208,28 @@ def test_the_operations_and_their_hints() -> None:
 
     assert offered["merge_list"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(read_only=True, open_world=True, resource=project_resource)
+    ) == OperationHints(
+        read_only=True,
+        open_world=True,
+        filters_itself=True,
+        narrow="orch.review_all",
+        resource=project_resource,
+    )
     assert offered["merge_list"].request is MergeListRequest
     assert offered["merge_list"].response is MergeList
     # (28.7: not admin — a project's merger may be a reviewer, and the role table cannot know
     # which agent that is, so the operation's own checks decide who may merge.)
     assert offered["merge"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        destructive=True, open_world=True, permission="decide.merge", resource=project_resource
+        destructive=True,
+        open_world=True,
+        permission="decide.merge",
+        narrow="orch.work",
+        resource=project_resource,
     )
     assert offered["merge"].request is MergeRequest
     assert offered["merge"].response is Merged
     assert offered["promotion"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, resource=project_resource
+        read_only=True, narrow="orch.review_all", resource=project_resource
     )
     assert offered["promotion"].request is PromotionRequest
     assert offered["promotion"].response is PromotionList
@@ -311,6 +321,26 @@ async def test_a_ready_task_is_listed_with_its_pull(service: UDLService) -> None
     )
     assert (row.feature, row.state, row.title) == ("F-1", READY, "Task F-1.1")
     assert row.blockers == []
+
+
+async def test_a_closed_pull_does_not_hide_the_open_one_in_the_merge_row(
+    service: UDLService,
+) -> None:
+    links = LinkRecords(AppRecords(service.db))
+    first = (await links.for_owner("udl", OwnerKind.TASK, "F-1.1"))[0]
+    await links.save(first.model_copy(update={"state": PullState(state="closed")}))
+    await links.add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner="F-1.1",
+        kind="pull",
+        url="https://github.com/yelrom0/udl/pull/2",
+        state=PullState(state="open"),
+    )
+
+    row = (await listed(service)).ready[0]
+
+    assert (row.number, row.url) == (2, "https://github.com/yelrom0/udl/pull/2")
 
 
 async def test_a_row_carries_its_pulls_checks_and_review(service: UDLService) -> None:

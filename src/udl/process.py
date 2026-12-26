@@ -175,8 +175,42 @@ async def stop_process(
 async def _stop(process: asyncio.subprocess.Process, grace: float, *, group: bool = False) -> None:
     """Ask the program to exit (SIGTERM), then kill it if it has not within `grace` seconds, and
     close its pipes once it has ended (see close_pipes)."""
-    await stop_process(process, grace, group=group)
-    close_pipes(process)
+    try:
+        await stop_process(process, grace, group=group)
+    finally:
+        close_pipes(process)
+
+
+async def _settled[T](task: asyncio.Task[T]) -> T:
+    """Wait for `task` to finish, even when the caller is cancelled meanwhile; answer its result."""
+    while not task.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.shield(task)
+    return task.result()
+
+
+async def start_process(
+    make: Callable[[], Awaitable[asyncio.subprocess.Process]],
+    *,
+    grace: float = GRACE,
+    group: bool = False,
+) -> asyncio.subprocess.Process:
+    """Start a program with `make`, and if the caller is cancelled while it is starting, wait for
+    it to be made, end it and close its pipes (a transport left behind warns at collection)."""
+    start = asyncio.ensure_future(make())
+    try:
+        return await asyncio.shield(start)
+    except asyncio.CancelledError:
+        process: asyncio.subprocess.Process | None = None
+        with contextlib.suppress(OSError):
+            process = await _settled(start)
+        if process is not None:
+            cleanup = asyncio.ensure_future(_stop(process, grace, group=group))
+            try:
+                await _settled(cleanup)
+            except Exception as error:  # noqa: BLE001 - a failed stop must not hide the cancel
+                log.warning("Stopping a program that was starting when cancelled failed: %s", error)
+        raise
 
 
 async def _first(stream: asyncio.StreamReader | None, limit: int | None) -> tuple[bytes, bool]:
@@ -245,14 +279,18 @@ async def run_process(
     cancel.check(cancelled)
     log.debug("Running %s", " ".join(args))
     try:
-        process = await asyncio.create_subprocess_exec(
-            *args,
-            stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=None if env is None else dict(env),
-            cwd=cwd,
-            start_new_session=new_group,
+        process = await start_process(
+            lambda: asyncio.create_subprocess_exec(
+                *args,
+                stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=None if env is None else dict(env),
+                cwd=cwd,
+                start_new_session=new_group,
+            ),
+            grace=grace,
+            group=new_group,
         )
     except FileNotFoundError as e:
         raise ToolUnavailable(f"{args[0]} is not installed") from e
@@ -276,16 +314,45 @@ async def run_process(
         await _stop(process, grace, group=new_group)
         await ended  # its pipes close as it exits
 
+    stop_task: asyncio.Task[None] | None = None
+
+    def stop_failed(task: asyncio.Task[None]) -> None:
+        """Log a stop that failed, once, when it ends."""
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            log.warning("Stopping %s failed: %s", args[0], error)
+
+    def stopping() -> asyncio.Task[None]:
+        nonlocal stop_task
+        if stop_task is None:
+            stop_task = asyncio.ensure_future(stop())
+            stop_task.add_done_callback(stop_failed)
+        return stop_task
+
+    async def wait_stopping() -> None:
+        """Wait for the program to end, however often the caller is cancelled meanwhile."""
+        task = stopping()
+        interrupted: asyncio.CancelledError | None = None
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError as error:
+                interrupted = error
+        if interrupted is not None:
+            raise interrupted
+
     try:
         while not (await asyncio.wait([ended], timeout=interval))[0]:
             if cancel.cancelled:
-                await stop()
+                await wait_stopping()
                 raise Cancelled(cancelled)
             if on_tick is not None:
                 on_tick()
     except asyncio.CancelledError:
         cancel.cancel()
-        await asyncio.shield(stop())
+        await wait_stopping()
         raise
     (_, (stdout, cut_out), (stderr, cut_err)), returncode = ended.result()
     return ProcessResult(

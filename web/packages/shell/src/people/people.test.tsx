@@ -7,7 +7,6 @@ import { forgetPluginsList } from "../plugins/list";
 import { onNavigate, routerNavigation } from "../plugins/navigation";
 import { registerGenerated, registerPlugins, shellRegistry } from "../plugins/shell";
 import { BASE } from "../router";
-import { safeNext } from "../routes/login";
 import { routeTree } from "../routeTree.gen";
 import { answerConfirmation, confirmations } from "../stores/confirmation";
 import { setGenerated } from "../stores/generated";
@@ -17,6 +16,7 @@ import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
 import { QuietEventSource, startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import type { Account } from "./api";
+import { nextPath, safeNext } from "./goOn";
 import { landing } from "./landing";
 import { scopeLabel, scopesInWords } from "./oauth";
 import { resetPeopleForTests, usePeople } from "./store";
@@ -4183,7 +4183,6 @@ describe("allowing a program to connect", () => {
 
 	it("sends both scopes when Read and change is chosen", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-both");
-		const assign = fakeAssign();
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -4482,7 +4481,6 @@ describe("allowing a program to connect", () => {
 
 	it("keeps Allow disabled while an admin has not approved the program and checks again", async () => {
 		window.history.replaceState({}, "", "/ui/authorize#req-pending");
-		const assign = fakeAssign();
 		let approved = false;
 		serve((call) => {
 			if (call.path === "/auth/methods") {
@@ -4963,6 +4961,15 @@ describe("returning to a next page after signing in", () => {
 		expect(safeNext("/other")).toBeNull();
 		expect(safeNext("/uix/authorize")).toBeNull();
 		expect(safeNext("http://[")).toBeNull();
+	});
+
+	it("keeps a next page inside the current workspace's address", () => {
+		expect(nextPath(undefined)).toBeNull();
+		expect(nextPath("/ui/device")).toBe("/device");
+		window.history.replaceState({}, "", "/ui/w/acme/account");
+		expect(nextPath("/ui/w/acme/tasks")).toBe("/tasks");
+		expect(nextPath("/ui/w/acme")).toBe("/");
+		expect(nextPath("/ui/tasks")).toBe("/tasks");
 	});
 
 	it("sends a signed-out visitor of the authorize page to login with the next address", async () => {

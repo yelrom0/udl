@@ -49,6 +49,7 @@ from udl.plugins.integrations.base import (
     OperationHints,
     StateStore,
     UISpec,
+    account_resource,
     integration_operation,
     ui_field,
 )
@@ -116,7 +117,9 @@ class GitHubOptions(AccountOptions):
     """The repositories it works in (owner/name, e.g. acme/widgets): its operations and its
     watcher only ever touch these."""
     api_url: Annotated[str, FileOnly()] = DEFAULT_API_URL
-    """Where GitHub's API is (set in the config file only: it is not an agent's to change)."""
+    """Where GitHub's API is: it may be given by the server's own key or by a person signed in
+    through the browser when the account is connected, and changed later only by the server's
+    own key; never over MCP or by an automation."""
 
 
 class GitHubToken(BaseModel):
@@ -678,7 +681,9 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "list_pulls",
         title="List pull requests",
-        hints=OperationHints(read_only=True, idempotent=True, open_world=True),
+        hints=OperationHints(
+            read_only=True, idempotent=True, open_world=True, resource=account_resource
+        ),
         fan_out=True,
         ui=UISpec(group="Pulls", order=0),
     )
@@ -701,7 +706,13 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "get_pull",
         title="Read a pull request",
-        hints=OperationHints(read_only=True, idempotent=True, open_world=True),
+        hints=OperationHints(
+            read_only=True,
+            idempotent=True,
+            open_world=True,
+            resource=account_resource,
+            narrow="github.pull",
+        ),
         ui=UISpec(group="Pulls", order=1),
     )
     async def get_pull(
@@ -730,7 +741,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "open_pull",
         title="Open a pull request",
-        hints=OperationHints(open_world=True, idempotent=True),
+        hints=OperationHints(open_world=True, idempotent=True, resource=account_resource),
         ui=UISpec(group="Pulls", order=2),
     )
     async def open_pull(
@@ -776,7 +787,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "comment",
         title="Comment on a pull request",
-        hints=OperationHints(open_world=True),
+        hints=OperationHints(open_world=True, resource=account_resource),
         ui=UISpec(group="Pulls", order=3),
     )
     async def comment(
@@ -790,7 +801,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "rerun_checks",
         title="Rerun a pull's failed checks",
-        hints=OperationHints(open_world=True),
+        hints=OperationHints(open_world=True, resource=account_resource),
         ui=UISpec(group="Checks", order=0),
     )
     async def rerun_checks(
@@ -816,7 +827,9 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
     @integration_operation(
         "merge_pull",
         title="Merge a pull request",
-        hints=OperationHints(destructive=True, open_world=True, admin=True, mcp=False),
+        hints=OperationHints(
+            destructive=True, open_world=True, admin=True, mcp=False, resource=account_resource
+        ),
         ui=UISpec(group="Merge", order=0),
     )
     async def merge_pull(

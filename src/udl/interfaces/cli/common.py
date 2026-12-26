@@ -283,15 +283,14 @@ def run[T](
         if runtime.hub is not None and not local:
             from udl.interfaces.remote import open_remote
 
-            workspace = runtime.workspace or "default"
-            called = current_workspace.set(workspace)
-            try:
-                async with open_remote(
-                    chosen, runtime.make_service, runtime.hub, runtime.workspace
-                ) as remote:
+            async with open_remote(
+                chosen, runtime.make_service, runtime.hub, runtime.workspace
+            ) as remote:
+                called = current_workspace.set(remote.workspace or "default")
+                try:
                     return await work(remote)
-            finally:
-                current_workspace.reset(called)
+                finally:
+                    current_workspace.reset(called)
         if not chosen.hub.enabled and runtime.workspace not in (None, "default"):
             error = not_a_hub(runtime.workspace)
             raise ConfigError(

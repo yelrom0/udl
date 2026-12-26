@@ -80,6 +80,7 @@ RECORD_KINDS: Final[dict[str, type[Record]]] = {}
 # The modules that define udl's own kinds (each kind registers itself as it is defined), loaded
 # as soon as the kinds are asked for, so a database knows them all.
 _UDL_KINDS: Final = (
+    "udl.audit.models",
     "udl.automations.events",
     "udl.automations.subscriptions",
     "udl.plugins.actions.base",
@@ -124,6 +125,9 @@ class Record(SQLModel):
     unique: ClassVar[tuple[tuple[str, ...], ...]] = ()
     scope: ClassVar[RecordScope] = RecordScope.CONFIG
     sync: ClassVar[SyncRule] = SyncRule.ALWAYS
+    # An append-only kind's records may be stored once and never overwritten or deleted (except
+    # by a prune past keep_until); the manager and the SQL triggers both refuse it.
+    append_only: ClassVar[bool] = False
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4)
     created_at: AwareDatetime = Field(default_factory=utcnow)
@@ -169,6 +173,22 @@ class Record(SQLModel):
                 )
             annotation = cls.model_fields[name].rebuild_annotation()
             found[name] = TypeAdapter[Any](annotation).validate_python(value)
+        return found
+
+    @classmethod
+    def among(cls, values: Mapping[str, frozenset[Any]]) -> dict[str, frozenset[Any]]:
+        """`values` (a RecordQuery's among) as the indexed fields' types, each a set of values.
+        Raises ValueError for a field that is not indexed, or a value it cannot have."""
+        found: dict[str, frozenset[Any]] = {}
+        for name, options in values.items():
+            if name not in cls.indexed:
+                raise ValueError(
+                    f"{cls.kind} records are not looked up by {name!r} "
+                    f"(only by {', '.join(cls.indexed) or 'their id'})"
+                )
+            annotation = cls.model_fields[name].rebuild_annotation()
+            adapter = TypeAdapter[Any](annotation)
+            found[name] = frozenset(adapter.validate_python(one) for one in options)
         return found
 
     @classmethod
@@ -276,6 +296,8 @@ class RecordQuery(BaseModel):
 
     where: dict[str, Any] = pydantic.Field(default_factory=dict[str, Any])
     """Only those whose indexed fields have these values (None: those without one)."""
+    among: dict[str, frozenset[Any]] = pydantic.Field(default_factory=dict[str, frozenset[Any]])
+    """Only those whose indexed fields have one of these values (an empty set finds nothing)."""
     before: dict[str, AwareDatetime] = pydantic.Field(default_factory=dict[str, AwareDatetime])
     """Only those whose indexed time fields are before these times."""
     since: AwareDatetime | None = None
@@ -286,6 +308,8 @@ class RecordQuery(BaseModel):
     """At most this many."""
     offset: NonNegativeInt = 0
     """Skip this many first."""
+    order_by: str | None = None
+    """An indexed field to list by, newest (largest) first, instead of created_at."""
 
     def page[T](self, items: list[T]) -> list[T]:
         """The page of `items` (already filtered and in order) that this query asks for."""
@@ -297,6 +321,18 @@ class RecordQuery(BaseModel):
         databases is asked for, to merge their answers)."""
         end = None if self.limit is None else self.offset + self.limit
         return self.model_copy(update={"offset": 0, "limit": end})
+
+    def order_field(self, kind: type[Record]) -> str | None:
+        """The indexed field to order by, or None for created_at; raises ValueError for a
+        field the kind is not looked up by."""
+        if self.order_by is None:
+            return None
+        if self.order_by not in kind.indexed:
+            raise ValueError(
+                f"{kind.kind} records are not looked up by {self.order_by!r} "
+                f"(only by {', '.join(kind.indexed) or 'their id'})"
+            )
+        return self.order_by
 
 
 def newest_first(record: Record) -> tuple[datetime, uuid.UUID]:

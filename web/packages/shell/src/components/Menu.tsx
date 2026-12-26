@@ -25,6 +25,9 @@ function Count({ count }: { count: number | undefined }) {
 	);
 }
 
+/** Pages asked for early (45.16), and when each was last asked: once per five seconds. */
+const asked = new Map<string, number>();
+
 function MenuLink({
 	page,
 	settingsActive,
@@ -36,6 +39,32 @@ function MenuLink({
 }) {
 	const active =
 		page.settingsEntry === true ? (settingsActive ? "menu-active" : undefined) : undefined;
+	const timer = useRef<number | null>(null);
+	const stop = () => {
+		if (timer.current !== null) {
+			window.clearTimeout(timer.current);
+			timer.current = null;
+		}
+	};
+	const ask = (touch: boolean) => {
+		stop();
+		if (touch) {
+			return;
+		}
+		const key = `${page.plugin.name}:${page.to}`;
+		timer.current = window.setTimeout(() => {
+			timer.current = null;
+			const now = Date.now();
+			const last = asked.get(key);
+			if (last !== undefined && now - last < 5000) {
+				return;
+			}
+			asked.set(key, now);
+			window.dispatchEvent(
+				new CustomEvent("udl:prefetch", { detail: { plugin: page.plugin.name, to: page.to } }),
+			);
+		}, 80);
+	};
 	return (
 		<li key={`${page.plugin.name}:${page.to}`}>
 			<Link
@@ -43,6 +72,10 @@ function MenuLink({
 				className={active}
 				activeProps={{ className: "menu-active" }}
 				onClick={onNavigate}
+				onPointerEnter={(event) => ask(event.pointerType === "touch")}
+				onPointerLeave={stop}
+				onFocus={() => ask(false)}
+				onBlur={stop}
 			>
 				{page.title}
 				<Count count={page.count} />

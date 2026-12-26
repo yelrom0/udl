@@ -16,7 +16,12 @@ host uses, and neither does anything above it.
 
 # System Imports
 import asyncio
+import fnmatch
 import logging
+import os
+import pwd
+import shutil
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 # Package Imports
@@ -28,7 +33,7 @@ from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import DoesNotExist, NotAllowed
 from udl.hosts.models import HostCheck, HostInfo, HostList, SetHostRequest, ToolStatus
-from udl.hosts.shell import LOCAL, Host, HostShell, shell_for
+from udl.hosts.shell import LOCAL, SSH_CONFIG, Host, HostShell, HostTransport, shell_for
 
 if TYPE_CHECKING:
     from udl.core.service import UDLService
@@ -155,14 +160,57 @@ class Hosts:
     async def check(self, name: str) -> HostCheck:
         """Run `uname -a` on the host, then look for the tools the runners need: whether udl can
         act there at all, and what it has."""
-        shell = await self.shell(name)
+        self._service.require_local()
+        host = await self.get(name)
+        if host.transport is HostTransport.SSH and shutil.which("ssh") is None:
+            return HostCheck(
+                host=name,
+                ok=False,
+                problem=(
+                    "ssh is not installed on this machine, so udl cannot reach another computer. "
+                    "Install an SSH client (the udl image includes one)."
+                ),
+            )
+        shell = self.shell_of(host)
         try:
             uname = await shell.run(["uname", "-a"])
         except Exception as e:  # noqa: BLE001 - (any failure is reported, not raised)
-            return HostCheck(host=name, ok=False, problem=str(e))
+            said = str(e)
+            if host.transport is HostTransport.SSH:
+                problem = self._ssh_failure(host, said)
+                if problem is not None:
+                    return HostCheck(host=name, ok=False, problem=problem)
+            return HostCheck(host=name, ok=False, problem=said)
         return HostCheck(
             host=name, ok=True, uname=uname.stdout.strip(), tools=await self.tools(shell)
         )
+
+    @staticmethod
+    def _ssh_failure(host: Host, said: str) -> str | None:
+        """What an SSH failure means, in words, or None to keep ssh's own words: a refused key,
+        or an unresolved name that has no Host entry in the ssh config. Only a connection that
+        ssh itself refused is explained (its messages start with `Could not reach the host over
+        SSH`); a command that ran on a reached host keeps its own words. The connection is always
+        tried first, since ssh also reaches a host through an Include, a Match block, Host * or
+        a plain name or address; Include files are not read here, so the answer says so."""
+        if not said.startswith("Could not reach the host over SSH"):
+            return None
+        ssh_name = host.ssh or host.name
+        if "Permission denied (" in said:
+            return (
+                f"The SSH key for {ssh_name!r} was refused by the host (Permission denied)."
+                f" Put the key's public half in the other computer's authorized_keys, and"
+                f" check IdentityFile in {_ssh_config_path()}."
+            )
+        if "Could not resolve hostname" in said:
+            config = _ssh_config_path()
+            if _ssh_config_names(ssh_name, config) is False:
+                return (
+                    f"The name {ssh_name!r} has no 'Host {ssh_name}' entry in {config} "
+                    f"(included files are not read): add one there (with HostName, User and "
+                    f"IdentityFile). ssh said: {said}"
+                )
+        return None
 
     @staticmethod
     async def tools(shell: HostShell) -> list[ToolStatus]:
@@ -180,3 +228,40 @@ class Hosts:
             first = result.stdout.strip().splitlines()
             found.append(ToolStatus(name=tool, found=True, version=first[0] if first else None))
         return found
+
+
+def _ssh_config_path() -> Path:
+    """The ssh config udl's ssh reads: UDL_SSH_CONFIG when set, else ~/.ssh/config (from the
+    passwd entry, as ssh reads it, not $HOME)."""
+    named = os.environ.get(SSH_CONFIG)
+    if named:
+        return Path(named)
+    return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".ssh" / "config"
+
+
+def _ssh_config_names(name: str, config: Path) -> bool | None:
+    """Whether `config` has a Host entry naming `name` (a wildcard `*` alone is not a name, and
+    a negated pattern excludes a host). None when the config cannot be read (no permission, a
+    folder). Include files are not read."""
+    try:
+        text = config.read_text(errors="replace")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        parts = line.split(None, 1)
+        if len(parts) != 2 or parts[0].lower() != "host":
+            continue
+        matched = False
+        excluded = False
+        for pattern in parts[1].split():
+            if pattern.startswith("!"):
+                if fnmatch.fnmatchcase(name, pattern[1:]):
+                    excluded = True
+            elif pattern != "*" and fnmatch.fnmatchcase(name, pattern):
+                matched = True
+        if matched and not excluded:
+            return True
+    return False

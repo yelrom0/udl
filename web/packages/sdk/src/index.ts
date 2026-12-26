@@ -82,12 +82,14 @@ export type EventSource = {
 export type UIContext = {
 	/** The shell's typed API client (18.2), on the shell's own session. */
 	api: unknown;
-	/** Calls any operation by name: what an operation a plugin's plugin adds is reached by. */
+	/** Calls any operation by name: what an operation a plugin's plugin adds is reached by.
+	 * A failed call throws an error carrying udl's `status` and `info` (`code`, `message`, `hint`). */
 	call(name: string, request?: JsonObject): Promise<JsonValue>;
 	/** The shared live connection. */
 	events: EventSource;
 	theme: Theme;
-	/** The shell's stores, by name (`runs`, `downloads`, `plugins`, `toasts`). */
+	/** The shell's stores, by name (`runs`, `downloads`, `plugins`, `toasts`, `person`).
+	 * `person` is `{ id: string | null }`: the signed-in person's id (or `"key"`), null signed out. */
 	stores: Readonly<Record<string, Store>>;
 	navigate(to: string): void;
 	/** Put a live count on one of this plugin's own nav entries, or take it off with `null`
@@ -219,6 +221,14 @@ export type ResultViewProps = {
 	value: JsonValue;
 };
 
+/** One row's actions, added beside the generated columns of an operation's result (57.9). */
+export type RowActionsProps = {
+	/** The operation whose result this row belongs to. */
+	operation: GuidedOperation;
+	/** The row as udl answered it (or the single object of a details view). */
+	row: JsonObject;
+};
+
 /** What a plugin draws in the navbar, beside the theme switch (29.16): `Component` gives it the
  * page's own context, so it asks for nothing of its own — and it is drawn on every page. */
 export type HeaderProps = Record<never, never>;
@@ -240,6 +250,8 @@ export type UIPluginSpec = {
 	operationViews?: Record<string, Mount<OperationViewProps>>;
 	/** The operations whose result it draws (its manifest's `resultViews`, a `*` prefix too). */
 	resultViews?: Record<string, Mount<ResultViewProps>>;
+	/** The operations whose result rows get an extra action column (57.9). */
+	rowActions?: Record<string, Mount<RowActionsProps>>;
 	/** Its field widgets, by the name a field's `x-udl-ui.widget` asks for (24.7). */
 	fieldWidgets?: Record<string, Mount<FieldWidgetProps>>;
 };

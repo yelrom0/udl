@@ -34,9 +34,10 @@ from support.interfaces import Harness
 from support.people import BROWSER_ONLY_OPERATIONS
 from udl.config import APISettings, AutomationsSettings, Settings, data_dir
 from udl.core.jobs import InstanceLock
+from udl.core.models import Deleted
 from udl.core.operations import Operation, OperationRegistry
 from udl.core.service import UDLService
-from udl.db.records import RecordQuery
+from udl.db.records import Record, RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.operations import browser_hint, hub_operations
 from udl.hub.records import Workspace, WorkspaceStatus
@@ -49,6 +50,8 @@ from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE_
 from udl.people.lockout import Lockout
 from udl.people.operations import InviteLink, SignInResetLink, TokenIssued
 from udl.people.records import (
+    Group,
+    GroupMember,
     Membership,
     OAuthClient,
     OAuthClientSource,
@@ -1001,6 +1004,14 @@ def matrix_request(name: str, caller: str) -> tuple[str, str, MatrixKwargs]:
         return "GET", "/hub/oauth/clients", {}
     if name == "delete_oauth_client":
         return "DELETE", "/hub/oauth/clients", {"params": {"client_id": "https://app.example/c"}}
+    if name == "get_audit_status":
+        return "GET", "/hub/audit", {}
+    if name == "set_audit_enabled":
+        return "POST", "/hub/audit", {"json": {"enabled": False}}
+    if name == "get_audit_entry":
+        return "GET", "/hub/audit/entries/1", {}
+    if name == "set_audit_choices":
+        return "POST", "/hub/audit/choices", {"json": {"request": True}}
     if name == "set_oauth_client":
         return (
             "PATCH",
@@ -1030,6 +1041,10 @@ HUB_ONLY = {
     "list_oauth_clients",
     "delete_oauth_client",
     "set_oauth_client",
+    "get_audit_status",
+    "set_audit_enabled",
+    "get_audit_entry",
+    "set_audit_choices",
 }
 WORKSPACE_ADMIN = {
     "invite_user",
@@ -1038,6 +1053,7 @@ WORKSPACE_ADMIN = {
     "set_membership",
     "remove_member",
 }
+WORKSPACE_READ: set[str] = set()
 OWN = {
     "get_me",
     "list_access_notices",
@@ -1136,16 +1152,16 @@ async def test_every_people_operation_and_caller_over_the_api(hub: Hub) -> None:
             "hub_admin": (hank_session, ALL_OPS),
             "workspace_owner": (carol_session, WORKSPACE_ADMIN | OWN | {"list_users"}),
             "workspace_admin": (alice_session, WORKSPACE_ADMIN | OWN | {"list_users"}),
-            "member": (erin_session, OWN | {"list_users"}),
+            "member": (erin_session, OWN | {"list_users"} | WORKSPACE_READ),
             "guest": (frank_session, OWN),
             "other_workspace": (gina_session, OWN),
             "token_read": (
                 {"Authorization": f"Bearer {alice_read}", "X-UDL-Workspace": "a"},
-                {"get_me", "list_users", "list_invites"},
+                {"get_me", "list_users", "list_invites"} | WORKSPACE_READ,
             ),
             "token_write": (
                 {"Authorization": f"Bearer {alice_write}", "X-UDL-Workspace": "a"},
-                {"get_me", "list_users", "list_invites"},
+                {"get_me", "list_users", "list_invites"} | WORKSPACE_READ,
             ),
             "token_admin": (
                 {"Authorization": f"Bearer {alice_admin}", "X-UDL-Workspace": "a"},
@@ -1568,12 +1584,1064 @@ async def test_generated_ui_lists_the_four_hub_pages(hub: Hub) -> None:
         assert token_props["user"]["x-udl-ui"]["advanced"] is True
 
 
+async def test_groups_are_managed_through_the_api_and_events_say_who_changed(hub: Hub) -> None:
+    from udl.automations.events import EventRecord
+
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        made = await client.put(
+            "/groups/editors",
+            json={"title": "Editors", "description": "People who edit"},
+            headers=a,
+        )
+        assert made.status_code == 200, made.text
+        assert made.json()["name"] == "editors"
+        assert made.json()["title"] == "Editors"
+        assert made.json()["members"] == []
+
+        added = await client.post(
+            "/groups/editors/members",
+            json={"member": "user:alice"},
+            headers=a,
+        )
+        assert added.status_code in (200, 201), added.text
+        assert added.json()["member"] == "user:alice"
+
+        shown = await client.get("/groups/editors", headers=a)
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == ["user:alice"]
+
+        listed = await client.get("/groups", headers=a)
+        assert listed.status_code == 200, listed.text
+        assert [one["name"] for one in listed.json()["groups"]] == ["editors"]
+
+        changed = await client.put("/groups/editors", json={"title": "Writers"}, headers=a)
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["title"] == "Writers"
+        assert changed.json()["description"] == "People who edit"
+
+        removed = await client.delete("/groups/editors/members/user:alice", headers=a)
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["removed"] is True
+
+        deleted = await client.delete("/groups/editors", headers=a)
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted"] is True
+
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("a")
+        events = await service.db.list_records(
+            EventRecord, RecordQuery(where={"type": "people.group.changed"})
+        )
+        assert any(
+            event.data.get("added") == ["user:alice"] and event.data.get("removed") == []
+            for event in events
+        )
+        assert any(
+            event.data.get("added") == [] and event.data.get("removed") == ["user:alice"]
+            for event in events
+        )
+
+
+async def test_groups_refuse_an_outsider_and_a_nested_group(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (await client.put("/groups/editors", json={}, headers=a)).status_code == 200
+        outsider = await client.post(
+            "/groups/editors/members",
+            json={"member": "user:nobody"},
+            headers=a,
+        )
+        assert outsider.status_code == 403, outsider.text
+        nested = await client.post(
+            "/groups/editors/members",
+            json={"member": "group:other"},
+            headers=a,
+        )
+        assert nested.status_code == 403, nested.text
+        assert "nest" in nested.text.lower()
+
+
+async def test_removing_a_member_takes_them_out_of_groups(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (await client.put("/groups/editors", json={}, headers=a)).status_code == 200
+        assert (
+            await client.post(
+                "/groups/editors/members",
+                json={"member": "user:alice"},
+                headers=a,
+            )
+        ).status_code in (200, 201)
+        removed = await client.delete("/hub/members/alice", params={"workspace": "a"})
+        assert removed.status_code == 200, removed.text
+        shown = await client.get("/groups/editors", headers=a)
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == []
+
+
+async def test_leaving_a_suspended_workspace_takes_the_member_out_of_its_groups(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (await client.put("/groups/editors", json={}, headers=a)).status_code == 200
+        assert (
+            await client.post(
+                "/groups/editors/members",
+                json={"member": "user:alice"},
+                headers=a,
+            )
+        ).status_code in (200, 201)
+        suspended = await client.post("/hub/workspaces/a/suspend")
+        assert suspended.status_code == 200, suspended.text
+        removed = await client.delete("/hub/members/alice", params={"workspace": "a"})
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["removed"] is True
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        assert (
+            await services.hub.list_records(GroupMember, RecordQuery(where={"workspace": "a"}))
+            == []
+        )
+        assert (
+            await services.hub.list_records(
+                Membership, RecordQuery(where={"workspace": "a", "user": "alice"})
+            )
+            == []
+        )
+
+
+async def test_leaving_a_workspace_whose_service_cannot_start_takes_the_member_out_of_its_groups(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with hub.client() as client:
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        await services.hub.upsert_record(Workspace(name="b"))
+        await services.hub.upsert_record(Membership(user="alice", workspace="b", role=Role.ADMIN))
+        await services.hub.upsert_record(Group(workspace="b", name="editors"))
+        await services.hub.upsert_record(
+            GroupMember(workspace="b", group="editors", member="user:alice")
+        )
+        original = UDLService.start
+
+        async def failing_start(self: UDLService) -> None:
+            if self.workspace == "b":
+                raise RuntimeError("this workspace cannot start")
+            await original(self)
+
+        monkeypatch.setattr(UDLService, "start", failing_start)
+        removed = await client.delete("/hub/members/alice", params={"workspace": "b"})
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["removed"] is True
+        assert (
+            await services.hub.list_records(GroupMember, RecordQuery(where={"workspace": "b"}))
+            == []
+        )
+        assert (
+            await services.hub.list_records(
+                Membership, RecordQuery(where={"workspace": "b", "user": "alice"})
+            )
+            == []
+        )
+
+
+async def test_a_refused_removal_of_the_last_owner_leaves_the_groups_as_they_were(
+    hub: Hub,
+) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        existing = (
+            await services.hub.list_records(
+                Membership, RecordQuery(where={"workspace": "a", "user": "alice"})
+            )
+        )[0]
+        await services.hub.upsert_record(existing.model_copy(update={"role": Role.OWNER}))
+        assert (await client.put("/groups/editors", json={}, headers=a)).status_code == 200
+        assert (
+            await client.post("/groups/editors/members", json={"member": "user:alice"}, headers=a)
+        ).status_code in (200, 201)
+        refused = await client.delete("/hub/members/alice", params={"workspace": "a"})
+        assert refused.status_code == 403, refused.text
+        shown = await client.get("/groups/editors", headers=a)
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == ["user:alice"]
+
+
+async def test_a_member_removal_failing_after_the_group_step_leaves_less_and_a_retry_finishes(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (await client.put("/groups/editors", json={}, headers=a)).status_code == 200
+        assert (
+            await client.post("/groups/editors/members", json={"member": "user:alice"}, headers=a)
+        ).status_code in (200, 201)
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        hubdb = services.hub
+        original = hubdb.delete_record
+        failed = False
+
+        async def failing_delete[R: Record](kind: type[R], record_id: Any) -> bool:
+            nonlocal failed
+            if kind is Membership and not failed:
+                failed = True
+                raise RuntimeError("the membership write failed")
+            return await original(kind, record_id)
+
+        monkeypatch.setattr(hubdb, "delete_record", failing_delete)
+        with pytest.raises(RuntimeError, match="membership write failed"):
+            await client.delete("/hub/members/alice", params={"workspace": "a"})
+        shown = await client.get("/groups/editors", headers=a)
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == []
+        assert (
+            await hubdb.list_records(
+                Membership, RecordQuery(where={"workspace": "a", "user": "alice"})
+            )
+            != []
+        )
+        retry = await client.delete("/hub/members/alice", params={"workspace": "a"})
+        assert retry.status_code == 200, retry.text
+        assert retry.json()["removed"] is True
+        assert (
+            await hubdb.list_records(
+                Membership, RecordQuery(where={"workspace": "a", "user": "alice"})
+            )
+            == []
+        )
+
+
+async def test_deleting_an_agent_failing_after_the_group_step_leaves_less_and_a_retry_finishes(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub.registry.register(APPS, Orch)
+    async with hub.client() as client:
+        assert (await client.put("/groups/editors", json={})).status_code == 200
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("default")
+        agents = AgentRecords(AppRecords(service.db))
+        await agents.save_agent(
+            AgentRecord.model_validate({"name": "bot", "title": "Bot", "runner": "fake"})
+        )
+        added = await client.post("/groups/editors/members", json={"member": "agent:bot"})
+        assert added.status_code in (200, 201), added.text
+        original = AgentRecords.delete_agent
+        failed = False
+
+        async def failing_delete(self: AgentRecords, name: str) -> bool:
+            nonlocal failed
+            if name == "bot" and not failed:
+                failed = True
+                raise RuntimeError("the agent write failed")
+            return await original(self, name)
+
+        monkeypatch.setattr(AgentRecords, "delete_agent", failing_delete)
+        with pytest.raises(RuntimeError, match="agent write failed"):
+            await service.call("orch_delete_agent", {"name": "bot"})
+        shown = await client.get("/groups/editors")
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == []
+        assert await agents.agent("bot") is not None
+        retry = await service.call("orch_delete_agent", {"name": "bot"})
+        assert isinstance(retry, Deleted)
+        assert retry.deleted is True
+        assert await agents.agent("bot") is None
+
+
+async def test_removing_a_member_says_group_changed_once_per_group_with_names_only(
+    hub: Hub,
+) -> None:
+    from udl.automations.events import EventRecord
+
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        for group in ("editors", "writers"):
+            assert (await client.put(f"/groups/{group}", json={}, headers=a)).status_code == 200
+            assert (
+                await client.post(
+                    f"/groups/{group}/members", json={"member": "user:alice"}, headers=a
+                )
+            ).status_code in (200, 201)
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("a")
+        before = {
+            event.id
+            for event in await service.db.list_records(
+                EventRecord, RecordQuery(where={"type": "people.group.changed"})
+            )
+        }
+        removed = await client.delete("/hub/members/alice", params={"workspace": "a"})
+        assert removed.status_code == 200, removed.text
+        after = await service.db.list_records(
+            EventRecord, RecordQuery(where={"type": "people.group.changed"})
+        )
+        new = [event for event in after if event.id not in before]
+        assert sorted(
+            (event.data["group"], event.data["added"], event.data["removed"]) for event in new
+        ) == [
+            ("editors", [], ["user:alice"]),
+            ("writers", [], ["user:alice"]),
+        ]
+        assert all(event.data["workspace"] == "a" for event in new)
+        assert all(set(event.data) == {"workspace", "group", "added", "removed"} for event in new)
+
+
+async def test_deleting_an_agent_says_group_changed_once_per_group_with_names_only(
+    hub: Hub,
+) -> None:
+    from udl.automations.events import EventRecord
+
+    hub.registry.register(APPS, Orch)
+    async with hub.client() as client:
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("default")
+        agents = AgentRecords(AppRecords(service.db))
+        await agents.save_agent(
+            AgentRecord.model_validate({"name": "bot", "title": "Bot", "runner": "fake"})
+        )
+        for group in ("editors", "writers"):
+            assert (await client.put(f"/groups/{group}", json={})).status_code == 200
+            assert (
+                await client.post(f"/groups/{group}/members", json={"member": "agent:bot"})
+            ).status_code in (200, 201)
+        before = {
+            event.id
+            for event in await service.db.list_records(
+                EventRecord, RecordQuery(where={"type": "people.group.changed"})
+            )
+        }
+        deleted = await service.call("orch_delete_agent", {"name": "bot"})
+        assert isinstance(deleted, Deleted)
+        assert deleted.deleted is True
+        after = await service.db.list_records(
+            EventRecord, RecordQuery(where={"type": "people.group.changed"})
+        )
+        new = [event for event in after if event.id not in before]
+        assert sorted(
+            (event.data["group"], event.data["added"], event.data["removed"]) for event in new
+        ) == [
+            ("editors", [], ["agent:bot"]),
+            ("writers", [], ["agent:bot"]),
+        ]
+        assert all(event.data["workspace"] == "default" for event in new)
+        assert all(set(event.data) == {"workspace", "group", "added", "removed"} for event in new)
+
+
+async def test_deleting_an_agent_takes_it_out_of_groups(hub: Hub) -> None:
+    hub.registry.register(APPS, Orch)
+    async with hub.client() as client:
+        assert (await client.put("/groups/editors", json={})).status_code == 200
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("default")
+        await AgentRecords(AppRecords(service.db)).save_agent(
+            AgentRecord.model_validate({"name": "bot", "title": "Bot", "runner": "fake"})
+        )
+        added = await client.post(
+            "/groups/editors/members",
+            json={"member": "agent:bot"},
+        )
+        assert added.status_code in (200, 201), added.text
+        deleted = await service.call("orch_delete_agent", {"name": "bot"})
+        assert isinstance(deleted, Deleted)
+        assert deleted.deleted is True
+        shown = await client.get("/groups/editors")
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == []
+
+
+async def test_deleting_an_agent_gone_already_takes_it_out_of_groups(hub: Hub) -> None:
+    hub.registry.register(APPS, Orch)
+    async with hub.client() as client:
+        assert (await client.put("/groups/editors", json={})).status_code == 200
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("default")
+        agents = AgentRecords(AppRecords(service.db))
+        await agents.save_agent(
+            AgentRecord.model_validate({"name": "bot", "title": "Bot", "runner": "fake"})
+        )
+        added = await client.post("/groups/editors/members", json={"member": "agent:bot"})
+        assert added.status_code in (200, 201), added.text
+        assert await agents.delete_agent("bot") is True
+        again = await service.call("orch_delete_agent", {"name": "bot"})
+        assert isinstance(again, Deleted)
+        assert again.deleted is False
+        shown = await client.get("/groups/editors")
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == []
+
+
+def test_the_cli_groups_commands_work_on_a_hub(tmp_path: Path) -> None:
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    asyncio.run(seeded.seed())
+    base = ["--config", str(config), "-W", "a", "groups"]
+
+    made = runner.invoke(cli_app, [*base, "set", "editors", "--title", "Editors", "--json"])
+    assert made.exit_code == 0, made.output
+    assert json.loads(made.output)["name"] == "editors"
+
+    added = runner.invoke(cli_app, [*base, "add", "editors", "user:alice", "--json"])
+    assert added.exit_code == 0, added.output
+    assert json.loads(added.output)["member"] == "user:alice"
+
+    shown = runner.invoke(cli_app, [*base, "show", "editors", "--json"])
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.output)["members"] == ["user:alice"]
+
+    listed = runner.invoke(cli_app, [*base, "--json"])
+    assert listed.exit_code == 0, listed.output
+    assert [one["name"] for one in json.loads(listed.output)["groups"]] == ["editors"]
+
+    removed = runner.invoke(cli_app, [*base, "remove", "editors", "user:alice", "--json"])
+    assert removed.exit_code == 0, removed.output
+    assert json.loads(removed.output)["removed"] is True
+
+    deleted = runner.invoke(cli_app, [*base, "rm", "editors", "--json"])
+    assert deleted.exit_code == 0, deleted.output
+    assert json.loads(deleted.output)["deleted"] is True
+
+
+def test_the_cli_groups_commands_work_on_a_standalone_udl(tmp_path: Path) -> None:
+    from support.cli import CLI
+    from support.interfaces import Harness
+
+    cli = CLI(Harness(tmp_path))
+    made = cli("groups", "set", "editors", "--title", "Editors", "--json")
+    assert made.exit_code == 0, made.output
+    assert json.loads(made.output)["name"] == "editors"
+    added = cli("groups", "add", "editors", "user:owner", "--json")
+    assert added.exit_code == 0, added.output
+    assert json.loads(added.output)["member"] == "user:owner"
+    shown = cli("groups", "show", "editors", "--json")
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.output)["members"] == ["user:owner"]
+    listed = cli("groups", "--json")
+    assert listed.exit_code == 0, listed.output
+    assert [one["name"] for one in json.loads(listed.output)["groups"]] == ["editors"]
+    removed = cli("groups", "remove", "editors", "user:owner", "--json")
+    assert removed.exit_code == 0, removed.output
+    assert json.loads(removed.output)["removed"] is True
+    deleted = cli("groups", "rm", "editors", "--json")
+    assert deleted.exit_code == 0, deleted.output
+    assert json.loads(deleted.output)["deleted"] is True
+
+
+def test_the_cli_group_with_a_person_and_agent_loses_the_agent_when_deleted(tmp_path: Path) -> None:
+    from support.cli import CLI
+    from support.interfaces import Harness
+
+    harness = Harness(tmp_path)
+    harness.registry.register(APPS, Orch)
+
+    async def seed(db: Any) -> None:
+        await db.upsert_record(
+            AgentRecord.model_validate({"name": "bot", "title": "Bot", "runner": "fake"})
+        )
+
+    harness.seed(seed)
+    cli = CLI(harness)
+    made = cli("groups", "set", "editors", "--json")
+    assert made.exit_code == 0, made.output
+    person = cli("groups", "add", "editors", "user:owner", "--json")
+    assert person.exit_code == 0, person.output
+    agent = cli("groups", "add", "editors", "agent:bot", "--json")
+    assert agent.exit_code == 0, agent.output
+    shown = cli("groups", "show", "editors", "--json")
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.output)["members"] == ["agent:bot", "user:owner"]
+    deleted = cli("orch", "agents", "rm", "bot", "--json")
+    assert deleted.exit_code == 0, deleted.output
+    shown = cli("groups", "show", "editors", "--json")
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.output)["members"] == ["user:owner"]
+
+
+async def test_groups_are_managed_through_the_api_on_a_standalone_udl(tmp_path: Path) -> None:
+    from support.api import client_for
+    from support.interfaces import Harness
+
+    harness = Harness(tmp_path)
+    async with client_for(harness) as client:
+        made = await client.put("/groups/editors", json={"title": "Editors"})
+        assert made.status_code == 200, made.text
+        assert made.json()["name"] == "editors"
+        added = await client.post("/groups/editors/members", json={"member": "user:owner"})
+        assert added.status_code in (200, 201), added.text
+        shown = await client.get("/groups/editors")
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["members"] == ["user:owner"]
+        listed = await client.get("/groups")
+        assert listed.status_code == 200, listed.text
+        assert [one["name"] for one in listed.json()["groups"]] == ["editors"]
+        removed = await client.delete("/groups/editors/members/user:owner")
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["removed"] is True
+        deleted = await client.delete("/groups/editors")
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted"] is True
+
+
+async def test_roles_bindings_and_rules_are_managed_through_the_api(hub: Hub) -> None:
+    from udl.automations.events import EventRecord
+
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        listed = await client.get("/roles", headers=a)
+        assert listed.status_code == 200, listed.text
+        built_in = {one["name"]: one["built_in"] for one in listed.json()["roles"]}
+        assert built_in["owner"] is True
+        assert built_in["admin"] is True
+        assert built_in["member"] is True
+        assert built_in["guest"] is True
+
+        made = await client.put(
+            "/roles/reviewer",
+            json={
+                "title": "Reviewer",
+                "description": "May merge in one project",
+                "statements": [
+                    {
+                        "effect": "allow",
+                        "permissions": ["decide.merge"],
+                        "resources": ["workspace"],
+                    }
+                ],
+            },
+            headers=a,
+        )
+        assert made.status_code == 200, made.text
+        assert made.json()["name"] == "reviewer"
+        assert made.json()["built_in"] is False
+        assert made.json()["title"] == "Reviewer"
+
+        listed = await client.get("/roles", headers=a)
+        assert listed.status_code == 200, listed.text
+        roles = {one["name"]: one for one in listed.json()["roles"]}
+        assert roles["reviewer"]["built_in"] is False
+
+        assert (await client.put("/groups/reviewers", json={}, headers=a)).status_code == 200
+        assert (
+            await client.post("/groups/reviewers/members", json={"member": "user:alice"}, headers=a)
+        ).status_code in (200, 201)
+
+        bound = await client.post(
+            "/bindings",
+            json={"subject": "group:reviewers", "role": "reviewer", "resource": "project:udl"},
+            headers=a,
+        )
+        assert bound.status_code == 200, bound.text
+        assert bound.json()["subject"] == "group:reviewers"
+        assert bound.json()["role"] == "reviewer"
+        assert bound.json()["resource"] == "project:udl"
+
+        bindings = await client.get("/bindings", params={"subject": "group:reviewers"}, headers=a)
+        assert bindings.status_code == 200, bindings.text
+        assert [one["role"] for one in bindings.json()["bindings"]] == ["reviewer"]
+
+        rule = await client.put(
+            "/rules",
+            json={
+                "subject": "user:bob",
+                "statement": {
+                    "effect": "deny",
+                    "permissions": ["decide.merge"],
+                    "resources": ["project:udl"],
+                },
+                "reason": "Read only in this project.",
+            },
+            headers=a,
+        )
+        assert rule.status_code == 200, rule.text
+        rule_id = rule.json()["id"]
+        assert rule.json()["reason"] == "Read only in this project."
+
+        assert hub.app is not None
+        services: WorkspaceServices = hub.app.state.workspace_services
+        service = await services.get("a")
+        events = await service.db.list_records(
+            EventRecord, RecordQuery(where={"type": "people.access.changed"})
+        )
+        assert events
+        assert all(set(event.data) == {"workspace", "who", "whom", "what"} for event in events)
+        assert all("reason" not in json.dumps(event.data).lower() for event in events)
+        assert not any("Read only" in json.dumps(event.data) for event in events)
+
+        refused = await client.delete("/roles/reviewer", headers=a)
+        assert refused.status_code == 403, refused.text
+        assert "reviewer" in refused.text
+
+        unbound = await client.delete(
+            "/bindings",
+            params={"subject": "group:reviewers", "role": "reviewer", "resource": "project:udl"},
+            headers=a,
+        )
+        assert unbound.status_code == 200, unbound.text
+        assert unbound.json()["removed"] is True
+
+        deleted_rule = await client.delete(f"/rules/{rule_id}", headers=a)
+        assert deleted_rule.status_code == 200, deleted_rule.text
+        assert deleted_rule.json()["deleted"] is True
+
+        deleted_role = await client.delete("/roles/reviewer", headers=a)
+        assert deleted_role.status_code == 200, deleted_role.text
+        assert deleted_role.json()["deleted"] is True
+
+
+async def test_deleting_a_group_bound_by_a_role_refuses_or_forces_the_bindings(
+    hub: Hub,
+) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (
+            await client.put(
+                "/roles/reviewer",
+                json={
+                    "statements": [
+                        {
+                            "effect": "allow",
+                            "permissions": ["decide.merge"],
+                            "resources": ["workspace"],
+                        }
+                    ]
+                },
+                headers=a,
+            )
+        ).status_code == 200
+        assert (await client.put("/groups/reviewers", json={}, headers=a)).status_code == 200
+        assert (
+            await client.post(
+                "/bindings",
+                json={"subject": "group:reviewers", "role": "reviewer", "resource": "project:udl"},
+                headers=a,
+            )
+        ).status_code == 200
+        refused = await client.delete("/groups/reviewers", headers=a)
+        assert refused.status_code == 403, refused.text
+        assert "reviewer" in refused.text
+        forced = await client.delete("/groups/reviewers", params={"force": "true"}, headers=a)
+        assert forced.status_code == 200, forced.text
+        assert forced.json()["deleted"] is True
+        bindings = await client.get("/bindings", params={"subject": "group:reviewers"}, headers=a)
+        assert bindings.status_code == 200, bindings.text
+        assert bindings.json()["bindings"] == []
+
+
+async def test_nobody_gives_what_they_do_not_have(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        token = await client.post(
+            "/hub/tokens",
+            json={"name": "bob-admin", "scopes": ["admin"], "user": "bob", "workspaces": ["a"]},
+        )
+        assert token.status_code == 201, token.text
+        bob = {**a, "Authorization": f"Bearer {token.json()['token']}"}
+        assert (
+            await client.put(
+                "/roles/grantor",
+                json={
+                    "statements": [
+                        {
+                            "effect": "allow",
+                            "permissions": ["people.admin", "decide.merge"],
+                            "resources": ["workspace"],
+                        }
+                    ]
+                },
+                headers=a,
+            )
+        ).status_code == 200
+        assert (
+            await client.post(
+                "/bindings",
+                json={"subject": "user:bob", "role": "grantor", "resource": "workspace"},
+                headers=a,
+            )
+        ).status_code == 200
+        client.headers.pop("X-API-Key", None)
+        allowed = await client.put(
+            "/roles/allowed",
+            json={
+                "statements": [
+                    {
+                        "effect": "allow",
+                        "permissions": ["decide.merge"],
+                        "resources": ["project:udl"],
+                    }
+                ]
+            },
+            headers=bob,
+        )
+        assert allowed.status_code == 200, allowed.text
+        refused = await client.put(
+            "/roles/too-much",
+            json={
+                "statements": [
+                    {
+                        "effect": "allow",
+                        "permissions": ["settings.admin"],
+                        "resources": ["workspace"],
+                    }
+                ]
+            },
+            headers=bob,
+        )
+        assert refused.status_code == 403, refused.text
+        assert "settings.admin" in refused.text
+
+
+def test_the_cli_reviewer_role_merges_in_one_project_and_nowhere_else(tmp_path: Path) -> None:
+    from udl.people.grants import statements_for
+    from udl.people.policy import evaluate
+    from udl.people.principals import Principal, PrincipalKind
+
+    runner = CliRunner()
+    config = write_config(tmp_path)
+    seeded = Hub(tmp_path)
+    asyncio.run(seeded.seed())
+    base = ["--config", str(config), "-W", "a"]
+    statement = json.dumps(
+        {
+            "effect": "allow",
+            "permissions": ["decide.merge"],
+            "resources": ["workspace"],
+        }
+    )
+    made = runner.invoke(
+        cli_app,
+        [
+            *base,
+            "roles",
+            "set",
+            "reviewer",
+            "--title",
+            "Reviewer",
+            "--statements",
+            statement,
+            "--json",
+        ],
+    )
+    assert made.exit_code == 0, made.output
+    assert json.loads(made.output)["name"] == "reviewer"
+    assert runner.invoke(cli_app, [*base, "groups", "set", "reviewers", "--json"]).exit_code == 0
+    added = runner.invoke(cli_app, [*base, "groups", "add", "reviewers", "user:bob", "--json"])
+    assert added.exit_code == 0, added.output
+    bound = runner.invoke(
+        cli_app,
+        [
+            *base,
+            "bindings",
+            "add",
+            "--subject",
+            "group:reviewers",
+            "--role",
+            "reviewer",
+            "--resource",
+            "project:udl",
+            "--json",
+        ],
+    )
+    assert bound.exit_code == 0, bound.output
+
+    async def check() -> None:
+        other = Hub(tmp_path)
+        services = await other.services()
+        try:
+            service = await services.get("a")
+            bob = await statements_for(
+                Principal(kind=PrincipalKind.USER, name="bob"),
+                "a",
+                hub=services.hub,
+                db=service.db,
+                registry=other.registry,
+            )
+            assert evaluate(bob, "decide.merge", "project:udl").allowed
+            assert not evaluate(bob, "decide.merge", "project:other").allowed
+            assert not evaluate(bob, "decide.merge", "workspace").allowed
+        finally:
+            await services.close_all()
+            await services.hub.close()
+
+    asyncio.run(check())
+
+
 async def test_generated_ui_has_no_hub_pages_without_a_hub(tmp_path: Path) -> None:
     # (Standalone udl's generated UI has only its own and its plugins' pages.)
     harness = Harness(tmp_path)
     service = harness.service()
     found = generated(service.operations, harness.registry)
     assert not any(plugin.name.startswith("hub-") for plugin in found.plugins)
+
+
+async def _bob_only_people_admin(client: httpx.AsyncClient, c: httpx.AsyncClient) -> dict[str, str]:
+    token = await c.post(
+        "/hub/tokens",
+        json={"name": "t", "scopes": ["admin"], "user": "bob", "workspaces": ["a"]},
+    )
+    assert token.status_code == 201, token.text
+    bob = {"X-UDL-Workspace": "a", "Authorization": f"Bearer {token.json()['token']}"}
+
+    def st(effect: str, *perms: str, res: str = "workspace") -> dict[str, object]:
+        return {"effect": effect, "permissions": list(perms), "resources": [res]}
+
+    a = {"X-UDL-Workspace": "a"}
+    assert (
+        await c.put(
+            "/roles/people",
+            json={"statements": [st("allow", "people.admin", "people.read")]},
+            headers=a,
+        )
+    ).status_code == 200
+    assert (
+        await c.post(
+            "/bindings",
+            json={"subject": "user:bob", "role": "people", "resource": "workspace"},
+            headers=a,
+        )
+    ).status_code == 200
+    assert (
+        await c.put("/roles/merger", json={"statements": [st("allow", "decide.merge")]}, headers=a)
+    ).status_code == 200
+    assert (await c.put("/groups/mergers", json={}, headers=a)).status_code == 200
+    assert (
+        await c.post(
+            "/bindings",
+            json={"subject": "group:mergers", "role": "merger", "resource": "workspace"},
+            headers=a,
+        )
+    ).status_code == 200
+    return bob
+
+
+async def test_a_person_cannot_join_a_group_that_gives_what_they_lack(hub: Hub) -> None:
+    async with hub.client() as c:
+        a = {"X-UDL-Workspace": "a"}
+        bob = await _bob_only_people_admin(c, c)
+        key = c.headers.pop("X-API-Key")
+        try:
+            joined = await c.post(
+                "/groups/mergers/members", json={"member": "user:bob"}, headers=bob
+            )
+            assert joined.status_code == 403, joined.text
+        finally:
+            c.headers["X-API-Key"] = key
+        members = await c.get("/groups/mergers", headers=a)
+        assert "user:bob" not in [m["member"] for m in members.json().get("members", [])]
+
+
+async def test_a_person_cannot_lift_a_deny_on_themselves_or_leave_a_group_carrying_one(
+    hub: Hub,
+) -> None:
+    async with hub.client() as c:
+        a = {"X-UDL-Workspace": "a"}
+        bob = await _bob_only_people_admin(c, c)
+        st = {"effect": "deny", "permissions": ["ai.write"], "resources": ["workspace"]}
+        rule = await c.put(
+            "/rules", json={"subject": "user:bob", "statement": st, "reason": "no"}, headers=a
+        )
+        assert rule.status_code == 200, rule.text
+        rid = rule.json()["id"]
+        assert (await c.put("/groups/deniers", json={}, headers=a)).status_code == 200
+        deny_role = await c.put(
+            "/roles/denier",
+            json={
+                "statements": [
+                    {
+                        "effect": "deny",
+                        "permissions": ["ai.write"],
+                        "resources": ["workspace"],
+                    }
+                ]
+            },
+            headers=a,
+        )
+        assert deny_role.status_code == 200, deny_role.text
+        assert (
+            await c.post(
+                "/bindings",
+                json={"subject": "group:deniers", "role": "denier", "resource": "workspace"},
+                headers=a,
+            )
+        ).status_code == 200
+        assert (
+            await c.post("/groups/deniers/members", json={"member": "user:bob"}, headers=a)
+        ).status_code == 200
+        key = c.headers.pop("X-API-Key")
+        try:
+            lifted = await c.delete(f"/rules/{rid}", headers=bob)
+            assert lifted.status_code == 403, lifted.text
+            left = await c.delete("/groups/deniers/members/user:bob", headers=bob)
+            assert left.status_code == 403, left.text
+        finally:
+            c.headers["X-API-Key"] = key
+
+
+async def test_a_person_cannot_raise_their_own_base_role_or_invite_a_role_they_lack(
+    hub: Hub,
+) -> None:
+    async with hub.client() as c:
+        bob = await _bob_only_people_admin(c, c)
+        key = c.headers.pop("X-API-Key")
+        try:
+            raised = await c.put(
+                "/hub/members/bob", json={"workspace": "a", "role": "admin"}, headers=bob
+            )
+            assert raised.status_code == 403, raised.text
+            invited = await c.post(
+                "/hub/invites",
+                json={"email": "new@example.com", "workspace": "a", "role": "admin"},
+                headers=bob,
+            )
+            assert invited.status_code == 403, invited.text
+        finally:
+            c.headers["X-API-Key"] = key
+
+
+async def test_nobody_but_an_owner_may_bring_a_deny_to_an_owner(hub: Hub) -> None:
+    async with hub.client() as c:
+        a = {"X-UDL-Workspace": "a"}
+        bob = await _bob_only_people_admin(c, c)
+        made = await c.put(
+            "/hub/members/alice", json={"workspace": "a", "role": "owner"}, headers=a
+        )
+        assert made.status_code == 200, made.text
+        deny = {"effect": "deny", "permissions": ["*"], "resources": ["workspace"]}
+        key = c.headers.pop("X-API-Key")
+        try:
+            rule = await c.put(
+                "/rules",
+                json={"subject": "user:alice", "statement": deny, "reason": "x"},
+                headers=bob,
+            )
+            assert rule.status_code == 403, rule.text
+        finally:
+            c.headers["X-API-Key"] = key
+
+
+async def test_a_removed_member_does_not_get_their_old_bindings_back(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (
+            await client.put(
+                "/roles/merger",
+                json={
+                    "statements": [
+                        {
+                            "effect": "allow",
+                            "permissions": ["decide.merge"],
+                            "resources": ["workspace"],
+                        }
+                    ]
+                },
+                headers=a,
+            )
+        ).status_code == 200
+        assert (
+            await client.post(
+                "/bindings",
+                json={"subject": "user:bob", "role": "merger", "resource": "workspace"},
+                headers=a,
+            )
+        ).status_code == 200
+        assert (
+            await client.delete("/hub/members/bob", params={"workspace": "a"}, headers=a)
+        ).status_code == 200
+        assert (
+            await client.put(
+                "/hub/members/bob", json={"workspace": "a", "role": "guest"}, headers=a
+            )
+        ).status_code == 200
+        bindings = await client.get("/bindings", params={"subject": "user:bob"}, headers=a)
+        assert bindings.status_code == 200, bindings.text
+        assert bindings.json()["bindings"] == []
+
+
+async def test_deleting_a_group_with_an_access_rule_refuses_or_forces_the_rule(hub: Hub) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        assert (await client.put("/groups/g", json={}, headers=a)).status_code == 200
+        rule = await client.put(
+            "/rules",
+            json={
+                "subject": "group:g",
+                "statement": {
+                    "effect": "deny",
+                    "permissions": ["ai.write"],
+                    "resources": ["workspace"],
+                },
+                "reason": "no",
+            },
+            headers=a,
+        )
+        assert rule.status_code == 200, rule.text
+        refused = await client.delete("/groups/g", headers=a)
+        assert refused.status_code == 403, refused.text
+        assert "rule" in refused.text.lower() or rule.json()["id"] in refused.text
+        forced = await client.delete("/groups/g", params={"force": "true"}, headers=a)
+        assert forced.status_code == 200, forced.text
+        assert forced.json()["deleted"] is True
+        gone = await client.delete(f"/rules/{rule.json()['id']}", headers=a)
+        assert gone.status_code == 200, gone.text
+        assert gone.json()["deleted"] is False
+        # A new group of the same name has none of the old rule.
+        assert (await client.put("/groups/g", json={}, headers=a)).status_code == 200
+
+
+async def test_adding_someone_who_was_not_a_member_clears_their_leftover_access(
+    hub: Hub,
+) -> None:
+    a = {"X-UDL-Workspace": "a"}
+    async with hub.client() as client:
+        # bob is a member in the fixture; remove and add a non-member (carol) with a leftover
+        # binding made directly in the hub database.
+        assert (
+            await client.put(
+                "/roles/merger",
+                json={
+                    "statements": [
+                        {
+                            "effect": "allow",
+                            "permissions": ["decide.merge"],
+                            "resources": ["workspace"],
+                        }
+                    ]
+                },
+                headers=a,
+            )
+        ).status_code == 200
+        services = hub.app.state.workspace_services
+        from udl.people.records import RoleBinding, User, UserStatus
+
+        await services.hub.upsert_record(
+            User(handle="carol", email="carol@example.com", status=UserStatus.ACTIVE)
+        )
+        await services.hub.upsert_record(
+            RoleBinding(
+                workspace="a",
+                subject="user:carol",
+                role="merger",
+                resource="workspace",
+                expires_at=None,
+                created_by="owner",
+            )
+        )
+        assert (
+            await client.put(
+                "/hub/members/carol", json={"workspace": "a", "role": "guest"}, headers=a
+            )
+        ).status_code == 200
+        bindings = await client.get("/bindings", params={"subject": "user:carol"}, headers=a)
+        assert bindings.status_code == 200, bindings.text
+        assert bindings.json()["bindings"] == []
 
 
 async def test_an_absent_workspace_and_one_you_are_not_in_answer_alike(hub: Hub) -> None:
@@ -1616,7 +2684,11 @@ def _answer(response: httpx.Response, name: str) -> tuple[object, ...]:
         body.get("code"),
         str(body.get("message", "")).replace(name, "NAME"),
         str(body.get("hint", "")).replace(name, "NAME"),
-        {k.lower(): v.replace(name, "NAME") for k, v in response.headers.items()},
+        {
+            k.lower(): v.replace(name, "NAME")
+            for k, v in response.headers.items()
+            if k.lower() != "x-request-id"
+        },
     )
 
 
@@ -1699,3 +2771,46 @@ async def test_workspaces_you_cannot_see_answer_alike_by_header_path_and_users(
         assert answers[0] == answers[1] == answers[2], answers
         if group is not by_token_path:
             assert "No workspace called 'NAME'" in str(answers[0][2])
+
+
+async def test_a_personal_tokens_shown_prefix_is_recorded_in_its_audit_credential(
+    hub: Hub,
+) -> None:
+    from udl.audit.log import AuditLog
+    from udl.people.tokens import PREFIX_LENGTH
+
+    found = await hub.services()
+    try:
+        second = (
+            await AccessTokens(found.hub, clock=hub.clock).issue(
+                "alice", "second", scopes=["admin"], workspaces=["a"]
+            )
+        ).token
+    finally:
+        await found.close_all()
+        await found.hub.close()
+    async with hub.client() as client:
+        turned_on = await client.post("/hub/audit", json={"enabled": True})
+        assert turned_on.status_code == 200, turned_on.text
+        client.headers.pop("X-API-Key", None)
+        for token in (hub.alice_token, second):
+            answer = await client.put(
+                "/hub/members/bob",
+                headers={"Authorization": f"Bearer {token}", "X-UDL-Workspace": "a"},
+                json={"workspace": "a", "role": "member"},
+            )
+            assert answer.status_code == 200, answer.text
+    found = await hub.services()
+    try:
+        entries = list(await AuditLog(found.hub, "hub").entries())
+    finally:
+        await found.close_all()
+        await found.hub.close()
+    with_credential = [one for one in entries if one.credential is not None]
+    assert len(with_credential) >= 2
+    first_two = [one.credential for one in with_credential[-2:]]
+    assert first_two == [
+        hub.alice_token[:PREFIX_LENGTH],
+        second[:PREFIX_LENGTH],
+    ]
+    assert first_two[0] != first_two[1]

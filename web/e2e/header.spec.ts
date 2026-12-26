@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN, unique } from "./helpers";
+import { gotoWorkspace, SIGNED_IN, unique } from "./helpers";
 
 // 45.10: one header over the whole page, on one line at every width, above the menu from
 // 1024 px on; theme and signing out in the header from 1024 px on and at the menu's foot on a
@@ -76,7 +76,7 @@ async function prepare(page: Page, project: string): Promise<void> {
 	await page.route("**/hub/notices", (route) =>
 		route.fulfill({ json: { notices: [], unseen: 2 } }),
 	);
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	await call(page, "set_project", { name: "udl", title: "udl" });
 	await call(page, "set_feature", { project: "udl", key: feature, title: "The board as columns" });
 	await call(page, "set_task", {
@@ -97,7 +97,7 @@ async function prepare(page: Page, project: string): Promise<void> {
 
 async function board(page: Page, width: number, height: number): Promise<void> {
 	await page.setViewportSize({ width, height });
-	await page.goto("/ui/p/orch/board?project=udl");
+	await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
 	await expect(page.getByRole("link", { name: "Changes, 2 unseen" })).toBeVisible();
 	await expect(page.getByRole("button", { name: /^\d+ things? waits? on you$/ })).toBeVisible();
 }
@@ -272,7 +272,7 @@ test("from 1024 px on the menu begins where the header ends, with udl above it",
 		await board(page, width, 900);
 		const headerBox = await page.locator("header.udl-header").boundingBox();
 		const menuBox = await page.locator(".drawer-side").boundingBox();
-		const brandBox = await page.getByRole("link", { name: "udl" }).boundingBox();
+		const brandBox = await page.getByRole("link", { name: "udl", exact: true }).boundingBox();
 		expect(headerBox).not.toBeNull();
 		expect(menuBox).not.toBeNull();
 		expect(brandBox).not.toBeNull();
@@ -336,7 +336,7 @@ test("a phone reads the header in order, opens the menu by keyboard, and finds t
 	await expect(page.locator("#nav")).not.toBeChecked();
 	await expect(page.locator(".drawer-overlay")).toBeHidden();
 
-	await page.goto("/ui/p/orch/board?project=udl");
+	await gotoWorkspace(page, "/ui/p/orch/board?project=udl");
 	await expect(page.getByRole("button", { name: /wait(s)? on you/ })).toBeVisible();
 	await page.locator("body").focus();
 	const names: string[] = [];

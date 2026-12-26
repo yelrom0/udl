@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
 # Local Imports
+from udl.audit.context import current_correlation
 from udl.automations.bus import NewEvent
 from udl.automations.events import ActionEventData, CurrentRun, EventRecord, current_run
 from udl.automations.runs import ActionRun, RunStatus
@@ -45,6 +46,7 @@ from udl.errors import (
     DatabaseError,
     DoesNotExist,
     Interrupted,
+    NotAllowed,
     RateLimited,
     UDLError,
     is_retryable,
@@ -58,6 +60,24 @@ if TYPE_CHECKING:
     from udl.core.service import UDLService
 
 log = logging.getLogger(__name__)
+
+
+def _is_owner_refusal(error: BaseException) -> bool:
+    """Whether `error` is, or wraps, an OwnerMayNot refusal (by type or code, never its words)."""
+    from udl.errors import ErrorCode, OwnerMayNot
+
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if (
+            isinstance(current, OwnerMayNot)
+            or getattr(current, "code", None) is ErrorCode.OWNER_MAY_NOT
+        ):
+            return True
+        seen.add(id(current))
+        current = current.__cause__
+    return False
+
 
 FIRST_RETRY: Final = timedelta(seconds=10)
 """How long a run waits before its first retry (each later wait is twice the last)."""
@@ -326,7 +346,9 @@ class ActionRunner:
             await self._failed(run, action, e, logged)
         except Exception as e:
             log.exception("The %s action's run %s failed unexpectedly", action.name, run.id)
-            await self._failed(run, action, ActionFailed(f"{type(e).__name__}: {e}"), logged)
+            failed = ActionFailed(f"{type(e).__name__}: {e}")
+            failed.__cause__ = e
+            await self._failed(run, action, failed, logged)
         else:
             await self._end(
                 run,
@@ -375,7 +397,9 @@ class ActionRunner:
             subscription=run.subscription,
             depth=run.depth,
         )
-        who = await self._principal_for(await self._saved_by_for(run, action))
+        who = await self.principal_for(
+            await self._saved_by_for(run, action), action.access, action=action.name
+        )
         running = current_run.set(
             CurrentRun(
                 id=run.id, depth=run.depth, action=action.name, subscription=run.subscription
@@ -383,6 +407,9 @@ class ActionRunner:
         )
         called = current_caller.set(Caller.AUTOMATION)
         principal = current_principal.set(who)
+        correlation = current_correlation.set(
+            f"event:{event.id}" if event is not None else f"run:{run.id}"
+        )
         try:
             try:
                 async with service.clock.timeout(action.timeout):
@@ -393,7 +420,12 @@ class ActionRunner:
                     f"It took longer than its timeout ({format_duration(action.timeout)})",
                     retryable=action.retry_timeouts,
                 ) from e
+            except (NotAllowed, ActionFailed) as e:
+                if who.on_behalf_of is not None and _is_owner_refusal(e):
+                    await self._ask_admins(action.name)
+                raise
         finally:
+            current_correlation.reset(correlation)
             current_caller.reset(called)
             current_principal.reset(principal)
             current_run.reset(running)
@@ -417,25 +449,39 @@ class ActionRunner:
             )
         return subscription.saved_by
 
-    async def _principal_for(self, saved_by: UUID | None) -> Principal:
+    async def principal_for(
+        self, saved_by: UUID | None, access: list[str], *, action: str = ""
+    ) -> Principal:
         """The principal an automation runs as: the owner for one saved by the server's key (or
         before there were people); otherwise a system caller acting for the person who last
-        saved it, whose account must still be active and in this workspace."""
+        saved it, whose account must still be active and in this workspace. Either way its
+        `access` roles (57.4) decide what it may do, beside the person's own rights.
+
+        When the owner is gone or no longer a member, one To action asks the workspace's admins
+        to take the automation over (57.4)."""
         if saved_by is None:
-            return Principal(kind=OWNER.kind, name=OWNER.name, via=Caller.AUTOMATION)
+            return Principal(
+                kind=OWNER.kind,
+                name=OWNER.name,
+                via=Caller.AUTOMATION,
+                roles=tuple(access),
+            )
         from udl.people.records import Membership, User, UserStatus
 
         service = self.service
         if service.hub_db is None or service.workspace is None:
+            await self._ask_admins(action)
             raise ActionFailed("The person who saved this automation is no longer available here")
         user = await service.hub_db.get_record(User, saved_by)
         if user is None or user.status is not UserStatus.ACTIVE:
+            await self._ask_admins(action)
             raise ActionFailed("The person who saved this automation is no longer active")
         memberships = await service.hub_db.list_records(
             Membership,
             RecordQuery(where={"user": user.handle, "workspace": service.workspace}, limit=1),
         )
         if not user.hub_admin and not memberships:
+            await self._ask_admins(action)
             raise ActionFailed(
                 f"The person who saved this automation ({user.handle}) is no longer a member of "
                 f"{service.workspace}"
@@ -452,8 +498,23 @@ class ActionRunner:
             kind=PrincipalKind.SYSTEM,
             name="automation",
             via=Caller.AUTOMATION,
+            roles=tuple(access),
             on_behalf_of=person,
         )
+
+    async def _ask_admins(self, action: str) -> None:
+        """Publish `automation.owner.missing` so orch can ask the workspace's admins to take over
+        an automation whose owner can no longer run it (57.4). A failure here is logged and
+        never hides the real error."""
+        try:
+            await self.service.bus.publish(
+                NewEvent(
+                    type="automation.owner.missing",
+                    data={"action": action, "workspace": self.service.workspace},
+                )
+            )
+        except Exception:
+            log.warning("Could not publish automation.owner.missing for %s", action, exc_info=True)
 
     def _plugin(self, name: str) -> ActionPlugin[Any]:
         """The action plugin called `name`, made for the service. Raises PluginError."""

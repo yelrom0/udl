@@ -41,6 +41,14 @@ A workspace role says what somebody may do in that workspace:
 | `admin` | `*.read`, `*.write`, `*.admin`, `decide.*`, `audit.read`, `analytics.read`, `pages.publish`, `sessions.read`, `local.run`, `mcp.connect` — everything except deleting the workspace, changing its owners, or the hub itself |
 | `member` | `*.read`, `*.write`, `mcp.connect` — read and write in the workspace, and connect MCP clients |
 | `guest` | Nothing from the workspace role; only what a project role gives |
+| `agent-worker` | `orch.work`, `github.pull` — an implementer's own work |
+| `agent-supervisor` | `orch.work`, `github.pull`, `orch.supervise` — a manager's work and passing up or closing its reports' questions |
+| `agent-assigns` | `orch.assigns` — assigning work to its reports |
+| `agent-answers` | `orch.answers` — answering its reports' questions |
+| `agent-reviews` | `orch.review` — reviewing its reports' pulls |
+| `agent-plans` | `orch.plan` — sizing and planning its reports' work |
+| `agent-reviewer` | `orch.work`, `orch.supervise`, `orch.assigns`, `orch.answers`, `orch.review`, `orch.plan`, `orch.review_all` — a reviewer, which may call every non-admin orch operation |
+| `automation-basic` | `*.read`, `*.write`, `decide.answer`, `decide.assign`, `decide.merge`, `decide.done`, `orch.work`, `orch.supervise`, `orch.assigns`, `orch.answers`, `orch.review`, `orch.plan`, `github.pull` — what an automation does by default |
 
 Project roles add access inside one project: `maintainer`, `contributor` or `viewer`. A
 workspace `guest` has only what those give, so without a project role a guest can see almost
@@ -51,6 +59,19 @@ nothing. A hub admin has everything everywhere, without being a member of each w
 People sign in at `https://hub.example.com/ui/` with a passkey, or with their handle, password and
 the six-digit code from their authenticator app. A recovery code works in place of the app's code,
 once each.
+
+On a hub, the workspace's name beside the **udl** logo opens a menu of the workspaces you may
+open. Choosing one takes you to the same page in that workspace when the new workspace has it
+(a page of one task, question or agent, a panel, or a plugin the workspace does not have opens
+the start page), at `/ui/w/<workspace>/…`; a copied address opens the same page in the same
+workspace. Plain `/ui/…` opens the workspace you chose last (kept with your account), else `default`,
+else the first you are a member of; only the menu remembers that choice, not a link somebody
+sends you.
+On a phone the menu is at the top of the navigation drawer. Somebody who may open only one
+workspace, and a udl without a hub, see no menu. The workspaces the menu lists are the ones the
+server says you may open: your memberships, and for a hub admin every workspace. A workspace
+that is suspended, gone or not yours says so in one sentence and leaves the menu open to choose
+another.
 
 On the **Account** page a person can:
 
@@ -68,7 +89,10 @@ signed in. If you were signed out by removing that passkey, the sign-in page say
 to sign in another way.
 
 `udl login https://hub.example.com` signs a client in through the browser; `udl --hub <name> me`
-shows who you are on this hub.
+shows who you are on this hub. The login keeps the workspace chosen in the browser (or
+`--workspace <name>` / `$UDL_WORKSPACE`); `udl login --token` keeps `default` unless
+`--workspace` is given. Later `udl --hub <name>` commands use that workspace, and `-W <name>`
+overrides it for one command.
 
 ## When somebody cannot get in
 
@@ -181,7 +205,17 @@ People make and revoke their tokens and disconnect programs on the **Account** p
 own machine, the CLI can make and revoke a person's tokens for them; no token, program or agent
 can manage tokens or disconnect programs. Accounts and credentials — password, second factor,
 recovery codes and passkeys — are managed only in the browser, never through the CLI or MCP. A
-hub admin can reset somebody's sign-in, but cannot set their password or add a passkey for them.
+hub admin can reset somebody's sign-in, and can set up a security key for them.
+
+## Setting up a security key for somebody
+
+A hub admin can hand somebody a security key (a YubiKey, for example) and set it up for their
+account. On **Members** (or the hub admin's list of users on the **Hub** page) choose **Set up a
+security key** beside the person. The page asks you to confirm it's you, then asks for the key's
+name ("Bob's YubiKey") and for the key to be held to the computer. Whoever holds the key and knows
+its PIN can sign in as that person, so hand over the PIN too; when they aren't in the same place,
+send a reset link instead (the page has a button for it). The person sees the new key on their
+**Account** page, gets a notice that you added it, and can remove it there.
 
 ## Agents
 

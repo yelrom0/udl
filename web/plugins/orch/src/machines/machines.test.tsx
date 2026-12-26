@@ -470,4 +470,212 @@ describe("the machines view (29.9)", () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it("shows waiting and running jobs and found tests on a host and stops them", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_gates") {
+				return {
+					items: [
+						{
+							id: "j1",
+							task: "1.1",
+							agent: "a",
+							check: "gate",
+							state: "waiting",
+							queued_at: "2026-12-25T02:00:00Z",
+						},
+						{
+							id: "j2",
+							task: "1.2",
+							agent: "b",
+							check: "gate",
+							state: "running",
+							queued_at: "2026-12-25T02:01:00Z",
+						},
+						{
+							id: "j3",
+							task: "1.3",
+							agent: "c",
+							check: "gate",
+							state: "passed",
+							queued_at: "2026-12-25T01:00:00Z",
+						},
+					],
+				};
+			}
+			if (name === "orch_list_tests") {
+				return {
+					items: [
+						{
+							id: "t1",
+							host: "local",
+							task: "1.1",
+							name: "unit",
+							command: "pytest",
+							agent: "a",
+						},
+					],
+				};
+			}
+			return answer;
+		});
+		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={async () => answer} />);
+		expect(await screen.findByText("unit")).toBeTruthy();
+		expect(screen.getAllByText("1.1").length).toBeGreaterThan(0);
+		const jobsList = screen.getByLabelText("local jobs");
+		fireEvent.click((jobsList as HTMLElement).querySelector("button") as HTMLButtonElement);
+		await waitFor(() =>
+			expect(fake.calls.some((call) => call.name === "orch_stop_gate")).toBe(true),
+		);
+		const testsList = screen.getByLabelText("local found tests");
+		fireEvent.click((testsList as HTMLElement).querySelector("button") as HTMLButtonElement);
+		await waitFor(() =>
+			expect(fake.calls.some((call) => call.name === "orch_stop_test")).toBe(true),
+		);
+	});
+
+	it("keeps a host card when jobs and found tests cannot be read", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_gates" || name === "orch_list_tests") {
+				throw new Error("no answer");
+			}
+			return answer;
+		});
+		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={async () => answer} />);
+		expect(await screen.findByRole("heading", { name: "local" })).toBeTruthy();
+	});
+
+	it("reads again once for a burst of gate and host events", async () => {
+		const fake = fakeCtx(() => answer);
+		const run = vi.fn(async () => answer);
+		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={run} />);
+		await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+		fake.emit("orch.gate.started", {});
+		fake.emit("orch.gate.ended", {});
+		fake.emit("orch.host.healthy", {});
+		await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+		expect(run).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps waiting when a status answer names no attempt yet", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			let asked = 0;
+			const fake = fakeCtx((name) => {
+				if (name === "orch_runner_login") {
+					return {
+						id: "login-6",
+						host: "local",
+						runner: "opencode",
+						prompt: "Sign in in your browser",
+						expects: "none",
+						done: false,
+						ok: null,
+					};
+				}
+				if (name === "orch_runner_login_status") {
+					asked += 1;
+					return {};
+				}
+				return answer;
+			});
+			render(
+				<Machines ctx={fake.ctx} operation={operation} schema={{}} run={async () => answer} />,
+			);
+
+			fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+			expect(await screen.findByText("Sign in in your browser")).toBeTruthy();
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(2_100);
+			});
+			await waitFor(() => expect(asked).toBeGreaterThanOrEqual(1));
+			expect(fake.toasts).toEqual([]);
+			expect(screen.getByText("Sign in in your browser")).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("says nothing when a status check fails after the page is gone", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			const rejectors: ((reason?: unknown) => void)[] = [];
+			let asked = 0;
+			const fake = fakeCtx((name) => {
+				if (name === "orch_runner_login") {
+					return {
+						id: "login-7",
+						host: "local",
+						runner: "opencode",
+						prompt: "Sign in in your browser",
+						expects: "none",
+						done: false,
+						ok: null,
+					};
+				}
+				if (name === "orch_runner_login_status") {
+					asked += 1;
+					return new Promise((_resolve, reject) => {
+						rejectors.push(reject);
+					});
+				}
+				return answer;
+			});
+			const { unmount } = render(
+				<Machines ctx={fake.ctx} operation={operation} schema={{}} run={async () => answer} />,
+			);
+
+			fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+			expect(await screen.findByText("Sign in in your browser")).toBeTruthy();
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(2_100);
+			});
+			await waitFor(() => expect(asked).toBeGreaterThanOrEqual(1));
+			unmount();
+			await act(async () => {
+				for (const reject of rejectors) {
+					reject(new Error("the host went away"));
+				}
+				await Promise.resolve();
+			});
+			expect(fake.toasts).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("reads the list again when a checked sign-in is done", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_runner_login") {
+				return {
+					id: "login-5",
+					host: "local",
+					runner: "opencode",
+					prompt: "Sign in",
+					expects: "none",
+					done: false,
+					ok: null,
+				};
+			}
+			if (name === "orch_runner_login_status") {
+				return {
+					attempt: {
+						id: "login-5",
+						host: "local",
+						runner: "opencode",
+						prompt: "Sign in",
+						expects: "none",
+						done: true,
+						ok: true,
+					},
+				};
+			}
+			return answer;
+		});
+		const run = vi.fn(async () => answer);
+		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={run} />);
+		fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Check" }));
+		await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+	});
 });

@@ -33,6 +33,7 @@ const RECORDS: {
 	header: (spec) => spec.header,
 	operationViews: (spec) => spec.operationViews,
 	resultViews: (spec) => spec.resultViews,
+	rowActions: (spec) => spec.rowActions,
 	fieldWidgets: (spec) => spec.fieldWidgets,
 };
 
@@ -107,6 +108,7 @@ function Draw<P extends Point>({
 			return;
 		}
 		let live = true;
+		let observer: MutationObserver | null = null;
 		void (async () => {
 			try {
 				const info: UIPluginInfo | undefined = plugins
@@ -132,6 +134,16 @@ function Draw<P extends Point>({
 						navigate,
 					}),
 				);
+				// (An empty header contribution takes no room: a header menu with one project draws
+				// nothing. Only the header's point: a widget or a page may draw nothing for a moment.)
+				if (point === "header") {
+					const syncEmpty = () => {
+						element.hidden = place.target.childNodes.length === 0;
+					};
+					syncEmpty();
+					observer = new MutationObserver(syncEmpty);
+					observer.observe(place.target, { childList: true });
+				}
 			} catch (error) {
 				if (!live) {
 					return;
@@ -143,6 +155,7 @@ function Draw<P extends Point>({
 		})();
 		return () => {
 			live = false;
+			observer?.disconnect();
 			try {
 				mounted.current?.unmount();
 			} catch (error) {

@@ -258,9 +258,9 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 				</label>
 			</div>
 			<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-open`}>
-				Open tasks
+				Open tasks at once
 				<input
-					aria-label="Open tasks"
+					aria-label="Open tasks at once"
 					className="input input-bordered input-sm w-24"
 					id={`${id}-open`}
 					max={10}

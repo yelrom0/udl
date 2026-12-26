@@ -1,20 +1,19 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
-import { asArray, asObject, asText, messageOf } from "../json";
+import { isRefusal, messageOf } from "../json";
 import { type ProgressReport, progressReportOf } from "../model";
 import type { Loaded } from "./inbox";
 import { coalesced, on } from "./once";
 
-/** What the progress page holds: the projects it may show, and the one it shows. */
+/** What the progress page holds: the project it shows and its report. */
 export interface ProgressState {
-	/** Every project udl knows, by name (the page's picker). */
-	readonly projects: readonly string[];
-	/** The project the numbers are of (what udl answered for, or the one asked for). */
+	/** The project the numbers are of (the one asked for). */
 	readonly project: string;
 	/** What it is of: its burn-up, forecast, features, models and recently merged tasks. */
 	readonly report: ProgressReport | null;
 	readonly loaded: boolean;
 	readonly error: string | null;
+	readonly refused: boolean;
 }
 
 /**
@@ -37,48 +36,56 @@ const WATCHED: readonly string[] = [
 /**
  * A project's progress (29.11), read from `orch_progress` (27.10).
  *
- * `project` names the one to show, and an empty one takes the first udl lists — a page opened
- * without a project in its URL is the only project, while udl has one. `since` is the day the
- * burn-up starts (`YYYY-MM-DD`), and an empty one leaves udl's own thirty days.
+ * `project` is the one the page chose (the page's rule gives it: the address, the chosen one,
+ * the only one, the first by name). `since` is the day the burn-up starts (`YYYY-MM-DD`), and
+ * an empty one leaves udl's own thirty days. With no project yet, there is nothing to read.
  */
 export function progressStore(
 	ctx: UIContext,
 	project: string,
 	since: string,
+	start?: ProgressState,
 ): Loaded<ProgressState> {
-	const store = createStore<ProgressState>(() => ({
-		projects: [],
-		project,
-		report: null,
-		loaded: false,
-		error: null,
-	}));
+	const store = createStore<ProgressState>(
+		() =>
+			start ?? {
+				project,
+				report: null,
+				loaded: false,
+				error: null,
+				refused: false,
+			},
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {
-			const listed = await ctx.call("orch_list_projects", {});
-			const projects = asArray(asObject(listed).projects)
-				.map((one) => asText(asObject(one).name))
-				.filter((name) => name !== "");
-			const wanted = project !== "" ? project : (projects[0] ?? "");
 			// (The day is a date in the URL and an aware datetime to udl: `2026-11-13` is midnight
 			// UTC, which is what a request of `since` takes.)
-			const asked =
-				since === "" ? { project: wanted } : { project: wanted, since: `${since}T00:00:00Z` };
-			const report = wanted === "" ? undefined : await ctx.call("orch_progress", asked);
+			const asked = since === "" ? { project } : { project, since: `${since}T00:00:00Z` };
+			const report = project === "" ? undefined : await ctx.call("orch_progress", asked);
 			if (!stopped) {
 				store.setState({
-					projects,
-					project: wanted,
+					project,
 					report: report === undefined ? null : progressReportOf(report),
 					loaded: true,
 					error: null,
+					refused: false,
 				});
 			}
 		},
 		(error) => {
 			if (!stopped) {
-				store.setState({ loaded: true, error: messageOf(error) });
+				store.setState((was) =>
+					isRefusal(error)
+						? {
+								project: was.project,
+								report: null,
+								loaded: true,
+								error: messageOf(error),
+								refused: true,
+							}
+						: { loaded: true, error: messageOf(error), refused: was.refused },
+				);
 			}
 		},
 	);

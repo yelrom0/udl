@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { SIGNED_IN } from "./helpers";
+import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 29.11's proof, in a real browser: the progress page draws the burn-up of a project's history,
@@ -38,7 +38,7 @@ interface Seeded {
 /** A project, a feature with three sized tasks, two of them merged. */
 async function seed(page: Page, run: string): Promise<Seeded> {
 	// (A page first: a write says where it comes from, and that is the server's own address.)
-	await page.goto("/ui/");
+	await gotoWorkspace(page, "/ui/");
 	const feature = `e2e-${run}`;
 	const merged = [`${feature}.1`, `${feature}.2`];
 	const open = `${feature}.3`;
@@ -103,7 +103,7 @@ test("the progress page draws the burn-up, and the forecast udl gives (29.11)", 
 	};
 	const likely = dayLabel(answer.forecast.likely);
 
-	await page.goto("/ui/p/orch/progress");
+	await gotoWorkspace(page, "/ui/p/orch/progress");
 
 	// (The burn-up: its lines, today, and the forecast's own date on the chart.)
 	await expect(named(page, "The burn-up's lines")).toBeVisible();
@@ -132,10 +132,9 @@ test("the progress page keeps the project and the day in the URL (29.11)", async
 }, testInfo) => {
 	await seed(page, `${testInfo.project.name}-b`);
 
-	await page.goto("/ui/p/orch/progress?project=udl");
+	await gotoWorkspace(page, "/ui/p/orch/progress?project=udl");
 
 	await expect(named(page, "Burn-up")).toBeVisible();
-	await expect(page.getByLabel("Project")).toHaveValue("udl");
 	// (Choosing a day writes it into the URL, which is the page's own state.)
 	const since = page.getByLabel("Since");
 	const choices = await since

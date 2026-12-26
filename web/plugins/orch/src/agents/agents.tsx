@@ -2,10 +2,12 @@ import type { RouteProps, UIContext } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
 import { pageCrumbs } from "../crumbs";
-import { useAgents } from "../hooks";
+import { useAgents, useReading } from "../hooks";
 import type { AgentDetail, AgentInfo, AgentUsage } from "../model";
 import { Page, Said } from "../page";
+import { workspaceHref } from "../workspace";
 import { AgentEditor } from "./editor";
+import { OpenTasks } from "./openTasks";
 import { carryAgent, carryingAgent, dropped, reportsOf, rootsOf, whereOf } from "./tree";
 import { usageLineOf, usageToneOf } from "./usage";
 
@@ -89,7 +91,7 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
 				/>
 				<a
 					className="link link-hover font-mono text-sm"
-					href={`/ui/p/orch/agents/${encodeURIComponent(info.agent.name)}`}
+					href={workspaceHref(`/ui/p/orch/agents/${encodeURIComponent(info.agent.name)}`)}
 				>
 					{info.agent.name}
 				</a>
@@ -111,6 +113,11 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
 					Edit
 				</button>
 			</div>
+			{info.open.length > 0 && (
+				<div className="pl-4">
+					<OpenTasks label={`${info.agent.name}'s open tasks`} tasks={info.open} />
+				</div>
+			)}
 			{reports.length > 0 && (
 				<ul aria-label={`${info.agent.name}'s reports`} className="flex flex-col gap-1">
 					{reports.map((name) => {
@@ -144,7 +151,7 @@ export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
 	const { items, usage, loaded, error, refresh } = useAgents(ctx);
 	const [editing, setEditing] = useState<AgentDetail | null>(null);
 	const [making, setMaking] = useState(false);
-	const reading = !loaded && error === null;
+	const reading = useReading(!loaded && error === null);
 	const edit = (agent: AgentDetail): void => {
 		setMaking(false);
 		setEditing(agent);

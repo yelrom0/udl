@@ -874,4 +874,28 @@ describe("an agent's editor: the model it has now (29.6)", () => {
 		expect(model.value).toBe("a-model-gone");
 		expect(within(model).getByRole("option", { name: "a-model-gone" })).toBeTruthy();
 	});
+
+	it("does nothing when a drop on the humans names no agent", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+		fireEvent.drop(screen.getByLabelText("Humans"));
+		await settle();
+		expect(fake.calls.filter((one) => one.name === "orch_set_agent")).toEqual([]);
+	});
+
+	it("says why a drop on the humans was refused", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_set_agent") {
+				throw new Error("not allowed");
+			}
+			return ANSWERS[name] as never;
+		});
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+		fireEvent.dragStart(screen.getByLabelText("ernie-c"));
+		fireEvent.drop(screen.getByLabelText("Humans"));
+		await settle();
+		expect(fake.toasts.some((toast) => toast.message.includes("not allowed"))).toBe(true);
+	});
 });

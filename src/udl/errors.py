@@ -13,6 +13,10 @@ from typing import ClassVar
 # Package Imports
 from pydantic import BaseModel, ConfigDict
 
+WORKSPACE_NOT_ALLOWED_HINT = (
+    "Send `X-UDL-Workspace` (CLI: `--workspace NAME`) with a workspace this token is for."
+)
+
 
 class ErrorCode(StrEnum):
     """A stable, machine-readable code for each error type."""
@@ -23,7 +27,9 @@ class ErrorCode(StrEnum):
     PLUGIN_FAILED = "plugin_failed"
     OVER_CAP = "over_cap"
     DATABASE_ERROR = "database_error"
+    AUDIT_ANSWER_WITHHELD = "audit_answer_withheld"
     DUPLICATE_KEY = "duplicate_key"
+    CONFLICT = "conflict"
     DOWNLOAD_ERROR = "download_error"
     UNSUPPORTED_URL = "unsupported_url"
     EXTRACTION_FAILED = "extraction_failed"
@@ -37,6 +43,7 @@ class ErrorCode(StrEnum):
     INTERRUPTED = "interrupted"
     DOES_NOT_EXIST = "does_not_exist"
     NOT_ALLOWED = "not_allowed"
+    OWNER_MAY_NOT = "owner_may_not"
     UNAUTHORIZED = "unauthorized"
     SECRET_STORE_ERROR = "secret_store_error"  # noqa: S105 - (a code, not a secret)
     TEMPLATE_FAILED = "template_failed"
@@ -131,10 +138,23 @@ class DatabaseError(UDLError):
     code = ErrorCode.DATABASE_ERROR
 
 
+class AuditAnswerWithheld(DatabaseError):
+    """An AI's read answer was withheld because its audit entry could not be written."""
+
+    code = ErrorCode.AUDIT_ANSWER_WITHHELD
+
+
 class DuplicateKey(DatabaseError):
     """A record has a unique key (e.g. a name) that another record of its kind already has."""
 
     code = ErrorCode.DUPLICATE_KEY
+
+
+class Conflict(DatabaseError):
+    """A write would overwrite a record that may not be overwritten (an append-only audit
+    entry), or would reuse one of its keys."""
+
+    code = ErrorCode.CONFLICT
 
 
 class DownloadError(UDLError):
@@ -264,6 +284,12 @@ class NotAllowed(UDLError):
     API, the MCP server), or writing to a read-only database."""
 
     code = ErrorCode.NOT_ALLOWED
+
+
+class OwnerMayNot(NotAllowed):
+    """An agent or automation's own access allows this, but its owner's does not (57.4)."""
+
+    code = ErrorCode.OWNER_MAY_NOT
 
 
 class Unauthorized(NotAllowed):

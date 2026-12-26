@@ -66,18 +66,16 @@ from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch import stacking as stack
 from udl.plugins.apps.orch import usage as usage_of
 from udl.plugins.apps.orch import workspace as space
 from udl.plugins.apps.orch.agents import Agent as AgentShape
-from udl.plugins.apps.orch.agents import AnAgentEvent, SessionState, an_event
+from udl.plugins.apps.orch.agents import AnAgentEvent, ManagerPowers, SessionState, an_event
 from udl.plugins.apps.orch.events import AGENT_IDLE, AgentIdle
 from udl.plugins.apps.orch.gate_jobs import GateJobs
 from udl.plugins.apps.orch.models import (
     BLOCKED,
-    CANCELLED,
-    DONE,
     IN_PROGRESS,
-    MERGED,
     QUEUED,
     READY,
     GatePurpose,
@@ -387,6 +385,11 @@ async def choose_model(
     return models.choose(shape, outages, allowances, now)
 
 
+async def _by_key(tasks: stored.TaskRecords, project: str) -> dict[str, stored.Task]:
+    """Every task of `project`, by key (for the stack chain)."""
+    return {one.key: one for one in await tasks.tasks(project)}
+
+
 class Dispatcher:
     """The dispatcher: one loop per enabled agent, until udl's app stops (the lease going)."""
 
@@ -654,6 +657,9 @@ class Dispatcher:
         It re-reads the agent every time (a person's pause, a new `max_nudges`, a brief) and never
         ends on its own: one agent's trouble is logged, and the other agents carry on."""
         while not self._stop.is_set():
+            # (Cleared before the read: an event that lands during the step wakes the wait below
+            # at once instead of being lost with it, as `_changed` is cleared before its read.)
+            self._wakes.setdefault(agent.name, asyncio.Event()).clear()
             try:
                 fresh = await stored.AgentRecords(self._records).agent(agent.name)
                 if fresh is None:
@@ -674,7 +680,6 @@ class Dispatcher:
     async def _rest(self, agent: stored.Agent) -> None:
         """Wait for a wake, or for the tick: whichever comes first."""
         wake = self._wakes.setdefault(agent.name, asyncio.Event())
-        wake.clear()
         ticking = asyncio.ensure_future(self._clock.sleep(self._tick))
         woken = asyncio.ensure_future(wake.wait())
         waiting = (ticking, woken)
@@ -784,13 +789,19 @@ class Dispatcher:
         except Exception:
             log.warning("The %s event could not be published", AGENT_IDLE.name, exc_info=True)
 
+    async def _powers_of(self, agent: stored.Agent) -> ManagerPowers:
+        """An agent's manager powers, from the same statements its calls are checked with (57.4)."""
+        from udl.plugins.apps.orch.agents import powers_of
+
+        return await powers_of(self._service, agent)
+
     async def _managing(self, agent: stored.Agent) -> bool:
         """One manager's turn, when its reports need something (27.8): what they need is the
         prompt's data, the standing review task is what the session is on, and it is never
         finished — the manager reads its inbox again when there is more in it.
 
         False when the agent is not a manager with powers, or nothing needs it."""
-        if not managers.switched_on(agent.manages):
+        if not managers.switched_on(await self._powers_of(agent)):
             return False
         reports = [
             one.name
@@ -986,7 +997,7 @@ class Dispatcher:
         """What `agent`'s reports need, as the lines its turn is told (27.8): a report with
         nothing to do (`assign`), a question asked of it (`answer`), and a report's pull that is
         ready and not reviewed for its head (`review`)."""
-        powers = agent.manages
+        powers = await self._powers_of(agent)
         tasks = stored.TaskRecords(self._records)
         sessions = stored.SessionRecords(self._records)
         questions = stored.QuestionRecords(self._records)
@@ -1200,11 +1211,18 @@ class Dispatcher:
                 news_at = await self._news_at(task, session)
                 held = waiting in ("tests", "limit", "ci", "bot")
                 if waiting in ("ci", "bot") and session is not None:
-                    what, _, _, worth = await self._what_changed(task, session, Telling())
+                    what, _, fresh, worth = await self._what_changed(task, session, Telling())
                     if what is not None and worth:
                         held = False
                         now = self._clock.now()
                         news_at = now if news_at is None else min(news_at, now)
+                    elif fresh in ("ci", "bot") and fresh != waiting:
+                        # (the pull changed what it waits on — its checks started after it was
+                        # pushed, or the bot answered and only the checks are still running.)
+                        await stored.WaitRecords(self._records).opening(
+                            task.id, fresh, at=self._clock.now()
+                        )
+                        waiting = fresh
                 entries.append(
                     choosing.OpenTask(
                         project=task.project,
@@ -1234,6 +1252,7 @@ class Dispatcher:
             entries, by_key = await self._open_entries(agent, projects)
         queued: list[choosing.QueuedTask] = []
         for project in projects:
+            every = await _by_key(tasks, project)
             for one in await queues.queue_of(tasks, project=project, agent=agent.name):
                 if one.task_kind in ("review", "merge"):
                     continue
@@ -1242,7 +1261,7 @@ class Dispatcher:
                         project=one.project,
                         key=one.key,
                         position=one.position,
-                        allowed=await self._allowed(tasks, one),
+                        allowed=await self._allowed(tasks, one, every),
                     )
                 )
                 by_key.setdefault((one.project, one.key), one)
@@ -1257,13 +1276,61 @@ class Dispatcher:
             return list(agent.projects)
         return [one.name for one in await stored.ProjectRecords(self._records).projects()]
 
-    async def _allowed(self, tasks: stored.TaskRecords, task: stored.Task) -> bool:
-        """Whether every task `task` needs is done, merged or cancelled."""
+    async def _allowed(
+        self,
+        tasks: stored.TaskRecords,
+        task: stored.Task,
+        by_key: dict[str, stored.Task] | None = None,
+    ) -> bool:
+        """Whether `task` may start: every need is done, merged or cancelled, or with the
+        project's stack switch on, exactly one unmerged need is ready or only waiting."""
         for key in task.needs:
-            needed = await tasks.task(task.project, key)
-            if needed is None or needed.state not in (DONE, MERGED, CANCELLED):
+            if await tasks.task(task.project, key) is None:
                 return False
-        return True
+        every = by_key if by_key is not None else await _by_key(tasks, task.project)
+        if not stack.unfinished_needs(task, every):
+            return True
+        return await self._stack_below(task, tasks, by_key=every) is not None
+
+    async def _stackable(self, below: stored.Task) -> bool:
+        """Whether `below` may have a task started on its branch: it has a pull, its gate
+        passed, and it is ready or in progress and only waiting (63.4)."""
+        links = await stored.LinkRecords(self._records).for_owner(
+            below.project, OwnerKind.TASK, below.key
+        )
+        if not any(link.link_kind == "pull" for link in links):
+            return False
+        latest = await stored.GateJobRecords(self._records).latest(below.project, below.key)
+        if latest is None or latest.state is not GateState.PASSED:
+            return False
+        if below.state == READY:
+            return True
+        if below.state != IN_PROGRESS:
+            return False
+        session = await self._session_on(below.assignee or "", below)
+        return await self._waiting_of(below, session) in ("tests", "limit", "ci", "bot")
+
+    async def _stack_below(
+        self,
+        task: stored.Task,
+        tasks: stored.TaskRecords,
+        *,
+        by_key: dict[str, stored.Task] | None = None,
+    ) -> stored.Task | None:
+        """The one unmerged need `task` may start on, or None."""
+        project = await stored.ProjectRecords(self._records).project(task.project)
+        if project is None or not project.stack:
+            return None
+        every = by_key if by_key is not None else await _by_key(tasks, task.project)
+        unfinished = stack.unfinished_needs(task, every)
+        if len(unfinished) != 1:
+            return None
+        below = unfinished[0]
+        if not below.branch or not await self._stackable(below):
+            return None
+        if not stack.fits_stack(task, every):
+            return None
+        return below
 
     async def _started(self, agent: stored.Agent, task: stored.Task) -> stored.Task:
         """`task` with its worktree made, and moved to `in_progress` if it was only queued."""
@@ -1282,13 +1349,25 @@ class Dispatcher:
             return task
         repo = await self._repo_of(task)
         host = await self._service.hosts.get(agent.host)
+        shell = await self._service.hosts.shell(host.name)
+        tasks = stored.TaskRecords(self._records)
+        below = await self._stack_below(task, tasks)
         found = await space.prepare(
             task,
             repo=repo,
             host=host,
-            shell=await self._service.hosts.shell(host.name),
+            shell=shell,
+            stacked_on=below.branch if below is not None else None,
         )
-        return task.model_copy(update={"branch": found.branch, "worktree": found.path})
+        updates: dict[str, object] = {"branch": found.branch, "worktree": found.path}
+        if below is not None:
+            made = await shell.run(
+                ["git", "-C", found.path, "merge-base", "HEAD", f"origin/{below.branch}"],
+                within=space.GIT_QUIET,
+            )
+            updates["stacked_on"] = below.key
+            updates["base_sha"] = made.stdout.strip()
+        return task.model_copy(update=updates)
 
     async def _repo_of(self, task: stored.Task) -> stored.Repo:
         """The repo a task's work is in: the one it names, or the project's only one."""
@@ -1993,6 +2072,7 @@ class Dispatcher:
                 blocking=blocking,
                 asked_by=name,
                 clock=self._clock,
+                service=self._service,
             )
         except UDLError:
             # (A blocking question is the task's state: dropping it would leave the task running

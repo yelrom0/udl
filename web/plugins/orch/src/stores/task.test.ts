@@ -91,6 +91,7 @@ describe("a task's store (29.5)", () => {
 		// (The project's tasks: what a task unblocks may be in another feature.)
 		expect(fake.calls.find((one) => one.name === "orch_list_tasks")?.request).toEqual({
 			project: "udl",
+			brief: true,
 		});
 		loaded.stop();
 	});

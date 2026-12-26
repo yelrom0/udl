@@ -211,13 +211,52 @@ function parse(text: string): unknown {
 	}
 }
 
+/** The name of a validation error's field: `body` alone is the whole request. */
+function fieldName(loc: readonly unknown[]): string | null {
+	const parts = loc[0] === "body" ? loc.slice(1) : loc;
+	if (parts.length === 0) return "the request";
+	let name = "";
+	for (const part of parts) {
+		if (typeof part === "number") {
+			name += `[${part}]`;
+		} else if (typeof part === "string") {
+			name += name === "" ? part : `.${part}`;
+		} else {
+			return null;
+		}
+	}
+	return name === "" ? null : name;
+}
+
+/** A validation error's `detail` as one sentence, or null when it is not one udl describes. */
+function validationMessage(detail: unknown): string | null {
+	if (typeof detail === "string") return detail === "" ? null : detail;
+	if (!Array.isArray(detail) || detail.length === 0) return null;
+	const parts: string[] = [];
+	for (const item of detail) {
+		if (typeof item !== "object" || item === null) return null;
+		const loc = "loc" in item ? item.loc : null;
+		const msg = "msg" in item ? item.msg : null;
+		if (!Array.isArray(loc) || typeof msg !== "string") return null;
+		const name = fieldName(loc);
+		if (name === null) return null;
+		parts.push(`${name}: ${msg}`);
+	}
+	return parts.join("; ");
+}
+
 /** `value` as an `ErrorInfo`: what udl answered, or — a status that is not udl's — one made
  * from the status alone. */
 function asErrorInfo(value: unknown): ErrorInfo {
 	if (isErrorInfo(value)) return value;
+	let message = "udl answered with a status it did not explain";
+	if (typeof value === "object" && value !== null && "detail" in value) {
+		const described = validationMessage(value.detail);
+		if (described !== null) message = described;
+	}
 	return {
 		code: "udl_error",
-		message: "udl answered with a status it did not explain",
+		message,
 		hint: null,
 		retry_after: null,
 		tool: null,

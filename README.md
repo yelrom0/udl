@@ -398,7 +398,10 @@ A schedule's times are worked out in its time zone, across daylight-saving chang
 An **integration** is a plugin that connects udl to a service or a source; an **account** is one
 connected login of it, named by you (`gmail:work`, `gmail:personal`), with any number per integration.
 Its credentials live in the secret store. Its operations become commands, routes and MCP tools that take
-an `account`, and its watcher turns what happens there into events.
+an `account`, and its watcher turns what happens there into events. An account option marked
+`FileOnly` may be given by the server's own key or by a person signed in through the browser when the
+account is connected, and changed later only by the server's own key; never over MCP or by an
+automation. Changing one on an account that has credentials asks for it to be connected again.
 
 ```sh
 udl accounts add <integration> <name>     # OAuth opens the browser; tokens are asked for, hidden
@@ -693,6 +696,8 @@ max_agents_running = 4              # agents mid-turn at once
 gate_minutes = 60                   # how long one push's gate run gets
 wait_minutes = 60                   # how long `udl orch pr-status --wait` holds
 gates_per_host = 1                  # gate runs at once on one host
+tests_per_agent = 2                 # test runs at once per agent (63.7)
+test_quiet_minutes = 10             # a quiet test run is ended after this long (63.7)
 gate_memory = "4GiB"                # a gate's memory cap (null: none)
 session_memory = "20GiB"            # one agent turn's memory cap (null: none)
 session_days = 30                   # how long a session's transcript is kept

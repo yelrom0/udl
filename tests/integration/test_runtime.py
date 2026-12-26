@@ -31,7 +31,7 @@ from support.engine import registry
 from support.tasks import held
 from udl.automations.bus import NewEvent
 from udl.automations.runs import ActionRun, RunStatus
-from udl.automations.runtime import AutomationRuntime, AutomationState, runtime_status
+from udl.automations.runtime import LEASE, AutomationRuntime, AutomationState, runtime_status
 from udl.automations.subscriptions import Subscription
 from udl.config import (
     AutomationsSettings,
@@ -42,7 +42,7 @@ from udl.config import (
 )
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
-from udl.db.records import RecordQuery
+from udl.db.records import Lease, RecordQuery
 from udl.interfaces.api.app import create_app
 from udl.plugins.actions.base import Action
 from udl.plugins.registry import ACTIONS
@@ -172,15 +172,17 @@ async def test_the_other_takes_over_at_once_when_the_first_closes(
     first_one = contextlib.AsyncExitStack()
     first = await first_one.enter_async_context(held(serving(tmp_path, database)))
     await eventually(lambda: _is(first, AutomationState.RUNNING))
+    first_holder = runtime_of(first).holder
     async with held(serving(tmp_path, database)) as second:
         await first_one.aclose()
-        started = time.monotonic()
+        # (The lease is released as it closes, not left to run out: the row is gone, or the
+        # second udl has already taken it.)
+        found = await service_of(second).db.list_records(
+            Lease, RecordQuery(where={"name": LEASE}, limit=1)
+        )
+        assert not found or found[0].holder != first_holder
         await eventually(lambda: _is(second, AutomationState.RUNNING))
-
-        # (Renewing every TTL/3, it finds the lease released rather than waiting for it to
-        # expire: a lease left to expire is noticed no sooner than 2/3 of a TTL after the close —
-        # the TTL, less the up to TTL/3 that had already gone at the last renewal.)
-        assert time.monotonic() - started < TTL.total_seconds() * 2 / 3
+        assert runtime_of(second).holder != first_holder
 
 
 async def test_an_event_a_cli_publishes_is_dispatched_and_run(

@@ -86,6 +86,8 @@ from udl.plugins.apps.orch.models import (
     CANCELLED,
     DONE,
     IN_PROGRESS,
+    MERGED,
+    MOVED,
     OPEN,
     QUEUED,
     ActionState,
@@ -167,6 +169,8 @@ class Project(Record):
     """The agent that merges them (28.7)."""
     decisions: dict[DecisionKind, list[ProjectRole]] = Field(default_factory=_default_decisions)
     """Which project roles may make each decision (32.7): default maintainers."""
+    stack: bool = False
+    """Whether a task may start on top of one that is not merged yet (63.4)."""
 
     @model_validator(mode="after")
     def _fill_decisions(self) -> Self:
@@ -205,7 +209,7 @@ class ProjectMember(Record):
 
 def _project_member_changed(record: ProjectMember) -> None:
     """Tell waiting streams when a project member's role changes or the member is removed."""
-    notify_access_changed(handle=record.user)
+    notify_access_changed(handle=f"user:{record.user}")
 
 
 watch_records(ProjectMember, _project_member_changed)
@@ -328,6 +332,10 @@ class Task(Record):
     """The branch it is done on, once it has one."""
     worktree: str | None = None
     """The worktree it is done in, once the dispatcher has made one."""
+    stacked_on: str | None = None
+    """The task below this one, by key, when its branch is built on that task (63.4)."""
+    base_sha: str | None = None
+    """The commit this task's branch was made off, when it is stacked on another task (63.4)."""
     updated_by: str = ""
     """Who last moved it (a role, or an agent's name)."""
     size: Size | None = None
@@ -765,6 +773,9 @@ class Agent(Record):
     """How long an outage lasts when the harness gave no time (44.1)."""
     host: HostName = "local"
     role: AgentRole = AgentRole.IMPLEMENTER
+    access: list[str] | None = None
+    """The built-in or custom access roles it holds (57.4); None: read from `role` and
+    `manages` (an empty list gives nothing)."""
     manager: Name | None = None
     manages: ManagerPowers = Field(default_factory=ManagerPowers)
     projects: list[Name] = Field(default_factory=list)
@@ -777,6 +788,30 @@ class Agent(Record):
     offline: bool = False
     """Whether its host could not be reached: what a failed `check_host` sets, so no session is
     started there until it answers again (27.7)."""
+
+    def access_roles(self) -> tuple[str, ...]:
+        """The access roles it holds (57.4): its `access` list, or the built-in roles its old
+        `role` and `manages` give it. An unknown or empty role gives nothing, never a default."""
+        if self.access is not None:
+            return tuple(self.access)
+        from udl.people.permissions import agent_access_roles
+
+        powers = tuple(
+            power
+            for power in ("assign", "answer", "review", "plan")
+            if getattr(self.manages, power)
+        )
+        return agent_access_roles(str(self.role), powers)
+
+    def powers(self) -> ManagerPowers:
+        """The manager powers its built-in access roles give (57.4), agreeing with `manages`."""
+        from udl.people.permissions import workspace_statements
+        from udl.plugins.apps.orch.agents import powers_for_statements
+
+        return powers_for_statements(
+            [statement for name in self.access_roles() for statement in workspace_statements(name)]
+        )
+
     last_news: str = ""
     """What a manager was last told about its reports (27.8): the same news again is no turn."""
     last_merge_news: str = ""
@@ -1322,6 +1357,19 @@ class RepoRecords:
         return repo is not None and await self._records.delete(Repo, repo.id)
 
 
+def choose_pull(links: Sequence[Link]) -> Link | None:
+    """The pull that counts among `links` (63.4): an open one before a merged one before a
+    closed one, and of those the newest by `created_at`, then by id; None when there is none."""
+    found = [one for one in links if one.link_kind == "pull"]
+    if not found:
+        return None
+    rank = {"open": 0, "merged": 1, "closed": 2}
+    return max(
+        found,
+        key=lambda one: (-rank.get(one.state.state, 3), one.created_at, str(one.id)),
+    )
+
+
 class LinkRecords:
     """Where orch keeps its links: looked up by owner (what hangs on them) and by URL (what
     finds them), both ways.
@@ -1413,6 +1461,16 @@ class LinkRecords:
             RecordQuery(where={"project": project, "owner_kind": owner_kind.value, "owner": owner}),
         )
         return sorted(found, key=lambda link: link.url)
+
+    async def for_project(self, project: str) -> list[Link]:
+        """Every link of `project`, by URL (45.15: one read for the whole merge list)."""
+        found = await self._records.list(Link, RecordQuery(where={"project": project}))
+        return sorted(found, key=lambda link: link.url)
+
+    async def pull_of(self, project: str, key: str) -> Link | None:
+        """The pull of task `key` that counts: an open one before a merged one before a closed
+        one, and of those the newest by `created_at`, then by id; None when it has no pull."""
+        return choose_pull(await self.for_owner(project, OwnerKind.TASK, key))
 
     async def save(self, link: Link) -> Link:
         """Store `link` as it is (what a refresh does)."""
@@ -1739,7 +1797,37 @@ class TaskRecords:
 
         moved = move(task, to, by=by, note=note)
         saved = await self.save_moved(task, moved, by=by)
-        return next((one for one in saved if one.id == moved.id), moved)
+        result = next((one for one in saved if one.id == moved.id), moved)
+        if result.state == CANCELLED:
+            await self.block_stacked_above(result, f"{result.key} was cancelled")
+        return result
+
+    async def block_stacked_above(self, below: Task, reason: str) -> list[Task]:
+        """Move the tasks stacked on `below`, and every task stacked on those, to `blocked`
+        with `reason`; answer them. (No batch path cancels a task — they only set ready, done,
+        in progress, blocked, queued or open — and a push checks the chain again.)"""
+        blocked: list[Task] = []
+        for one in await self.tasks(below.project):
+            if one.stacked_on != below.key or one.state in (
+                BLOCKED,
+                CANCELLED,
+                DONE,
+                MERGED,
+                MOVED,
+            ):
+                continue
+            try:
+                moved = await self.move(
+                    one,
+                    BLOCKED,
+                    by=Principal(kind="system", name="udl"),
+                    note=reason,
+                )
+            except NotAllowed:
+                continue
+            blocked.append(moved)
+            blocked.extend(await self.block_stacked_above(moved, reason))
+        return blocked
 
     async def save_moved(self, task: Task, moved: Task, *, by: Principal) -> list[Task]:
         """`moved` (what `transitions.move()` made of `task`) stored with the note that says so,
@@ -2118,6 +2206,11 @@ class ReviewRecords:
         )
         return sorted(found, key=lambda one: (one.at, one.created_at), reverse=True)
 
+    async def for_project(self, project: str) -> list[Review]:
+        """Every review of `project`, newest first (45.15: one read for the whole merge list)."""
+        found = await self._records.list(Review, RecordQuery(where={"project": project}))
+        return sorted(found, key=lambda one: (one.at, one.created_at), reverse=True)
+
     async def for_head(self, project: str, task: str, head: str) -> Review | None:
         """The newest review of `head` (None: nobody has looked at this head)."""
         for one in await self.for_task(project, task):
@@ -2390,6 +2483,30 @@ class NoteRecords:
         )
         return sorted(found, key=lambda note: (note.at, note.created_at))
 
+    async def for_owners(
+        self,
+        owner_kind: OwnerKind,
+        owners: Collection[UUID],
+    ) -> dict[UUID, list[Note]]:
+        """The notes on each of `owners`, oldest first, in one read per 1,000 owners (45.15: one
+        read for the whole merge list, asking only for those owners' notes). Every owner is in
+        the answer, with an empty list when it has none."""
+        wanted = set(owners)
+        grouped: dict[UUID, list[Note]] = {owner: [] for owner in wanted}
+        ordered = sorted(wanted)
+        for start in range(0, len(ordered), 1_000):
+            lot = frozenset(ordered[start : start + 1_000])
+            found = await self._records.list(
+                Note,
+                RecordQuery(where={"owner_kind": owner_kind.value}, among={"owner": lot}),
+            )
+            for note in found:
+                if note.owner in wanted:
+                    grouped[note.owner].append(note)
+        for notes in grouped.values():
+            notes.sort(key=lambda note: (note.at, note.created_at))
+        return grouped
+
     async def system(self, owner_kind: OwnerKind, owner: UUID, text: str) -> Note:
         """Write what udl itself says about `owner_kind`/`owner` (a state change, a move), as a
         `system` note by `udl`."""
@@ -2616,13 +2733,20 @@ class SessionRecords:
         """The sessions of `agent` that are set aside (`WAITING`), newest first (63.3)."""
         return [one for one in await self.sessions(agent) if one.state is SessionState.WAITING]
 
+    def current_or_waiting_in(self, found: Sequence[AgentSession]) -> AgentSession | None:
+        """The session whose turn it is among `found` (newest first), or else the newest set-aside
+        one (63.3)."""
+        for one in found:
+            if one.state not in (SessionState.ENDED, SessionState.WAITING):
+                return one
+        for one in found:
+            if one.state is SessionState.WAITING:
+                return one
+        return None
+
     async def current_or_waiting(self, agent: str) -> AgentSession | None:
-        """The session whose turn it is, or else the newest set-aside one (63.3)."""
-        current = await self.current(agent)
-        if current is not None:
-            return current
-        waiting = await self.waiting(agent)
-        return waiting[0] if waiting else None
+        """The session whose turn it is, or else the newest set-aside one (63.3), in one read."""
+        return self.current_or_waiting_in(await self.sessions(agent))
 
     async def of_task(self, agent: str, task: str, project: str) -> AgentSession | None:
         """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3).

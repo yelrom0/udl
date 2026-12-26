@@ -14,6 +14,8 @@ from typing import Annotated
 # Package Imports
 import typer
 
+from udl.core.service import UDLService
+
 # Local Imports
 from udl.hub.operations import HubOperations, hub_operations
 from udl.interfaces.cli import render
@@ -22,10 +24,12 @@ from udl.interfaces.cli.common import (
     Runtime,
     mark,
     parse,
+    run,
     run_hub,
     show,
     usage_error,
 )
+from udl.interfaces.remote import RemoteHubOperations
 from udl.people.records import Role
 
 users = typer.Typer(
@@ -58,7 +62,6 @@ oauth = typer.Typer(
     invoke_without_command=True,
     rich_markup_mode="markdown",
 )
-
 WorkspaceOption = Annotated[
     str | None,
     typer.Option(
@@ -70,19 +73,54 @@ WorkspaceOption = Annotated[
 ]
 
 
-def _workspace(ctx: typer.Context, workspace: str | None) -> str:
+def _workspace(ctx: typer.Context, workspace: str | None) -> str | None:
     if workspace is not None:
         return workspace
-    runtime = Runtime.of(ctx)
-    return runtime.workspace or "default"
+    return Runtime.of(ctx).workspace
 
 
 def _call(ctx: typer.Context, name: str, fields: dict[str, object], as_json: bool) -> None:
     async def work(ops: HubOperations) -> None:
-        request = parse(hub_operations()[name].request, **fields)
+        resolved = dict(fields)
+        if "workspace" in resolved and resolved["workspace"] is None:
+            resolved["workspace"] = (
+                ops.workspace or "default" if isinstance(ops, RemoteHubOperations) else "default"
+            )
+        request = parse(hub_operations()[name].request, **resolved)
         response = await ops.call(name, request)
         show(response, as_json, render.model)
 
+    if name in (
+        "get_audit_status",
+        "set_audit_enabled",
+        "set_audit_choices",
+        "get_audit_entry",
+    ):
+        runtime = Runtime.of(ctx)
+        if runtime.hub is None and not runtime.settings.hub.enabled:
+            request = parse(hub_operations()[name].request, **fields)
+
+            async def local(service: UDLService) -> None:
+                from udl.audit.models import GetAuditEntryRequest
+                from udl.people.operations import (
+                    GetAuditStatusRequest,
+                    SetAuditChoicesRequest,
+                    SetAuditEnabledRequest,
+                )
+
+                if isinstance(request, SetAuditEnabledRequest):
+                    show(await service.set_audit_enabled(request), as_json, render.model)
+                elif isinstance(request, SetAuditChoicesRequest):
+                    show(await service.set_audit_choices(request), as_json, render.model)
+                elif isinstance(request, GetAuditEntryRequest):
+                    view = await service.get_audit_entry(request)
+                    show(view, as_json, render.model)
+                else:
+                    status = await service.audit_status(GetAuditStatusRequest())
+                    show(status, as_json, render.model)
+
+            run(ctx, local, local=True)
+            return
     run_hub(ctx, work)
 
 
@@ -108,8 +146,10 @@ def list_users(
     if ctx.invoked_subcommand is None:
         if all_workspaces and workspace is not None:
             usage_error("--all and --workspace cannot be used together")
-        target = None if all_workspaces else _workspace(ctx, workspace)
-        _call(ctx, "list_users", {"workspace": target}, as_json)
+        fields: dict[str, object] = (
+            {} if all_workspaces else {"workspace": _workspace(ctx, workspace)}
+        )
+        _call(ctx, "list_users", fields, as_json)
 
 
 mark(list_users, "list_users")
@@ -314,6 +354,9 @@ def set_hub_admin(
 mark(set_hub_admin, "set_hub_admin")
 
 
+HELPS = {"groups": "Groups of people and agents."}
+
+
 @sessions.callback(invoke_without_command=True)
 def list_my_sessions(ctx: typer.Context, as_json: JsonOption = False) -> None:
     """List your own browser sessions."""
@@ -511,3 +554,114 @@ def refuse_oauth_client(
 
 
 mark(refuse_oauth_client, "set_oauth_client")
+
+
+audit = typer.Typer(
+    help="The audit log's switch.",
+    no_args_is_help=False,
+    invoke_without_command=True,
+    rich_markup_mode="markdown",
+)
+
+
+@audit.callback(invoke_without_command=True)
+def audit_status(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Show whether the audit log is on."""
+    if ctx.invoked_subcommand is None:
+        _call(ctx, "get_audit_status", {}, as_json)
+
+
+mark(audit_status, "get_audit_status")
+
+
+@audit.command("on")
+def audit_on(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Turn the audit log on."""
+    _call(ctx, "set_audit_enabled", {"enabled": True}, as_json)
+
+
+mark(audit_on, "set_audit_enabled")
+
+
+@audit.command("off")
+def audit_off(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Turn the audit log off."""
+    _call(ctx, "set_audit_enabled", {"enabled": False}, as_json)
+
+
+mark(audit_off, "set_audit_enabled")
+
+
+@audit.command("record")
+def audit_record(
+    ctx: typer.Context,
+    preset: Annotated[
+        str | None,
+        typer.Option("--set", help="Start from a set: least, standard or everything."),
+    ] = None,
+    on: Annotated[
+        list[str] | None,
+        typer.Option("--on", help="A choice to turn on (repeatable)."),
+    ] = None,
+    off: Annotated[
+        list[str] | None,
+        typer.Option("--off", help="A choice to turn off (repeatable)."),
+    ] = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Show or change what the audit log records."""
+    from udl.audit_choices import DETAILS, RECORD_KINDS
+
+    names = (*RECORD_KINDS, *DETAILS)
+    if preset is None and not on and not off:
+        _call(ctx, "get_audit_status", {}, as_json)
+        return
+    fields: dict[str, object] = {}
+    if preset is not None:
+        if preset not in ("least", "standard", "everything"):
+            usage_error("--set must be least, standard or everything")
+        fields["set"] = preset
+    for name in on or []:
+        if name not in names:
+            usage_error(f"Unknown choice {name!r}; choose from {', '.join(names)}")
+        fields[name] = True
+    for name in off or []:
+        if name not in names:
+            usage_error(f"Unknown choice {name!r}; choose from {', '.join(names)}")
+        fields[name] = False
+    _call(ctx, "set_audit_choices", fields, as_json)
+
+
+mark(audit_record, "set_audit_choices")
+
+
+@audit.command("show")
+def audit_show(
+    ctx: typer.Context, seq: int = typer.Argument(..., min=1), as_json: JsonOption = False
+) -> None:
+    """Show one audit entry: who, through what, for whom, what was asked and what came back."""
+    _call(ctx, "get_audit_entry", {"seq": seq}, as_json)
+
+
+mark(audit_show, "get_audit_entry")
+
+
+@audit.command("verify")
+def audit_verify(ctx: typer.Context, as_json: JsonOption = False) -> None:
+    """Check the audit log's chain and checkpoints, naming the first bad entry."""
+    from udl.audit.chain import verify_database
+
+    async def work(service: UDLService) -> None:
+        report = await verify_database(
+            service.db,
+            service.audit_log,
+            keys_db=service.audit_keys_db or service.hub_db or service.db,
+        )
+        show(report, as_json, render.model)
+        if not report.ok:
+            if not as_json:
+                for finding in report.findings:
+                    typer.echo(finding)
+            raise typer.Exit(code=1)
+
+    run(ctx, work, local=True)

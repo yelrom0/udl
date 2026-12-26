@@ -8,6 +8,7 @@ A guest sees only the projects they are a member of in orch's lists (32.7).
 
 # System Imports
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Package Imports
@@ -18,17 +19,28 @@ from support.engine import settings
 from support.orch import orch_registry
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
-from udl.errors import NotAllowed
+from udl.errors import DoesNotExist
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
+from udl.people.policy import Statement
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import Membership, ProjectRole, Role, User, UserStatus
+from udl.people.records import (
+    CustomRole,
+    Membership,
+    ProjectRole,
+    Role,
+    RoleBinding,
+    User,
+    UserStatus,
+)
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole, Agents, SessionState
 from udl.plugins.apps.orch.models import (
     Actions,
     Features,
     FoundTasks,
+    GatePurpose,
+    GateState,
     Inbox,
     MergeList,
     MergePolicy,
@@ -42,10 +54,14 @@ from udl.plugins.apps.orch.records import (
     AgentSession,
     Feature,
     FeatureRecords,
+    GateJob,
+    GateJobRecords,
     HostIssue,
+    HumanAction,
     Project,
     ProjectMember,
     ProjectRecords,
+    Question,
     SessionRecords,
     Task,
     TaskRecords,
@@ -116,7 +132,7 @@ async def test_a_guest_lists_only_their_projects(
         assert isinstance(listed, Projects)
         assert [one.name for one in listed.projects] == ["udl"]
 
-        with pytest.raises(NotAllowed):
+        with pytest.raises(DoesNotExist):
             await service.call("orch_list_tasks", {"project": "other"})
 
         tasks = await service.call("orch_list_tasks", {"project": "udl"})
@@ -215,7 +231,7 @@ async def test_a_guest_s_every_project_list_defaults_to_their_project(
             "orch_search",
         ):
             request = {"query": "Theirs"} if operation == "orch_search" else {}
-            with pytest.raises(NotAllowed):
+            with pytest.raises(DoesNotExist):
                 await service.call(operation, {**request, "project": "other"})
     finally:
         current_principal.reset(token)
@@ -311,7 +327,7 @@ async def test_a_guest_s_agents_list_shows_only_agents_on_their_projects(
         listed = await service.call("orch_list_agents", ListAgentsRequest(project="udl"))
         assert isinstance(listed, Agents)
         assert [one.agent.name for one in listed.items] == ["mine"]
-        with pytest.raises(NotAllowed):
+        with pytest.raises(DoesNotExist):
             await service.call("orch_list_agents", ListAgentsRequest(project="other"))
         all_agents = await service.call("orch_list_agents", ListAgentsRequest())
         assert isinstance(all_agents, Agents)
@@ -479,5 +495,112 @@ async def test_the_owner_sees_an_agent_naming_a_missing_project(
         assert one.agent.brief == "kept"
         assert one.agent.runner_options == {"args": ["--kept"]}
         assert one.agent.host == "other-host"
+    finally:
+        current_principal.reset(token)
+
+
+async def test_a_guest_bound_to_one_feature_sees_only_that_feature_and_its_work(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    user = await hub.upsert_record(User(handle="fay", display_name="Fay", status=UserStatus.ACTIVE))
+    await hub.upsert_record(Membership(user="fay", workspace="acme", role=Role.GUEST))
+    await hub.upsert_record(
+        CustomRole(
+            workspace="acme",
+            name="feature-reader",
+            statements=[
+                Statement(
+                    effect="allow",
+                    permissions=("orch.read",),
+                    resources=("feature:udl/26",),
+                )
+            ],
+        )
+    )
+    await hub.upsert_record(
+        RoleBinding(workspace="acme", subject="user:fay", role="feature-reader")
+    )
+    records = AppRecords(service.db)
+    await records.save(Question(project="udl", key="Q-1", title="Ask 26", task="26.1"))
+    await records.save(Question(project="udl", key="Q-2", title="Ask elsewhere"))
+    await records.save(HumanAction(project="udl", key="A-1", title="Do 26", task="26.1"))
+    await records.save(HumanAction(project="udl", key="A-2", title="Do elsewhere"))
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        listed = await service.call("orch_list_projects", {})
+        assert isinstance(listed, Projects)
+        assert [one.name for one in listed.projects] == ["udl"]
+        features = await service.call("orch_list_features", {"project": "udl"})
+        assert isinstance(features, Features)
+        assert [one.key for one in features.features] == ["26"]
+        tasks = await service.call("orch_list_tasks", {"project": "udl"})
+        assert isinstance(tasks, Tasks)
+        assert [one.key for one in tasks.tasks] == ["26.1"]
+        questions = await service.call("orch_list_questions", {"project": "udl"})
+        assert isinstance(questions, Questions)
+        assert [one.key for one in questions.questions] == ["Q-1"]
+        actions = await service.call("orch_list_actions", {"project": "udl"})
+        assert isinstance(actions, Actions)
+        assert [one.key for one in actions.actions] == ["A-1"]
+        with pytest.raises(DoesNotExist):
+            await service.call("orch_get_task", {"project": "udl", "key": "1.1"})
+        with pytest.raises(DoesNotExist):
+            await service.call("orch_get_task", {"project": "other", "key": "1.1"})
+    finally:
+        current_principal.reset(token)
+
+
+async def test_a_guest_is_not_told_about_another_project_s_waiting_gate_jobs(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    user = await add_guest(service, hub)
+    records = AppRecords(service.db)
+    await AgentRecords(records).save_agent(Agent(name="doer", title="doer", runner="fake"))
+    jobs = GateJobRecords(records)
+    now = datetime(2026, 12, 25, tzinfo=UTC)
+
+    async def waiting(project: str, task: str, count: int) -> None:
+        for _ in range(count):
+            await jobs.save(
+                GateJob(
+                    project=project,
+                    task=task,
+                    agent="doer",
+                    host="local",
+                    purpose=GatePurpose.PUSH,
+                    state=GateState.WAITING,
+                    queued_at=now,
+                )
+            )
+
+    await waiting("other", "1.1", 3)
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.USER,
+            name=user.handle,
+            user_id=user.id,
+            workspace="acme",
+            role="guest",
+        )
+    )
+    try:
+        listed = await service.call("orch_list_agents", {})
+        assert isinstance(listed, Agents)
+        assert listed.note == ""
+
+        await waiting("udl", "26.1", 3)
+        listed = await service.call("orch_list_agents", {})
+        assert isinstance(listed, Agents)
+        assert "local has 3 gate jobs waiting" in listed.note
     finally:
         current_principal.reset(token)

@@ -16,8 +16,8 @@ import { TaskPage } from "./task/task";
 const QuestionsPage: Component<RouteProps> = (props) => <QaPage {...props} />;
 
 /** A question (29.7's page): its thread, the answer, the follow-ups and the outcome. */
-const QuestionPage: Component<RouteProps> = ({ ctx, params }) => (
-	<QuestionPageView ctx={ctx} questionKey={params.key ?? ""} />
+const QuestionPage: Component<RouteProps> = ({ ctx, params, search }) => (
+	<QuestionPageView ctx={ctx} questionKey={params.key ?? ""} search={search} />
 );
 
 /** Ready to merge (29.8's page): ready now, coming, held, and what merged lately — with its

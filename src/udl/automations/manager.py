@@ -15,6 +15,7 @@ what is shown, and what may be given back to keep a secret as it is.
 """
 
 # System Imports
+import contextlib
 import fnmatch
 import os
 import typing
@@ -96,7 +97,7 @@ from udl.core.models import Deleted
 from udl.core.operations import current_caller
 from udl.db.models import JsonObject
 from udl.db.records import Record, RecordQuery
-from udl.errors import ConfigError, DoesNotExist, InUse, NotAllowed, UDLError
+from udl.errors import ConfigError, DoesNotExist, InUse, NotAllowed, PluginError, UDLError
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.actions.base import Action, ActionPlugin, template_context
 from udl.plugins.registry import ACTIONS
@@ -113,7 +114,16 @@ UPCOMING: Final = 5
 """How many of a schedule's next times get_schedule says."""
 # (A schedule's fields that its request gives as they are.)
 _SCHEDULE_FIELDS: Final = frozenset(
-    {"name", "description", "timezone", "data", "misfire", "misfire_grace", "jitter", "enabled"}
+    {
+        "name",
+        "description",
+        "timezone",
+        "data",
+        "misfire",
+        "misfire_grace",
+        "jitter",
+        "enabled",
+    }
 )
 
 
@@ -337,6 +347,17 @@ class Automations:
     async def set_action(self, request: SetActionRequest) -> ActionInfo:
         plugin = self._plugin(request.plugin)  # (raises PluginError)
         existing = await self._named(Action, request.name)
+        from udl.people.permissions import BUILT_IN_ROLES
+
+        known = set(BUILT_IN_ROLES)
+        with contextlib.suppress(UDLError, PluginError):
+            known.update(role.name for role in await self.service.roles().list_roles())
+        unknown = [name for name in request.access if name not in known]
+        if unknown:
+            raise NotAllowed(
+                f"There is no role called {unknown[0]!r}",
+                hint="Use one of the roles there are: " + ", ".join(sorted(known)) + ".",
+            )
         action = Action.model_validate(
             {
                 **request.model_dump(),

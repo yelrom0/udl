@@ -5,10 +5,12 @@
  */
 
 import type { Crumb } from "./page";
+import { projectQuery } from "./stores/project";
+import { workspaceHref } from "./workspace";
 
 /** Where a page of this plugin is drawn. */
 export function at(route: string): string {
-	return `/ui/p/orch/${route}`;
+	return workspaceHref(`/ui/p/orch/${route}`);
 }
 
 /** The plugin's home: the inbox, the page a person reads first. */
@@ -16,7 +18,7 @@ export const HOME = "Inbox";
 
 /** A project's own page: the board, opened on that project (never whichever udl defaults to). */
 export function projectPage(project: string): string {
-	return `${at("board")}?project=${encodeURIComponent(project)}`;
+	return `${at("board")}${projectQuery(project)}`;
 }
 
 /** A page's crumbs: the home, then what was walked; the last is the page itself, never a link. */

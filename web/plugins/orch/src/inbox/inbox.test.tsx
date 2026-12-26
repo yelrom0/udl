@@ -123,6 +123,9 @@ function given(
 ): RouteProps & { ctx: ReturnType<typeof fakeCtx>["ctx"] } {
 	let index = 0;
 	const fake = fakeCtx((name, request) => {
+		if (name === "orch_list_projects") {
+			return { projects: [{ name: "udl", title: "UDL" }] };
+		}
 		if (name === "orch_answer") {
 			calls?.push(request);
 			return {};
@@ -137,9 +140,7 @@ function given(
 /** The page, rendered, and read once. */
 async function drawn(answers: (JsonValue | Promise<JsonValue>)[] = [inbox()]): Promise<void> {
 	render(<InboxPage {...given(answers)} />);
-	await waitFor(() => {
-		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
-	});
+	await screen.findByRole("region", { name: "Ready to merge" });
 }
 
 /** The text of a card, by the name it is given. */
@@ -177,12 +178,11 @@ describe("the inbox (29.3)", () => {
 	it("asks without who first, then each click sends its who in a new store", async () => {
 		const fake = fakeCtx((_name, request) => inbox({ who: request.who ?? "me" }));
 		render(<InboxPage path="inbox" params={{}} search={{}} ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
-		});
+		// (Not "until Reading is gone": it comes only after 150 ms, so it is absent at first too.)
+		await screen.findByRole("region", { name: "Ready to merge" });
 
 		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
-			[{}],
+			[{ project: "udl" }],
 		);
 		const mine = screen.getByRole("button", { name: "Mine" });
 		const all = screen.getByRole("button", { name: "All" });
@@ -194,7 +194,7 @@ describe("the inbox (29.3)", () => {
 			expect(fake.calls.filter((one) => one.name === "orch_inbox")).toHaveLength(2);
 		});
 		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
-			[{}, { who: "all" }],
+			[{ project: "udl" }, { who: "all", project: "udl" }],
 		);
 		await waitFor(() => {
 			expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
@@ -206,7 +206,7 @@ describe("the inbox (29.3)", () => {
 			expect(fake.calls.filter((one) => one.name === "orch_inbox")).toHaveLength(3);
 		});
 		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
-			[{}, { who: "all" }, { who: "me" }],
+			[{ project: "udl" }, { who: "all", project: "udl" }, { who: "me", project: "udl" }],
 		);
 		await waitFor(() => {
 			expect(screen.getByRole("button", { name: "Mine" }).getAttribute("aria-pressed")).toBe(
@@ -272,6 +272,9 @@ describe("the inbox (29.3)", () => {
 		});
 		let reads = 0;
 		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
 			if (name === "orch_answer") {
 				return held;
 			}
@@ -307,6 +310,9 @@ describe("the inbox (29.3)", () => {
 		});
 		let reads = 0;
 		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
 			if (name === "orch_answer") {
 				return {};
 			}
