@@ -812,8 +812,8 @@ async def audit_device_sign_in(
     handle: str,
     choices: AuditChoices | None = None,
 ) -> None:
-    """Record that a signed-in person approved signing in another device (57.11): who did
-    it, and nothing of the code or the token."""
+    """Record that a person signed in on another device (57.11): who did it, the browser that
+    waited, and nothing of the code or the token."""
     if choices is None:
         enabled, choices = await audit_switch(state, audit)
         if not enabled:
