@@ -40378,7 +40378,7 @@
     },
     "/plugins/orch/waiting": {
       "post": {
-        "description": "What waits on the person in this workspace (45.17), across every project they may\nsee: the open questions to people, the actions due, and the pulls ready to merge, by\nthe inbox's own rule for `who=me`. It reads: nothing changes, and the reads do not grow\nwith the projects or tasks.",
+        "description": "What waits on the person in this workspace (45.17), across every project they may\nsee: the open questions to people, the actions due, and the pulls ready to merge, by\nthe inbox's own rule for `who=me`. It reads: nothing changes, and the reads do not grow\nwith the projects or tasks.\n\n(A merge line says \"ready\" only as far as udl knows: no pull is fetched here, so a pull\nthe inbox shows under \"coming\" \u2014 its checks still running \u2014 may still be listed here.)",
         "operationId": "orch_waiting",
         "responses": {
           "200": {
