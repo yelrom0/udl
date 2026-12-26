@@ -15,6 +15,7 @@ nothing here runs a harness: the tests say what it prints.
 # System Imports
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -733,9 +734,10 @@ async def test_a_named_sign_in_gets_its_own_folder_and_variables(
     made = await hosts.harnesses.add_sign_in(
         AddSignInRequest(host="local", runner="claude-code", name="Work Plan")
     )
-    assert made.folder == str(
-        tmp_path / ".local" / "share" / "udl" / "sign-ins" / "claude-code" / "Work Plan"
+    assert Path(made.folder).parent == (
+        tmp_path / ".local" / "share" / "udl" / "sign-ins" / "claude-code"
     )
+    assert re.fullmatch(r"s-[0-9a-f]{8}", Path(made.folder).name)
     folder = Path(made.folder)
     assert await asyncio.to_thread(folder.is_dir)
     mode = await asyncio.to_thread(lambda: folder.stat().st_mode & 0o777)
@@ -749,11 +751,12 @@ async def test_a_named_sign_in_gets_its_own_folder_and_variables(
     await work.health()
     assert hosts.shell("local").envs[-1] == {"CLAUDE_CONFIG_DIR": made.folder}
     await personal.health()
-    assert hosts.shell("local").envs[-1] == {
-        "CLAUDE_CONFIG_DIR": str(
-            tmp_path / ".local" / "share" / "udl" / "sign-ins" / "claude-code" / "Personal"
-        )
-    }
+    assert (
+        hosts.shell("local")
+        .envs[-1]["CLAUDE_CONFIG_DIR"]
+        .startswith(str(tmp_path / ".local" / "share" / "udl" / "sign-ins" / "claude-code" / "s-"))
+    )
+    assert hosts.shell("local").envs[-1]["CLAUDE_CONFIG_DIR"] != made.folder
 
 
 async def test_a_named_sign_in_missing_is_refused_not_default(
@@ -795,7 +798,7 @@ async def test_a_runner_without_the_capability_keeps_its_one(
         )
 
 
-async def test_rename_moves_the_folder_and_follows_agents(
+async def test_rename_keeps_the_folder_and_follows_agents(
     hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from udl.db.records import RecordQuery
@@ -811,7 +814,7 @@ async def test_rename_moves_the_folder_and_follows_agents(
     renamed = await hosts.harnesses.rename_sign_in(
         RenameSignInRequest(host="local", runner="claude-code", name="Work", new_name="Office")
     )
-    assert not await asyncio.to_thread(Path(made.folder).exists)
+    assert renamed.folder == made.folder
     assert await asyncio.to_thread(Path(renamed.folder).is_dir)
     saved = await hosts.service.db.list_records(
         orch_records.Agent, RecordQuery(where={"name": "a1"})
@@ -868,3 +871,64 @@ async def test_logout_keeps_the_folder_and_sign_in_uses_its_variables(
         ListSignInsRequest(host="local", runner="claude-code")
     )
     assert [one.name for one in listed.items] == ["Default", "Work"]
+
+
+async def test_the_harness_auth_variables_are_dropped_for_a_named_sign_in(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.runners.base import signed_in_shell
+
+    _use_home(monkeypatch, tmp_path)
+    shell = hosts.shell("local")
+    wrapped = signed_in_shell(
+        shell,
+        variable="CLAUDE_CONFIG_DIR",
+        folder=str(tmp_path / "folder"),
+        drop=frozenset({"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}),
+    )
+    await wrapped.run(
+        ["claude", "--version"],
+        env={"ANTHROPIC_API_KEY": "inherited", "CLAUDE_CODE_OAUTH_TOKEN": "inherited"},
+    )
+    assert shell.envs[-1]["CLAUDE_CONFIG_DIR"] == str(tmp_path / "folder")
+    assert "ANTHROPIC_API_KEY" not in shell.envs[-1]
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in shell.envs[-1]
+
+
+async def test_a_sign_in_folder_with_a_tilde_is_expanded_and_a_bad_one_is_refused(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.runners.records import SignIn
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    folder = tmp_path / "expanded"
+    folder.mkdir()
+    await hosts.service.db.upsert_record(
+        SignIn(machine="local", harness="claude-code", name="Old", folder="~/expanded")
+    )
+    runner = await hosts.harnesses.runner("local", "claude-code", "Old")
+    await runner.health()
+    assert hosts.shell("local").envs[-1]["CLAUDE_CONFIG_DIR"] == str(folder)
+    with pytest.raises(ValueError, match="absolute path"):
+        SignIn(machine="local", harness="claude-code", name="Bad", folder="relative")
+
+
+async def test_sign_ins_are_listed_by_how_few_agents_use_them(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import records as orch_records
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    for name in ("Used", "Free"):
+        await hosts.harnesses.add_sign_in(
+            AddSignInRequest(host="local", runner="claude-code", name=name)
+        )
+    await hosts.service.db.upsert_record(
+        orch_records.Agent(name="a1", title="A1", runner="claude-code", sign_ins=["Used", "Free"])
+    )
+    listed = await hosts.harnesses.list_sign_ins(
+        ListSignInsRequest(host="local", runner="claude-code")
+    )
+    assert [one.name for one in listed.items] == ["Default", "Free", "Used"]

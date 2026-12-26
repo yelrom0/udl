@@ -139,8 +139,11 @@ class FakeShell(HostShell):
         """Every argv it was asked to stream, and what it answered (an install's output)."""
         self.started: list[list[str]] = []
         """Every argv it started as a sign-in."""
+        self.started_envs: list[dict[str, str]] = []
+        """Every environment it was given when starting a program."""
         self.interactions: list[FakeInteraction] = []
         """Every sign-in it started, in order."""
+        self._serve_ports = iter(range(49375, 49500))
         self.limits: list[ResourceLimits | None] = []
         """Every memory cap it was asked for, in order (None: a run that was not capped)."""
         self.unit: str | None = None
@@ -268,12 +271,17 @@ class FakeShell(HostShell):
         within: timedelta | None = None,
     ) -> Interaction:
         self.started.append(list(argv))
-        started = FakeInteraction()
+        self.started_envs.append(dict(env or {}))
+        if "serve" in argv:
+            port = next(self._serve_ports)
+            started = FakeInteraction([f"server listening on http://127.0.0.1:{port}\n"])
+        else:
+            started = FakeInteraction()
         self.interactions.append(started)
         return started
 
     def forward(self, port: int) -> AbstractAsyncContextManager[str]:
-        return nullcontext("http://opencode.test")
+        return nullcontext(f"http://127.0.0.1:{port}")
 
 
 @dataclass
