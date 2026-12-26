@@ -304,12 +304,12 @@ function attachProjectList(ctx: UIContext): () => void {
  */
 export function useProjectList(ctx: UIContext, active = true): ProjectListState {
 	const key = listKey();
-	syncProjectWorkspace();
-	resetForCtx(ctx);
+	// (Drawing only reads: another workspace's list, or a new page context's, is NO_LIST until
+	// the effect resets it.)
 	const state = useSyncExternalStore(
 		subscribeProjectList,
-		() => listState,
-		() => listState,
+		() => (key === listWorkspace && !(listRefs === 0 && listOwner !== ctx) ? listState : NO_LIST),
+		() => (key === listWorkspace && !(listRefs === 0 && listOwner !== ctx) ? listState : NO_LIST),
 	);
 	useEffect(() => {
 		if (!active) {
