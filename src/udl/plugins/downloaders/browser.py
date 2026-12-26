@@ -23,17 +23,27 @@ import asyncio
 import contextlib
 import fcntl
 import logging
+import os
 import re
+import signal
 import stat
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, ClassVar, Final
+from typing import Annotated, ClassVar, Final, Protocol
 
 # Package Imports
-from playwright.async_api import BrowserContext, Page, Request, Response, async_playwright
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Page,
+    Playwright,
+    Request,
+    Response,
+    async_playwright,
+)
 from playwright.async_api import Cookie as PlaywrightCookie
 from playwright.async_api import Error as PlaywrightError
 from pydantic import (
@@ -253,6 +263,144 @@ def _check_private(profile_dir: Path) -> None:
             )
 
 
+CLOSE_TIMEOUT: Final[float] = 30.0
+"""How long a normal end gives Playwright to save cookies and close the context and browser."""
+
+CANCEL_COOKIE_TIMEOUT: Final[float] = 0.5
+"""After a cancel: how long saving the session cookies may take."""
+
+CANCEL_CLOSE_TIMEOUT: Final[float] = 1.5
+"""After a cancel: how long Playwright gets to close before udl ends its driver and browser."""
+
+CANCEL_CLEANUP_GRACE: Final[float] = 2.5
+"""How long a cancelled browser call waits for its cleanup before leaving it in the background."""
+
+KILL_GRACE: Final[float] = 0.3
+"""How long those processes get to end after SIGTERM before SIGKILL."""
+
+
+def _descendants(pid: int) -> list[int]:
+    """Every child process of `pid`, directly or through another, read from every
+    `/proc/<pid>/task/*/children` (Linux's `/proc`; elsewhere none are found)."""
+    found: list[int] = []
+    pending = [pid]
+    while pending:
+        parent = pending.pop()
+        try:
+            files = list(Path(f"/proc/{parent}/task").glob("*/children"))
+        except OSError:
+            continue
+        for path in files:
+            try:
+                children = path.read_text().split()
+            except OSError:
+                continue
+            for child in children:
+                number = int(child)
+                found.append(number)
+                pending.append(number)
+    return found
+
+
+class _Endable(Protocol):
+    """A process that can be asked to end: the driver process this call holds."""
+
+    @property
+    def pid(self) -> int: ...
+
+    @property
+    def returncode(self) -> int | None: ...
+
+    def terminate(self) -> None: ...
+
+    def kill(self) -> None: ...
+
+
+class _PlaywrightManager(Protocol):
+    """Playwright's async context manager: what starting and stopping it needs."""
+
+    def start(self) -> Awaitable[Playwright]: ...
+
+    def __aexit__(self, *args: object) -> Awaitable[None]: ...
+
+
+def playwright_private(
+    manager: _PlaywrightManager,
+) -> tuple[asyncio.subprocess.Process | None, bool]:
+    """Playwright's private attributes udl reads, in one place: the driver process its
+    connection started (when known), and whether `__aexit__` was already called."""
+    connection = getattr(manager, "_connection", None)
+    transport = getattr(connection, "_transport", None)
+    proc = getattr(transport, "_proc", None)
+    driver = proc if isinstance(proc, asyncio.subprocess.Process) else None
+    return driver, bool(getattr(manager, "_exit_was_called", False))
+
+
+def _exists(pid: int) -> bool:
+    """Whether the kernel says `pid` exists (PermissionError means it does)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _alive(pid: int) -> bool:
+    """Whether `pid` is still a running process (a zombie is not). Needs Linux's `/proc` for
+    zombies; without it, asks the kernel whether the process exists."""
+    if not Path("/proc").exists():
+        return _exists(pid)
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError, IndexError:
+        return False
+    return state != "Z"
+
+
+async def end_processes(process: _Endable) -> None:
+    """End `process` and every process under it: SIGTERM, a short grace, then SIGKILL. The
+    process itself is ended through its own `terminate()`/`kill()`; its children need Linux's
+    `/proc` to be found."""
+    children = {pid for pid in _descendants(process.pid) if _alive(pid)}
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            process.terminate()
+    for pid in sorted(children, reverse=True):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGTERM)
+    deadline = asyncio.get_running_loop().time() + KILL_GRACE
+    while asyncio.get_running_loop().time() < deadline:
+        if process.returncode is not None and not any(_alive(pid) for pid in children):
+            break
+        await asyncio.sleep(0.05)
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            process.kill()
+    for pid in sorted(children, reverse=True):
+        if _alive(pid):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+
+
+async def _stop_playwright(manager: _PlaywrightManager, *, cancelled: bool) -> None:
+    """Stop this call's Playwright within a time limit; after that end only its own driver
+    process and what is under that one."""
+    proc, exited = playwright_private(manager)
+    timeout = CANCEL_CLOSE_TIMEOUT if cancelled else CLOSE_TIMEOUT
+    try:
+        if not exited:
+            await asyncio.wait_for(manager.__aexit__(None, None, None), timeout=timeout)
+    except Exception:
+        log.debug("Playwright did not stop cleanly", exc_info=True)
+    finally:
+        if proc is not None and proc.returncode is None:
+            await end_processes(proc)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=0.5)
+
+
 @asynccontextmanager
 async def chromium(
     *,
@@ -263,33 +411,83 @@ async def chromium(
 ) -> AsyncGenerator[BrowserContext]:
     """A Chromium browser context: on the persistent profile in `profile_dir` (holding it), or,
     when that is None, on a new, empty profile. Raises ToolUnavailable when Chromium is not
-    installed."""
+    installed.
+
+    Cancelling it at any point (while Playwright's driver starts, while Chromium launches, while
+    a context opens or closes) cleans up: Playwright gets a short time to stop, then this call's
+    own driver process and the browser under it are ended and the profile's lock is released.
+    A normal end gets 30 seconds to save cookies and close."""
     # Headless, nothing is drawn on a screen, so no GPU: its drivers would write shader caches
     # to the user's cache dir.
     args = ["--disable-gpu", "--disable-software-rasterizer"] if headless else []
-    async with AsyncExitStack() as stack:
-        if profile_dir is not None:
-            await asyncio.to_thread(_check_private, profile_dir)
-            await stack.enter_async_context(_profile(profile_dir, cancel))
-        playwright = await stack.enter_async_context(async_playwright())
+
+    @asynccontextmanager
+    async def opened() -> AsyncGenerator[BrowserContext]:
+        manager = async_playwright()
+        start_task: asyncio.Task[Playwright] | None = None
+        context: BrowserContext | None = None
+        browser: Browser | None = None
+        cancelled = False
         try:
-            if profile_dir is None:
-                browser = await playwright.chromium.launch(headless=headless, args=args)
-                stack.push_async_callback(browser.close)
-                context = await browser.new_context(user_agent=user_agent)
-            else:
-                context = await playwright.chromium.launch_persistent_context(
-                    profile_dir, headless=headless, args=args, user_agent=user_agent
-                )
-        except PlaywrightError as e:
-            raise _launch_error(e) from e
-        stack.push_async_callback(context.close)
-        if profile_dir is not None:
-            stack.push_async_callback(_keep_session_cookies, context)  # (before it closes)
-        yield context
+            try:
+                start_task = asyncio.create_task(manager.start())
+                playwright = await asyncio.shield(start_task)
+                if profile_dir is None:
+                    browser = await playwright.chromium.launch(headless=headless, args=args)
+                    context = await browser.new_context(user_agent=user_agent)
+                else:
+                    context = await playwright.chromium.launch_persistent_context(
+                        profile_dir, headless=headless, args=args, user_agent=user_agent
+                    )
+            except PlaywrightError as e:
+                raise _launch_error(e) from e
+            try:
+                yield context
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            finally:
+                cookie_timeout = CANCEL_COOKIE_TIMEOUT if cancelled else CLOSE_TIMEOUT
+                close_timeout = CANCEL_CLOSE_TIMEOUT if cancelled else CLOSE_TIMEOUT
+                if profile_dir is not None:
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(
+                            keep_session_cookies(context), timeout=cookie_timeout
+                        )
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(context.close(), timeout=close_timeout)
+                if browser is not None:
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(browser.close(), timeout=close_timeout)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            # (A cancel before the driver is known waits for the start to finish, within a
+            # limit, so the driver process this call started can be ended and only it.)
+            if start_task is not None and not start_task.done():
+                wait = CANCEL_CLOSE_TIMEOUT if cancelled else CLOSE_TIMEOUT
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(start_task), timeout=wait)
+                if not start_task.done():
+                    start_task.cancel()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(start_task, timeout=0.5)
+            if start_task is not None and start_task.done() and not start_task.cancelled():
+                with contextlib.suppress(Exception):
+                    start_task.exception()
+            await _stop_playwright(manager, cancelled=cancelled)
+
+    if profile_dir is not None:
+        await asyncio.to_thread(_check_private, profile_dir)
+        async with _profile(profile_dir, cancel), opened() as context:
+            yield context
+    else:
+        async with opened() as context:
+            yield context
 
 
-async def _keep_session_cookies(context: BrowserContext) -> None:
+async def keep_session_cookies(context: BrowserContext) -> None:
     """Keep the session cookies of a profile's context when it closes (Chromium would forget
     them), for SESSION_KEPT, as Chrome does when it continues where it left off: a login
     that a session cookie holds lasts."""
@@ -613,7 +811,7 @@ class BrowserDownloader(Downloader[BrowserOptions]):
                 await context.set_extra_http_headers(ctx.headers)
                 return await work(context)
 
-        return await cancellable(run(), ctx.cancel)
+        return await cancellable(run(), ctx.cancel, grace=CANCEL_CLEANUP_GRACE)
 
     async def _load(self, context: BrowserContext, ctx: ProbeContext) -> tuple[Page, list[Find]]:
         """A page with ctx.url loaded, and the media it requested (waiting a little for some)."""

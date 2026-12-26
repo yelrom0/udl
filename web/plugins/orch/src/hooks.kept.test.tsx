@@ -225,7 +225,7 @@ describe("pages kept while the tab is open", () => {
 
 	it("keeps the refusal's message when another part fails with a network error afterwards", async () => {
 		for (const failedPart of ["agents", "features"] as const) {
-			let refuse = true;
+			const refuse = true;
 			const fake = fakeCtx((name) => ANSWERS[name] as never);
 			const real = fake.ctx.call;
 			fake.ctx.call = async (call, request) => {

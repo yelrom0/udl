@@ -252,4 +252,5 @@ test("a question with every element looks right and copies its commands (45.21)"
 	// (Inline code copies on a click too.)
 	await thread.getByText("make check", { exact: true }).click();
 	await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("make check");
+	await call(page, "answer", { project: "udl", key, answer: "Looks right" });
 });

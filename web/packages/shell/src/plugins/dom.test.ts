@@ -52,6 +52,18 @@ describe("preparing where a plugin draws", () => {
 		expect(point.target).not.toBe(host);
 	});
 
+	it("takes the page's font stack from --font-sans instead of repeating it", async () => {
+		document.documentElement.style.setProperty("--font-sans", '"Test Sans", sans-serif');
+		const host = document.createElement("div");
+		try {
+			const point = await prepare(host, GMAIL, { theme: "dark", fetch: serving() });
+			expect(point.wrapper.style.getPropertyValue("--font-sans")).toBe('"Test Sans", sans-serif');
+			expect(point.wrapper.style.fontFamily).toBe("var(--font-sans)");
+		} finally {
+			document.documentElement.style.removeProperty("--font-sans");
+		}
+	});
+
 	it("gives the wrapper the theme's tokens, so a shadow root has daisyUI's palette", async () => {
 		// (daisyUI registers its colours with `@property ... inherits: false`, so they do not
 		// reach a plugin's shadow root on their own; the wrapper carries them instead.)
