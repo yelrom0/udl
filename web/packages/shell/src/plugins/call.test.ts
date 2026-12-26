@@ -73,6 +73,16 @@ describe("calling an operation by name", () => {
 		expect(new Headers(first?.init?.headers).get("X-UDL-CSRF")).toBe("1");
 	});
 
+	it("puts the workspace header on a call in another workspace, and none without", async () => {
+		const { fetch, asked } = answering({ lines: [] });
+
+		await callOperation("orch_waiting", {}, fetch, "beta");
+		await callOperation("orch_waiting", {}, fetch);
+
+		expect(new Headers(asked[0]?.init?.headers).get("X-UDL-Workspace")).toBe("beta");
+		expect(new Headers(asked[1]?.init?.headers).get("X-UDL-Workspace")).toBeNull();
+	});
+
 	it("answers nothing for a request udl answers with nothing", async () => {
 		const fetch = async (): Promise<Response> => new Response(null, { status: 204 });
 
@@ -127,5 +137,29 @@ describe("calling an operation by name", () => {
 		const { fetch } = answering("<html>bad gateway</html>", 502);
 
 		await expect(callOperation("get_status", {}, fetch)).rejects.toThrow("udl answered 502");
+	});
+
+	it("keeps udl's code and status on the error it throws", async () => {
+		const { fetch } = answering(
+			{
+				code: "does_not_exist",
+				message: "There is no question called 'Q-1' in 'two'",
+				hint: null,
+			},
+			404,
+		);
+
+		const caught = await callOperation(
+			"orch_get_question",
+			{ key: "Q-1", project: "two" },
+			fetch,
+		).catch((error: unknown) => error);
+
+		expect(caught).toBeInstanceOf(Error);
+		expect(caught).toMatchObject({
+			code: "does_not_exist",
+			status: 404,
+			message: "There is no question called 'Q-1' in 'two'",
+		});
 	});
 });

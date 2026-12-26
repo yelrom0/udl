@@ -1,7 +1,7 @@
 {
 	"name": "orch",
 	"version": "0.1.0",
-	"sdk": "^1.1",
+	"sdk": "^1.2",
 	"entry": "index.js",
 	"styles": ["index.css"],
 	"isolation": "shadow",
@@ -31,9 +31,12 @@
 			"actions",
 			"guards"
 		],
-		"widgets": [{ "slot": "dashboard", "id": "orch" }],
+		"widgets": [{ "slot": "dashboard-top", "id": "latest" }, { "slot": "dashboard", "id": "orch" }],
 		"panels": [{ "id": "chat", "title": "Chat", "icon": "message-square", "shortcut": "Ctrl+J" }],
-		"header": [{ "id": "bell", "title": "What waits on you" }],
+		"header": [
+			{ "id": "project", "title": "Project", "place": "start" },
+			{ "id": "bell", "title": "What waits on you" }
+		],
 		"operationViews": ["orch_list_runners"],
 		"resultViews": ["orch_import_plan"]
 	},

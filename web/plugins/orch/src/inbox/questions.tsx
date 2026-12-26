@@ -1,5 +1,7 @@
 import { KeyLink } from "../keyLink";
+import { Markdown } from "../markdown";
 import type { Question } from "../model";
+import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
 import { Card } from "./cards";
 
@@ -13,15 +15,16 @@ export interface QuestionProps {
 }
 
 /** Where a question's own thread is. */
-export function threadOf(key: string): string {
-	return workspaceHref(`/ui/p/orch/questions/${encodeURIComponent(key)}`);
+export function threadOf(key: string, project = ""): string {
+	const path = workspaceHref(`/ui/p/orch/questions/${encodeURIComponent(key)}`);
+	return `${path}${projectQuery(project)}`;
 }
 
 /** What a question is, in its own line: its key, and whether it blocks. */
 function Head({ question }: { readonly question: Question }) {
 	return (
 		<div className="flex flex-wrap items-center gap-2 text-sm">
-			<KeyLink kind="question" label={question.key} />
+			<KeyLink kind="question" label={question.key} project={question.project} />
 			{question.blocking && <span className="badge badge-error badge-sm">BLOCKING</span>}
 		</div>
 	);
@@ -35,7 +38,9 @@ function About({ question }: { readonly question: Question }) {
 	return (
 		<div className="flex flex-wrap items-center gap-2 text-xs opacity-70">
 			{question.asked_by !== "" && <span>{`asked by ${question.asked_by}`}</span>}
-			{question.task !== null && <KeyLink kind="task" label={question.task} />}
+			{question.task !== null && (
+				<KeyLink kind="task" label={question.task} project={question.project} />
+			)}
 		</div>
 	);
 }
@@ -45,7 +50,7 @@ function Answers({ question, answering, answer }: QuestionProps) {
 	const busy = answering.has(question.key);
 	if (question.options.length === 0) {
 		return (
-			<a className="link text-sm" href={threadOf(question.key)}>
+			<a className="link text-sm" href={threadOf(question.key, question.project)}>
 				Open thread
 			</a>
 		);
@@ -66,7 +71,7 @@ function Answers({ question, answering, answer }: QuestionProps) {
 				</button>
 			))}
 			{busy && <span className="text-xs opacity-70">Answering…</span>}
-			<a className="btn btn-ghost btn-sm" href={threadOf(question.key)}>
+			<a className="btn btn-ghost btn-sm" href={threadOf(question.key, question.project)}>
 				Open thread
 			</a>
 		</div>
@@ -85,10 +90,17 @@ export function Pinned({ question, answering, answer }: QuestionProps) {
 		>
 			<div className="card-body gap-3 p-4">
 				<Head question={question} />
-				<a className="text-lg font-semibold link link-hover" href={threadOf(question.key)}>
+				<a
+					className="text-lg font-semibold link link-hover"
+					href={threadOf(question.key, question.project)}
+				>
 					{question.title}
 				</a>
-				{question.text !== "" && <p className="text-sm opacity-80">{question.text}</p>}
+				{question.text !== "" && question.text !== question.title && (
+					<div className="text-sm opacity-80">
+						<Markdown compact text={question.text} />
+					</div>
+				)}
 				<About question={question} />
 				<Answers answer={answer} answering={answering} question={question} />
 			</div>
@@ -101,7 +113,7 @@ export function QuestionRow({ question, answering, answer }: QuestionProps) {
 	return (
 		<li className="flex flex-col gap-1 border-base-content/10 border-b py-2 last:border-b-0">
 			<Head question={question} />
-			<a className="font-medium link link-hover" href={threadOf(question.key)}>
+			<a className="font-medium link link-hover" href={threadOf(question.key, question.project)}>
 				{question.title}
 			</a>
 			<About question={question} />

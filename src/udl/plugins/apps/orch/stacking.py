@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+# System Imports
 from collections.abc import Mapping
 from typing import Final
 
+# Local Imports
 from udl.plugins.apps.orch.models import CANCELLED, DONE, MERGED
 from udl.plugins.apps.orch.records import Task
 
-__all__ = ["MAX_STACK", "stack_below", "unfinished_needs"]
+__all__ = ["MAX_STACK", "fits_stack", "unfinished_needs"]
 
 MAX_STACK: Final = 3
 """How many tasks a stack may hold, counting the one starting."""
@@ -24,32 +26,17 @@ def unfinished_needs(task: Task, by_key: Mapping[str, Task]) -> list[Task]:
     return found
 
 
-def stack_below(
-    task: Task,
-    by_key: Mapping[str, Task],
-    *,
-    stack: bool,
-    stackable: set[str],
-) -> Task | None:
-    """The one unmerged need `task` may start on, or None: stacking is on, exactly one need is
-    unfinished, it is in `stackable`, and the chain from `task` down is at most three tasks."""
-    if not stack:
-        return None
-    unfinished = unfinished_needs(task, by_key)
-    if len(unfinished) != 1:
-        return None
-    below = unfinished[0]
-    if below.key not in stackable:
-        return None
+def fits_stack(task: Task, by_key: Mapping[str, Task]) -> bool:
+    """Whether the chain from `task` down through unfinished needs is at most three tasks."""
     depth = 1
     seen = {task.key}
     current = task
     while True:
         nexts = unfinished_needs(current, by_key)
         if not nexts or nexts[0].key in seen:
-            return below if depth <= MAX_STACK else None
+            return True
         current = nexts[0]
         seen.add(current.key)
         depth += 1
         if depth > MAX_STACK:
-            return None
+            return False

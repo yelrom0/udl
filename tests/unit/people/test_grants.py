@@ -137,9 +137,37 @@ def test_an_agent_or_chat_without_a_person_gets_nothing() -> None:
         for kind in (PrincipalKind.AGENT, PrincipalKind.CHAT):
             who = Principal(kind=kind, name="agent")
             assert await statements_for(who, "acme", hub=None, db=None) == ()
-            assert not needs_permission_check(who)
+            assert needs_permission_check(who) is (kind is PrincipalKind.AGENT)
 
     asyncio.run(run())
+
+
+async def test_an_agent_without_a_role_is_refused_every_call(tmp_path: Path) -> None:
+    from udl.core.models import DownloadList
+    from udl.core.service import UDLService
+    from udl.errors import NotAllowed
+    from udl.people.operations import AuditStatus
+    from udl.people.principals import current_principal
+
+    service = UDLService(settings(tmp_path), registry=orch_registry())
+    async with service:
+        agent = Principal(kind=PrincipalKind.AGENT, name="fake-a")
+        token = current_principal.set(agent)
+        try:
+            with pytest.raises(NotAllowed):
+                await service.call("emit_event", {"type": "custom.refused", "data": {}})
+            with pytest.raises(NotAllowed):
+                await service.call("set_audit_enabled", {"enabled": True})
+            with pytest.raises(NotAllowed):
+                await service.call("list_downloads", {})
+        finally:
+            current_principal.reset(token)
+        status = await service.call("get_audit_status", {})
+        assert isinstance(status, AuditStatus)
+        assert status.enabled is False
+        downloads = await service.call("list_downloads", {})
+        assert isinstance(downloads, DownloadList)
+        assert downloads.downloads == []
 
 
 @given(

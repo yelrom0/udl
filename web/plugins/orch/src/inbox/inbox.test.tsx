@@ -123,6 +123,9 @@ function given(
 ): RouteProps & { ctx: ReturnType<typeof fakeCtx>["ctx"] } {
 	let index = 0;
 	const fake = fakeCtx((name, request) => {
+		if (name === "orch_list_projects") {
+			return { projects: [{ name: "udl", title: "UDL" }] };
+		}
 		if (name === "orch_answer") {
 			calls?.push(request);
 			return {};
@@ -137,9 +140,7 @@ function given(
 /** The page, rendered, and read once. */
 async function drawn(answers: (JsonValue | Promise<JsonValue>)[] = [inbox()]): Promise<void> {
 	render(<InboxPage {...given(answers)} />);
-	await waitFor(() => {
-		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
-	});
+	await screen.findByRole("region", { name: "Ready to merge" });
 }
 
 /** The text of a card, by the name it is given. */
@@ -177,12 +178,11 @@ describe("the inbox (29.3)", () => {
 	it("asks without who first, then each click sends its who in a new store", async () => {
 		const fake = fakeCtx((_name, request) => inbox({ who: request.who ?? "me" }));
 		render(<InboxPage path="inbox" params={{}} search={{}} ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
-		});
+		// (Not "until Reading is gone": it comes only after 150 ms, so it is absent at first too.)
+		await screen.findByRole("region", { name: "Ready to merge" });
 
 		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
-			[{}],
+			[{ project: "udl" }],
 		);
 		const mine = screen.getByRole("button", { name: "Mine" });
 		const all = screen.getByRole("button", { name: "All" });
@@ -194,7 +194,7 @@ describe("the inbox (29.3)", () => {
 			expect(fake.calls.filter((one) => one.name === "orch_inbox")).toHaveLength(2);
 		});
 		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
-			[{}, { who: "all" }],
+			[{ project: "udl" }, { who: "all", project: "udl" }],
 		);
 		await waitFor(() => {
 			expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
@@ -206,7 +206,7 @@ describe("the inbox (29.3)", () => {
 			expect(fake.calls.filter((one) => one.name === "orch_inbox")).toHaveLength(3);
 		});
 		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
-			[{}, { who: "all" }, { who: "me" }],
+			[{ project: "udl" }, { who: "all", project: "udl" }, { who: "me", project: "udl" }],
 		);
 		await waitFor(() => {
 			expect(screen.getByRole("button", { name: "Mine" }).getAttribute("aria-pressed")).toBe(
@@ -214,6 +214,28 @@ describe("the inbox (29.3)", () => {
 			);
 		});
 		expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("false");
+	});
+
+	it("draws a blocking question's text as markdown: a list, a table and a command", async () => {
+		const text = [
+			"- first item",
+			"- second item",
+			"",
+			"| name | value |",
+			"| --- | --- |",
+			"| one | two |",
+			"",
+			"```sh",
+			"$ udl serve",
+			"```",
+		].join("\n");
+		await drawn([inbox({ questions: [question({ text })] })]);
+
+		const pinned = card("Blocking");
+		expect(pinned.querySelector("ul li")?.textContent).toContain("first item");
+		expect(pinned.querySelector(".udl-table-wrap table")).not.toBeNull();
+		expect(pinned.querySelector(".udl-code-command")).not.toBeNull();
+		expect(pinned.textContent).toContain("udl serve");
 	});
 
 	it("pins a blocking question on top, with its options as one-click answers", async () => {
@@ -272,6 +294,9 @@ describe("the inbox (29.3)", () => {
 		});
 		let reads = 0;
 		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
 			if (name === "orch_answer") {
 				return held;
 			}
@@ -307,6 +332,9 @@ describe("the inbox (29.3)", () => {
 		});
 		let reads = 0;
 		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [{ name: "udl", title: "UDL" }] };
+			}
 			if (name === "orch_answer") {
 				return {};
 			}
@@ -475,6 +503,53 @@ describe("the inbox (29.3)", () => {
 		expect(actions.getByRole("link", { name: "25.3" }).getAttribute("href")).toBe(
 			"/ui/p/orch/tasks/25.3",
 		);
+	});
+
+	it("links an action's key to its to-do, and its task to the task, never to a task called A-1", async () => {
+		await drawn([
+			inbox({
+				actions: [
+					{
+						key: "A-1",
+						title: "Read the spec",
+						text: "",
+						when: "now",
+						after: null,
+						task: "27.3",
+						agent: null,
+						assignee: "user:daniel",
+					},
+				],
+			}),
+		]);
+
+		const actions = within(card("To action"));
+		expect(actions.getByRole("link", { name: "A-1 Read the spec" }).getAttribute("href")).toBe(
+			"/ui/p/orch/actions#A-1",
+		);
+		expect(actions.getByRole("link", { name: "27.3" }).getAttribute("href")).toBe(
+			"/ui/p/orch/tasks/27.3",
+		);
+		const hrefs = [...document.querySelectorAll("a")].map((one) => one.getAttribute("href") ?? "");
+		expect(hrefs.some((one) => one.includes("/tasks/A-"))).toBe(false);
+	});
+
+	it("does not repeat a question's text under its title when they are the same", async () => {
+		await drawn([
+			inbox({
+				questions: [
+					question({
+						key: "Q-10",
+						title: "The build is broken",
+						text: "The build is broken",
+						blocking: true,
+					}),
+				],
+			}),
+		]);
+
+		const pinned = screen.getByRole("region", { name: "Blocking" });
+		expect(within(pinned).getAllByText("The build is broken")).toHaveLength(1);
 	});
 
 	it("says when every model is out in the agents strip, and draws a model ask without a task link", async () => {

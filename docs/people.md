@@ -61,9 +61,12 @@ the six-digit code from their authenticator app. A recovery code works in place 
 once each.
 
 On a hub, the workspace's name beside the **udl** logo opens a menu of the workspaces you may
-open. Choosing one takes you to the same page in that workspace, at
-`/ui/w/<workspace>/…`; a copied address opens the same page in the same workspace. Plain
-`/ui/…` opens the workspace you used last, else `default`, else the first you are a member of.
+open. Choosing one takes you to the same page in that workspace when the new workspace has it
+(a page of one task, question or agent, a panel, or a plugin the workspace does not have opens
+the start page), at `/ui/w/<workspace>/…`; a copied address opens the same page in the same
+workspace. Plain `/ui/…` opens the workspace you chose last (kept with your account), else `default`,
+else the first you are a member of; only the menu remembers that choice, not a link somebody
+sends you.
 On a phone the menu is at the top of the navigation drawer. Somebody who may open only one
 workspace, and a udl without a hub, see no menu. The workspaces the menu lists are the ones the
 server says you may open: your memberships, and for a hub admin every workspace. A workspace

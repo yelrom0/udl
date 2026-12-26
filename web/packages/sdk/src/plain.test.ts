@@ -28,10 +28,14 @@ const context: UIContext = {
 	api: {},
 	plugin: { name: "gmail", version: "0.1.0", baseUrl: "/ui/plugins/gmail/" },
 	navigate: () => {},
+	lastAddress: () => null,
+	cameFrom: () => null,
+	remember: () => {},
 	setNavCount: () => {},
 	toast: () => {},
 	confirm: async () => true,
 	call: async () => null,
+	callIn: async () => null,
 	events: { subscribe: () => () => {} },
 	theme: {
 		mode: "light",
@@ -41,6 +45,11 @@ const context: UIContext = {
 	},
 	stores: {},
 };
+
+const { remember: _remember, ...withoutRemember } = context;
+// @ts-expect-error -- remember is required: the shell always gives it.
+const incomplete: UIContext = withoutRemember;
+void incomplete;
 
 describe("a plain-DOM mount", () => {
 	it("draws, updates and unmounts, as the contract says", () => {

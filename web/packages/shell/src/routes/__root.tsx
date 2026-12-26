@@ -22,9 +22,11 @@ import { useEffect, useRef, useState } from "react";
 import { ConfirmHost } from "../components/ConfirmHost";
 import { HeaderPoint } from "../components/HeaderPoint";
 import { Icon } from "../components/Icon";
+import { Logo } from "../components/Logo";
 import { Menu } from "../components/Menu";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { SettingsNav } from "../components/SettingsNav";
+import { ShellBreadcrumbs } from "../components/ShellBreadcrumbs";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { WorkspaceMenu } from "../components/WorkspaceMenu";
 import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load";
@@ -39,12 +41,15 @@ import {
 	visiblePages,
 } from "../people/nav";
 import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
+import { shellTrail } from "../plugins/trails";
 import { BASE } from "../router";
 import { useLive } from "../stores/live";
 import { useNav, usePlugins } from "../stores/plugins";
 import { preferences, usePreferences } from "../stores/preferences";
 import { check, session, signOut, useSession } from "../stores/session";
 import { applyTheme, useTheme } from "../stores/theme";
+import { clearVisited, recordVisit } from "../stores/visited";
+import { basePath } from "../workspace";
 
 export const Route = createRootRoute({
 	beforeLoad: async ({ location }) => {
@@ -139,7 +144,8 @@ function Layout() {
 	const manifests = usePlugins();
 	const wide = useWide();
 	const nav = useRef<HTMLInputElement>(null);
-	const at = useLocation({ select: (location) => location.pathname });
+	const location = useLocation();
+	const at = location.pathname;
 	const path = at.replace(/^\/ui(?=\/)/, "") || "/";
 	// (The shell's own pages and each plugin's: one list, from 18.9's registry.)
 	const pages = useNav();
@@ -153,8 +159,30 @@ function Layout() {
 	const onSettings = isSettingsPath(path, [...pages, ACCOUNT_PAGE]);
 	const canReadEvents = mayReadArea("events", reads, hubAdmin, isPerson);
 	const signOutNow = () => {
+		clearVisited();
 		void signOut().then(() => navigate({ to: "/login" }));
 	};
+
+	useEffect(() => {
+		if (state !== "signed-in") {
+			return;
+		}
+		const clean = path.length > 1 ? path.replace(/\/+$/, "") : path;
+		// (The authorization page carries a request in its address; it is never kept.)
+		if (clean === "/authorize" || clean.startsWith("/authorize/")) {
+			return;
+		}
+		const trail = shellTrail(clean);
+		// (The router's location is under its base path; the trail keeps the browser's own address,
+		// with its workspace, so a crumb's last address is one the server can answer.)
+		const search = location.searchStr ?? "";
+		const hash = location.hash === "" ? "" : `#${location.hash}`;
+		recordVisit({
+			path: clean,
+			address: `${basePath()}${location.pathname}${search}${hash}`,
+			title: trail?.title ?? "",
+		});
+	}, [state, path, location.searchStr, location.hash, location.pathname]);
 
 	useEffect(() => {
 		applyTheme(theme);
@@ -209,7 +237,9 @@ function Layout() {
 		return (
 			<div className="flex min-h-screen items-center justify-center p-4">
 				<div className="card w-full max-w-sm bg-base-200 p-6 shadow">
-					<h1 className="card-title text-2xl">udl</h1>
+					<h1 className="card-title text-2xl">
+						<Logo />
+					</h1>
 					{identifyError === null ? (
 						<output className="mt-3">Checking your account…</output>
 					) : (
@@ -270,51 +300,63 @@ function Layout() {
 							☰
 						</button>
 					</div>
-					<Link to="/" className="btn btn-ghost px-2 text-xl">
-						udl
+					<Link to="/" aria-label="udl" className="btn btn-ghost px-2 text-xl">
+						<Logo className="h-5 w-auto" />
 					</Link>
 					{wide && <WorkspaceMenu />}
 				</div>
-				<div className="flex h-full min-w-0 flex-1 items-center justify-end gap-1 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
-					<span
-						data-testid="live-dot"
-						className="inline-flex items-center gap-1"
-						title={connection}
-					>
+				<div className="flex h-full min-w-0 flex-1 items-center gap-0.5 whitespace-nowrap px-1 sm:gap-2 sm:px-2">
+					{wide ? <HeaderPoint place="start" /> : null}
+					<div className="ml-auto flex h-full min-w-0 items-center gap-0.5 sm:gap-2">
 						<span
-							className={`inline-block size-2 rounded-full ${connection === "live" ? "bg-success" : "bg-base-content/30"}`}
-							aria-hidden="true"
-						/>
-						<span className={connection === "live" ? "sr-only" : undefined}>{connection}</span>
-					</span>
-					<HeaderPoint />
-					<PanelButtons />
-					{wide ? <ThemeAndSignOut onSignOut={signOutNow} /> : null}
+							data-testid="live-dot"
+							className="inline-flex items-center gap-1"
+							title={connection}
+						>
+							<span
+								className={`inline-block size-2 rounded-full ${connection === "live" ? "bg-success" : "bg-base-content/30"}`}
+								aria-hidden="true"
+							/>
+							<span className={connection === "live" ? "sr-only" : undefined}>{connection}</span>
+						</span>
+						<HeaderPoint />
+						<PanelButtons />
+						{wide ? <ThemeAndSignOut onSignOut={signOutNow} /> : null}
+					</div>
 				</div>
 			</header>
 			<div className="drawer min-h-0 flex-1 lg:drawer-open">
 				<input ref={nav} id="nav" type="checkbox" className="drawer-toggle" />
 				<div className="drawer-side z-10">
 					<label htmlFor="nav" className="drawer-overlay" aria-label="Close the menu" />
-					{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
-					<Menu
-						pages={shownPages}
-						path={path}
-						settingsActive={onSettings}
-						onNavigate={() => {
-							// (On a phone the nav covers the page: choosing a page closes it.)
-							if (nav.current !== null) {
-								nav.current.checked = false;
-							}
-						}}
-						footer={
-							wide ? undefined : (
-								<div className="flex items-center justify-between gap-2 border-t border-base-300 p-2">
-									<ThemeAndSignOut onSignOut={signOutNow} />
-								</div>
-							)
-						}
-					/>
+					<div className="flex h-full w-56 flex-col bg-base-200">
+						{!wide && <WorkspaceMenu className="w-full border-b border-base-300 p-2" />}
+						{!wide ? (
+							<aside className="udl-header-start w-full border-b border-base-300 p-2">
+								<HeaderPoint place="start" />
+							</aside>
+						) : null}
+						<div className="min-h-0 flex-1">
+							<Menu
+								pages={shownPages}
+								path={path}
+								settingsActive={onSettings}
+								onNavigate={() => {
+									// (On a phone the nav covers the page: choosing a page closes it.)
+									if (nav.current !== null) {
+										nav.current.checked = false;
+									}
+								}}
+								footer={
+									wide ? undefined : (
+										<div className="flex items-center justify-between gap-2 border-t border-base-300 p-2">
+											<ThemeAndSignOut onSignOut={signOutNow} />
+										</div>
+									)
+								}
+							/>
+						</div>
+					</div>
 				</div>
 				<div className="drawer-content flex min-h-0 flex-col">
 					{preferenceError === null ? null : (
@@ -334,7 +376,10 @@ function Layout() {
 						<div className="flex min-h-0 flex-1">
 							<main id="main" tabIndex={-1} className="min-w-0 flex-1 p-4 lg:p-8">
 								{mayRead ? (
-									<Outlet />
+									<>
+										<ShellBreadcrumbs path={path} />
+										<Outlet />
+									</>
 								) : (
 									<p className="my-6">Your role doesn't include this page.</p>
 								)}

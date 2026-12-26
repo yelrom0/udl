@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { OpenTask } from "../model";
 import { OpenTasks, waitWords } from "./openTasks";
 
@@ -28,6 +28,7 @@ describe("waitWords", () => {
 		);
 		expect(waitWords(task({ waits_for: "bot", since: null }), NOW)).toBe("the review");
 		expect(waitWords(task({ state: "working" }), NOW)).toBe("working");
+		expect(waitWords(task({ state: "idle" }), NOW)).toBe("not running");
 		expect(waitWords(task({ state: "set_aside", since: "2026-12-25T02:59:00Z" }), NOW)).toBe(
 			"set aside, 1 min",
 		);
@@ -56,6 +57,31 @@ describe("waitWords", () => {
 });
 
 describe("OpenTasks", () => {
+	beforeEach(() => {
+		window.history.replaceState({}, "", "/ui/agents");
+	});
+
+	afterEach(() => {
+		window.history.replaceState({}, "", "/");
+	});
+
+	it("draws nothing when the agent holds no open task", () => {
+		const { container } = render(<OpenTasks label="Open tasks" tasks={[]} />);
+		expect(container.innerHTML).toBe("");
+		expect(screen.queryByRole("list", { name: "Open tasks" })).toBeNull();
+	});
+
+	it("keeps the page's workspace in task and job output links", () => {
+		window.history.replaceState({}, "", "/ui/w/team/agents");
+		render(<OpenTasks label="Open tasks" tasks={[task()]} />);
+		expect(screen.getByRole("link", { name: "57.3" }).getAttribute("href")).toBe(
+			"/ui/w/team/p/orch/tasks/57.3",
+		);
+		expect(screen.getByRole("link", { name: "job output" }).getAttribute("href")).toBe(
+			"/ui/w/team/p/orch/tasks/57.3#tests",
+		);
+	});
+
 	it("draws each open task with its job and pull links", () => {
 		const now = Date.now();
 		const live = task({ since: new Date(now - 4 * 60_000).toISOString() });

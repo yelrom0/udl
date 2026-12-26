@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { taskCrumbs } from "../crumbs";
-import { useTask } from "../hooks";
+import { useReading, useTask } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { specHeadings } from "../markdown";
 import { durationOf, isQuestionKey, type LastPush } from "../model";
@@ -33,7 +33,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 	const task = info?.task ?? null;
 	// (Every write names the project: the task's feature says which one it is.)
 	const project = info?.feature?.project ?? "";
-	const reading = info === null && error === null;
+	const reading = useReading(info === null && error === null);
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `task/${key}`;
 	useEffect(() => {
@@ -57,6 +57,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 	];
 	return (
 		<Page
+			ctx={ctx}
 			crumbs={taskCrumbs(key, task?.title ?? null, info?.feature ?? null)}
 			title={`Task ${key}`}
 		>

@@ -114,6 +114,16 @@ and its notes. A note is the record — never edited, only added.
 The moves a state may make are a table, so a task cannot be merged from `open`, and `done` is a
 person's or a reviewer's mark, never an agent's own.
 
+### Reports
+
+A supervisor may write a **report** — a markdown summary of what is going on (up to 16 KiB) — for
+the project's dashboard: `udl orch report --text "..."` (MCP `orch_report`, with an optional
+`period_from`/`period_to`). `udl orch reports` lists them newest first, one project or every project
+the caller may read whole (`--project`, `--limit` up to 100, `--offset`, `--until`; the answer also
+has `newer` and `oldest_at` for the dashboard's date field); `udl orch reports rm <id>` deletes
+one, by its author or somebody who may write to its project. Reports are immutable; a new report
+publishes `orch.report.written` with its id, project and author, never its text.
+
 ### Agents
 
 An agent is a named worker: a **runner** (which harness starts its sessions), a model, a **host**, a
@@ -434,12 +444,13 @@ Every change is an event, so a subscription or an action can answer it:
 | Event | When |
 | --- | --- |
 | `orch.task.changed`, `orch.task.blocked`, `orch.task.ready`, `orch.task.merged` | A task moved, was blocked, was found ready, was merged |
-| `orch.question.asked`, `orch.question.answered` | An agent asked, and an answer was given |
+| `orch.question.asked`, `orch.question.answered`, `orch.question.closed` | An agent asked, an answer was given, and a question was closed |
 | `orch.session.started`, `orch.session.event`, `orch.session.ended`, `orch.session.failed` | A session's turn |
 | `orch.agent.changed`, `orch.agent.idle`, `orch.agent.limited` | An agent was made or paused, went idle, ran out of quota |
 | `orch.chat.started`, `orch.chat.event`, `orch.chat.permission`, `orch.chat.answered`, `orch.chat.ended`, `orch.chat.failed` | A chat, and what its harness asked |
 | `orch.host.unhealthy`, `orch.host.healthy` | A host's health changed |
-| `orch.action.needed`, `orch.link.changed`, `orch.project.changed`, `orch.checkout.behind`, `orch.usage.low`, `orch.usage.out` | The rest: what a person has to do, and what udl noticed |
+| `orch.action.needed`, `orch.action.finished`, `orch.action.dropped`, `orch.link.changed`, `orch.project.changed`, `orch.checkout.behind`, `orch.usage.low`, `orch.usage.out` | The rest: what a person has to do (and has done or dropped), and what udl noticed |
+| `orch.report.written` | A supervisor wrote a report (its id, project and author; not its text) |
 
 ```sh
 udl events list --type orch.task.ready   # what udl published, newest first

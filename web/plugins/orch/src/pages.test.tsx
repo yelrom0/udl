@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import type { RouteProps } from "@udl/ui-sdk";
 import { describe, expect, it } from "vitest";
 import { pages } from "./pages";
@@ -122,7 +122,7 @@ describe("every route the manifest contributes", () => {
 		expect(await screen.findAllByText("udl is not answering")).toHaveLength(2);
 	});
 
-	it("says it is reading the inbox, until it is read", () => {
+	it("says it is reading the inbox, until it is read", async () => {
 		const fake = fakeCtx(() => new Promise(() => {}));
 		const Inbox = pages.inbox;
 		expect(Inbox).toBeDefined();
@@ -132,7 +132,8 @@ describe("every route the manifest contributes", () => {
 
 		render(<Inbox {...{ path: "inbox", params: {}, search: {}, ctx: fake.ctx }} />);
 
-		expect(screen.getByText("Reading what waits on a person…")).toBeTruthy();
+		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
+		expect(await screen.findByText("Reading what waits on a person…")).toBeTruthy();
 	});
 
 	it("draws a question's thread, from its key", async () => {
@@ -165,9 +166,10 @@ describe("every route the manifest contributes", () => {
 		}));
 
 		render(<Page {...{ ...given("questions/Q-8", { key: "Q-8" }), ctx: fake.ctx }} />);
-		await settle();
+		await waitFor(() => {
+			expect(screen.getByRole("heading", { level: 2, name: "Which colour?" })).toBeTruthy();
+		});
 
 		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Q&A");
-		expect(screen.getByRole("heading", { level: 2, name: "Which colour?" })).toBeTruthy();
 	});
 });

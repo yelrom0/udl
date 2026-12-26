@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { featureCrumbs } from "../crumbs";
-import { useFeature } from "../hooks";
+import { useFeature, useReading } from "../hooks";
 import { specHeadings } from "../markdown";
 import { Page, Said } from "../page";
 import { Comments, useCommentSource } from "../parts/comments";
@@ -38,7 +38,7 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 	const feature = info?.feature ?? null;
 	// (Every write names the project: a feature's own answer says which one it is.)
 	const project = feature?.project ?? "";
-	const reading = info === null && error === null;
+	const reading = useReading(info === null && error === null);
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `feature/${key}`;
 	useEffect(() => {

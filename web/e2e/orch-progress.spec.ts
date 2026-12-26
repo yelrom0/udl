@@ -146,7 +146,8 @@ test("the progress page keeps the project, the range and the series in the URL (
 	await gotoWorkspace(page, "/ui/p/orch/progress?project=udl");
 
 	await expect(named(page, "Burn-up")).toBeVisible();
-	await expect(page.getByLabel("Project")).toHaveValue("udl");
+	// (The header's project menu decides; the page has none of its own.)
+	await expect(page.getByLabel("Project")).toHaveCount(0);
 	await page.getByLabel("Range", { exact: true }).selectOption("2w");
 	await expect(page).toHaveURL(/range=2w/);
 	await expect(named(page, "Burn-up")).toBeVisible();
@@ -343,63 +344,68 @@ test("the chosen day's numbers sit on their lines, in the past, today and the fo
 			},
 		});
 	});
-	for (const size of [
-		{ width: 1280, height: 900 },
-		{ width: 390, height: 844 },
-	]) {
-		await page.setViewportSize(size);
-		await page.goto("/ui/p/orch/progress?project=udl");
-		const chart = named(page, "The burn-up's chart");
-		await chart.focus();
-		const checks: { name: string; merged: number; scope: number; legend: string }[] = [];
-		const check = async (name: string) => {
-			const found = await named(page, "The burn-up's lines").evaluate((svg) => {
-				const cross = svg.querySelector('line[aria-label="crosshair"]');
-				const x = Number(cross?.getAttribute("x1") ?? Number.NaN);
-				const texts = Array.from(svg.querySelectorAll("text"));
-				const merged = texts.find(
-					(one) => one.getAttribute("font-weight") === "600" && /^\d+$/.test(one.textContent ?? ""),
-				);
-				const scope = texts.find((one) => one.textContent?.startsWith("scope "));
-				const points = (label: string) =>
-					svg.querySelector(`polyline[aria-label="${label}"]`)?.getAttribute("points") ?? "";
-				return {
-					x,
-					mergedY: Number(merged?.getAttribute("y") ?? Number.NaN),
-					scopeY: Number(scope?.getAttribute("y") ?? Number.NaN),
-					merged: points("merged"),
-					forecast: points("forecast"),
-					scope: points("scope"),
-				};
-			});
-			const legend =
-				(await page
-					.getByRole("group", { name: /^Merged|^Expected/ })
-					.locator("legend")
-					.textContent()) ?? "";
-			const mergedLine = legend.startsWith("Expected") ? found.forecast : found.merged;
-			const scopeLine = found.scope;
-			expect(Math.abs(found.x), name).toBeGreaterThan(0);
-			expect(
-				Math.abs(lineYAt(mergedLine, found.x) - found.mergedY - 8),
-				`${name} merged`,
-			).toBeLessThan(1.5);
-			expect(
-				Math.abs(lineYAt(scopeLine, found.x) - found.scopeY - 6),
-				`${name} scope`,
-			).toBeLessThan(1.5);
-			checks.push({ name, merged: found.mergedY, scope: found.scopeY, legend });
-		};
-		await page.keyboard.press("ArrowLeft");
-		await check("past");
-		await page.keyboard.press("ArrowRight");
-		await check("today");
-		await page.keyboard.press("ArrowRight");
-		await page.keyboard.press("ArrowRight");
-		await check("forecast");
-		await page.keyboard.press("ArrowRight");
-		await check("after forecast");
-		expect(checks.some((one) => one.legend.startsWith("Expected by "))).toBe(true);
-		expect(checks.some((one) => one.legend.startsWith("Merged by "))).toBe(true);
+	try {
+		for (const size of [
+			{ width: 1280, height: 900 },
+			{ width: 390, height: 844 },
+		]) {
+			await page.setViewportSize(size);
+			await page.goto("/ui/p/orch/progress?project=udl");
+			const chart = named(page, "The burn-up's chart");
+			await chart.focus();
+			const checks: { name: string; merged: number; scope: number; legend: string }[] = [];
+			const check = async (name: string) => {
+				const found = await named(page, "The burn-up's lines").evaluate((svg) => {
+					const cross = svg.querySelector('line[aria-label="crosshair"]');
+					const x = Number(cross?.getAttribute("x1") ?? Number.NaN);
+					const texts = Array.from(svg.querySelectorAll("text"));
+					const merged = texts.find(
+						(one) =>
+							one.getAttribute("font-weight") === "600" && /^\d+$/.test(one.textContent ?? ""),
+					);
+					const scope = texts.find((one) => one.textContent?.startsWith("scope "));
+					const points = (label: string) =>
+						svg.querySelector(`polyline[aria-label="${label}"]`)?.getAttribute("points") ?? "";
+					return {
+						x,
+						mergedY: Number(merged?.getAttribute("y") ?? Number.NaN),
+						scopeY: Number(scope?.getAttribute("y") ?? Number.NaN),
+						merged: points("merged"),
+						forecast: points("forecast"),
+						scope: points("scope"),
+					};
+				});
+				const legend =
+					(await page
+						.getByRole("group", { name: /^Merged|^Expected/ })
+						.locator("legend")
+						.textContent()) ?? "";
+				const mergedLine = legend.startsWith("Expected") ? found.forecast : found.merged;
+				const scopeLine = found.scope;
+				expect(Math.abs(found.x), name).toBeGreaterThan(0);
+				expect(
+					Math.abs(lineYAt(mergedLine, found.x) - found.mergedY - 8),
+					`${name} merged`,
+				).toBeLessThan(1.5);
+				expect(
+					Math.abs(lineYAt(scopeLine, found.x) - found.scopeY - 6),
+					`${name} scope`,
+				).toBeLessThan(1.5);
+				checks.push({ name, merged: found.mergedY, scope: found.scopeY, legend });
+			};
+			await page.keyboard.press("ArrowLeft");
+			await check("past");
+			await page.keyboard.press("ArrowRight");
+			await check("today");
+			await page.keyboard.press("ArrowRight");
+			await page.keyboard.press("ArrowRight");
+			await check("forecast");
+			await page.keyboard.press("ArrowRight");
+			await check("after forecast");
+			expect(checks.some((one) => one.legend.startsWith("Expected by "))).toBe(true);
+			expect(checks.some((one) => one.legend.startsWith("Merged by "))).toBe(true);
+		}
+	} finally {
+		await page.unrouteAll({ behavior: "ignoreErrors" });
 	}
 });

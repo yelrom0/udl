@@ -12,11 +12,13 @@ export function AnsweredRow({ question }: { readonly question: Question }) {
 	return (
 		<li className="flex flex-col gap-1 border-base-content/10 border-b py-2 last:border-b-0">
 			<div className="flex flex-wrap items-center gap-2 text-sm">
-				<KeyLink kind="question" label={question.key} />
+				<KeyLink kind="question" label={question.key} project={question.project} />
 				<span className="badge badge-ghost badge-sm">{question.state}</span>
-				{question.task !== null && <KeyLink kind="task" label={question.task} />}
+				{question.task !== null && (
+					<KeyLink kind="task" label={question.task} project={question.project} />
+				)}
 			</div>
-			<a className="font-medium link link-hover" href={threadOf(question.key)}>
+			<a className="font-medium link link-hover" href={threadOf(question.key, question.project)}>
 				{question.title}
 			</a>
 			{outcome !== "" && (

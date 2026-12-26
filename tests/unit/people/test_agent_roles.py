@@ -43,7 +43,7 @@ POWERS: Final = {
 }
 
 
-def test_access_and_manages_agree_with_each_other() -> None:
+async def test_access_and_manages_agree_with_each_other() -> None:
     from udl.plugins.apps.orch.agents import Agent, AgentRole, ManagerPowers, powers_for_access
 
     worker = Agent(name="a", title="A", runner="fake", access=["agent-worker"])

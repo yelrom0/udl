@@ -1,7 +1,7 @@
+import { workspaceHref } from "./workspace";
+
 /** The search page's own route (`ctx.navigate`'s path of the page's, without the shell's base). */
 export const SEARCH = "/p/orch/search";
-
-import { workspaceHref } from "./workspace";
 
 /** The page's path in the shell, as an anchor writes it (the shell's own base included). */
 function shell(): string {

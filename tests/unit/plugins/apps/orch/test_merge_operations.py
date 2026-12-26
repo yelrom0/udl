@@ -324,6 +324,26 @@ async def test_a_ready_task_is_listed_with_its_pull(service: UDLService) -> None
     assert row.blockers == []
 
 
+async def test_a_closed_pull_does_not_hide_the_open_one_in_the_merge_row(
+    service: UDLService,
+) -> None:
+    links = LinkRecords(AppRecords(service.db))
+    first = (await links.for_owner("udl", OwnerKind.TASK, "F-1.1"))[0]
+    await links.save(first.model_copy(update={"state": PullState(state="closed")}))
+    await links.add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner="F-1.1",
+        kind="pull",
+        url="https://github.com/yelrom0/udl/pull/2",
+        state=PullState(state="open"),
+    )
+
+    row = (await listed(service)).ready[0]
+
+    assert (row.number, row.url) == (2, "https://github.com/yelrom0/udl/pull/2")
+
+
 async def test_a_row_carries_its_pulls_checks_and_review(service: UDLService) -> None:
     """(29.8: the row says what the link's state says — the checks and the bot's word.)"""
     records = AppRecords(service.db)

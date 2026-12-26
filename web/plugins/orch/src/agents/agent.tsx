@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { Entry } from "../contents";
 import { agentCrumbs } from "../crumbs";
 import { counted } from "../format";
-import { useAgent, useSession } from "../hooks";
+import { useAgent, useReading, useSession } from "../hooks";
 import { asObject, asText, messageOf } from "../json";
 import { type AgentUsage, switchedNote } from "../model";
 import { Page, Said } from "../page";
@@ -75,7 +75,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 	const [token, setToken] = useState<string | null>(null);
 	const [saying, setSaying] = useState("");
 	const [busy, setBusy] = useState(false);
-	const reading = !loaded && error === null;
+	const reading = useReading(!loaded && error === null);
 	// (The card follows the session the page is showing: the current one, or one a task's page
 	// sent it to. Its own answer is the current one's until the session's read comes back.)
 	const session = transcript ?? current;

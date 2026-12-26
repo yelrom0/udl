@@ -79,7 +79,7 @@ describe("setting up a security key for somebody", () => {
 		).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Make a reset link" }));
 		await waitFor(() =>
-			expect(api.callNamed).toHaveBeenCalledWith("reset_sign_in", undefined, { user: "bob" }),
+			expect(api.callNamed).toHaveBeenCalledWith("reset_sign_in", {}, { user: "bob" }),
 		);
 		expect(await screen.findByText("https://udl.example.com/ui/reset#secret")).toBeTruthy();
 	});

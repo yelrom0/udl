@@ -75,6 +75,34 @@ def test_a_manifest_is_read_with_its_contribution_points(tmp_path: Path) -> None
     ]
 
 
+def test_a_header_item_stands_at_the_start_beside_the_workspace_or_at_the_end(
+    tmp_path: Path,
+) -> None:
+    found = of(
+        bundle(
+            tmp_path / "one",
+            contributes={
+                "header": [
+                    {"id": "project", "title": "Project", "place": "start"},
+                    {"id": "bell", "title": "What waits on you"},
+                ]
+            },
+        )
+    )
+
+    assert [(item.id, item.place) for item in found.manifest.contributes.header] == [
+        ("project", "start"),
+        ("bell", "end"),
+    ]
+    with pytest.raises(PluginError):
+        of(
+            bundle(
+                tmp_path / "two",
+                contributes={"header": [{"id": "x", "title": "X", "place": "middle"}]},
+            )
+        )
+
+
 def test_the_points_are_the_manifest_s_and_a_closed_set(tmp_path: Path) -> None:
     found = of(
         bundle(
@@ -134,7 +162,7 @@ def test_a_point_the_shell_does_not_know_is_a_problem(tmp_path: Path) -> None:
         of(folder)
 
 
-@pytest.mark.parametrize("sdk", ["^2.0", "^1.2", "1.0", ">=1.0", "^0.9"])
+@pytest.mark.parametrize("sdk", ["^2.0", "^1.3", "1.0", ">=1.0", "^0.9"])
 def test_an_sdk_range_the_shell_does_not_have_is_a_problem(tmp_path: Path, sdk: str) -> None:
     folder = bundle(tmp_path, sdk=sdk)
 

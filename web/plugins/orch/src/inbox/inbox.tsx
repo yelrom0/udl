@@ -1,11 +1,11 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Entry } from "../contents";
 import { trail } from "../crumbs";
-import { useInbox } from "../hooks";
+import { useInbox, usePageProject, useReading } from "../hooks";
 import { KeyLink } from "../keyLink";
-import type { MentionAnswer } from "../model";
+import { inboxOf, type MentionAnswer } from "../model";
 import { Page, Said } from "../page";
 import { useAnswer } from "../qa/useAnswer";
 import { Contents, entryOf, Section } from "../sections";
@@ -70,6 +70,9 @@ function AnswersCard({
 /** What the inbox is for, in a line (29.1's screen). */
 const WHAT = "What needs you: questions, PRs ready to merge, and things only a person can do.";
 
+/** The inbox with nothing in it (when there is no project yet). */
+const EMPTY_INBOX = inboxOf({});
+
 /**
  * The inbox (29.3): the home route, and the one page a person reads first.
  *
@@ -79,19 +82,33 @@ const WHAT = "What needs you: questions, PRs ready to merge, and things only a p
  * reads the inbox again, so the question leaves and its button comes back at once — without
  * waiting for `orch.question.answered` (28.5) to arrive.
  */
-export const InboxPage: Component<RouteProps> = ({ ctx }) => {
+export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 	const [who, setWho] = useState<"me" | "all" | undefined>(undefined);
-	const { inbox, error, refresh } = useInbox(ctx, who);
+	const page = usePageProject(ctx, "inbox", search, true);
+	const ready = page.loaded && page.error === null && !page.none;
+	useEffect(() => {
+		void page.project;
+		setWho(undefined);
+	}, [page.project]);
+
+	const { inbox: readInbox, error, refresh } = useInbox(ctx, who, page.project, ready);
+	const inbox = page.none ? EMPTY_INBOX : readInbox;
 	const now = useNow();
 	// (29.3's handler, shared with 29.7's page: one place decides what answering does. It is
 	// called before the early returns below — a hook is called every draw or none.)
-	const { answering, refused, answer } = useAnswer(ctx, inbox?.project ?? "", refresh);
+	const { answering, refused, answer } = useAnswer(
+		ctx,
+		page.project !== "" ? page.project : (inbox?.project ?? ""),
+		refresh,
+	);
+	const shownError = page.none ? null : (page.error ?? error);
+	const reading = useReading(inbox === null && shownError === null);
 
-	if (error !== null) {
+	if (shownError !== null) {
 		return (
 			<Page ctx={ctx} crumbs={trail()} title="Inbox">
 				<p className="text-error" role="alert">
-					{error}
+					{shownError}
 				</p>
 			</Page>
 		);
@@ -99,7 +116,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 	if (inbox === null) {
 		return (
 			<Page ctx={ctx} crumbs={trail()} title="Inbox">
-				<Said>Reading what waits on a person…</Said>
+				{reading && <Said>Reading what waits on a person…</Said>}
 			</Page>
 		);
 	}
@@ -161,7 +178,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx }) => {
 				<MergeCard merge={inbox.merge} />
 				<div className="flex flex-col gap-4">
 					<Questions answer={answer} answering={answering} questions={rest} />
-					<ActionsCard actions={actions} />
+					<ActionsCard actions={actions} project={inbox.project} />
 				</div>
 			</div>
 			<footer className="text-xs opacity-60">{`Updated ${ago(inbox.updated_at, now)}`}</footer>

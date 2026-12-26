@@ -97,6 +97,7 @@ from udl.chains.suggest import (
 )
 from udl.clock import Clock, SystemClock
 from udl.config import DBConnectionConfig, Settings, data_dir
+from udl.core.contracts import PermissionService
 from udl.core.executor import CookieSource, Executor, JobSpec, RetryPolicy, site_cookies
 from udl.core.jobs import InstanceLock, JobManager, recover_interrupted
 from udl.core.models import (
@@ -530,11 +531,22 @@ class UDLService:
         found = await self.db.list_records(kind, RecordQuery(where={"name": name}, limit=1))
         return bool(found)
 
+    def _people_workspace(self) -> str:
+        """The workspace whose groups, roles, bindings and rules these operations touch; refuses
+        on a hub app service with no workspace instead of falling back to `default`."""
+        workspace = operation_workspace(self)
+        if workspace is None:
+            raise NotAllowed(
+                "This change needs a workspace",
+                hint="Use the service for the workspace you are working in.",
+            )
+        return workspace
+
     def groups(self) -> Groups:
         """This workspace's groups (on a hub, in the hub's database)."""
         from udl.people.groups import Groups, publish_group_changed
 
-        workspace = self.workspace or "default"
+        workspace = self._people_workspace()
 
         async def changed(group: Group, added: list[str], removed: list[str]) -> None:
             await publish_group_changed(self.bus, workspace, group.name, added, removed)
@@ -553,7 +565,7 @@ class UDLService:
 
         return Roles(
             self.hub_db or self.db,
-            workspace=self.workspace or "default",
+            workspace=self._people_workspace(),
             hub=self.hub_db is not None,
             agent_exists=self._agent_exists,
             operations=self.operations,
@@ -569,7 +581,7 @@ class UDLService:
             notify_access_changed()
         else:
             notify_access_changed(handle=whom)
-        await publish_access_changed(self.bus, self.workspace or "default", actor, whom, what)
+        await publish_access_changed(self.bus, self._people_workspace(), actor, whom, what)
 
     @property
     def secrets(self) -> SecretStore:
@@ -901,74 +913,78 @@ class UDLService:
         who = principal()
         outcome_error: BaseException | None = None
         result: BaseModel | None = None
-        try:
-            if who is not None and self.workspace is not None:
-                if who.workspace is not None and who.workspace != self.workspace:
-                    raise NotAllowed(
-                        f"This service is for workspace {self.workspace!r}, not {who.workspace!r}",
-                        hint="Use the service for the workspace you are working in.",
-                    )
-                if who.workspaces is not None and self.workspace not in who.workspaces:
-                    raise NotAllowed(
-                        f"This principal is not allowed for workspace {self.workspace!r}",
-                        hint="Use a token or session that includes this workspace.",
-                    )
-            if op.hints.browser_only and not browser_caller(who):
-                raise NotAllowed(
-                    f"{name} is done in a browser",
-                    hint="Ask a person signed in to the browser, or use the server's own key.",
-                )
-            await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
-            statements = await _call_statements(self, who)
-            was_mapping = isinstance(request, Mapping)
-            if was_mapping:
-                await _check_permission(self, op, statements, None)
-                if op.hints.browser_only:
-                    await require_confirmed(self.hub_db, who, self.clock.now())
-                request = op.request.model_validate(request)
-            elif not isinstance(request, op.request):
-                raise TypeError(
-                    f"The {name} operation takes a {op.request.__name__}, "
-                    f"not a {type(request).__name__}"
-                )
-            await _check_permission(self, op, statements, request)
-            if op.hints.browser_only and not was_mapping:
-                await require_confirmed(self.hub_db, who, self.clock.now())
-            token = _checked_call.set((name, request))
+        from udl.people.grants import statements_cache
+
+        with statements_cache(self.clock):
             try:
-                if on_event is not None:
-                    result = await op.method(self, request, on_event=on_event)
-                else:
-                    result = await op.method(self, request)
+                if who is not None and self.workspace is not None:
+                    if who.workspace is not None and who.workspace != self.workspace:
+                        raise NotAllowed(
+                            f"This service is for workspace {self.workspace!r}, "
+                            f"not {who.workspace!r}",
+                            hint="Use the service for the workspace you are working in.",
+                        )
+                    if who.workspaces is not None and self.workspace not in who.workspaces:
+                        raise NotAllowed(
+                            f"This principal is not allowed for workspace {self.workspace!r}",
+                            hint="Use a token or session that includes this workspace.",
+                        )
+                if op.hints.browser_only and not browser_caller(who):
+                    raise NotAllowed(
+                        f"{name} is done in a browser",
+                        hint="Ask a person signed in to the browser, or use the server's own key.",
+                    )
+                await _refuse_caller(self, who, name, admin=op.hints.admin, hints=op.hints)
+                statements = await _call_statements(self, who)
+                was_mapping = isinstance(request, Mapping)
+                if was_mapping:
+                    await _check_permission(self, op, statements, None)
+                    if op.hints.browser_only:
+                        await require_confirmed(self.hub_db, who, self.clock.now())
+                    request = op.request.model_validate(request)
+                elif not isinstance(request, op.request):
+                    raise TypeError(
+                        f"The {name} operation takes a {op.request.__name__}, "
+                        f"not a {type(request).__name__}"
+                    )
+                await _check_permission(self, op, statements, request)
+                if op.hints.browser_only and not was_mapping:
+                    await require_confirmed(self.hub_db, who, self.clock.now())
+                token = _checked_call.set((name, request))
+                try:
+                    if on_event is not None:
+                        result = await op.method(self, request, on_event=on_event)
+                    else:
+                        result = await op.method(self, request)
+                finally:
+                    _checked_call.reset(token)
+                return result
+            except BaseException as error:
+                outcome_error = error
+                raise
             finally:
-                _checked_call.reset(token)
-            return result
-        except BaseException as error:
-            outcome_error = error
-            raise
-        finally:
-            if enabled:
-                await write_or_keep_small(
-                    state=self._audit_state,
-                    db=self.db,
-                    log_name=self.audit_log,
-                    audit=self.settings.audit,
-                    enabled=True,
-                    clock=self.clock,
-                    op=op,
-                    who=who,
-                    request=request,
-                    result=result,
-                    error=outcome_error,
-                    service=self,
-                    workspace=self.workspace or "default",
-                    key_store=self.audit_key_store or self._lazy_secrets,
-                    keys_db=self.audit_keys_db or self.db,
-                    hub_key_reader=self._audit_hub_key,
-                    secret_store=self._lazy_secrets,
-                    choices=choices,
-                    seconds=AUDIT_WRITE_SECONDS * 4,
-                )
+                if enabled:
+                    await write_or_keep_small(
+                        state=self._audit_state,
+                        db=self.db,
+                        log_name=self.audit_log,
+                        audit=self.settings.audit,
+                        enabled=True,
+                        clock=self.clock,
+                        op=op,
+                        who=who,
+                        request=request,
+                        result=result,
+                        error=outcome_error,
+                        service=self,
+                        workspace=self.workspace or "default",
+                        key_store=self.audit_key_store or self._lazy_secrets,
+                        keys_db=self.audit_keys_db or self.db,
+                        hub_key_reader=self._audit_hub_key,
+                        secret_store=self._lazy_secrets,
+                        choices=choices,
+                        seconds=AUDIT_WRITE_SECONDS * 4,
+                    )
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""
@@ -1775,6 +1791,7 @@ class UDLService:
         "test_subscription",
         title="Test a subscription",
         hints=OperationHints(read_only=True),
+        ui=UISpec(view="form"),
         cli=CLISpec(path=("subs", "test"), arguments=("name",)),
         api=APISpec(method="POST", path="/subscriptions/test"),
     )
@@ -2611,7 +2628,7 @@ class UDLService:
                 + ", ".join(sorted(named)),
                 hint="Unbind them, or delete the group with force.",
             )
-        workspace = self.workspace or "default"
+        workspace = self._people_workspace()
         members = await self.groups().members(request.name)
         before = await group_statements(self, workspace, request.name)
         if members:
@@ -2641,7 +2658,7 @@ class UDLService:
 
         who = current_principal.get()
         added_by = who.name if who is not None else ""
-        workspace = self.workspace or "default"
+        workspace = self._people_workspace()
         groups = self.groups()
         await groups.validate_add(request.name, request.member)
         db = self.hub_db or self.db
@@ -2674,7 +2691,7 @@ class UDLService:
         """Remove a person or agent from a group."""
         from udl.people.roles import ensure_may_change, group_statements, subject_touches_owner
 
-        workspace = self.workspace or "default"
+        workspace = self._people_workspace()
         groups = self.groups()
         existing = await groups.validate_remove(request.name, request.member)
         before = await group_statements(self, workspace, request.name) if existing else []
@@ -2725,7 +2742,7 @@ class UDLService:
         existing_role = await roles.find_custom(request.name)
         old_statements = list(existing_role.statements) if existing_role is not None else []
         bindings = await roles.list_bindings(role=request.name)
-        workspace = self.workspace or "default"
+        workspace = self._people_workspace()
         if bindings:
             for binding in bindings:
                 before = effective_statements(old_statements, binding.resource)
@@ -2802,7 +2819,7 @@ class UDLService:
 
         roles = self.roles()
         role_statements = await roles.get_role_statements(request.role)
-        workspace = self.workspace or "default"
+        workspace = self._people_workspace()
         found = await roles.list_bindings(
             subject=request.subject, role=request.role, resource=request.resource
         )
@@ -2871,7 +2888,7 @@ class UDLService:
         )
 
         roles = self.roles()
-        workspace = self.workspace or "default"
+        workspace = self._people_workspace()
         found = await roles.list_bindings(
             subject=request.subject, role=request.role, resource=request.resource
         )
@@ -2904,7 +2921,7 @@ class UDLService:
 
         roles = self.roles()
         roles.validate_statements([request.statement])
-        workspace = self.workspace or "default"
+        workspace = self._people_workspace()
         active = request.expires_at is None or request.expires_at > utcnow()
         after = [request.statement] if active else []
         touches = await subject_touches_owner(self, workspace, request.subject)
@@ -2936,7 +2953,7 @@ class UDLService:
         from udl.people.roles import ensure_may_change, subject_touches_owner
 
         roles = self.roles()
-        workspace = self.workspace or "default"
+        workspace = self._people_workspace()
         existing = await roles.find_access_rule(request.rule_id)
         before: list[Statement] = []
         touches = False
@@ -3210,7 +3227,7 @@ async def _call_statements(
     )
 
 
-def operation_workspace(service: UDLService) -> str | None:
+def operation_workspace(service: PermissionService) -> str | None:
     """The workspace whose statements apply to an operation call: the service's own, or
     `default` on a standalone node (which has no hub and no workspace name). On a hub an
     app's own service without a workspace belongs to no workspace and has no workspace's

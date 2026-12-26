@@ -550,6 +550,33 @@ async def test_cancelling_the_task_cancels_the_token_and_the_coroutine() -> None
     assert cleaned_up
 
 
+async def test_cancellable_does_not_wait_for_cleanup_that_never_ends(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token = CancelToken()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stuck() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await release.wait()
+
+    task = asyncio.create_task(cancellable(stuck(), token, interval=0.01, grace=0.05))
+    await started.wait()
+    token.cancel()
+    start = time.monotonic()
+
+    with pytest.raises(Cancelled):
+        await task
+    assert time.monotonic() - start < 1
+    assert "still cleaning up" in caplog.text
+    release.set()
+    await asyncio.sleep(0.01)
+
+
 async def test_cancellable_with_a_cancelled_token_never_starts() -> None:
     token = CancelToken()
     token.cancel()

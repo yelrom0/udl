@@ -67,7 +67,7 @@ function dayAfter(days: number): string {
 
 /** Go to Account as a person does: the main menu's Settings, then Account in Settings' list. */
 async function openAccountThroughSettings(page: Page): Promise<void> {
-	await page.getByRole("link", { name: "Settings", exact: true }).click();
+	await page.locator(".drawer-side").getByRole("link", { name: "Settings", exact: true }).click();
 	const details = page.locator("details");
 	if (await details.isVisible()) {
 		await details.locator("summary").click();
@@ -678,7 +678,9 @@ test("a member sees Downloads and the other udl pages, and the plugin pages", as
 	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible({
 		timeout: 30_000,
 	});
-	await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
+	await expect(
+		page.locator(".drawer-side").getByRole("link", { name: "Settings", exact: true }),
+	).toBeVisible();
 	await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 	await openAccountThroughSettings(page);
 
@@ -701,7 +703,9 @@ test("a member sees Downloads and the other udl pages, and the plugin pages", as
 	await page.getByRole("button", { name: "Menu" }).click();
 	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toBeVisible();
 	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible();
-	await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
+	await expect(
+		page.locator(".drawer-side").getByRole("link", { name: "Settings", exact: true }),
+	).toBeVisible();
 	await openAccountThroughSettings(page);
 });
 
@@ -731,12 +735,14 @@ test("a guest on one project sees that project's board and none of another", asy
 		role: "guest",
 	});
 
-	await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
+	await expect(
+		page.locator(".drawer-side").getByRole("link", { name: "Settings", exact: true }),
+	).toBeVisible();
 	await expect(page.getByRole("link", { name: "Downloads", exact: true })).toHaveCount(0);
 	await expect(page.getByRole("link", { name: "Board", exact: true })).toBeVisible({
 		timeout: 30_000,
 	});
-	await page.getByRole("link", { name: "Settings", exact: true }).click();
+	await page.locator(".drawer-side").getByRole("link", { name: "Settings", exact: true }).click();
 	const guestSettings = page.getByRole("navigation", { name: "Settings" });
 	await expect(guestSettings.getByRole("link")).toHaveText(["Account", "Tokens", "Guards"]);
 	await expect(guestSettings.getByRole("link", { name: "Account", exact: true })).toBeVisible();
@@ -749,7 +755,9 @@ test("a guest on one project sees that project's board and none of another", asy
 	await expect(page.getByText("Beta work")).toHaveCount(0);
 
 	await gotoWorkspace(page, `${url}/ui/p/orch/board?project=beta`);
-	await expect(page.getByText(/There is no project called 'beta'/)).toBeVisible();
+	await expect(
+		page.getByText(/That project isn't available\. Choose another project\./),
+	).toBeVisible();
 	await expect(page.getByText("Beta work")).toHaveCount(0);
 
 	await gotoWorkspace(page, `${url}/ui/p/orch/guards?project=alpha`);
@@ -795,7 +803,9 @@ test("a guest on one project sees that project's board and none of another", asy
 
 	await gotoWorkspace(page, `${url}/ui/downloads`);
 	await expect(page.getByText("Your role doesn't include this page.")).toBeVisible();
-	await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
+	await expect(
+		page.locator(".drawer-side").getByRole("link", { name: "Settings", exact: true }),
+	).toBeVisible();
 
 	// (A phone's width: the board fits, and only their project's page is in the drawer.)
 	await page.setViewportSize({ width: 360, height: 800 });

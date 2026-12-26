@@ -1,13 +1,15 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { messageOf } from "../json";
+import { isRefusal, messageOf } from "../json";
 import { type Inbox, inboxOf } from "../model";
-import { coalesced, on } from "./once";
+import { setQuestionCount } from "../navCount";
+import { coalesced, on, whenLiveBack } from "./once";
 
 /** What the inbox store holds: the inbox, or what reading it failed with. */
 export interface InboxState {
 	readonly inbox: Inbox | null;
 	readonly error: string | null;
+	readonly refused: boolean;
 }
 
 /** A store, and what stops it listening. */
@@ -40,7 +42,10 @@ const WATCHED: readonly string[] = [
 	"orch.question.answered",
 	"orch.note.added",
 	"orch.mention.changed",
+	"orch.question.closed",
 	"orch.action.needed",
+	"orch.action.finished",
+	"orch.action.dropped",
 	"orch.agent.idle",
 ];
 
@@ -48,32 +53,51 @@ const WATCHED: readonly string[] = [
  * The inbox (28.4), read once when the store is made and again when one of the events above
  * moves it: one read at a time, so a burst is one read rather than one per event.
  */
-export function inboxStore(ctx: UIContext, who?: "me" | "all"): Loaded<InboxState> {
-	const store = createStore<InboxState>(() => ({ inbox: null, error: null }));
+export function inboxStore(
+	ctx: UIContext,
+	who?: "me" | "all",
+	project = "",
+	start?: InboxState,
+): Loaded<InboxState> {
+	const store = createStore<InboxState>(
+		() => start ?? { inbox: null, error: null, refused: false },
+	);
 	let stopped = false;
 	const reads = coalesced(
 		async () => {
-			const value = await ctx.call("orch_inbox", who === undefined ? {} : { who });
+			const value = await ctx.call("orch_inbox", {
+				...(who === undefined ? {} : { who }),
+				...(project === "" ? {} : { project }),
+			});
 			if (!stopped) {
 				const inbox = inboxOf(value);
-				store.setState({ inbox, error: null });
+				store.setState({ inbox, error: null, refused: false });
 				// (The drawer's question count (29.7's follow-up): what is still being asked. The
 				// inbox is the page a person reads first, and it re-reads on 28.5's question
 				// events, so the badge moves as questions are asked and answered — and there is
 				// none while nothing waits.)
 				const open = inbox.questions.filter((one) => one.state === "open").length;
-				ctx.setNavCount("questions", open === 0 ? null : open);
+				setQuestionCount(ctx, project !== "" ? project : inbox.project, open);
 			}
 		},
 		(error) => {
 			if (!stopped) {
-				store.setState({ error: messageOf(error) });
+				store.setState((was) =>
+					isRefusal(error)
+						? { inbox: null, error: messageOf(error), refused: true }
+						: { inbox: was.inbox, error: messageOf(error), refused: was.refused },
+				);
 			}
 		},
 	);
-	const unsubscribes = on(ctx, WATCHED, () => {
-		void reads.ask();
-	});
+	const unsubscribes = [
+		...on(ctx, WATCHED, () => {
+			void reads.ask();
+		}),
+		whenLiveBack(ctx, () => {
+			void reads.ask();
+		}),
+	];
 	void reads.ask();
 	return {
 		store,

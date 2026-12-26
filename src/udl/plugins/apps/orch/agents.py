@@ -190,8 +190,8 @@ def powers_for_statements(statements: Iterable[object]) -> ManagerPowers:
 
 
 def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
-    """The manager powers the built-in access `roles` give, read by the one permission engine
-    (57.4): each power is on when its named permission is allowed on the workspace."""
+    """The manager powers the built-in names in `roles` give; what custom roles and bindings
+    give is read live by `powers_of`, never stored in `manages`."""
     from udl.people.permissions import workspace_statements
 
     return powers_for_statements(
@@ -201,7 +201,7 @@ def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
 
 async def powers_of(service: UDLService, agent: AgentAccess) -> ManagerPowers:
     """An agent's manager powers, read from the same statements its calls are checked with:
-    the built-in access roles and the workspace's own roles and bindings."""
+    the built-in access roles and the workspace's own roles, bindings and rules."""
     from udl.core.service import operation_workspace
     from udl.people.grants import statements_for
     from udl.people.principals import Principal, PrincipalKind
@@ -320,8 +320,12 @@ class Agent(_Model):
         return agent_access_roles(str(self.role), powers)
 
     def powers(self) -> ManagerPowers:
-        """The manager powers its access roles give (57.4), agreeing with `manages`."""
-        return powers_for_access(self.access_roles())
+        """The manager powers its built-in access roles give (57.4), agreeing with `manages`."""
+        from udl.people.permissions import workspace_statements
+
+        return powers_for_statements(
+            [statement for name in self.access_roles() for statement in workspace_statements(name)]
+        )
 
     def status(
         self,
@@ -459,8 +463,9 @@ class OpenTask(_Model):
     """Its key within the project."""
     title: Title
     """What it is, in a line."""
-    state: Literal["working", "waiting", "set_aside"]
-    """What the agent is doing with it: working on it, waiting for something, or set aside."""
+    state: Literal["working", "waiting", "set_aside", "idle"]
+    """What the agent is doing with it: working on it, waiting for something, set aside, or idle
+    (in progress with no running session)."""
     waits_for: Literal["tests", "ci", "bot", "manager", "answer", "limit"] | None = None
     """What it waits for, when it waits."""
     since: AwareDatetime | None = None

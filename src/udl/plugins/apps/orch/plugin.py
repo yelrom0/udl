@@ -121,6 +121,8 @@ from udl.plugins.apps.orch.checkout import CHECKOUT_BEHIND
 from udl.plugins.apps.orch.checkout import follow as follow_checkouts
 from udl.plugins.apps.orch.dispatcher import Dispatcher, Outcome, Turns
 from udl.plugins.apps.orch.events import (
+    ACTION_DROPPED,
+    ACTION_FINISHED,
     ACTION_NEEDED,
     AGENT_CHANGED,
     AGENT_IDLE,
@@ -133,10 +135,13 @@ from udl.plugins.apps.orch.events import (
     NOTE_ADDED,
     QUESTION_ANSWERED,
     QUESTION_ASKED,
+    QUESTION_CLOSED,
+    REPORT_WRITTEN,
     TASK_BLOCKED,
     TASK_CHANGED,
     AgentChanged,
     NoteAdded,
+    ReportWritten,
 )
 from udl.plugins.apps.orch.fallback import is_free
 from udl.plugins.apps.orch.guard_defaults import guards_for
@@ -176,6 +181,7 @@ from udl.plugins.apps.orch.models import (
     AddLinkRequest,
     AddNoteRequest,
     AgentLine,
+    AgentReportInfo,
     AnswerRequest,
     AQuestion,
     AskRequest,
@@ -184,6 +190,7 @@ from udl.plugins.apps.orch.models import (
     CloseQuestionRequest,
     DeleteProjectRequest,
     DeleteRepoRequest,
+    DeleteReportRequest,
     DropActionRequest,
     EscalateRequest,
     Estimate,
@@ -281,6 +288,9 @@ from udl.plugins.apps.orch.models import (
     ReorderQueueRequest,
     ReplyRequest,
     Repo,
+    ReportRequest,
+    Reports,
+    ReportsRequest,
     RetryMentionRequest,
     Reviewed,
     ReviewRequest,
@@ -307,6 +317,9 @@ from udl.plugins.apps.orch.models import (
     Tasks,
     Totals,
     UnassignTaskRequest,
+    Waiting,
+    WaitingLine,
+    WaitingRequest,
     agent_line,
     as_shape,
     default_repo_guards,
@@ -580,9 +593,12 @@ _AGENT_WORK_OPS: frozenset[str] = frozenset(
         "stop_test",
         "ready",
         "merge",
+        "reports",
     }
 )
-_AGENT_SUPERVISE_OPS: frozenset[str] = _AGENT_WORK_OPS | frozenset({"escalate", "close_question"})
+_AGENT_SUPERVISE_OPS: frozenset[str] = _AGENT_WORK_OPS | frozenset(
+    {"escalate", "close_question", "report", "delete_report"}
+)
 _AGENT_POWER_OPS: dict[str, frozenset[str]] = {
     "orch.assigns": frozenset({"assign", "reorder_queue", "suggest"}),
     "orch.answers": frozenset({"answer"}),
@@ -689,6 +705,26 @@ async def _visibility_for(
     return _Visibility(False, statements, visible, read_filter)
 
 
+def _visibility_from(read: ResourceFilter, projects: Sequence[stored.Project]) -> _Visibility:
+    """The visibility the already-built `read` filter gives over `projects`: one rights read
+    for a list, not one per helper."""
+    from udl.people.grants import needs_permission_check
+    from udl.people.permissions import evaluate_read
+
+    who = principals.current_principal.get()
+    if who is None or not needs_permission_check(who):
+        return _Visibility(True, (), frozenset())
+    statements = tuple(read.statements)
+    ceiling = read.ceiling
+    full = evaluate_read(statements, WORKSPACE).allowed and (
+        ceiling is None or evaluate_read(ceiling, WORKSPACE).allowed
+    )
+    if full:
+        return _Visibility(True, statements, frozenset())
+    visible = frozenset(one.name for one in projects if read.may_see(f"project:{one.name}"))
+    return _Visibility(False, statements, visible, read)
+
+
 async def _visible_projects_for(
     service: PermissionService, projects: Sequence[stored.Project]
 ) -> list[stored.Project]:
@@ -696,6 +732,115 @@ async def _visible_projects_for(
     projects, everybody else sees them all."""
     visibility = await _visibility_for(service, projects)
     return [one for one in projects if visibility.reads(one.name)]
+
+
+class _OwnRule:
+    """The inbox's own rule for `who=me` (45.17): what the current person sees by their handle
+    and permissions. The inbox and the waiting count both use it, so there is one rule."""
+
+    def __init__(
+        self,
+        service: PermissionService,
+        principal: principals.Principal | None,
+        visibility: _Visibility,
+        policy_checked: bool,
+    ) -> None:
+        self.service = service
+        self.principal = principal
+        self.visibility = visibility
+        self.policy_checked = policy_checked
+        self.hub = service.hub_db
+        self.records = AppRecords(service.db)
+        self.workspace = service.workspace or "default"
+        self.personal_handle: str | None = None
+        self.wanted: set[str] = set()
+        self._active: dict[str, bool] = {}
+
+    async def setup(self) -> None:
+        """Work out whose inbox it is: the person behind the caller (a chat's or an agent's
+        owner when it acts for one)."""
+        person = _behind(self.principal)
+        if (
+            person is not None
+            and person.kind in (principals.PrincipalKind.AGENT, principals.PrincipalKind.CHAT)
+            and person.on_behalf_of is not None
+        ):
+            person = _behind(person.on_behalf_of)
+        if person is None or person.is_owner:
+            self.personal_handle = "owner"
+        elif person.kind is principals.PrincipalKind.USER:
+            self.personal_handle = _name_of(person)
+        if self.personal_handle is not None:
+            self.wanted = set(
+                await stored.matching_values(self.records, names.make(self.personal_handle))
+            )
+
+    def allows(self, project: str, permission: str) -> bool:
+        """Whether the caller holds `permission` on `project` (or the whole workspace)."""
+        if not self.policy_checked:
+            return True
+        if not self.visibility.statements:
+            return False
+        return (
+            evaluate(self.visibility.statements, permission, WORKSPACE).allowed
+            or evaluate(
+                self.visibility.statements, permission, f"project:{escape_glob(project)}"
+            ).allowed
+        )
+
+    async def _is_active(self, handle: str) -> bool:
+        if handle not in self._active:
+            if self.hub is None:
+                self._active[handle] = True
+            else:
+                self._active[handle] = await name_rewrite.is_active_member(
+                    self.hub, self.workspace, handle
+                )
+        return self._active[handle]
+
+    async def assigned_to_somebody(self, assignee: str | None) -> bool:
+        """Whether an action's assignee is somebody who can pick it up (a person still here)."""
+        if not assignee:
+            return False
+        if assignee in self.wanted:
+            return True
+        if names.is_person(assignee):
+            handle = names.handle(assignee) or ""
+            if handle == "owner":
+                return True
+            if self.hub is not None:
+                return await self._is_active(handle)
+        return True
+
+    def may_answer(self, project: str) -> bool:
+        """Whether the person may answer questions in `project`."""
+        return self.personal_handle is None or self.allows(project, "decide.answer")
+
+    def merge(self, project: str, merge: MergeList) -> MergeList:
+        """The merge list as the person may read it in `project`."""
+        if self.personal_handle is None:
+            return merge
+        if not self.allows(project, "decide.merge"):
+            return merge.model_copy(update={"ready": [], "coming": [], "held": [], "done": []})
+        return merge
+
+    def may_merge(self, project: str) -> bool:
+        """Whether the person may merge in `project`."""
+        return self.personal_handle is None or self.allows(project, "decide.merge")
+
+    async def actions(self, project: str, actions: list[Action]) -> list[Action]:
+        """The actions that are the person's in `project` (assigned to them, or unassigned and
+        they may write)."""
+        if self.personal_handle is None:
+            return list(actions)
+        may_write = self.allows(project, "orch.write")
+        kept: list[Action] = []
+        for one in actions:
+            if one.assignee in self.wanted or (
+                may_write and not await self.assigned_to_somebody(one.assignee)
+            ):
+                kept.append(one)
+        return kept
 
 
 def _redact_agent_list(
@@ -826,6 +971,17 @@ def _task_resource_or_project(
     if key and (project, key) in resources:
         return resources[(project, key)]
     return f"project:{project}"
+
+
+def _readable_task(
+    read: ResourceFilter,
+    project: str,
+    key: str | None,
+    resources: dict[tuple[str, str], str],
+) -> bool:
+    """Whether a line about task `key` in `project` may be read: one rule for the inbox, the
+    waiting bell, actions and the merge list, so they cannot drift apart."""
+    return read.allows(_task_resource_or_project(project, key, resources))
 
 
 def _link_resource(link: stored.Link, resources: dict[tuple[str, str], str]) -> str:
@@ -1147,6 +1303,16 @@ async def _gate_resource(service: PermissionService, request: BaseModel) -> str:
     return WORKSPACE
 
 
+async def _report_resource(service: PermissionService, request: BaseModel) -> str:
+    """A report's own project, or the workspace when it has none (or is missing)."""
+    report_id = getattr(request, "id", None)
+    if isinstance(report_id, UUID):
+        found = await AppRecords(service.db).get(stored.AgentReport, report_id)
+        if found is not None and found.project:
+            return f"project:{found.project}"
+    return WORKSPACE
+
+
 async def _found_test_resource(service: PermissionService, request: BaseModel) -> str:
     """A found test's own project, or the workspace when it has none (or is missing)."""
     test_id = getattr(request, "test", None)
@@ -1320,10 +1486,14 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     # is readable (57.3).
     "list_tasks": _list_tasks_resource,
     "list_questions": _list_questions_resource,
+    "report": _project_resource,
+    "reports": _filtered_project_resource,
+    "delete_report": _report_resource,
     "list_features": _filtered_project_resource,
     "list_actions": _filtered_project_resource,
     "merge_list": _filtered_project_resource,
     "inbox": _filtered_project_resource,
+    "waiting": _anywhere_resource,
     "search": _filtered_project_resource,
     "list_agents": _filtered_project_resource,
     "list_projects": _anywhere_resource,
@@ -1544,7 +1714,11 @@ class Orch(AppPlugin[OrchSettings]):
             CHECKOUT_BEHIND,
             QUESTION_ASKED,
             QUESTION_ANSWERED,
+            QUESTION_CLOSED,
+            REPORT_WRITTEN,
             ACTION_NEEDED,
+            ACTION_FINISHED,
+            ACTION_DROPPED,
             AGENT_LIMITED,
             USAGE_LOW,
             USAGE_OUT,
@@ -1831,6 +2005,11 @@ class Orch(AppPlugin[OrchSettings]):
                 cli=CLISpec(path=_INBOX, options={"who": "--who"}),
             ),
             cls.operation(
+                "waiting",
+                title="What waits on the person in this workspace",
+                hints=OperationHints(read_only=True, open_world=True),
+            ),
+            cls.operation(
                 "list_projects",
                 title="List the projects",
                 hints=OperationHints(read_only=True),
@@ -2008,6 +2187,23 @@ class Orch(AppPlugin[OrchSettings]):
                 "retry_mention",
                 title="Try a failed or stopped mention again",
                 hints=OperationHints(idempotent=True),
+            ),
+            cls.operation(
+                "report",
+                title="Write a supervisor's report",
+                cli=CLISpec(path=("orch", "report")),
+            ),
+            cls.operation(
+                "reports",
+                title="List supervisor reports",
+                hints=OperationHints(read_only=True, filters_itself=True),
+                cli=CLISpec(path=("orch", "reports")),
+            ),
+            cls.operation(
+                "delete_report",
+                title="Delete a supervisor report",
+                hints=OperationHints(destructive=True, idempotent=True),
+                cli=CLISpec(path=("orch", "reports", "rm"), arguments=("id",)),
             ),
             cls.operation(
                 "import_plan",
@@ -2342,6 +2538,8 @@ class Orch(AppPlugin[OrchSettings]):
         held_hosts = {one.host for one in await stored.HostIssueRecords(self.records).open()}
         by_host: dict[str, int] = {}
         for one in waiting:
+            if not full and one.project not in visible:
+                continue
             by_host[one.host] = by_host.get(one.host, 0) + 1
         busy = [
             f"{host} has {count} gate jobs waiting"
@@ -2947,16 +3145,10 @@ class Orch(AppPlugin[OrchSettings]):
         items: list[OpenTask] = []
         for task in tasks:
             session = await sessions.of_task(agent.name, task.key, task.project)
-            pull = next(
-                (
-                    one.url
-                    for one in await links.for_owner(task.project, OwnerKind.TASK, task.key)
-                    if one.link_kind == "pull"
-                ),
-                None,
-            )
+            found_pull = await links.pull_of(task.project, task.key)
+            pull = found_pull.url if found_pull is not None else None
             job = await jobs.active(task.project, task.key)
-            state: Literal["working", "waiting", "set_aside"] = "working"
+            state: Literal["working", "waiting", "set_aside", "idle"] = "idle"
             waits_for: Literal["tests", "ci", "bot", "manager", "answer", "limit"] | None = None
             since = session.updated_at if session is not None else task.updated_at
             job_id: UUID | None = None
@@ -3588,10 +3780,11 @@ class Orch(AppPlugin[OrchSettings]):
             for one in await stored.TaskRecords(self.records).tasks(project)
             if read.allows(_task_resource_of(one))
         ]
+        shapes = [as_shape(Feature, one) for one in found]
+        if request.brief:
+            shapes = [one.model_copy(update={"spec": ""}) for one in shapes]
         return Features(
-            project=project,
-            features=[as_shape(Feature, one) for one in found],
-            totals=Totals.of(tasks),
+            project=project, features=shapes, totals=Totals.of(tasks), brief=request.brief
         )
 
     async def get_feature(self, request: GetFeatureRequest) -> FeatureInfo:
@@ -3679,7 +3872,10 @@ class Orch(AppPlugin[OrchSettings]):
                 for task in found
                 if needle in task.title.casefold() or needle in task.spec.casefold()
             ]
-        return Tasks(project=project, tasks=[as_shape(Task, one) for one in found])
+        shapes = [as_shape(Task, one) for one in found]
+        if request.brief:
+            shapes = [one.model_copy(update={"spec": ""}) for one in shapes]
+        return Tasks(project=project, tasks=shapes, brief=request.brief)
 
     async def search(self, request: SearchRequest) -> FoundTasks:
         """The project's tasks a query finds, newest change first (29.15): a word of its key or
@@ -4369,6 +4565,102 @@ class Orch(AppPlugin[OrchSettings]):
             named.append(one.model_copy(update={"name": name}))
         return MentionableList(models=named, not_offered=not_offered)
 
+    async def report(self, request: ReportRequest) -> AgentReportInfo:
+        """Write a supervisor's report (45.33): what is going on, for the project's dashboard."""
+        project = await self._project(request.project)
+        who = _caller()
+        author = _by(who).who
+        person = _behind(who)
+        agent = person.name if person is not None and person.is_agent else None
+        session = request.session
+        if agent is not None and session is None:
+            sessions = await self.records.list(
+                stored.AgentSession, RecordQuery(where={"agent": agent})
+            )
+            active = [
+                one
+                for one in sessions
+                if one.state in (SessionState.RUNNING, SessionState.STARTING)
+            ]
+            if active:
+                session = max(active, key=lambda one: one.updated_at).id
+        saved = await stored.ReportRecords(self.records).add(
+            stored.AgentReport(
+                project=project,
+                author=author,
+                agent=agent,
+                session=session,
+                text=request.text,
+                period_from=request.period_from,
+                period_to=request.period_to,
+            )
+        )
+        service = self.service
+        if service is not None:
+            events = AppEvents(service.bus, self.name, self.event_types())
+            await events.emit(
+                REPORT_WRITTEN.name,
+                ReportWritten(project=project, author=author, id=str(saved.id)),
+                dedupe_key=str(saved.id),
+            )
+        return as_shape(AgentReportInfo, saved)
+
+    async def reports(self, request: ReportsRequest) -> Reports:
+        """Supervisor reports, newest first, in pages (45.33), for one project or for every
+        project the caller may read (whole projects only)."""
+        read = await self._read_filter()
+        known = await stored.ProjectRecords(self.records).projects()
+        if request.project is not None:
+            if request.project not in {one.name for one in known} or not read.allows(
+                f"project:{request.project}"
+            ):
+                raise DoesNotExist(
+                    f"There is no project called {request.project!r}",
+                    hint="List the projects you may read.",
+                )
+            projects = frozenset({request.project})
+        else:
+            projects = frozenset(one.name for one in known if read.allows(f"project:{one.name}"))
+        reports = stored.ReportRecords(self.records)
+        total = await reports.count(projects=projects)
+        filtered = (
+            await reports.count(projects=projects, until=request.until)
+            if request.until is not None
+            else total
+        )
+        page = await reports.reports(
+            projects=projects,
+            until=request.until,
+            limit=request.limit,
+            offset=request.offset,
+        )
+        return Reports(
+            project=request.project,
+            reports=[as_shape(AgentReportInfo, one) for one in page],
+            total=total,
+            newer=total - filtered if request.until is not None else 0,
+            oldest_at=await reports.oldest_at(projects=projects),
+        )
+
+    async def delete_report(self, request: DeleteReportRequest) -> Deleted:
+        """Delete a supervisor's report (45.33): its author or somebody who may write to its
+        project may do so."""
+        reports = stored.ReportRecords(self.records)
+        found = await reports.get(request.id)
+        if found is None:
+            return Deleted(deleted=False)
+        author = _by(_caller()).who
+        may_write = False
+        if self.service is not None:
+            write = await readable_for(self.service, "orch.write")
+            may_write = write.allows(f"project:{found.project}")
+        if author != found.author and not may_write:
+            raise NotAllowed(
+                "Only the report's author or somebody who may write to its project may delete it",
+                hint="Ask its author or a project contributor to delete it.",
+            )
+        return Deleted(deleted=await reports.delete(request.id))
+
     async def _require_feature(self, project: str, key: str) -> stored.Feature:
         """The feature `key` of `project`, or DoesNotExist."""
         found = await stored.FeatureRecords(self.records).feature(project, key)
@@ -4463,8 +4755,9 @@ class Orch(AppPlugin[OrchSettings]):
                 secrets=ctx.service.secrets,
             )
         keeping = self._keep_links(ctx.records, ctx.events, ctx.service, ctx.stop)
+        owners = self._keep_automation_owners(ctx)
         if self.service is None:  # (an app made outside a service has no agents to dispatch to)
-            await keeping
+            await asyncio.gather(keeping, owners)
             return
         health = self.monitor(ctx.service)
         gates = gates_jobs.GateJobs(
@@ -4489,6 +4782,7 @@ class Orch(AppPlugin[OrchSettings]):
         try:
             await asyncio.gather(
                 keeping,
+                owners,
                 Dispatcher(
                     ctx,
                     harnesses=self.harnesses,
@@ -4501,6 +4795,39 @@ class Orch(AppPlugin[OrchSettings]):
         finally:
             self._gates = None
             self._mentions = None
+
+    async def _keep_automation_owners(self, ctx: AppContext) -> None:
+        """Listen for `automation.owner.missing` events from now on and make the admins' To
+        action for each, until `stop` is set (57.4)."""
+        from udl.plugins.apps.orch import actions as orch_actions
+
+        waiting = asyncio.ensure_future(asyncio.shield(ctx.stop.wait()))
+        try:
+            async with ctx.events.subscribe("automation.owner.missing") as subs:
+                while True:
+                    try:
+                        event = await _first(subs.__anext__(), waiting)
+                    except StopAsyncIteration:
+                        return
+                    if event is None or not isinstance(event, AppEvent):
+                        return
+                    action = event.data.get("action")
+                    if not isinstance(action, str):
+                        continue
+                    try:
+                        await orch_actions.take_over_automation(ctx.records, action)
+                    except Exception:
+                        log.warning(
+                            "Could not make a to-do for automation %s", action, exc_info=True
+                        )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("watching automation.owner.missing for orch", exc_info=True)
+        finally:
+            waiting.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await waiting
 
     async def _keep_links(
         self,
@@ -4709,7 +5036,7 @@ class Orch(AppPlugin[OrchSettings]):
         found = [
             one
             for one in all_actions
-            if read.allows(_task_resource_or_project(one.project, one.task or one.after, resources))
+            if _readable_task(read, one.project, one.task or one.after, resources)
         ]
         notes = stored.NoteRecords(self.records)
         shaped: list[Action] = []
@@ -4729,6 +5056,7 @@ class Orch(AppPlugin[OrchSettings]):
                 project=project,
                 key=request.key,
                 result=request.result,
+                by=_principal(),
             )
         except DoesNotExist:
             if request.key.startswith("model-"):
@@ -4748,6 +5076,7 @@ class Orch(AppPlugin[OrchSettings]):
                 project=project,
                 key=request.key,
                 reason=request.reason,
+                by=_principal(),
             )
         except DoesNotExist:
             if request.key.startswith("model-"):
@@ -4779,6 +5108,7 @@ class Orch(AppPlugin[OrchSettings]):
             features=request.features,
             asked_by=await self._asker(request.task, project=project),
             clock=self.clock,
+            service=self.service,
         )
         return _question(found)
 
@@ -4792,6 +5122,7 @@ class Orch(AppPlugin[OrchSettings]):
             reason=request.reason,
             asked_by=await self._asker(request.task, project=project),
             clock=self.clock,
+            service=self.service,
         )
         return _question(found)
 
@@ -4848,6 +5179,7 @@ class Orch(AppPlugin[OrchSettings]):
             key=request.key,
             why=request.why,
             by=_principal(),
+            service=self.service,
         )
         return _question(found)
 
@@ -4862,6 +5194,7 @@ class Orch(AppPlugin[OrchSettings]):
             project=project,
             key=request.key,
             outcome=request.outcome,
+            by=_principal(),
         )
         return _question(found)
 
@@ -5049,16 +5382,14 @@ class Orch(AppPlugin[OrchSettings]):
         found = await stored.ProjectRecords(self.records).project(project)
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
-        tasks = [
-            one
-            for one in await stored.TaskRecords(self.records).tasks(project)
-            if read.allows(_task_resource_of(one))
-        ]
-        # (One read per task, all at once: a list of ten pulls must not take ten round trips. A
-        # pull that cannot be read is that row's blocker, not the whole list's failure.)
-        read = await asyncio.gather(*(self._merge_row(service, found, one, tasks) for one in tasks))
-        rows = [row for row in read if row is not None]
+        all_tasks = await stored.TaskRecords(self.records).tasks(project)
+        resources = {(one.project, one.key): _task_resource_of(one) for one in all_tasks}
+        tasks = [one for one in all_tasks if _readable_task(read, one.project, one.key, resources)]
         since = self.clock.now() - timedelta(days=merged.DAYS)
+        # (One read per record kind for the whole list, not one per task (45.15), and the pulls
+        # read all at once. A pull that cannot be read is that row's blocker, not the list's.)
+        read = await self._merge_rows(service, found, tasks, since=since)
+        rows = [row for row in read if row is not None]
         ready = order([one for one in rows if one.state == READY and not one.hold])
         if found.auto_merge:
             # (The first ready pull the merger may act on is the one it is on; the rest are next
@@ -5182,18 +5513,17 @@ class Orch(AppPlugin[OrchSettings]):
                 [
                     one
                     for one in open_questions
-                    if read.allows(
-                        _task_resource_or_project(one.project, one.task, inbox_resources)
-                    )
+                    if _readable_task(read, one.project, one.task, inbox_resources)
                 ],
                 key=lambda one: (not one.blocking, -one.created_at.timestamp()),
             )
         ]
         to_do = await self.list_actions(ListActionsRequest(project=project))
-        agents = await self._agent_lines(self.service, visibility)
+        stored_agents = await stored.AgentRecords(self.records).agents()
+        agents = await self._agent_lines(self.service, visibility, stored_agents)
         now = self.clock.now()
         actions = list(to_do.actions)
-        owners = {one.name: one.owner for one in await stored.AgentRecords(self.records).agents()}
+        owners = {one.name: one.owner for one in stored_agents}
         member_projects: dict[str, set[str]] = {}
 
         async def asks_here(line: AgentLine, owner: str | None) -> bool:
@@ -5221,72 +5551,16 @@ class Orch(AppPlugin[OrchSettings]):
                     _model_action(project, line, line.models_out_until, owners.get(line.name))
                 )
         to_do = to_do.model_copy(update={"actions": actions})
-        resource = f"project:{project}"
-
-        def allows(permission: str) -> bool:
-            if not policy_checked:
-                return True
-            if not visibility.statements:
-                return False
-            return (
-                evaluate(visibility.statements, permission, WORKSPACE).allowed
-                or evaluate(visibility.statements, permission, resource).allowed
-            )
 
         if who == "me":
-            person = _behind(principal)
-            if (
-                person is not None
-                and person.kind in (principals.PrincipalKind.AGENT, principals.PrincipalKind.CHAT)
-                and person.on_behalf_of is not None
-            ):
-                person = _behind(person.on_behalf_of)
-            personal_handle: str | None = None
-            if person is None or person.is_owner:
-                personal_handle = "owner"
-            elif person.kind is principals.PrincipalKind.USER:
-                personal_handle = _name_of(person)
-            if personal_handle is not None:
-                if not allows("decide.answer"):
-                    questions = []
-                if not allows("decide.merge"):
-                    merge = merge.model_copy(
-                        update={"ready": [], "coming": [], "held": [], "done": []}
-                    )
-                wanted = set(
-                    await stored.matching_values(self.records, names.make(personal_handle))
-                )
-                may_write = allows("orch.write")
-                workspace = service.workspace or "default"
-                active: dict[str, bool] = {}
-
-                async def is_active(hub_db: DBManager, handle: str) -> bool:
-                    if handle not in active:
-                        active[handle] = await name_rewrite.is_active_member(
-                            hub_db, workspace, handle
-                        )
-                    return active[handle]
-
-                async def assigned_to_somebody(assignee: str | None) -> bool:
-                    if not assignee:
-                        return False
-                    if assignee in wanted:
-                        return True
-                    if names.is_person(assignee):
-                        handle = names.handle(assignee) or ""
-                        if handle == "owner":
-                            return True
-                        if hub is not None:
-                            return await is_active(hub, handle)
-                    return True
-
-                kept: list[Action] = []
-                for one in to_do.actions:
-                    if one.assignee in wanted or (
-                        may_write and not await assigned_to_somebody(one.assignee)
-                    ):
-                        kept.append(one)
-                to_do = to_do.model_copy(update={"actions": kept})
+            rule = _OwnRule(service, principal, visibility, policy_checked)
+            await rule.setup()
+            if not rule.may_answer(project):
+                questions = []
+            merge = rule.merge(project, merge)
+            to_do = to_do.model_copy(
+                update={"actions": await rule.actions(project, list(to_do.actions))}
+            )
         answers: list[MentionAnswer] = []
         asked_by = _by(_caller()).name
         for run in await stored.MentionRunRecords(self.records).answered_for(asked_by):
@@ -5317,6 +5591,221 @@ class Orch(AppPlugin[OrchSettings]):
             answers=answers,
             updated_at=self.clock.now(),
         )
+
+    async def waiting(self, request: WaitingRequest, *, service: UDLService) -> Waiting:
+        """What waits on the person in this workspace (45.17), across every project they may
+        see: the open questions to people, the actions due, and the pulls ready to merge, by
+        the inbox's own rule for `who=me`. It reads: nothing changes, and the reads do not grow
+        with the projects or tasks.
+
+        (A merge line says "ready" only as far as udl knows: no pull is fetched here, so a pull
+        the inbox shows under "coming" — its checks still running — may still be listed here.)"""
+        read = await self._read_filter()
+        principal = principals.current_principal.get()
+        hub = service.hub_db
+        from udl.people.grants import needs_permission_check
+
+        policy_checked = (
+            hub is not None and principal is not None and needs_permission_check(principal)
+        )
+        now = self.clock.now()
+        projects = await self.records.list(stored.Project, RecordQuery())
+        visibility = _visibility_from(read, projects)
+        visible = {one.name for one in projects if read.may_see(f"project:{one.name}")}
+        if not visible or (policy_checked and not read.statements):
+            return Waiting(lines=[], updated_at=now)
+        rule = _OwnRule(service, principal, visibility, policy_checked)
+        await rule.setup()
+        lines: list[WaitingLine] = []
+        # (Open questions asked of people and open actions: the state is in the query, and only
+        # the projects the caller may see are asked for.)
+        stored_questions = await self.records.list(
+            stored.Question,
+            RecordQuery(
+                where={"to": "humans", "state": QuestionState.OPEN},
+                among={"project": frozenset(visible)},
+            ),
+        )
+        stored_actions = await self.records.list(
+            stored.HumanAction,
+            RecordQuery(
+                where={"state": ActionState.OPEN},
+                among={"project": frozenset(visible)},
+            ),
+        )
+        named_keys = {one.task for one in stored_questions if one.task}
+        named_keys.update(
+            key for one in stored_actions if (key := one.task or one.after) is not None
+        )
+        named_tasks: list[stored.Task] = []
+        if named_keys:
+            named_tasks = await self.records.list(
+                stored.Task,
+                RecordQuery(among={"project": frozenset(visible), "key": frozenset(named_keys)}),
+            )
+        ready_tasks = await self.records.list(
+            stored.Task,
+            RecordQuery(where={"state": READY}, among={"project": frozenset(visible)}),
+        )
+        resources = {
+            (task.project, task.key): _task_resource_of(task)
+            for task in (*named_tasks, *ready_tasks)
+        }
+        for one in stored_questions:
+            if one.project not in visible or not _readable_task(
+                read, one.project, one.task, resources
+            ):
+                continue
+            if not rule.may_answer(one.project):
+                continue
+            lines.append(
+                WaitingLine(
+                    kind="question",
+                    key=one.key,
+                    title=one.title,
+                    project=one.project,
+                    blocking=one.blocking,
+                    since=one.created_at,
+                    task=one.task,
+                )
+            )
+        # (Open actions, and the model asks of agents whose models are all out.)
+        actions: list[tuple[Action, datetime | None]] = [
+            (_action(one), one.created_at)
+            for one in stored_actions
+            if one.project in visible
+            and _readable_task(read, one.project, one.task or one.after, resources)
+        ]
+        stored_agents = await stored.AgentRecords(self.records).agents()
+        if stored_agents:
+            agent_lines = await self._agent_lines(service, visibility, stored_agents)
+            owners = {one.name: one.owner for one in stored_agents}
+            members: dict[str, set[str]] | None = None
+            for line in agent_lines:
+                if (
+                    line.models_out_until is None
+                    or line.models_out_until - now <= MODEL_OUT_ASK_AFTER
+                ):
+                    continue
+                worked_tasks = await self.records.list(
+                    stored.Task,
+                    RecordQuery(
+                        where={"assignee": line.name},
+                        among={"project": frozenset(visible)},
+                    ),
+                )
+                owner = owners.get(line.name)
+                targets: set[str] = {task.project for task in worked_tasks}
+                if not targets:
+                    if owner is None or owner == "owner":
+                        targets = set(visible)
+                    else:
+                        handle = names.handle(owner) or owner
+                        if members is None:
+                            members = {}
+                            for member in await self.records.list(
+                                stored.ProjectMember,
+                                RecordQuery(among={"project": frozenset(visible)}),
+                            ):
+                                members.setdefault(member.user, set()).add(member.project)
+                        targets = members.get(handle, set())
+                for project in sorted(targets & visible):
+                    actions.append(
+                        (_model_action(project, line, line.models_out_until, owner), None)
+                    )
+        by_project: dict[str, list[Action]] = {}
+        since_of = {(action.project, action.key): since for action, since in actions}
+        for action, _when in actions:
+            by_project.setdefault(action.project, []).append(action)
+        for project, found in by_project.items():
+            due = [one for one in await rule.actions(project, found) if one.when is ActionWhen.NOW]
+            for one in due:
+                since = since_of.get((one.project, one.key))
+                lines.append(
+                    WaitingLine(
+                        kind="action",
+                        key=one.key,
+                        title=one.title,
+                        project=one.project,
+                        blocking=False,
+                        since=since,
+                        task=one.task,
+                    )
+                )
+        # (Pulls ready to merge: only ready tasks' links are read; no pull is fetched.)
+        ready_pairs = {(task.project, task.key) for task in ready_tasks}
+        links_by_task: dict[tuple[str, str], list[stored.Link]] = {}
+        if ready_pairs:
+            found_links = await self.records.list(
+                stored.Link,
+                RecordQuery(
+                    where={"owner_kind": OwnerKind.TASK},
+                    among={
+                        "project": frozenset(visible),
+                        "owner": frozenset(key for _, key in ready_pairs),
+                    },
+                ),
+            )
+            for link in found_links:
+                if (
+                    link.owner_kind is OwnerKind.TASK
+                    and (
+                        link.project,
+                        link.owner,
+                    )
+                    in ready_pairs
+                ):
+                    links_by_task.setdefault((link.project, link.owner), []).append(link)
+        for task in ready_tasks:
+            if task.project not in visible or task.hold is not None:
+                continue
+            if not _readable_task(read, task.project, task.key, resources):
+                continue
+            if not rule.may_merge(task.project):
+                continue
+            link = stored.choose_pull(links_by_task.get((task.project, task.key), []))
+            if link is None or pull_ref(link.url) is None:
+                continue
+            lines.append(
+                WaitingLine(
+                    kind="merge",
+                    key=task.key,
+                    title=task.title,
+                    project=task.project,
+                    blocking=False,
+                    since=task.updated_at,
+                    task=task.key,
+                )
+            )
+        # (Unseen mention answers asked by this person (66.2): one read across their projects.)
+        for run in await stored.MentionRunRecords(self.records).answered_for(_by(_caller()).name):
+            if run.project not in visible or run.seen_at is not None or run.answer_note is None:
+                continue
+            answer_name = run.name or run.model.name or run.model.model
+            answered_title = (
+                f"{answer_name} answered"
+                if run.owner_kind in (OwnerKind.TASK, OwnerKind.FEATURE)
+                else f"{answer_name} answered on {run.owner_key}"
+            )
+            lines.append(
+                WaitingLine(
+                    kind="answer",
+                    key=run.owner_key,
+                    title=answered_title,
+                    project=run.project,
+                    blocking=False,
+                    since=run.answered_at or run.started_at,
+                    task=run.owner_key if run.owner_kind is OwnerKind.TASK else None,
+                    owner_kind=run.owner_kind,
+                )
+            )
+        lines.sort(
+            key=lambda one: (
+                not one.blocking,
+                -(one.since.timestamp() if one.since is not None else 0.0),
+            )
+        )
+        return Waiting(lines=lines, updated_at=now)
 
     @property
     def gate_jobs(self) -> gates_jobs.GateJobs | None:
@@ -5391,16 +5880,20 @@ class Orch(AppPlugin[OrchSettings]):
         ]
 
     async def _agent_lines(
-        self, service: UDLService | None, visibility: _Visibility
+        self,
+        service: UDLService | None,
+        visibility: _Visibility,
+        stored_agents: Sequence[stored.Agent] | None = None,
     ) -> list[AgentLine]:
         """What every visible agent is doing, by name: its role, its state from its session, the
         task it is on (27.1's records and 27.7's sessions, derived — never stored), and what it
         has left (27.15, the same line `orch_usage` gives). A caller without workspace `orch.read`
         sees only the agents `list_agents` gives them, and no task on a project they may not
-        read."""
+        read. `stored_agents` is handed in when the caller has read them already."""
         agents = stored.AgentRecords(self.records)
         sessions = stored.SessionRecords(self.records)
-        stored_agents = await agents.agents()
+        if stored_agents is None:
+            stored_agents = await agents.agents()
         shapes = [as_shape(agents_shape.Agent, one) for one in stored_agents]
         health_for, connection_for = ({}, {})
         if service is not None:
@@ -5472,22 +5965,67 @@ class Orch(AppPlugin[OrchSettings]):
             )
         return lines
 
+    async def _merge_rows(
+        self,
+        service: UDLService | None,
+        project: stored.Project,
+        tasks: Sequence[stored.Task],
+        *,
+        since: datetime | None = None,
+    ) -> list[MergeRow | None]:
+        """The merge rows worth making, with the links, notes and reviews read once per kind for
+        the whole project (45.15). Merged and done rows older than `since` are dropped by the
+        caller, so they are not made and their notes are not read: only the rows that will show
+        are. `tasks` (all of them) is still handed along for what a task needs."""
+        shown = [
+            one
+            for one in tasks
+            if one.state not in (MERGED, DONE) or since is None or one.updated_at >= since
+        ]
+        links: dict[str, list[stored.Link]] = {}
+        for link in await stored.LinkRecords(self.records).for_project(project.name):
+            if link.owner_kind == OwnerKind.TASK:
+                links.setdefault(link.owner, []).append(link)
+        notes = await stored.NoteRecords(self.records).for_owners(
+            OwnerKind.TASK, [task.id for task in shown if task.state in (MERGED, DONE)]
+        )
+        reviews: dict[str, list[stored.Review]] = {}
+        for review in await stored.ReviewRecords(self.records).for_project(project.name):
+            reviews.setdefault(review.task, []).append(review)
+        return list(
+            await asyncio.gather(
+                *(
+                    self._merge_row(
+                        service,
+                        project,
+                        one,
+                        tasks,
+                        links=links.get(one.key, []),
+                        notes=notes.get(one.id, []),
+                        reviews=reviews.get(one.key, []),
+                    )
+                    for one in shown
+                )
+            )
+        )
+
     async def _merge_row(
         self,
         service: UDLService | None,
         project: stored.Project,
         task: stored.Task,
         tasks: Sequence[stored.Task],
+        *,
+        links: Sequence[stored.Link],
+        notes: Sequence[stored.Note],
+        reviews: Sequence[stored.Review],
     ) -> MergeRow | None:
         """`task` as a merge list reads it, or None when it has no pull to show (one that is open,
         cancelled, or taken for another agent). `service` is None to read no GitHub (a merged
-        task's row needs none)."""
+        task's row needs none). Its links, notes and reviews are handed in, read once for all."""
         if task.state in (OPEN, CANCELLED, MOVED):
             return None
-        links = await stored.LinkRecords(self.records).for_owner(
-            project.name, OwnerKind.TASK, task.key
-        )
-        link = next((one for one in links if one.link_kind == "pull"), None)
+        link = stored.choose_pull(links)
         if link is None:
             return None
         ref = pull_ref(link.url)
@@ -5513,14 +6051,11 @@ class Orch(AppPlugin[OrchSettings]):
         # whether it was the merger's own merge.)
         merged_by = ""
         if task.state in (MERGED, DONE):
-            for note in reversed(
-                await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, task.id)
-            ):
+            for note in reversed(notes):
                 said = _merged_by(note.text)
                 if said is not None:
                     merged_by = said
                     break
-        reviews = await stored.ReviewRecords(self.records).for_task(project.name, task.key)
         # (The newest verdict on this pull: `changes asked` is the merger's, and a review of a
         # head the pull has since moved past says nothing about this one.)
         asked = reviews[0] if reviews else None
@@ -5869,9 +6404,8 @@ class Orch(AppPlugin[OrchSettings]):
             for one in await stored.TaskRecords(self.records).tasks(project)
             if read.allows(_task_resource_of(one))
         ]
-        rows = [
-            await self._merge_row(None, found, one, tasks) for one in tasks if one.state == MERGED
-        ]
+        read = await self._merge_rows(None, found, [one for one in tasks if one.state == MERGED])
+        rows = list(read)
         return PromotionList(
             project=project,
             promotion=list(found.promotion),
@@ -5963,8 +6497,7 @@ class Orch(AppPlugin[OrchSettings]):
         task = await stored.TaskRecords(self.records).task(project, key)
         if task is None:
             raise DoesNotExist(f"There is no task called {key!r} in {project!r}")
-        links = await stored.LinkRecords(self.records).for_owner(project, OwnerKind.TASK, key)
-        found = next((link for link in links if link.link_kind == "pull"), None)
+        found = await stored.LinkRecords(self.records).pull_of(project, key)
         if found is None:
             return task, None, "it has no pull"
         ref = pull_ref(found.url)
@@ -5988,8 +6521,8 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def _pull_url(self, project: str, key: str) -> str:
         """The URL of the task `key`'s pull, or "" when it has none."""
-        links = await stored.LinkRecords(self.records).for_owner(project, OwnerKind.TASK, key)
-        return next((link.url for link in links if link.link_kind == "pull"), "")
+        found = await stored.LinkRecords(self.records).pull_of(project, key)
+        return found.url if found is not None else ""
 
     async def _assess(self, task: stored.Task, pull: Pull, project: str) -> Readiness:
         """`readiness()` for `task`, with its project's review bot and every task's state."""

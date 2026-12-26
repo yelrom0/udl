@@ -2348,6 +2348,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/delete_report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete a supervisor's report (45.33): its author or somebody who may write to its
+         * @description Delete a supervisor's report (45.33): its author or somebody who may write to its
+         *     project may do so.
+         */
+        post: operations["orch_delete_report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/drop_action": {
         parameters: {
             query?: never;
@@ -3306,6 +3327,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Write a supervisor's report (45.33): what is going on, for the project's dashboard.
+         * @description Write a supervisor's report (45.33): what is going on, for the project's dashboard.
+         */
+        post: operations["orch_report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Supervisor reports, newest first, in pages (45.33), for one project or for every
+         * @description Supervisor reports, newest first, in pages (45.33), for one project or for every
+         *     project the caller may read (whole projects only).
+         */
+        post: operations["orch_reports"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/resume_agent": {
         parameters: {
             query?: never;
@@ -3936,6 +3998,32 @@ export interface paths {
          *     today with its reset. Never the key itself.
          */
         post: operations["orch_usage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/waiting": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What waits on the person in this workspace (45.17), across every project they may
+         * @description What waits on the person in this workspace (45.17), across every project they may
+         *     see: the open questions to people, the actions due, and the pulls ready to merge, by
+         *     the inbox's own rule for `who=me`. It reads: nothing changes, and the reads do not grow
+         *     with the projects or tasks.
+         *
+         *     (A merge line says "ready" only as far as udl knows: no pull is fetched here, so a pull
+         *     the inbox shows under "coming" — its checks still running — may still be listed here.)
+         */
+        post: operations["orch_waiting"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5456,6 +5544,54 @@ export interface components {
             usage: string;
         };
         /**
+         * AgentReportInfo
+         * @description A supervisor's report as an operation answers it (45.33).
+         */
+        AgentReportInfo: {
+            /** @description The agent that wrote it, when an agent did. */
+            agent?: components["schemas"]["Name"] | null;
+            /**
+             * At
+             * Format: date-time
+             * @description When it was written.
+             */
+            at: string;
+            /**
+             * Author
+             * @description Who wrote it: an agent's name, or `user:<handle>`.
+             * @default
+             */
+            author: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description Its id.
+             */
+            id: string;
+            /**
+             * Period From
+             * @description The start of the period it covers.
+             */
+            period_from?: string | null;
+            /**
+             * Period To
+             * @description The end of the period it covers.
+             */
+            period_to?: string | null;
+            /** @description The project it is about. */
+            project: components["schemas"]["Name"];
+            /**
+             * Session
+             * @description The session the agent wrote it in, when it has one.
+             */
+            session?: string | null;
+            /**
+             * Text
+             * @description What it says, as markdown.
+             */
+            text: string;
+        };
+        /**
          * AgentRole
          * @description What an agent does: implements tasks, manages agents, or reviews their work.
          * @enum {string}
@@ -5945,11 +6081,6 @@ export interface components {
              */
             automations: boolean;
             /**
-             * Changed
-             * @default true
-             */
-            changed: boolean;
-            /**
              * Changes
              * @default true
              */
@@ -6025,8 +6156,6 @@ export interface components {
             address?: boolean | null;
             /** Ai Contents */
             ai_contents?: boolean | null;
-            /** Changed */
-            changed?: boolean | null;
             /** Credential */
             credential?: boolean | null;
             /** Links */
@@ -7290,6 +7419,18 @@ export interface components {
             /** @description Its project's name (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
         };
+        /**
+         * DeleteReportRequest
+         * @description Deleting a supervisor's report (45.33).
+         */
+        DeleteReportRequest: {
+            /**
+             * Id
+             * Format: uuid
+             * @description The report's id.
+             */
+            id: string;
+        };
         /** Deleted */
         Deleted: {
             /**
@@ -7939,6 +8080,12 @@ export interface components {
          * @description A project's features, in their order.
          */
         Features: {
+            /**
+             * Brief
+             * @description Whether the features were sent without their specs.
+             * @default false
+             */
+            brief: boolean;
             /**
              * Features
              * @description The features themselves.
@@ -10546,6 +10693,12 @@ export interface components {
          * @description Asking for a project's features (all of them, when none is named).
          */
         ListFeaturesRequest: {
+            /**
+             * Brief
+             * @description Leave every feature's spec empty (the answer says `brief` too).
+             * @default false
+             */
+            brief: boolean;
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
         };
@@ -10616,6 +10769,12 @@ export interface components {
              * @description Only the tasks of this agent (or `user:<handle>`).
              */
             assignee?: string | null;
+            /**
+             * Brief
+             * @description Leave every task's spec empty (the answer says `brief` too).
+             * @default false
+             */
+            brief: boolean;
             /**
              * Feature
              * @description Only the tasks of this feature.
@@ -11815,10 +11974,11 @@ export interface components {
             stacked_on?: string | null;
             /**
              * State
-             * @description What the agent is doing with it: working on it, waiting for something, or set aside.
+             * @description What the agent is doing with it: working on it, waiting for something, set aside, or idle
+             *     (in progress with no running session).
              * @enum {string}
              */
-            state: "working" | "waiting" | "set_aside";
+            state: "working" | "waiting" | "set_aside" | "idle";
             /**
              * Title
              * @description What it is, in a line.
@@ -13247,6 +13407,89 @@ export interface components {
                 [key: string]: components["schemas"]["TestCommand"];
             };
         };
+        /**
+         * ReportRequest
+         * @description Writing a supervisor's report (45.33).
+         */
+        ReportRequest: {
+            /**
+             * Period From
+             * @description The start of the period it covers.
+             */
+            period_from?: string | null;
+            /**
+             * Period To
+             * @description The end of the period it covers.
+             */
+            period_to?: string | null;
+            /** @description The project (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Session
+             * @description The agent's session, when it writes from one.
+             */
+            session?: string | null;
+            /**
+             * Text
+             * @description What it says, as markdown (1 to 16 KiB).
+             */
+            text: string;
+        };
+        /**
+         * Reports
+         * @description Supervisor reports, newest first (45.33).
+         */
+        Reports: {
+            /**
+             * Newer
+             * @description How many reports are newer than `until` (0 without `until`).
+             * @default 0
+             */
+            newer: number;
+            /**
+             * Oldest At
+             * @description The oldest report's time, for a date field's first day.
+             */
+            oldest_at?: string | null;
+            /** @description The project asked for, or None for every project. */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Reports
+             * @description The page of reports, newest first.
+             */
+            reports?: components["schemas"]["AgentReportInfo"][];
+            /**
+             * Total
+             * @description How many reports there are in all, before the page.
+             * @default 0
+             */
+            total: number;
+        };
+        /**
+         * ReportsRequest
+         * @description Asking for supervisor reports, newest first, in pages (45.33).
+         */
+        ReportsRequest: {
+            /**
+             * Limit
+             * @description How many to list at most (at most 100).
+             * @default 50
+             */
+            limit: number;
+            /**
+             * Offset
+             * @description How many to skip first.
+             * @default 0
+             */
+            offset: number;
+            /** @description The project they are of (None: every project the caller may read). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Until
+             * @description Only reports whose `at` is before this time (the end of a local day).
+             */
+            until?: string | null;
+        };
         RequestURL: string;
         /**
          * Requirement
@@ -14215,11 +14458,6 @@ export interface components {
          */
         ScheduleInfo: {
             /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
-            /**
              * Actions
              * @description The actions it runs when it fires.
              */
@@ -15073,8 +15311,6 @@ export interface components {
             ai_reads?: boolean | null;
             /** Automations */
             automations?: boolean | null;
-            /** Changed */
-            changed?: boolean | null;
             /** Changes */
             changes?: boolean | null;
             /** Credential */
@@ -15392,11 +15628,6 @@ export interface components {
         /** SetScheduleRequestBody */
         SetScheduleRequestBody: {
             /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
-            /**
              * Actions
              * @description The actions it runs when it fires (through its subscription, `schedule:<name>`); [] runs
              *     none; leaving it out keeps those it runs.
@@ -15458,11 +15689,6 @@ export interface components {
         };
         /** SetSubscriptionRequestBody */
         SetSubscriptionRequestBody: {
-            /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
             /**
              * Accounts
              * @description The accounts whose events it wants (e.g. gmail:work); none: every account's.
@@ -16194,11 +16420,6 @@ export interface components {
          */
         SubscriptionInfo: {
             /**
-             * Access
-             * @description The access roles its runs hold (57.4).
-             */
-            access?: string[];
-            /**
              * Accounts
              * @description The accounts whose events it wants (e.g. gmail:work); none: every account's.
              */
@@ -16696,6 +16917,12 @@ export interface components {
          */
         Tasks: {
             /**
+             * Brief
+             * @description Whether the tasks were sent without their specs.
+             * @default false
+             */
+            brief: boolean;
+            /**
              * Project
              * @description The project they are of.
              */
@@ -17162,6 +17389,25 @@ export interface components {
             wait_for: components["schemas"]["CssSelector"];
         };
         /**
+         * Waiting
+         * @description What waits on the person in this workspace (45.17), across every project they may see:
+         *     the open questions to people, the actions due, and the pulls ready to merge, by the inbox's
+         *     own rule for `who=me`. It reads: nothing changes.
+         */
+        Waiting: {
+            /**
+             * Lines
+             * @description The lines, blocking questions first and then newest first.
+             */
+            lines?: components["schemas"]["WaitingLine"][];
+            /**
+             * Updated At
+             * Format: date-time
+             * @description When this was read.
+             */
+            updated_at: string;
+        };
+        /**
          * WaitingChallenge
          * @description A site whose URLs wait for a person to pass its anti-bot check.
          */
@@ -17188,6 +17434,50 @@ export interface components {
              * @description The URLs that wait for it.
              */
             urls: string[];
+        };
+        /**
+         * WaitingLine
+         * @description One thing that waits on the person, in a workspace (45.17): a question asked of people,
+         *     an action due, a pull ready to merge, or an unseen answer to a mention (66.2).
+         */
+        WaitingLine: {
+            /**
+             * Blocking
+             * @description Whether it blocks an agent (a blocking question).
+             * @default false
+             */
+            blocking: boolean;
+            /**
+             * Key
+             * @description Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull).
+             */
+            key: string;
+            /**
+             * Kind
+             * @description Which list it is from: an open question, a To action item, a pull Ready to merge, or an
+             *     unseen mention answer.
+             * @enum {string}
+             */
+            kind: "question" | "action" | "merge" | "answer";
+            /** @description What an answered mention's item is (66.2): a task, feature, question or action. */
+            owner_kind?: components["schemas"]["OwnerKind"] | null;
+            /** @description The project it is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Since
+             * @description When it began to wait: asked, added, or moved to ready.
+             */
+            since?: string | null;
+            /**
+             * Task
+             * @description The task it is about, when it is about one (an action's or a pull's task).
+             */
+            task?: string | null;
+            /**
+             * Title
+             * @description What it is, in a line.
+             */
+            title: string;
         };
         /**
          * WatcherState
@@ -26770,6 +27060,84 @@ export interface operations {
             };
         };
     };
+    orch_delete_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Deleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_drop_action: {
         parameters: {
             query?: never;
@@ -30189,6 +30557,162 @@ export interface operations {
             };
         };
     };
+    orch_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentReportInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_reports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reports"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_resume_agent: {
         parameters: {
             query?: never;
@@ -32438,6 +32962,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_waiting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Waiting"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
                 };
             };
             /** @description Service Unavailable */

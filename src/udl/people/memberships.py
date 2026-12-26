@@ -46,12 +46,14 @@ async def active_owners(hub: DBManager, workspace: WorkspaceName) -> list[Member
     owners = await hub.list_records(
         Membership, RecordQuery(where={"workspace": workspace, "role": Role.OWNER})
     )
-    active: list[Membership] = []
-    for owner in owners:
-        found = await hub.list_records(User, RecordQuery(where={"handle": owner.user}, limit=1))
-        if found and found[0].status is UserStatus.ACTIVE:
-            active.append(owner)
-    return active
+    if not owners:
+        return []
+    users = await hub.list_records(
+        User,
+        RecordQuery(among={"handle": frozenset(owner.user for owner in owners)}),
+    )
+    active_handles = {user.handle for user in users if user.status is UserStatus.ACTIVE}
+    return [owner for owner in owners if owner.user in active_handles]
 
 
 class Memberships:
