@@ -83,6 +83,21 @@ test("the dashboard opens with the newest report and stays on an older one when 
 	await expect(latest).toContainText(`Summary four ${stamp}`);
 	await expect(latest).toContainText("1 of 4");
 
+	const heading = page.getByRole("heading", { level: 1, name: "Dashboard" });
+	const stats = page.locator(".stats").first();
+	const [headingBox, cardBox, statsBox] = await Promise.all([
+		heading.boundingBox(),
+		latest.boundingBox(),
+		stats.boundingBox(),
+	]);
+	expect(headingBox).not.toBeNull();
+	expect(cardBox).not.toBeNull();
+	expect(statsBox).not.toBeNull();
+	const above = (cardBox?.y ?? 0) - ((headingBox?.y ?? 0) + (headingBox?.height ?? 0));
+	const below = (statsBox?.y ?? 0) - ((cardBox?.y ?? 0) + (cardBox?.height ?? 0));
+	expect(above).toBeGreaterThan(8);
+	expect(Math.abs(above - below)).toBeLessThanOrEqual(4);
+
 	await picture(page, 1280, testInfo.project.name);
 });
 
@@ -101,13 +116,27 @@ test("at 360 an older report stays while a new one arrives and a table does not 
 	const latest = page.locator('[aria-label="Latest"]');
 	await expect(latest).toBeVisible({ timeout: 15_000 });
 	await expect(latest).toContainText(`Third ${stamp}`);
+
+	const titleBox = await latest.getByRole("heading", { name: "Latest" }).boundingBox();
+	const dateBox = await latest.getByLabel("Go to a day").boundingBox();
+	const olderBox = await latest.getByRole("button", { name: "Older", exact: true }).boundingBox();
+	const newerBox = await latest.getByRole("button", { name: "Newer", exact: true }).boundingBox();
+	expect(dateBox?.width ?? 0).toBeGreaterThanOrEqual(144);
+	expect(Math.abs((titleBox?.y ?? 0) - (dateBox?.y ?? 0))).toBeLessThan(24);
+	expect(Math.abs((olderBox?.y ?? 0) - (newerBox?.y ?? 0))).toBeLessThan(8);
+	expect((dateBox?.y ?? 0) + (dateBox?.height ?? 0)).toBeLessThanOrEqual(olderBox?.y ?? 0);
+
 	await latest.getByRole("button", { name: "Older", exact: true }).click();
 	await expect(latest).toContainText(`Second ${stamp}`);
+	await expect(latest.getByRole("button", { name: "Newest", exact: true })).toBeVisible();
 
 	const fourth = `## Fourth ${stamp}\n\nThe fourth report.`;
 	await writeReport(page, fourth);
 	await expect(latest).toContainText("1 new", { timeout: 15_000 });
 	await expect(latest).toContainText(`Second ${stamp}`);
+	const newestBox = await latest.getByRole("button", { name: "Newest", exact: true }).boundingBox();
+	const articleBox = await latest.locator("article").first().boundingBox();
+	expect((newestBox?.y ?? 0) + (newestBox?.height ?? 0)).toBeLessThanOrEqual(articleBox?.y ?? 0);
 
 	await latest.getByRole("button", { name: /Newest/ }).click();
 	await expect(latest).toContainText(`Fourth ${stamp}`);

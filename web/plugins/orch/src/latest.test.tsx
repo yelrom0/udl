@@ -531,7 +531,7 @@ describe("LatestWidget", () => {
 		});
 		const original = fake.ctx.call;
 		fake.ctx.call = async (name, request) => {
-			if (name === "orch_reports" && request.offset === 10) {
+			if (name === "orch_reports" && request?.offset === 10) {
 				throw new Error("Older reports failed.");
 			}
 			return original(name, request);
@@ -554,7 +554,7 @@ describe("LatestWidget", () => {
 		});
 		const original = fake.ctx.call;
 		fake.ctx.call = async (name, request) => {
-			if (name === "orch_reports" && request.offset === 10) {
+			if (name === "orch_reports" && request?.offset === 10) {
 				const error = new Error("not allowed") as Error & { status: number };
 				error.status = 403;
 				throw error;
@@ -672,6 +672,82 @@ describe("LatestWidget", () => {
 			expect(screen.getByText("Report number 2")).toBeTruthy();
 		});
 		expect(screen.getByText("1 of 1")).toBeTruthy();
+	});
+
+	it("keeps loading older reports after an event arrives while they are being read", async () => {
+		const reports = Array.from({ length: 48 }, (_, index) => report(index + 1));
+		const { fake, requests } = setup(reports);
+		let release: (() => void) | undefined;
+		let held = false;
+		const original = fake.ctx.call;
+		fake.ctx.call = async (name, request) => {
+			if (name === "orch_reports" && held) {
+				held = false;
+				await new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			}
+			return original(name, request);
+		};
+		renderLatest(fake.ctx);
+		await waitFor(() => {
+			expect(screen.getByText("Report number 1")).toBeTruthy();
+		});
+		held = true;
+		for (let step = 0; step < 8; step += 1) {
+			fireEvent.click(screen.getByRole("button", { name: "Older" }));
+		}
+		await waitFor(() => {
+			expect(release).toBeDefined();
+		});
+		act(() => {
+			window.dispatchEvent(new Event("focus"));
+		});
+		await act(async () => {
+			release?.();
+			await Promise.resolve();
+		});
+		await waitFor(() => {
+			expect(requests.some((one) => one.offset === 10)).toBe(true);
+		});
+		for (let step = 0; step < 45; step += 1) {
+			fireEvent.click(screen.getByRole("button", { name: "Older" }));
+			await act(async () => {
+				await Promise.resolve();
+			});
+			if (screen.queryByText("Report number 48") !== null) {
+				break;
+			}
+		}
+		await waitFor(() => {
+			expect(screen.getByText("Report number 48")).toBeTruthy();
+		});
+	});
+
+	it("drops a report deleted from the newest answer on a refresh", async () => {
+		const reports = Array.from({ length: 12 }, (_, index) => report(12 - index));
+		const { fake, state } = setup(reports);
+		renderLatest(fake.ctx);
+		await waitFor(() => {
+			expect(screen.getByText("Report number 12")).toBeTruthy();
+		});
+		state.reports = state.reports.filter((one) => one.id !== "r11");
+		act(() => {
+			window.dispatchEvent(new Event("focus"));
+		});
+		await waitFor(() => {
+			expect(screen.getByText("1 of 11")).toBeTruthy();
+		});
+		for (let step = 0; step < 10; step += 1) {
+			fireEvent.click(screen.getByRole("button", { name: "Older" }));
+			await act(async () => {
+				await Promise.resolve();
+			});
+		}
+		await waitFor(() => {
+			expect(screen.getByText("Report number 1")).toBeTruthy();
+		});
+		expect(screen.queryByText("Report number 11")).toBeNull();
 	});
 
 	it("refreshes an empty list without a current report", async () => {
