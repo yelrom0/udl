@@ -65,7 +65,6 @@ from udl.errors import (
     NotAllowed,
 )
 from udl.people.access_changes import notify_access_changed
-from udl.people.principals import Principal as PeoplePrincipal
 from udl.people.records import ProjectRole, UserHandle
 from udl.plugins.apps.base import AppRecords, watch_records
 from udl.plugins.apps.orch import names
@@ -1189,7 +1188,7 @@ class MentionRun(Record):
     failed or stopped. Its token is its own, read-only on the project."""
 
     kind = "orch_mention_run"
-    indexed = ("note", "asked_by", "owner", "state", "project", "owner_kind")
+    indexed = ("note", "asked_by", "owner", "state", "project", "owner_kind", "ended_at")
     scope = RecordScope.RUNTIME
     sync = SyncRule.NEVER
 
@@ -1211,8 +1210,6 @@ class MentionRun(Record):
     """Where its answer is."""
     asked_by: str = ""
     """Who wrote the note."""
-    asker: PeoplePrincipal | None = None
-    """Who asked, as a principal for checking access and reading tools."""
     started_at: AwareDatetime = Field(default_factory=utcnow)
     """When it was first queued."""
     answered_at: AwareDatetime | None = None
@@ -2691,6 +2688,18 @@ class NoteRecords:
         """The note with that id, or None when there is none."""
         return await self._records.get(Note, note_id)
 
+    async def root(self, note: Note) -> UUID:
+        """The root of `note`'s thread (itself when it is not a reply)."""
+        current = note
+        seen: set[UUID] = {current.id}
+        while current.reply_to is not None and current.reply_to not in seen:
+            parent = await self.get(current.reply_to)
+            if parent is None:
+                break
+            seen.add(parent.id)
+            current = parent
+        return current.id
+
     async def for_owner(self, owner_kind: OwnerKind, owner: UUID) -> list[Note]:
         """Every note on the record `owner` of `owner_kind`, oldest first (then by when it was
         stored, so notes written in one tick keep their order)."""
@@ -3027,15 +3036,14 @@ class MentionRunRecords:
         return sorted(found, key=lambda one: (one.started_at, str(one.id)))
 
     async def for_notes(self, notes: Collection[UUID]) -> dict[UUID, list[MentionRun]]:
-        """Every run of the given notes, in one query, oldest first per note."""
+        """Every run of the given notes, in one indexed query, oldest first per note."""
         if not notes:
             return {}
         wanted = set(notes)
-        found = await self._records.list(MentionRun, RecordQuery())
+        found = await self._records.list(MentionRun, RecordQuery(among={"note": frozenset(wanted)}))
         grouped: dict[UUID, list[MentionRun]] = {note: [] for note in wanted}
         for one in found:
-            if one.note in wanted:
-                grouped[one.note].append(one)
+            grouped[one.note].append(one)
         return {
             note: sorted(runs, key=lambda one: (one.started_at, str(one.id)))
             for note, runs in grouped.items()
@@ -3051,21 +3059,43 @@ class MentionRunRecords:
 
     async def active(self) -> list[MentionRun]:
         """Every run that is waiting or answering, oldest first."""
-        found = await self._records.list(MentionRun, RecordQuery())
-        return sorted(
-            (one for one in found if one.state in (MentionState.WAITING, MentionState.ANSWERING)),
-            key=lambda one: (one.started_at, str(one.id)),
+        found = await self._records.list(
+            MentionRun,
+            RecordQuery(among={"state": frozenset({MentionState.WAITING, MentionState.ANSWERING})}),
         )
+        return sorted(found, key=lambda one: (one.started_at, str(one.id)))
+
+    async def prune(self, before: datetime) -> int:
+        """Delete the ended runs whose end was before `before`; returns how many."""
+        found = await self._records.list(MentionRun, RecordQuery(before={"ended_at": before}))
+        for one in found:
+            await self._records.delete(MentionRun, one.id)
+        return len(found)
 
     async def for_asker(self, asked_by: str) -> list[MentionRun]:
         """Every run asked by `asked_by`, newest first."""
         found = await self._records.list(MentionRun, RecordQuery(where={"asked_by": asked_by}))
         return sorted(found, key=lambda one: one.started_at, reverse=True)
 
-    async def answered_for(self, asked_by: str, limit: int = 50) -> list[MentionRun]:
-        """Answered runs asked by `asked_by`, newest first."""
-        found = await self._records.list(MentionRun, RecordQuery(where={"asked_by": asked_by}))
-        answered = [one for one in found if one.state is MentionState.ANSWERED]
+    async def answered_for(
+        self,
+        asked_by: str,
+        *,
+        project: str | None = None,
+        unseen: bool = False,
+        limit: int = 50,
+    ) -> list[MentionRun]:
+        """Answered runs asked by `asked_by`, newest first, capped after the filters."""
+        where: dict[str, object] = {"asked_by": asked_by}
+        if project is not None:
+            where["project"] = project
+        found = await self._records.list(MentionRun, RecordQuery(where=where))
+        answered = [
+            one
+            for one in found
+            if one.state is MentionState.ANSWERED
+            and (not unseen or (one.seen_at is None and one.answer_note is not None))
+        ]
         return sorted(answered, key=lambda one: one.answered_at or one.started_at, reverse=True)[
             :limit
         ]

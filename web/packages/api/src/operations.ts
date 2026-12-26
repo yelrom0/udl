@@ -153,6 +153,7 @@ export const operations = {
 	orch_list_runners: { method: "post", path: "/plugins/orch/list_runners" },
 	orch_list_tasks: { method: "post", path: "/plugins/orch/list_tasks" },
 	orch_list_tests: { method: "post", path: "/plugins/orch/list_tests" },
+	orch_mark_answers_seen: { method: "post", path: "/plugins/orch/mark_answers_seen" },
 	orch_merge: { method: "post", path: "/plugins/orch/merge" },
 	orch_merge_list: { method: "post", path: "/plugins/orch/merge_list" },
 	orch_move_task: { method: "post", path: "/plugins/orch/move_task" },

@@ -3210,6 +3210,24 @@ class AddNoteRequest(_Model):
     """The project (None: the only one, while udl has one)."""
 
 
+class MarkAnswersSeenRequest(_Model):
+    """Marking the answers to your mentions on an item seen (66.2)."""
+
+    owner_kind: OwnerKind
+    """What the answers hang on."""
+    owner: Key
+    """What they hang on: a task's, feature's, question's or action's key."""
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+
+
+class AnswersSeen(_Model):
+    """How many of your answers were marked seen."""
+
+    marked: int
+    """How many runs were marked seen now."""
+
+
 # ---------------------------------------------------------------------------------------------
 # Agent reports (45.33)
 # ---------------------------------------------------------------------------------------------
