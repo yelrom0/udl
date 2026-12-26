@@ -245,7 +245,7 @@ describe("an agent's store (29.6)", () => {
 		// (The projects are the queue's own: a key is only unique within one.)
 		expect(
 			fake.calls.filter((one) => one.name === "orch_list_tasks").map((one) => one.request),
-		).toEqual([{ project: "udl" }]);
+		).toEqual([{ project: "udl", brief: true }]);
 	});
 
 	it("reads what it has left, for its own usage card", async () => {
@@ -393,7 +393,10 @@ describe("an agent's store (29.6)", () => {
 
 		expect(
 			fake.calls.filter((one) => one.name === "orch_list_tasks").map((one) => one.request),
-		).toEqual([{ project: "udl" }, { project: "other" }]);
+		).toEqual([
+			{ project: "udl", brief: true },
+			{ project: "other", brief: true },
+		]);
 		expect(loaded.store.getState().error).toBeNull();
 	});
 });

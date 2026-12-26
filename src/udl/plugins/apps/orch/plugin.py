@@ -2667,10 +2667,11 @@ class Orch(AppPlugin[OrchSettings]):
         project = await self._project(request.project)
         found = await stored.FeatureRecords(self.records).features(project)
         tasks = await stored.TaskRecords(self.records).tasks(project)
+        shapes = [as_shape(Feature, one) for one in found]
+        if request.brief:
+            shapes = [one.model_copy(update={"spec": ""}) for one in shapes]
         return Features(
-            project=project,
-            features=[as_shape(Feature, one) for one in found],
-            totals=Totals.of(tasks),
+            project=project, features=shapes, totals=Totals.of(tasks), brief=request.brief
         )
 
     async def get_feature(self, request: GetFeatureRequest) -> FeatureInfo:
@@ -2735,7 +2736,10 @@ class Orch(AppPlugin[OrchSettings]):
                 for task in found
                 if needle in task.title.casefold() or needle in task.spec.casefold()
             ]
-        return Tasks(project=project, tasks=[as_shape(Task, one) for one in found])
+        shapes = [as_shape(Task, one) for one in found]
+        if request.brief:
+            shapes = [one.model_copy(update={"spec": ""}) for one in shapes]
+        return Tasks(project=project, tasks=shapes, brief=request.brief)
 
     async def search(self, request: SearchRequest) -> FoundTasks:
         """The project's tasks a query finds, newest change first (29.15): a word of its key or
@@ -3752,11 +3756,11 @@ class Orch(AppPlugin[OrchSettings]):
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
         tasks = await stored.TaskRecords(self.records).tasks(project)
-        # (One read per task, all at once: a list of ten pulls must not take ten round trips. A
-        # pull that cannot be read is that row's blocker, not the whole list's failure.)
-        read = await asyncio.gather(*(self._merge_row(service, found, one, tasks) for one in tasks))
-        rows = [row for row in read if row is not None]
         since = self.clock.now() - timedelta(days=merged.DAYS)
+        # (One read per record kind for the whole list, not one per task (45.15), and the pulls
+        # read all at once. A pull that cannot be read is that row's blocker, not the list's.)
+        read = await self._merge_rows(service, found, tasks, since=since)
+        rows = [row for row in read if row is not None]
         ready = order([one for one in rows if one.state == READY and not one.hold])
         if found.auto_merge:
             # (The first ready pull the merger may act on is the one it is on; the rest are next
@@ -3864,10 +3868,11 @@ class Orch(AppPlugin[OrchSettings]):
             )
         ]
         to_do = await self.list_actions(ListActionsRequest(project=project))
-        agents = await self._agent_lines(self.service, visibility)
+        stored_agents = await stored.AgentRecords(self.records).agents()
+        agents = await self._agent_lines(self.service, visibility, stored_agents)
         now = self.clock.now()
         actions = list(to_do.actions)
-        owners = {one.name: one.owner for one in await stored.AgentRecords(self.records).agents()}
+        owners = {one.name: one.owner for one in stored_agents}
         member_projects: dict[str, set[str]] = {}
 
         async def asks_here(line: AgentLine, owner: str | None) -> bool:
@@ -4047,16 +4052,20 @@ class Orch(AppPlugin[OrchSettings]):
         ]
 
     async def _agent_lines(
-        self, service: UDLService | None, visibility: _Visibility
+        self,
+        service: UDLService | None,
+        visibility: _Visibility,
+        stored_agents: Sequence[stored.Agent] | None = None,
     ) -> list[AgentLine]:
         """What every visible agent is doing, by name: its role, its state from its session, the
         task it is on (27.1's records and 27.7's sessions, derived — never stored), and what it
         has left (27.15, the same line `orch_usage` gives). A caller without workspace `orch.read`
         sees only the agents `list_agents` gives them, and no task on a project they may not
-        read."""
+        read. `stored_agents` is handed in when the caller has read them already."""
         agents = stored.AgentRecords(self.records)
         sessions = stored.SessionRecords(self.records)
-        stored_agents = await agents.agents()
+        if stored_agents is None:
+            stored_agents = await agents.agents()
         shapes = [as_shape(agents_shape.Agent, one) for one in stored_agents]
         health_for, connection_for = ({}, {})
         if service is not None:
@@ -4119,19 +4128,67 @@ class Orch(AppPlugin[OrchSettings]):
             )
         return lines
 
+    async def _merge_rows(
+        self,
+        service: UDLService | None,
+        project: stored.Project,
+        tasks: Sequence[stored.Task],
+        *,
+        since: datetime | None = None,
+    ) -> list[MergeRow | None]:
+        """The merge rows worth making, with the links, notes and reviews read once per kind for
+        the whole project (45.15). Merged and done rows older than `since` are dropped by the
+        caller, so they are not made and their notes are not read: only the rows that will show
+        are. `tasks` (all of them) is still handed along for what a task needs."""
+        shown = [
+            one
+            for one in tasks
+            if one.state not in (MERGED, DONE) or since is None or one.updated_at >= since
+        ]
+        links: dict[str, list[stored.Link]] = {}
+        for link in await stored.LinkRecords(self.records).for_project(project.name):
+            if link.owner_kind == OwnerKind.TASK:
+                links.setdefault(link.owner, []).append(link)
+        notes = await stored.NoteRecords(self.records).for_owners(
+            OwnerKind.TASK, [task.id for task in shown if task.state in (MERGED, DONE)]
+        )
+        reviews: dict[str, list[stored.Review]] = {}
+        for review in await stored.ReviewRecords(self.records).for_project(project.name):
+            reviews.setdefault(review.task, []).append(review)
+        return list(
+            await asyncio.gather(
+                *(
+                    self._merge_row(
+                        service,
+                        project,
+                        one,
+                        tasks,
+                        links=links.get(one.key, []),
+                        notes=notes.get(one.id, []),
+                        reviews=reviews.get(one.key, []),
+                    )
+                    for one in shown
+                )
+            )
+        )
+
     async def _merge_row(
         self,
         service: UDLService | None,
         project: stored.Project,
         task: stored.Task,
         tasks: Sequence[stored.Task],
+        *,
+        links: Sequence[stored.Link],
+        notes: Sequence[stored.Note],
+        reviews: Sequence[stored.Review],
     ) -> MergeRow | None:
         """`task` as a merge list reads it, or None when it has no pull to show (one that is open,
         cancelled, or taken for another agent). `service` is None to read no GitHub (a merged
-        task's row needs none)."""
+        task's row needs none). Its links, notes and reviews are handed in, read once for all."""
         if task.state in (OPEN, CANCELLED, MOVED):
             return None
-        link = await stored.LinkRecords(self.records).pull_of(project.name, task.key)
+        link = stored.choose_pull(links)
         if link is None:
             return None
         ref = pull_ref(link.url)
@@ -4153,14 +4210,11 @@ class Orch(AppPlugin[OrchSettings]):
         # whether it was the merger's own merge.)
         merged_by = ""
         if task.state in (MERGED, DONE):
-            for note in reversed(
-                await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, task.id)
-            ):
+            for note in reversed(notes):
                 said = _merged_by(note.text)
                 if said is not None:
                     merged_by = said
                     break
-        reviews = await stored.ReviewRecords(self.records).for_task(project.name, task.key)
         # (The newest verdict on this pull: `changes asked` is the merger's, and a review of a
         # head the pull has since moved past says nothing about this one.)
         asked = reviews[0] if reviews else None
@@ -4489,9 +4543,8 @@ class Orch(AppPlugin[OrchSettings]):
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
         tasks = await stored.TaskRecords(self.records).tasks(project)
-        rows = [
-            await self._merge_row(None, found, one, tasks) for one in tasks if one.state == MERGED
-        ]
+        read = await self._merge_rows(None, found, [one for one in tasks if one.state == MERGED])
+        rows = list(read)
         return PromotionList(
             project=project,
             promotion=list(found.promotion),
