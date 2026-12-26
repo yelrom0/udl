@@ -65,8 +65,8 @@ export function agentsStore(ctx: UIContext, start?: AgentsState): Loaded<AgentsS
 				loaded: false,
 				error: null,
 				refused: false,
-				canMake: true,
-				canAdmin: true,
+				canMake: false,
+				canAdmin: false,
 			},
 	);
 	let stopped = false;
@@ -95,8 +95,22 @@ export function agentsStore(ctx: UIContext, start?: AgentsState): Loaded<AgentsS
 			if (!stopped) {
 				store.setState((was) =>
 					isRefusal(error)
-						? { items: [], usage: [], loaded: true, error: messageOf(error), refused: true }
-						: { loaded: true, error: messageOf(error), refused: was.refused },
+						? {
+								items: [],
+								usage: [],
+								loaded: true,
+								error: messageOf(error),
+								refused: true,
+								canMake: false,
+								canAdmin: false,
+							}
+						: {
+								loaded: true,
+								error: messageOf(error),
+								refused: was.refused,
+								canMake: false,
+								canAdmin: false,
+							},
 				);
 			}
 		},
