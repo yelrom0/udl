@@ -337,6 +337,18 @@ async def test_a_runner_that_cannot_answer_is_a_problem_in_its_row(
     assert listed.problems == []
 
 
+async def test_harness_health_and_models_are_remembered_until_fresh(hosts: Hosts) -> None:
+    """45.38: a harness is not asked again while its answer is remembered; `fresh` asks anew."""
+    shell = hosts.shell("local")
+    script_claude(shell)
+    await hosts.harnesses.all(ListRunnersRequest(host="local"))
+    asked = len(shell.runs)
+    await hosts.harnesses.all(ListRunnersRequest(host="local"))
+    assert len(shell.runs) == asked
+    await hosts.harnesses.all(ListRunnersRequest(host="local", fresh=True))
+    assert len(shell.runs) > asked
+
+
 async def test_a_harness_that_never_answers_keeps_its_row(hosts: Hosts) -> None:
     """A harness that runs past its timeout costs only its own row: the listing says it could not
     be asked, and every other harness is still listed."""

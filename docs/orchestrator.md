@@ -404,6 +404,15 @@ agents use it) and `udl orch runners logout` take `--sign-in` too. A rule on
 or a chat to a sign-in it may not use is refused. Usage is counted per sign-in, and the usage
 line names the sign-in its session uses.
 
+#### Remembered lists
+
+`udl ai models`, `udl orch runners` and `udl orch runners sign-ins` answer from what udl
+remembers for a short while (AI models and harness models for ten minutes, harness and sign-in
+health for one minute). A remembered answer comes back at once with `renewing: true` while a
+newer read is made behind it; a failed read keeps the last answer and names its reason. Pass
+`--fresh` to `udl ai models` or `udl orch runners` to ask the providers or machines again and
+wait for the answer.
+
 ### 3. The project, and its repo
 
 ```sh

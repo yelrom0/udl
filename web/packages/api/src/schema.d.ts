@@ -4835,6 +4835,12 @@ export interface components {
              * @description The providers that could not be asked, and what they said (`down: …`).
              */
             problems?: string[];
+            /**
+             * Renewing
+             * @description Whether a newer read is being made behind this answer (the answer is remembered).
+             * @default false
+             */
+            renewing: boolean;
         };
         /**
          * AIProviderInfo
@@ -11130,6 +11136,12 @@ export interface components {
          */
         ListRunnersRequest: {
             /**
+             * Fresh
+             * @description Read anew, not from memory (off by default).
+             * @default false
+             */
+            fresh: boolean;
+            /**
              * Host
              * @description Only this host's (None: every host).
              */
@@ -14903,6 +14915,12 @@ export interface components {
              * @description The (host, runner) pairs that could not be asked, and why.
              */
             problems?: string[];
+            /**
+             * Renewing
+             * @description Whether a newer read is being made behind this answer (the answer is remembered).
+             * @default false
+             */
+            renewing: boolean;
         };
         /**
          * RuntimeStatus
@@ -16580,6 +16598,12 @@ export interface components {
              * @description The sign-ins, by machine, harness, then name (Default first).
              */
             items?: components["schemas"]["SignInInfo"][];
+            /**
+             * Renewing
+             * @description Whether a newer read is being made behind this answer (the answer is remembered).
+             * @default false
+             */
+            renewing: boolean;
         };
         /**
          * SignInLockCleared
@@ -19409,6 +19433,8 @@ export interface operations {
             query?: {
                 /** @description The provider to ask, by name (None: every one udl is set up with). */
                 provider?: components["schemas"]["ProviderName"] | null;
+                /** @description Read anew, not from memory (off by default). */
+                fresh?: boolean;
             };
             header?: never;
             path?: never;

@@ -15,6 +15,7 @@ makes a provider out of one.
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 # Package Imports
@@ -29,6 +30,7 @@ from udl.plugins.ai.base import (
     ChatChunk,
     ChatRequest,
     ChatResponse,
+    ModelInfo,
     ProviderHealth,
 )
 from udl.plugins.ai.models import (
@@ -48,6 +50,9 @@ if TYPE_CHECKING:
 __all__ = ["AIProviders"]
 
 log = logging.getLogger(__name__)
+
+MODELS_TTL = timedelta(minutes=10)
+"""How long a provider's models are remembered (45.38)."""
 
 
 def _ref(name: str) -> SecretRef:
@@ -103,6 +108,7 @@ class AIProviders:
         if found:
             connection = connection.model_copy(update={"id": found[0].id})
         saved = await self._service.db.upsert_record(connection)
+        self._service.memory.forget("ai", saved.name)
         if "api_key" not in kept.model_dump(mode="json", exclude_none=True):
             # (A set replaces the provider, its key included: a key it had is not left behind in
             # the store with nothing pointing at it.)
@@ -123,32 +129,51 @@ class AIProviders:
             )
         deleted = await self._service.db.delete_record(AIProviderConnection, found[0].id)
         await self._service.secrets.delete_prefix(_ref(name))
+        self._service.memory.forget("ai", name)
         return deleted
 
     async def models(self, request: ListAIModelsRequest) -> AIModelList:
         """The models `request.provider` has, or every provider's when none is named. A provider
         that cannot be asked is a problem in the answer, not the answer's failure."""
         found = await self._connections(request.provider)
+        answers = await asyncio.gather(
+            *(
+                self._service.memory.read(
+                    ("ai", connection.name),
+                    lambda one=connection: self._ask_models(one),
+                    ttl=MODELS_TTL,
+                    fresh=request.fresh,
+                )
+                for connection in found
+            )
+        )
         listed: list[AIModel] = []
         problems: list[str] = []
-        for connection in found:
-            try:
-                models = await (await self._ready(connection)).models()
-            except (UDLError, PluginError, ValidationError, SecretStoreError) as error:
-                log.warning("The AI provider %s could not be asked: %s", connection.name, error)
-                problems.append(f"{connection.name}: {error}")
-                continue
-            listed.extend(
-                AIModel(
-                    provider=connection.name,
-                    name=one.name,
-                    size=one.size,
-                    context_length=one.context_length,
-                    tools=one.tools,
+        renewing = False
+        for connection, answer in zip(found, answers, strict=True):
+            renewing = renewing or answer.renewing
+            if answer.problem is not None:
+                problems.append(f"{connection.name}: {answer.problem}")
+            if answer.value is not None:
+                listed.extend(
+                    AIModel(
+                        provider=connection.name,
+                        name=one.name,
+                        size=one.size,
+                        context_length=one.context_length,
+                        tools=one.tools,
+                    )
+                    for one in answer.value
                 )
-                for one in models
-            )
-        return AIModelList(models=listed, problems=problems)
+        return AIModelList(models=listed, problems=problems, renewing=renewing)
+
+    async def _ask_models(self, connection: AIProviderConnection) -> list[ModelInfo]:
+        """Ask `connection` for its models; a failure is the problem memory keeps."""
+        try:
+            return await (await self._ready(connection)).models()
+        except (UDLError, PluginError, ValidationError, SecretStoreError) as error:
+            log.warning("The AI provider %s could not be asked: %s", connection.name, error)
+            raise PluginError(str(error)) from error
 
     # -- what makes a provider out of a connection ---------------------------------------------
 

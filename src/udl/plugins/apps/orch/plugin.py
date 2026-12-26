@@ -2039,7 +2039,7 @@ class Orch(AppPlugin[OrchSettings]):
                 "list_runners",
                 title="List the harnesses",
                 hints=OperationHints(read_only=True, open_world=True, local=True),
-                cli=CLISpec(path=_RUNNERS, options={"host": "--host"}),
+                cli=CLISpec(path=_RUNNERS, options={"host": "--host", "fresh": "--fresh"}),
                 ui=UISpec(group="Machines", order=0),
             ),
             cls.operation(
@@ -4301,7 +4301,7 @@ class Orch(AppPlugin[OrchSettings]):
                 self.service, caller, one.host, one.runner, one.name
             ):
                 kept.append(one)
-        return SignInList(items=kept)
+        return listed.model_copy(update={"items": kept})
 
     async def add_sign_in(self, request: AddSignInRequest) -> SignInInfo:
         """Make a named harness sign-in with its own folder under

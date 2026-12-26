@@ -202,6 +202,22 @@ async def test_the_models_are_asked_with_the_key_it_was_set_up_with(harness: Har
     assert asked.get_secret_value() == "sk-1"
 
 
+async def test_models_are_remembered_and_fresh_reads_them_again(harness: Harness) -> None:
+    """45.38: a provider's models are remembered; `fresh` asks it again."""
+    FakeAI.asked_with.clear()
+    async with harness.service() as service:
+        await service.set_ai_provider(
+            SetAIProviderRequest(name="local", plugin="fake", options={"url": DEFAULT_URL})
+        )
+        first = await service.list_ai_models(ListAIModelsRequest(provider="local"))
+        second = await service.list_ai_models(ListAIModelsRequest(provider="local"))
+        third = await service.list_ai_models(ListAIModelsRequest(provider="local", fresh=True))
+
+    assert len(FakeAI.asked_with) == 2
+    assert [one.name for one in first.models] == [one.name for one in second.models]
+    assert [one.name for one in first.models] == [one.name for one in third.models]
+
+
 async def test_a_key_the_store_cannot_read_is_a_problem_in_the_models(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:

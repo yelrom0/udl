@@ -31,6 +31,7 @@ from uuid import uuid4
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 # Local Imports
+from udl.core.remembered import RememberedAnswer
 from udl.db.records import RecordQuery, SignInName
 from udl.errors import (
     ConfigError,
@@ -90,6 +91,9 @@ TAIL: Final = 4_000
 """How much of an install's output is kept: its end, in characters, where a problem shows."""
 
 LOGIN_TIMEOUT = timedelta(minutes=10)
+HEALTH_TTL = timedelta(minutes=1)
+MODELS_TTL = timedelta(minutes=10)
+"""How long harness health and models are remembered (45.38)."""
 """How long a relayed sign-in gets before it is ended."""
 
 
@@ -118,6 +122,8 @@ class ListRunnersRequest(_Model):
 
     host: str | None = None
     """Only this host's (None: every host)."""
+    fresh: bool = False
+    """Read anew, not from memory (off by default)."""
 
 
 class SignInInfo(_Model):
@@ -156,6 +162,8 @@ class SignInList(_Model):
 
     items: list[SignInInfo] = Field(default_factory=lambda: list[SignInInfo]())
     """The sign-ins, by machine, harness, then name (Default first)."""
+    renewing: bool = False
+    """Whether a newer read is being made behind this answer (the answer is remembered)."""
 
 
 class ListSignInsRequest(_Model):
@@ -239,6 +247,8 @@ class RunnerStatusList(_Model):
     """One per (host, runner), by host then runner."""
     problems: list[str] = Field(default_factory=lambda: list[str]())
     """The (host, runner) pairs that could not be asked, and why."""
+    renewing: bool = False
+    """Whether a newer read is being made behind this answer (the answer is remembered)."""
     may_change: bool = True
     """Whether the caller may change runners and sign-ins (the page hides controls when false)."""
 
@@ -412,6 +422,10 @@ that runs past the time it is given (a shell's `wait_for`, which is a `TimeoutEr
 becomes a problem in its own row, never the end of the listing."""
 
 
+class _Problem(Exception):
+    """A read memory keeps the reason of: its message is what the row says."""
+
+
 def _why(failure: Exception) -> str:
     """What to say about something that could not be asked: a shell's timeout carries no message
     of its own, so it is named with the time it was given (and an empty message says so)."""
@@ -445,59 +459,125 @@ class Harnesses:
     # -- reading -------------------------------------------------------------------------------
 
     async def all(self, request: ListRunnersRequest) -> RunnerStatusList:
-        """Every harness on every host (or one host's), with what each says about itself."""
+        """Every harness on every host (or one host's), with what each says about itself.
+        A remembered answer comes at once (`renewing` when a newer read is being made); a host
+        never holds up another, and at most three harnesses of one host are asked at once."""
         hosts = (
             [await self._service.hosts.get(request.host)]
             if request.host
             else (await self._service.hosts.all())
         )
-        items: list[RunnerStatus] = []
-        for host in hosts:
-            for name in self._names():
-                health, models = await self._checked(host.name, name)
-                sign_ins = await self._sign_ins_for(host.name, name)
-                items.append(
-                    RunnerStatus(
-                        host=host.name,
-                        runner=name,
-                        health=health,
-                        models=models,
-                        sign_ins=sign_ins,
+
+        async def one_host(host: Host) -> list[tuple[RunnerStatus, bool]]:
+            gate = asyncio.Semaphore(3)
+
+            async def one(name: str) -> tuple[RunnerStatus, bool]:
+                async with gate:
+                    health, models, renewing = await self._checked(
+                        host.name, name, fresh=request.fresh
                     )
-                )
+                    sign_ins, sign_renewing = await self._sign_ins_for(
+                        host.name, name, fresh=request.fresh
+                    )
+                    return (
+                        RunnerStatus(
+                            host=host.name,
+                            runner=name,
+                            health=health,
+                            models=models,
+                            sign_ins=sign_ins,
+                        ),
+                        renewing or sign_renewing,
+                    )
+
+            return await asyncio.gather(*(one(name) for name in self._names()))
+
+        per_host = await asyncio.gather(*(one_host(host) for host in hosts))
+        items = [status for found in per_host for status, _ in found]
+        renewing = any(flag for found in per_host for _, flag in found)
         # (Every harness has its row, whatever went wrong: what could not be asked is in its
         # health's problems, where the listing shows it, not dropped from the listing.)
-        return RunnerStatusList(items=items, problems=[])
+        return RunnerStatusList(items=items, problems=[], renewing=renewing)
 
-    async def _checked(self, host: str, name: str) -> tuple[RunnerHealth, list[RunnerModel]]:
-        """What the harness called `name` on `host` says about itself, and its models. Anything
-        that cannot be asked is a problem in its health, never an exception and never a missing
-        row: a harness udl cannot make (its settings do not fit it), one whose doctor fails, and
-        one whose models cannot be listed all still say which harness they are."""
-        try:
-            runner = await self.runner(host, name)
-        except _ASK_FAILED as failure:
-            return (
-                RunnerHealth(installed=False, problems=[f"udl cannot make it: {_why(failure)}"]),
-                [],
-            )
-        try:
-            health = await self._health(host, name, runner)
-        except _ASK_FAILED as failure:
+    async def _checked(
+        self, host: str, name: str, *, fresh: bool = False
+    ) -> tuple[RunnerHealth, list[RunnerModel], bool]:
+        """What the harness called `name` on `host` says about itself, and its models, from
+        memory (45.38). Anything that cannot be asked is a problem in its health, never an
+        exception and never a missing row: a harness udl cannot make (its settings do not fit
+        it), one whose doctor fails, and one whose models cannot be listed all still say which
+        harness they are."""
+        health_answer, models_answer = await asyncio.gather(
+            self._read_health(host, name, fresh=fresh),
+            self._read_models(host, name, fresh=fresh),
+        )
+        renewing = health_answer.renewing or models_answer.renewing
+        if health_answer.value is None:
             health = RunnerHealth(
-                installed=False, problems=[f"udl could not ask it: {_why(failure)}"]
+                installed=False,
+                problems=[health_answer.problem or "udl could not ask it"],
             )
-        health = health.model_copy(
+        else:
+            health = health_answer.value
+            if health_answer.problem is not None:
+                health = health.model_copy(
+                    update={"problems": [*health.problems, health_answer.problem]}
+                )
+        models = list(models_answer.value or [])
+        if models_answer.problem is not None:
+            health = health.model_copy(
+                update={"problems": [*health.problems, models_answer.problem]}
+            )
+        return health, models, renewing
+
+    async def _read_health(
+        self, host: str, name: str, sign_in: str = "Default", *, fresh: bool = False
+    ) -> RememberedAnswer[RunnerHealth]:
+        """A harness sign-in's health, remembered for `HEALTH_TTL` (45.38)."""
+        return await self._service.memory.read(
+            ("runner", host, name, "health", sign_in),
+            lambda: self._load_health(host, name, sign_in),
+            ttl=HEALTH_TTL,
+            fresh=fresh,
+        )
+
+    async def _load_health(self, host: str, name: str, sign_in: str) -> RunnerHealth:
+        try:
+            runner = await self.runner(host, name, sign_in)
+        except _ASK_FAILED as failure:
+            raise _Problem(f"udl cannot make it: {_why(failure)}") from failure
+        try:
+            health = await self._health(host, name, runner, sign_in)
+        except _ASK_FAILED as failure:
+            raise _Problem(f"udl could not ask it: {_why(failure)}") from failure
+        return health.model_copy(
             update={"capabilities": sorted(getattr(runner, "capabilities", ()))}
         )
-        models: list[RunnerModel] = []
+
+    async def _read_models(
+        self, host: str, name: str, *, fresh: bool = False
+    ) -> RememberedAnswer[list[RunnerModel]]:
+        """A harness's models, remembered for `MODELS_TTL` (45.38)."""
+        return await self._service.memory.read(
+            ("runner", host, name, "models"),
+            lambda: self._load_models(host, name),
+            ttl=MODELS_TTL,
+            fresh=fresh,
+        )
+
+    async def _load_models(self, host: str, name: str) -> list[RunnerModel]:
         try:
-            models = await runner.models()
+            runner = await self.runner(host, name)
+            return await runner.models()
         except _ASK_FAILED as failure:
-            health = health.model_copy(
-                update={"problems": [*health.problems, f"its models: {_why(failure)}"]}
-            )
-        return health, models
+            raise _Problem(f"its models: {_why(failure)}") from failure
+
+    def _forget_runner(self, host: str, name: str, sign_in: str | None = None) -> None:
+        """Forget what was remembered of one harness (or one sign-in) after a change."""
+        if sign_in is None:
+            self._service.memory.forget("runner", host, name)
+        else:
+            self._service.memory.forget("runner", host, name, "health", sign_in)
 
     def _names(self) -> list[str]:
         """The runners udl has, sorted."""
@@ -625,6 +705,7 @@ class Harnesses:
             self._limited.pop(key, None)
         else:
             self._limited[key] = until
+        self._forget_runner(host, runner, sign_in)
 
     def started(
         self,
@@ -888,22 +969,26 @@ class Harnesses:
         allowed: frozenset[str] | None = None,
         checked: bool = False,
         agents: dict[str, list[str]] | None = None,
-    ) -> list[SignInInfo]:
+        fresh: bool = False,
+    ) -> tuple[list[SignInInfo], bool]:
         """The Default and named sign-ins of one harness on one machine, filtered to what the
-        caller may see (62.12). Each sign-in's harness is asked once."""
+        caller may see (62.12). Each sign-in's health is remembered (45.38)."""
         if not checked:
             allowed = await self._allowed_sign_ins([host], [runner])
         if agents is None:
             agents = await self._agents_by_sign_in(host, runner)
         items: list[SignInInfo] = []
+        renewing = False
         if allowed is None or f"sign_in:{host}/{runner}/Default" in allowed:
             health: RunnerHealth | None = None
             if include_health:
-                try:
-                    default = await self.runner(host, runner)
-                    health = await self._health(host, runner, default)
-                except _ASK_FAILED:
-                    health = None
+                answer = await self._read_health(host, runner, "Default", fresh=fresh)
+                renewing = renewing or answer.renewing
+                if answer.value is not None:
+                    health = answer.value
+                    if answer.problem is not None:
+                        problem = answer.problem
+                        health = health.model_copy(update={"problems": [*health.problems, problem]})
             items.append(
                 SignInInfo(
                     host=host,
@@ -924,11 +1009,13 @@ class Harnesses:
                 continue
             health = None
             if include_health:
-                try:
-                    one = await self.runner(host, runner, record.name)
-                    health = await self._health(host, runner, one, record.name)
-                except _ASK_FAILED:
-                    health = None
+                answer = await self._read_health(host, runner, record.name, fresh=fresh)
+                renewing = renewing or answer.renewing
+                if answer.value is not None:
+                    health = answer.value
+                    if answer.problem is not None:
+                        problem = answer.problem
+                        health = health.model_copy(update={"problems": [*health.problems, problem]})
             items.append(
                 SignInInfo(
                     host=host,
@@ -943,13 +1030,16 @@ class Harnesses:
                     health=health,
                 )
             )
-        return sorted(
-            items,
-            key=lambda item: (
-                len(item.agents),
-                item.name != "Default",
-                item.name.casefold(),
+        return (
+            sorted(
+                items,
+                key=lambda item: (
+                    len(item.agents),
+                    item.name != "Default",
+                    item.name.casefold(),
+                ),
             ),
+            renewing,
         )
 
     async def _allowed_sign_ins(
@@ -1000,12 +1090,15 @@ class Harnesses:
         names = [request.runner] if request.runner else self._names()
         allowed = await self._allowed_sign_ins([found.name for found in hosts], names)
         items: list[SignInInfo] = []
+        renewing = False
         for found in hosts:
             for name in names:
-                items.extend(
-                    await self._sign_ins_for(found.name, name, allowed=allowed, checked=True)
+                found_items, found_renewing = await self._sign_ins_for(
+                    found.name, name, allowed=allowed, checked=True
                 )
-        return SignInList(items=items)
+                items.extend(found_items)
+                renewing = renewing or found_renewing
+        return SignInList(items=items, renewing=renewing)
 
     async def _sign_in_state(self, host: str, runner: str, sign_in: str) -> tuple[bool, str] | None:
         """Whether `sign_in` is signed in and as whom, or None when it cannot be read."""
@@ -1133,6 +1226,7 @@ class Harnesses:
                 }
             )
         )
+        self._forget_runner(request.host, request.runner)
         return SignInInfo(
             host=saved.machine,
             runner=saved.harness,
@@ -1188,6 +1282,7 @@ class Harnesses:
                 and chat.sign_in == request.name
             ):
                 await self._records().save(chat.model_copy(update={"sign_in": request.new_name}))
+        self._forget_runner(request.host, request.runner)
         return await self._sign_in_info(updated)
 
     async def _sign_in_info(self, record: SignIn) -> SignInInfo:
@@ -1239,6 +1334,7 @@ class Harnesses:
         await self._close_sign_in_runner(request.host, request.runner, request.name)
         await self._remove_folder(found, shell, folder)
         await self._records().delete(SignIn, record.id)
+        self._forget_runner(request.host, request.runner)
         return SignInRemoved(
             host=request.host, runner=request.runner, name=request.name, removed=True
         )
@@ -1263,6 +1359,7 @@ class Harnesses:
         output: list[str] = []
         async for line in runner.install(request.version):
             output.append(line)
+        self._forget_runner(request.host, request.runner)
         health = await self._health(request.host, request.runner, runner)
         return RunnerInstalled(
             host=request.host,
@@ -1282,6 +1379,7 @@ class Harnesses:
         service's environment (`env`: a provider's key by variable name). Idempotent."""
         runner = await self.runner(request.host, request.runner)
         files = await runner.setup(roles, env)
+        self._forget_runner(request.host, request.runner)
         health = await self._health(request.host, request.runner, runner)
         return RunnerSetup(
             host=request.host,
@@ -1381,6 +1479,7 @@ class Harnesses:
             await self._records().save(
                 record.model_copy(update={"signed_in": False, "account": "", "plan": ""})
             )
+        self._forget_runner(request.host, request.runner)
         return RunnerSignedOut(host=request.host, runner=request.runner, sign_in=request.sign_in)
 
     def attempt_host(self, id_: str) -> str | None:
@@ -1444,6 +1543,7 @@ class Harnesses:
                         running.host, running.runner, running.sign_in
                     )
                     await self._refresh_sign_in(record)
+            self._forget_runner(running.host, running.runner)
 
     async def _close_sign_in_runner(self, host: str, runner: str, sign_in: str) -> None:
         """Close the current runner object of one sign-in, if there is one."""

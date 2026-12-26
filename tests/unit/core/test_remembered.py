@@ -1,0 +1,138 @@
+"""45.38: answers remembered for a while, renewing behind, named failures, and close."""
+
+# System Imports
+import asyncio
+from datetime import timedelta
+
+# Local Imports
+from support.clock import FakeClock
+from udl.core.remembered import Remembered
+
+TTL = timedelta(minutes=10)
+
+
+async def test_an_answer_is_remembered_and_stale_answers_renew_behind() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+    calls = 0
+    release = asyncio.Event()
+
+    async def load() -> str:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            await release.wait()
+        return f"answer {calls}"
+
+    first = await memory.read(("a",), load, ttl=TTL)
+    second = await memory.read(("a",), load, ttl=TTL)
+    assert (first.value, first.renewing, calls) == ("answer 1", False, 1)
+    assert (second.value, second.renewing, calls) == ("answer 1", False, 1)
+
+    await clock.advance(TTL + timedelta(seconds=1))
+    stale = await memory.read(("a",), load, ttl=TTL)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert (stale.value, stale.renewing, calls) == ("answer 1", True, 2)
+    # (A second caller does not start a second read behind the first.)
+    again = await memory.read(("a",), load, ttl=TTL)
+    assert again.renewing is True
+    assert calls == 2
+    release.set()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    renewed = await memory.read(("a",), load, ttl=TTL)
+    assert (renewed.value, renewed.renewing) == ("answer 2", False)
+    await memory.close()
+
+
+async def test_a_first_read_waits_at_most_five_seconds_then_renews() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+    release = asyncio.Event()
+
+    async def load() -> str:
+        await release.wait()
+        return "later"
+
+    waiting = asyncio.create_task(memory.read(("slow",), load, ttl=TTL))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    await clock.advance(timedelta(seconds=5))
+    answer = await waiting
+    assert answer.value is None
+    assert answer.renewing is True
+    assert answer.problem == "still reading after 5s"
+    release.set()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    later = await memory.read(("slow",), load, ttl=TTL)
+    assert later.value == "later"
+    await memory.close()
+
+
+async def test_a_failure_is_named_and_a_refresh_failure_keeps_the_last_answer() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+    fail = False
+
+    async def load() -> str:
+        if fail:
+            raise RuntimeError("machine is down")
+        return "old"
+
+    assert (await memory.read(("x",), load, ttl=TTL)).value == "old"
+    fail = True
+    await clock.advance(TTL + timedelta(seconds=1))
+    stale = await memory.read(("x",), load, ttl=TTL)
+    assert stale.value == "old"
+    assert stale.renewing is True
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    named = await memory.read(("x",), load, ttl=TTL)
+    assert named.value == "old"
+    assert named.problem == "machine is down"
+    await memory.close()
+
+
+async def test_fresh_waits_for_a_new_answer_and_forget_drops_a_late_one() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+    calls = 0
+
+    async def load() -> int:
+        nonlocal calls
+        calls += 1
+        return calls
+
+    assert (await memory.read(("n",), load, ttl=TTL)).value == 1
+    assert (await memory.read(("n",), load, ttl=TTL, fresh=True)).value == 2
+    assert calls == 2
+    memory.forget("n")
+    assert (await memory.read(("n",), load, ttl=TTL)).value == 3
+    await memory.close()
+
+
+async def test_close_cancels_and_waits_for_a_read_still_running() -> None:
+    clock = FakeClock()
+    memory = Remembered(clock)
+    stopped = False
+
+    async def load() -> str:
+        nonlocal stopped
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped = True
+            raise
+        return "never"
+
+    waiting = asyncio.create_task(memory.read(("z",), load, ttl=TTL))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    await memory.close()
+    assert stopped is True
+    await clock.advance(timedelta(seconds=10))
+    answer = await waiting
+    assert answer.value is None
+    assert answer.renewing is False

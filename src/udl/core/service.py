@@ -162,6 +162,7 @@ from udl.core.operations import (
 )
 from udl.core.paths import check_output_dir
 from udl.core.plugin_settings import PluginSettingsManager
+from udl.core.remembered import Remembered
 from udl.core.resolver import Resolver
 from udl.core.sites import load_site_plugins
 from udl.core.tools import Toolbox
@@ -422,6 +423,8 @@ class UDLService:
         """What makes the HTTP clients integrations talk to their services with."""
         self.integrations = Integrations(self)
         self.accounts = AccountManager(self)
+        self.memory = Remembered(self.clock)
+        """Answers remembered for a while (45.38): models, harness and sign-in health."""
         self.hosts = Hosts(self)
         """The machines agents run on (udl.hosts.manager.Hosts)."""
         self.ai = AIProviders(self)
@@ -822,6 +825,7 @@ class UDLService:
                 await self.runner.shutdown()
                 await self.fetches.close(closing=True)
                 await self.accounts.close()
+                await self.memory.close()
                 await close_default_pool()  # (the AI providers udl started)
             finally:
                 try:
@@ -2274,7 +2278,7 @@ class UDLService:
         "list_ai_models",
         title="List an AI provider's models",
         hints=OperationHints(read_only=True, open_world=True),
-        cli=CLISpec(path=("ai", "models")),
+        cli=CLISpec(path=("ai", "models"), options={"fresh": "--fresh"}),
         api=APISpec(method="GET", path="/ai/models"),
         ui=UISpec(group="AI providers", order=2),
     )

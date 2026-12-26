@@ -72,6 +72,12 @@
             },
             "title": "Problems",
             "type": "array"
+          },
+          "renewing": {
+            "default": false,
+            "description": "Whether a newer read is being made behind this answer (the answer is remembered).",
+            "title": "Renewing",
+            "type": "boolean"
           }
         },
         "title": "AIModelList",
@@ -11466,6 +11472,12 @@
         "additionalProperties": false,
         "description": "Which harnesses to show.",
         "properties": {
+          "fresh": {
+            "default": false,
+            "description": "Read anew, not from memory (off by default).",
+            "title": "Fresh",
+            "type": "boolean"
+          },
           "host": {
             "anyOf": [
               {
@@ -18021,6 +18033,12 @@
             },
             "title": "Problems",
             "type": "array"
+          },
+          "renewing": {
+            "default": false,
+            "description": "Whether a newer read is being made behind this answer (the answer is remembered).",
+            "title": "Renewing",
+            "type": "boolean"
           }
         },
         "title": "RunnerStatusList",
@@ -21382,6 +21400,12 @@
             },
             "title": "Items",
             "type": "array"
+          },
+          "renewing": {
+            "default": false,
+            "description": "Whether a newer read is being made behind this answer (the answer is remembered).",
+            "title": "Renewing",
+            "type": "boolean"
           }
         },
         "title": "SignInList",
@@ -25949,6 +25973,22 @@
               "x-udl-ui": {
                 "help": "The provider to ask (none: every one udl is set up with).",
                 "label": "Provider"
+              }
+            }
+          },
+          {
+            "description": "Read anew, not from memory (off by default).",
+            "in": "query",
+            "name": "fresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Read anew, not from memory (off by default).",
+              "title": "Fresh",
+              "type": "boolean",
+              "x-udl-ui": {
+                "help": "Ask the providers again instead of answering from what udl remembers.",
+                "label": "Read anew"
               }
             }
           }

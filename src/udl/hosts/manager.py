@@ -128,6 +128,7 @@ class Hosts:
         )
         host = self._changed(found[0], dict(request.update)) if found else request.host
         saved = await self._service.db.upsert_record(host)
+        self._service.memory.forget("runner", saved.name)
         log.info("Saved the host %s", saved.name)
         return self.shown(saved)
 
@@ -168,7 +169,9 @@ class Hosts:
                 hint="Set another host's `enabled` to false to leave it alone.",
             )
         host = await self.get(name)
-        return await self._service.db.delete_record(Host, host.id)
+        deleted = await self._service.db.delete_record(Host, host.id)
+        self._service.memory.forget("runner", name)
+        return deleted
 
     # -- checking ------------------------------------------------------------------------------
 
