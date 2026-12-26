@@ -226,9 +226,7 @@ async def test_checking_a_host_in_a_workspace_without_local_is_refused_before_ss
         hub=HubSettings.model_validate(
             {
                 "enabled": True,
-                "db": [
-                    {"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}
-                ],
+                "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
                 "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
                 "workspaces": {"a": {"local": False}},
             }

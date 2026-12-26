@@ -250,9 +250,7 @@ def _apt_problems(text: str) -> list[str]:
     if not re.search(r"\[signed-by=/usr/share/keyrings/debian-archive-keyring\.gpg\]", text):
         problems.append("the snapshot source is not checked by Debian's archive keyring")
     for url in re.findall(r"(?<![\w.])deb\s+(?:\[[^\]]*\]\s+)?(\S+)", text):
-        if not re.fullmatch(
-            r"https://snapshot\.debian\.org/archive/debian/\d{8}T\d{6}Z/", url
-        ):
+        if not re.fullmatch(r"https://snapshot\.debian\.org/archive/debian/\d{8}T\d{6}Z/", url):
             problems.append(f"an apt source is not the fixed Debian snapshot: {url}")
     for line in text.splitlines():
         match = re.search(r"apt-get\s+install\b(.*)", line)
