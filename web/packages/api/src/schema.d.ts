@@ -5786,8 +5786,7 @@ export interface components {
             paid?: components["schemas"]["KeyUsage"] | null;
             /**
              * Problem
-             * @description Why its provider could not be read, in one line, with where to set it; None when it
-             *     could be read.
+             * @description Why its provider could not be read, in one line; None when it could be read.
              */
             problem?: string | null;
             /**
@@ -5808,11 +5807,11 @@ export interface components {
             source: "counted" | "provider" | "none";
             /**
              * State
-             * @description Where its usage is: ok, low, or out.
+             * @description Where its usage is: ok, low, out, or unknown.
              * @default ok
              * @enum {string}
              */
-            state: "ok" | "low" | "out";
+            state: "ok" | "low" | "out" | "unknown";
             /**
              * Tokens In
              * @description The tokens it was given today.

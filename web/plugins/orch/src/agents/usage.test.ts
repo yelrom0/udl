@@ -98,19 +98,19 @@ describe("an agent's usage, in a line (29.6-usage)", () => {
 		expect(usageToneOf(limited)).toBe("text-error");
 	});
 
-	it("says why an unreadable provider is not ok, and where to set its key", () => {
+	it("says why an unreadable provider is unknown, in the warning colour", () => {
 		const missing = usageOf_({
 			model: "openrouter-ds-b/deepseek-v4.1-flash",
 			paid: null,
 			free: null,
-			state: "out",
+			state: "unknown",
 			problem:
 				"udl has no key for openrouter-ds-b; set it in AI, Add or change an AI provider",
 		});
 
 		expect(usageLineOf(missing)).toContain("udl has no key for openrouter-ds-b");
 		expect(usageLineOf(missing)).toContain("Add or change an AI provider");
-		expect(usageToneOf(missing)).toBe("text-error");
+		expect(usageToneOf(missing)).toBe("text-warning");
 	});
 
 	it("writes money with its cents, and whole dollars without them", () => {

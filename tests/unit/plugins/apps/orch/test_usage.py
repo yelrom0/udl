@@ -464,9 +464,9 @@ def test_the_provider_s_count_is_the_free_agent_s_own_and_a_paid_agent_keeps_its
     assert by["ernie-c"].free.left == ALLOWANCE_DEFAULT - 7
 
 
-def test_a_row_whose_provider_could_not_be_read_says_why_and_is_not_ok() -> None:
-    """(27.17: a problem with reading the provider is in the row's line and `problem`, with
-    where to set it, and the row is `out`, never `ok`.)"""
+def test_a_row_whose_provider_could_not_be_read_says_why_and_is_unknown() -> None:
+    """(27.17: not knowing a provider's usage is `unknown`, not `out` — `out` means the quota is
+    used up; the row's line and `problem` say why.)"""
     records = _records()
     problem = "udl has no key for openrouter-ds-b; set it in AI, Add or change an AI provider"
     rows = asyncio.run(
@@ -484,7 +484,7 @@ def test_a_row_whose_provider_could_not_be_read_says_why_and_is_not_ok() -> None
     assert found.line == problem
     assert "udl has no key for openrouter-ds-b" in found.line
     assert "Add or change an AI provider" in found.line
-    assert found.state == "out"
+    assert found.state == "unknown"
 
 
 def test_the_all_time_totals_are_over_every_session() -> None:

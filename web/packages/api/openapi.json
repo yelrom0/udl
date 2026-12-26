@@ -1749,7 +1749,7 @@
                 "type": "null"
               }
             ],
-            "description": "Why its provider could not be read, in one line, with where to set it; None when it\ncould be read.",
+            "description": "Why its provider could not be read, in one line; None when it could be read.",
             "title": "Problem"
           },
           "requests_today": {
@@ -1775,11 +1775,12 @@
           },
           "state": {
             "default": "ok",
-            "description": "Where its usage is: ok, low, or out.",
+            "description": "Where its usage is: ok, low, out, or unknown.",
             "enum": [
               "ok",
               "low",
-              "out"
+              "out",
+              "unknown"
             ],
             "title": "State",
             "type": "string"

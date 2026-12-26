@@ -10,9 +10,10 @@ Paid: the provider key an agent spends from, read through the provider's `health
 last reset, counted from the transcript's `Usage` events (27.7), against the allowance the
 account has (50 a day, or 1,000 once it has bought $10 of credits), reset at 00:00 UTC.
 
-`state` is `ok`, `low` (under `LOW_RATIO` of the limit or allowance) or `out` (nothing left,
-or its session is limited). The key itself never leaves udl: only its label, what it has
-spent, its limit and what is left.
+`state` is `ok`, `low` (under `LOW_RATIO` of the limit or allowance), `out` (nothing left,
+or its session is limited) or `unknown` (its provider could not be read; `problem` says why).
+The key itself never leaves udl: only its label, what it has spent, its limit and what is
+left.
 
 The allowance is the account's, so `left` is what is left after every agent on it: each
 agent's own `requests_today` is its own, but the account's total is what is subtracted.
@@ -66,8 +67,9 @@ LOW_RATIO: Final = 0.1
 """What `low` is under: this much of the limit or allowance left."""
 
 
-UsageState = Literal["ok", "low", "out"]
-"""Where an agent's usage is: fine, running low, or out."""
+UsageState = Literal["ok", "low", "out", "unknown"]
+"""Where an agent's usage is: fine, running low, out, or unknown (its provider could not be
+read)."""
 
 UsageSource = Literal["counted", "provider", "none"]
 """Where a figure came from: `counted` from the transcript's `Usage` events, `provider` from
@@ -155,10 +157,9 @@ class AgentUsage(BaseModel):
     limited_until: datetime | None = None
     """When its harness's quota is back, when its session says (27.7)."""
     state: UsageState = "ok"
-    """Where its usage is: ok, low, or out."""
+    """Where its usage is: ok, low, out, or unknown."""
     problem: str | None = None
-    """Why its provider could not be read, in one line, with where to set it; None when it
-    could be read."""
+    """Why its provider could not be read, in one line; None when it could be read."""
     all_time: AllTime = Field(default_factory=AllTime)
     """Its turns, tokens and cost over all its sessions (27.15)."""
     source: UsageSource = "none"
@@ -260,7 +261,7 @@ async def usage_of(
     """`agent`'s usage (27.14): its paid key from `health` (25.3's `ProviderHealth.key`), or
     its free allowance counted from its sessions' `Usage` events today. Never raises: an agent
     with nothing to measure is `ok` and says so, unless its provider could not be read (27.17),
-    then `problem` says why and it is `out`.
+    then `problem` says why and it is `unknown`.
 
     `account_today` is the account's free requests today across every agent (the allowance is
     one account's); None means this agent's own count, which is right when it is the only
@@ -426,7 +427,7 @@ async def _row(
 ) -> AgentUsage:
     """One agent's row from its counts: the paid key, or the free allowance (the account's
     `left`), plus its own turns and its session's limit. A provider that could not be read is
-    `out` with `problem` saying why (27.17).
+    `unknown` with `problem` saying why (27.17).
 
     A free agent's `requests_today` is the provider's own count when it gives one (27.15), and
     the transcript's count otherwise; `source` says which."""
@@ -469,7 +470,9 @@ async def _row(
             cost=counts.all_cost,
         ),
         limited_until=limited,
-        state="out" if problem is not None else _state_of(key, free, limited=limited is not None),
+        state="unknown"
+        if problem is not None
+        else _state_of(key, free, limited=limited is not None),
         problem=problem,
         source=source,
     )

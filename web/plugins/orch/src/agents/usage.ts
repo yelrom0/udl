@@ -43,13 +43,17 @@ export function usageLineOf(usage: AgentUsage): string {
 	return "";
 }
 
-/** The colour of what is left: plain when fine, a warning when low, an error when out (udl
- * reports a harness's own limit as `out`, whatever its key or allowance still has). */
+/** The colour of what is left: plain when fine, a warning when low or unknown, an error when
+ * out (udl reports a harness's own limit as `out`, whatever its key or allowance still has). */
 export function usageToneOf(usage: AgentUsage): string {
-	if ((usage.problem !== null && usage.problem !== "") || usage.state === "out") {
+	if (usage.state === "out") {
 		return "text-error";
 	}
-	if (usage.state === "low") {
+	if (
+		usage.state === "low" ||
+		usage.state === "unknown" ||
+		(usage.problem !== null && usage.problem !== "")
+	) {
 		return "text-warning";
 	}
 	return "text-base-content/60";
