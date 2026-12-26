@@ -51,6 +51,15 @@ async def test_a_deny_stops_default(monkeypatch: pytest.MonkeyPatch) -> None:
     assert await _uses(monkeypatch, "Default", deny) is False
 
 
+async def test_a_deny_on_a_glob_stops_a_named_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    deny = Statement(
+        effect="deny",
+        permissions=("orch.read",),
+        resources=("sign_in:local/claude-code/*",),
+    )
+    assert await _uses(monkeypatch, "Work", deny) is False
+
+
 async def test_a_deny_beats_an_allow(monkeypatch: pytest.MonkeyPatch) -> None:
     allow = Statement(
         effect="allow",
