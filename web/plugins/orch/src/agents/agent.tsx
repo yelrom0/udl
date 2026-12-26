@@ -17,6 +17,11 @@ import { Transcript } from "./transcript";
 import { whereOf } from "./tree";
 import { usageLineOf, usageToneOf, usageWordsOf } from "./usage";
 
+/** The address of an agent's page. */
+function agentHref(name: string): string {
+	return workspaceHref(`/ui/p/orch/agents/${encodeURIComponent(name)}`);
+}
+
 /**
  * What an agent's page is made of, in its order (29.14's contents list): its usage only when
  * there is a usage to say, since that section is drawn only then.
@@ -137,12 +142,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 							<span className="text-xs opacity-60">
 								{"made by "}
 								{madeByOf(agent.made_by).kind === "agent" ? (
-									<a
-										className="link link-hover"
-										href={workspaceHref(
-											`/ui/p/orch/agents/${encodeURIComponent(madeByOf(agent.made_by).name)}`,
-										)}
-									>
+									<a className="link link-hover" href={agentHref(madeByOf(agent.made_by).name)}>
 										{madeByOf(agent.made_by).name}
 									</a>
 								) : (
