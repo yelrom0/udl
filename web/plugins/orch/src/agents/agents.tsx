@@ -3,32 +3,14 @@ import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
 import { pageCrumbs } from "../crumbs";
 import { useAgents, useReading } from "../hooks";
-import { type AgentDetail, type AgentInfo, type AgentUsage, madeByOf } from "../model";
+import type { AgentDetail, AgentInfo, AgentUsage } from "../model";
 import { Page, Said } from "../page";
 import { workspaceHref } from "../workspace";
 import { AgentEditor } from "./editor";
+import { MadeBy } from "./madeBy";
 import { OpenTasks } from "./openTasks";
 import { carryAgent, carryingAgent, dropped, reportsOf, rootsOf, whereOf } from "./tree";
 import { usageLineOf, usageToneOf } from "./usage";
-
-/** Who made an agent: the name without its kind's prefix, linked when it is an agent. */
-function MadeBy({ value }: { readonly value: string }) {
-	const made = madeByOf(value);
-	if (made.kind === "agent") {
-		return (
-			<span className="text-xs opacity-60">
-				{"made by "}
-				<a
-					className="link link-hover"
-					href={workspaceHref(`/ui/p/orch/agents/${encodeURIComponent(made.name)}`)}
-				>
-					{made.name}
-				</a>
-			</span>
-		);
-	}
-	return <span className="text-xs opacity-60">{`made by ${made.name}`}</span>;
-}
 
 /** What a status looks like: its word and the dot's colour (DESIGN.md's own table). */
 const DOTS: Readonly<Record<string, string>> = {

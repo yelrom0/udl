@@ -6,21 +6,17 @@ import { agentCrumbs } from "../crumbs";
 import { counted } from "../format";
 import { useAgent, useReading, useSession } from "../hooks";
 import { asObject, asText, messageOf } from "../json";
-import { type AgentUsage, madeByOf, switchedNote } from "../model";
+import { type AgentUsage, switchedNote } from "../model";
 import { Page, Said } from "../page";
 import { Contents, entryOf, Section } from "../sections";
 import { workspaceHref } from "../workspace";
 import { AgentEditor } from "./editor";
+import { MadeBy } from "./madeBy";
 import { OpenTasks } from "./openTasks";
 import { Queue } from "./queue";
 import { Transcript } from "./transcript";
 import { whereOf } from "./tree";
 import { usageLineOf, usageToneOf, usageWordsOf } from "./usage";
-
-/** The address of an agent's page. */
-function agentHref(name: string): string {
-	return workspaceHref(`/ui/p/orch/agents/${encodeURIComponent(name)}`);
-}
 
 /**
  * What an agent's page is made of, in its order (29.14's contents list): its usage only when
@@ -138,18 +134,7 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 							<span className="text-xs opacity-70">{`Fallbacks: ${agent.fallbacks.join(", ")}`}</span>
 						)}
 						<span className="text-xs opacity-60">{`reports to ${whereOf(agents, agent.name)}`}</span>
-						{agent.made_by !== "" && (
-							<span className="text-xs opacity-60">
-								{"made by "}
-								{madeByOf(agent.made_by).kind === "agent" ? (
-									<a className="link link-hover" href={agentHref(madeByOf(agent.made_by).name)}>
-										{madeByOf(agent.made_by).name}
-									</a>
-								) : (
-									madeByOf(agent.made_by).name
-								)}
-							</span>
-						)}
+						{agent.made_by !== "" && <MadeBy value={agent.made_by} />}
 					</div>
 					<div className="flex flex-wrap gap-2">
 						{info.can_control && (
