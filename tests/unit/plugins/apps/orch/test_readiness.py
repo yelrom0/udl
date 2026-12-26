@@ -474,6 +474,21 @@ def test_a_failed_check_that_blocks_the_bot_with_no_author_names_the_apps_bot_us
     assert any("the app's bot user is not named in allowed_bots" in b for b in found.blockers)
 
 
+def test_a_failed_check_that_blocks_the_bot_with_no_author_names_the_apps_slug() -> None:
+    checks = [
+        Check(
+            name="claude-review",
+            status="completed",
+            conclusion="failure",
+            output="not allowed to create pull requests for this repository",
+        )
+    ]
+    found = readiness(
+        _pull(checks=checks, author=""), bot=BOT, task=_task(), tasks={}, app_slug="udl-test"
+    )
+    assert any("add udl-test[bot] to allowed_bots" in b for b in found.blockers)
+
+
 def test_a_review_item_with_no_status_reads_as_open() -> None:
     assert ReviewItem(text="Something").status is ReviewStatus.OPEN
 

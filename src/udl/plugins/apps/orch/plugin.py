@@ -7339,7 +7339,23 @@ class Orch(AppPlugin[OrchSettings]):
             tasks=tasks,
             manager=manager,
             approval=approval,
+            app_slug=await self._app_slug(project, task),
         )
+
+    async def _app_slug(self, project: str, task: stored.Task) -> str | None:
+        """The slug of the GitHub app account of `task`'s repo, when it has one."""
+        service = self.service
+        if service is None or task.repo is None:
+            return None
+        repo = await stored.RepoRecords(self.records).repo(project, task.repo)
+        if repo is None:
+            return None
+        try:
+            account = await service.accounts.get(repo.account)
+        except DoesNotExist:
+            return None
+        slug = account.options.get("app_slug")
+        return slug if isinstance(slug, str) and slug else None
 
     async def _powers_of(self, agent: stored.Agent) -> ManagerPowers:
         """An agent's manager powers, from the same statements its call is checked with (57.4),
