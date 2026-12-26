@@ -429,3 +429,27 @@ test("a job output link goes to the task's Tests section (63.5)", async ({ page 
 	await expect(page.getByRole("region", { name: "Tests here" })).toBeVisible();
 	await page.unrouteAll({ behavior: "wait" });
 });
+
+test("a new agent may be made like another, and says who made it, at 360 (62.14)", async ({
+	page,
+}, testInfo) => {
+	const name = run(testInfo);
+	const { agent } = await seed(page, name);
+	const made = `liked-${name}`;
+	await page.setViewportSize({ width: 360, height: 800 });
+	await gotoWorkspace(page, "/ui/p/orch/agents");
+	await page.getByRole("button", { name: "New agent" }).click();
+	const form = page.getByRole("form", { name: "New agent" });
+	await expect(form.getByLabel("Like")).toBeVisible();
+	await form.getByLabel("Name").fill(made);
+	await form.getByLabel("Title").fill("Made like another");
+	await form.getByLabel("Like").selectOption(agent);
+	await form.getByRole("button", { name: "Save" }).click();
+	await expect(named(page, "The humans' reports").locator(`[aria-label="${made}"]`)).toBeVisible({
+		timeout: 15_000,
+	});
+	await gotoWorkspace(page, `/ui/p/orch/agents/${made}`);
+	await expect(page.locator(".udl-plugin-slot")).toContainText("made by");
+	const width = await page.evaluate(() => document.documentElement.scrollWidth);
+	expect(width).toBeLessThanOrEqual(360);
+});

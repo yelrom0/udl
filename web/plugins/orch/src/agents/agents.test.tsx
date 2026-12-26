@@ -302,7 +302,7 @@ describe("the agents' page (29.6)", () => {
 			role: "implementer",
 			brief: "You build udl.",
 			max_open_tasks: 3,
-			manages: { assign: false, answer: false, review: false, plan: false },
+			manages: { assign: false, answer: false, review: false, plan: false, agents: false },
 		});
 		// (Saved, it puts the form away and reads the tree again.)
 		expect(screen.queryByRole("form", { name: "New agent" })).toBeNull();
@@ -897,5 +897,58 @@ describe("an agent's editor: the model it has now (29.6)", () => {
 		fireEvent.drop(screen.getByLabelText("Humans"));
 		await settle();
 		expect(fake.toasts.some((toast) => toast.message.includes("not allowed"))).toBe(true);
+	});
+});
+
+describe("agents that make agents (62.14)", () => {
+	const withList = (extra: Record<string, unknown>) =>
+		fakeCtx((name) =>
+			name === "orch_list_agents"
+				? ({ ...(ANSWERS.orch_list_agents as Record<string, unknown>), ...extra } as never)
+				: (ANSWERS[name] as never),
+		);
+
+	it("hides New agent when the caller may not make agents", async () => {
+		const fake = withList({ can_make: false });
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+		expect(screen.queryByRole("button", { name: "New agent" })).toBeNull();
+	});
+
+	it("shows Like first and keeps bound fields read-only without orch.admin", async () => {
+		const fake = withList({ can_admin: false });
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+		fireEvent.click(screen.getByRole("button", { name: "New agent" }));
+		await settle();
+		const form = within(screen.getByRole("form", { name: "New agent" }));
+		expect(form.getByLabelText("Like")).toBeTruthy();
+		expect((form.getByLabelText("Runner") as HTMLInputElement).disabled).toBe(true);
+		expect((form.getByLabelText("Host") as HTMLSelectElement).disabled).toBe(true);
+		expect((form.getByLabelText("Model") as HTMLSelectElement).disabled).toBe(true);
+	});
+
+	it("says who made an agent in the list", async () => {
+		const fake = fakeCtx((name) =>
+			name === "orch_list_agents"
+				? {
+						items: [
+							{
+								agent: {
+									name: "trial",
+									title: "Trial",
+									role: "implementer",
+									made_by: "agent:boss",
+								},
+								status: "idle",
+								reports: [],
+							},
+						],
+					}
+				: (ANSWERS[name] as never),
+		);
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+		expect(screen.getByLabelText("trial").textContent).toContain("made by agent:boss");
 	});
 });
