@@ -43,6 +43,7 @@ from udl.clock import Clock
 from udl.config import AuditSettings
 from udl.core.contracts import PermissionService
 from udl.core.operations import Caller, Operation, Touches, current_caller
+from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import AuditAnswerWithheld, DatabaseError, DuplicateKey, ErrorCode, UDLError
 from udl.people.principals import Principal, PrincipalKind
@@ -645,6 +646,75 @@ async def audit_switch_change(
     await _append_shielded(db, log_name, entry)
 
 
+async def _record_browser_change(
+    *,
+    state: AuditState,
+    db: DBManager,
+    log_name: str,
+    audit: AuditSettings,
+    clock: Clock,
+    who: Principal | None,
+    action: str,
+    choices: AuditChoices,
+    text: Callable[[str | None], str | None],
+    request: JsonObject,
+    target: AuditTarget | None = None,
+    asked_raw: JsonValue | None = None,
+    answered_raw: JsonValue | None = None,
+) -> None:
+    """Append one entry for a change a signed-in person made in the browser, following the
+    audit choices. The caller has already redacted (or left out) the text it passes in."""
+    via = _audit_via(who, current_caller.get())
+    at = clock.now()
+    retention = audit.retention
+    entry = AuditEntry(
+        log=log_name,
+        at=at,
+        actor=clean_text(_principal_label(who)),
+        on_behalf_of=[clean_text(one) for one in _on_behalf_of(who)],
+        via=via,
+        credential=(
+            text(who.credential)
+            if who is not None and who.credential and choices.credential
+            else None
+        ),
+        origin=_origin(who, text, choices=choices),
+        action=action,
+        request=request,
+        target=target,
+        outcome=AuditOutcome.OK,
+        by=decided_by(who, via),
+        asked=content_digest(asked_raw) if asked_raw is not None else "",
+        answered=content_digest(answered_raw) if answered_raw is not None else "",
+        left_out=choices.left_out_details(),
+        keep_until=None if retention is None else at + retention,
+    )
+    for attempt in range(2):
+        try:
+            if asked_raw is not None:
+                await store_content(db, log_name, asked_raw)
+            if answered_raw is not None:
+                await store_content(db, log_name, answered_raw)
+            await _append_shielded(db, log_name, entry)
+            return
+        except Exception as audit_error:  # noqa: BLE001 - the change has already been stored
+            if attempt == 0:
+                continue
+            log.error(
+                "Could not write the audit entry for %s by %s at %s: %s",
+                action,
+                entry.actor,
+                entry.at.isoformat(),
+                audit_error,
+            )
+            state.blocked = str(audit_error)
+            if asked_raw is not None:
+                state.pending_contents.append((log_name, asked_raw))
+            if answered_raw is not None:
+                state.pending_contents.append((log_name, answered_raw))
+            state.pending.append(entry)
+
+
 async def audit_mcp_connected(
     *,
     state: AuditState,
@@ -670,8 +740,7 @@ async def audit_mcp_connected(
     if secret_store is not None and choices.needs_secrets():
         secret_values, readable = await _secret_values(secret_store)
     text = _text_reader(secret_values, readable)
-    left_out = choices.left_out_details()
-    recorded: JsonValue = {}
+    recorded: JsonObject = {}
     if choices.request:
         recorded = (
             redact_object(client, max_field=audit.max_field, secrets=secret_values)
@@ -683,53 +752,87 @@ async def audit_mcp_connected(
     if choices.ai_contents and readable:
         asked_raw = redact_object(client, max_field=None, secrets=secret_values)
         answered_raw = {"connected": True}
-    via = _audit_via(who, current_caller.get())
-    at = clock.now()
-    retention = audit.retention
-    entry = AuditEntry(
-        log=log_name,
-        at=at,
-        actor=_principal_label(who),
-        on_behalf_of=_on_behalf_of(who),
-        via=via,
-        credential=(
-            text(who.credential)
-            if who is not None and who.credential and choices.credential
-            else None
-        ),
-        origin=_origin(who, text, choices=choices),
+    await _record_browser_change(
+        state=state,
+        db=db,
+        log_name=log_name,
+        audit=audit,
+        clock=clock,
+        who=who,
         action="mcp.connected",
+        choices=choices,
+        text=text,
         request=recorded,
-        outcome=AuditOutcome.OK,
-        by=decided_by(who, via),
-        asked=content_digest(asked_raw) if asked_raw is not None else "",
-        answered=content_digest(answered_raw) if answered_raw is not None else "",
-        left_out=left_out,
-        keep_until=None if retention is None else at + retention,
+        asked_raw=asked_raw,
+        answered_raw=answered_raw,
     )
-    for attempt in range(2):
-        try:
-            if asked_raw is not None:
-                await store_content(db, log_name, asked_raw)
-            if answered_raw is not None:
-                await store_content(db, log_name, answered_raw)
-            await _append_shielded(db, log_name, entry)
+
+
+async def audit_password_added(
+    *,
+    state: AuditState,
+    db: DBManager,
+    log_name: str,
+    audit: AuditSettings,
+    clock: Clock,
+    who: Principal | None,
+    choices: AuditChoices | None = None,
+) -> None:
+    """Record that a signed-in person added a password to their account (a change): who did
+    it and when, and nothing of the password, the code, the secret or the recovery codes."""
+    if choices is None:
+        enabled, choices = await audit_switch(state, audit)
+        if not enabled:
             return
-        except Exception as audit_error:  # noqa: BLE001 - the answer has already gone
-            if attempt == 0:
-                continue
-            log.error(
-                "Could not write the audit entry for mcp.connected by %s at %s: %s",
-                entry.actor,
-                entry.at.isoformat(),
-                audit_error,
-            )
-            state.blocked = str(audit_error)
-            if asked_raw is not None:
-                state.pending_contents.append((log_name, asked_raw))
-            if answered_raw is not None:
-                state.pending_contents.append((log_name, answered_raw))
-            state.pending.append(entry)
+    if not choices.changes:
+        return
+    await _record_browser_change(
+        state=state,
+        db=db,
+        log_name=log_name,
+        audit=audit,
+        clock=clock,
+        who=who,
+        action="account.password_added",
+        choices=choices,
+        text=_text_reader([], True),
+        request={},
+        target=AuditTarget(kind="user", key=who.name) if who is not None else None,
+    )
+
+
+async def audit_device_sign_in(
+    *,
+    state: AuditState,
+    db: DBManager,
+    log_name: str,
+    audit: AuditSettings,
+    clock: Clock,
+    who: Principal | None,
+    handle: str,
+    choices: AuditChoices | None = None,
+) -> None:
+    """Record that a signed-in person approved signing in another device (57.11): who did
+    it, and nothing of the code or the token."""
+    if choices is None:
+        enabled, choices = await audit_switch(state, audit)
+        if not enabled:
+            return
+    if not choices.sign_ins:
+        return
+    await _record_browser_change(
+        state=state,
+        db=db,
+        log_name=log_name,
+        audit=audit,
+        clock=clock,
+        who=who,
+        action="account.signed_in_with_device",
+        choices=choices,
+        text=_text_reader([], True),
+        request={},
+        target=AuditTarget(kind="user", key=handle),
+    )
 
 
 def _config_entry(log_name: str, *, action: str, clock: Clock, audit: AuditSettings) -> AuditEntry:

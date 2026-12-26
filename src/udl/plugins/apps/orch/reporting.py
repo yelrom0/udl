@@ -195,7 +195,10 @@ class Reporting:
     async def day_progress(self, project: str, day: date) -> DayProgress:
         """The tasks merged on `day`, by key (unsized ones have no size and no points).
 
-        Reads only that day's moves and the tasks they name, not the project's whole history.
+        Reads the StateChange pages for every project from the end of that day back to its
+        start, then the StateChange and Wait records of the candidates those moves name (by
+        their ids), and each candidate task by its id; it does not read the project's whole
+        history or its other tasks.
         """
         await ProjectRecords(self._records).require(project)
         start = datetime.combine(day, datetime.min.time(), tzinfo=self._now.tzinfo)
@@ -223,12 +226,12 @@ class Reporting:
         if not candidates:
             return DayProgress(day=day, points=0, tasks=[])
         history, _ = await self._histories(candidates)
-        tasks = await TaskRecords(self._records).tasks(project)
         merged_tasks: list[DayTask] = []
-        for task in tasks:
-            if task.id not in candidates:
+        for task_id in candidates:
+            task = await self._records.get(Task, task_id)
+            if task is None or task.project != project:
                 continue
-            at = moved_at(history.get(task.id, []))
+            at = moved_at(history.get(task_id, []))
             if at is None or not (start <= at < end):
                 continue
             merged_tasks.append(
