@@ -37846,7 +37846,7 @@
     },
     "/plugins/orch/mark_answers_seen": {
       "post": {
-        "description": "Mark the answers to your mentions on an item seen: the page calls this once the\nanswer is on screen. Only a signed-in person may call it, and only their own answers\nare marked.",
+        "description": "Mark the answers to your mentions on an item seen: the page calls this once the\nanswer is on screen. Only a person in the browser (or the server's owner) may call it,\nand only their own answers are marked.",
         "operationId": "orch_mark_answers_seen",
         "requestBody": {
           "content": {
