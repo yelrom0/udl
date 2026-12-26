@@ -3063,8 +3063,11 @@ class Orch(AppPlugin[OrchSettings]):
             maker_statements = await self._maker_statements(agent_maker)
             ceiling = await self._maker_ceiling()
             await self._may_hand_on_roles(maker_statements, found.access or [], ceiling)
-            # Projects: narrowed to the ones the maker may hand on.
-            narrowed_projects = await self._narrow_maker_projects(agent_maker, found.projects)
+            # Projects: ones named by the caller must all be allowed; ones taken over from
+            # `like` or the maker are narrowed to the maker's own.
+            narrowed_projects = await self._narrow_maker_projects(
+                agent_maker, found.projects, explicit=request.projects is not None
+            )
             if narrowed_projects != found.projects:
                 found = found.model_copy(update={"projects": narrowed_projects})
             limit_tasks = baseline.max_open_tasks if baseline is not None else None
@@ -3214,35 +3217,56 @@ class Orch(AppPlugin[OrchSettings]):
         return counted
 
     async def _narrow_maker_projects(
-        self, agent_maker: stored.Agent | None, projects: Sequence[str]
+        self,
+        agent_maker: stored.Agent | None,
+        projects: Sequence[str],
+        *,
+        explicit: bool = False,
     ) -> list[str]:
-        """Narrow `projects` to what the maker may hand on (62.14): an agent those it works on,
-        a person those they may write in."""
+        """What the maker may hand on (62.14): an agent those it works on, a person those they
+        may write in. Ones named by the caller are refused when not allowed; ones taken over
+        from `like` or the maker are narrowed."""
         if agent_maker is not None:
             allowed = list(agent_maker.projects)
+            if explicit:
+                if not projects:
+                    if allowed:
+                        raise NotAllowed(
+                            "You cannot give an agent every project",
+                            hint="Choose from your own projects.",
+                        )
+                    return []
+                if not allowed or any(project not in allowed for project in projects):
+                    raise NotAllowed(
+                        "You cannot give an agent a project you do not work on",
+                        hint="Choose from your own projects.",
+                    )
+                return list(projects)
             if not allowed:
                 return list(projects)
             if not projects:
                 return allowed
-            narrowed = [project for project in projects if project in allowed]
-            if not narrowed:
-                raise NotAllowed(
-                    "You cannot give an agent a project you do not work on",
-                    hint="Choose from your own projects.",
-                )
-            return narrowed
+            return [project for project in projects if project in allowed]
         service = self.service
         if service is None:
             return list(projects)
         write = await readable_for(service, "orch.write")
-        if projects:
-            narrowed = [project for project in projects if write.allows(f"project:{project}")]
-            if not narrowed:
+        if explicit:
+            if projects:
+                if any(not write.allows(f"project:{project}") for project in projects):
+                    raise NotAllowed(
+                        "You cannot give an agent a project you may not write in",
+                        hint="Choose projects you may write in.",
+                    )
+                return list(projects)
+            if not write.allows(WORKSPACE):
                 raise NotAllowed(
-                    "You cannot give an agent a project you may not write in",
+                    "You cannot give an agent every project",
                     hint="Choose projects you may write in.",
                 )
-            return narrowed
+            return []
+        if projects:
+            return [project for project in projects if write.allows(f"project:{project}")]
         if write.allows(WORKSPACE):
             return []
         existing = await stored.ProjectRecords(self.records).projects()
@@ -3457,9 +3481,7 @@ class Orch(AppPlugin[OrchSettings]):
         owner, or an agent over itself or its reports (26.8, 27.8). Refuses anyone else, naming
         the agent's owner."""
         who = _behind(_caller())
-        if who is None or (who.kind is principals.PrincipalKind.OWNER and who.roles is None):
-            return
-        if who.kind is principals.PrincipalKind.USER and who.hub_admin:
+        if who is None or who.is_owner or who.is_hub_admin:
             return
         if who.is_agent:
             if who.name == agent.name:
@@ -3475,19 +3497,12 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="A manager acts for its own reports (27.8): an agent outside them is not "
                 "its to move, answer for or review.",
             )
-        if who.kind is principals.PrincipalKind.OWNER and who.roles is not None:
-            if agent.made_by == self._maker_key() and agent.owner is None:
-                return
-            raise NotAllowed(
-                f"{agent.name!r} was not made by this automation",
-                hint="An automation acts only for what it made itself.",
-            )
         person = who
         if who.kind is principals.PrincipalKind.CHAT:
             person = _behind(who.on_behalf_of)
         if person is not None and (
-            (person.kind is principals.PrincipalKind.OWNER and person.roles is None)
-            or (person.kind is principals.PrincipalKind.USER and person.hub_admin)
+            person.is_owner
+            or person.is_hub_admin
             or (person.kind is principals.PrincipalKind.USER and person.name == agent.owner)
         ):
             return
