@@ -192,6 +192,7 @@ async def test_a_page_asks_the_database_for_only_its_page_and_a_count_without_te
     assert len(queries) == 1
     assert queries[0].limit == 10
     assert queries[0].offset == 0
+    assert queries[0].order_by == "at"
     assert queries[0].among == {"project": frozenset({"udl"})}
     assert len(counted) == 1
     assert counted[0].among == {"project": frozenset({"udl"})}

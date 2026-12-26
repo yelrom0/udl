@@ -750,6 +750,42 @@ async def test_one_live_database_counts_without_reading_ids(
     assert counted == 3
 
 
+async def test_one_live_database_lists_with_the_offset_and_limit(
+    registry: PluginRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with make_manager(registry, conn("primary", primary=True)) as db:
+        for number in range(20):
+            await db.upsert_record(note(f"n{number}", created_at=T0 + timedelta(seconds=number)))
+        connection = db.database("primary")
+        seen: list[RecordQuery] = []
+        real = connection.list_records
+
+        async def capture(kind: type[Note], query: RecordQuery) -> list[Note]:
+            seen.append(query)
+            return await real(kind, query)
+
+        monkeypatch.setattr(connection, "list_records", capture)
+        page = await db.list_records(Note, RecordQuery(limit=3, offset=5))
+
+    assert len(page) == 3
+    assert len(seen) == 1
+    assert (seen[0].limit, seen[0].offset) == (3, 5)
+
+
+async def test_count_records_refuses_without_the_primary_even_when_a_mirror_is_live(
+    registry: PluginRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with make_manager(
+        registry,
+        conn("primary", primary=True),
+        conn("mirror", 10),
+        write_policy=WritePolicy.ALL,
+    ) as db:
+        monkeypatch.setattr(db, "_live", {"mirror"})
+        with pytest.raises(DatabaseError, match="not connected"):
+            await db.count_records(Note, RecordQuery())
+
+
 async def test_records_are_counted_once_across_a_primary_and_a_mirror(
     registry: PluginRegistry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
