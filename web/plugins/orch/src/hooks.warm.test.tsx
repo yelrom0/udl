@@ -56,6 +56,19 @@ describe("hovering a page opens the page's own store", () => {
 		});
 	}
 
+	it("warms under the address's workspace before any page has opened", async () => {
+		window.history.replaceState({}, "", "/ui/w/udl/");
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		warmPage(fake.ctx, "/p/orch/board", "udl");
+		await settle();
+		const warmed = fake.calls.length;
+		const page = renderHook(() => useBoard(fake.ctx, "udl"));
+		await waitFor(() => expect(fake.calls.length).toBeGreaterThan(0));
+		await settle();
+		expect(fake.calls.length).toBe(warmed);
+		page.unmount();
+	});
+
 	it("with no project chosen only the agents page is warmed", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 		warmPage(fake.ctx, "/p/orch/board", "");

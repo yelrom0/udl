@@ -553,6 +553,7 @@ export function useSession(ctx: UIContext, session: string): SessionView {
  * page needs none.
  */
 export function warmPage(ctx: UIContext, to: string, project: string): void {
+	setKeptWorkspace(workspaceFromLocation() ?? "default");
 	const path = to.split("?")[0] ?? "";
 	if (path.endsWith("/agents")) {
 		warmKept(ctx, AGENTS_KEPT_KEY, NO_AGENTS, (start) => agentsStore(ctx, start));
