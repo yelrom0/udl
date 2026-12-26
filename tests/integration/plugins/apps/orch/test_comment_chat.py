@@ -218,10 +218,10 @@ def _folder_state(folder: Path) -> tuple[bool, list[str], bool]:
 async def test_a_harness_chat_with_no_folder_gets_an_empty_one_of_its_own(
     service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import udl.plugins.apps.orch.chat as chat_module
+    import udl.plugins.apps.orch.reading as reading_module
 
     root = tmp_path / "udl-tmp"
-    monkeypatch.setattr(chat_module, "data_dir", lambda: root)
+    monkeypatch.setattr(reading_module, "data_dir", lambda: root)
     token = as_owner()
     try:
         found: object = await service.call("orch_chat_start", {"runner": "fake", "model": "fake-1"})
