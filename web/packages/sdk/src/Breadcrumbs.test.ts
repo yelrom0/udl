@@ -69,6 +69,26 @@ describe("Breadcrumbs", () => {
 		expect(target.querySelector('[aria-current="page"]')?.textContent).toBe("Inbox");
 	});
 
+	it("draws its own separators and styles without classes a plugin's bundle may not hold", () => {
+		const target = draw({
+			back: { label: "Dashboard", href: "/ui/" },
+			crumbs: [{ label: "Inbox", href: "/ui/p/orch/inbox" }, { label: "Q&A" }],
+		});
+		expect(target.querySelectorAll("[class]")).toHaveLength(0);
+		const separators = [...target.querySelectorAll('[aria-hidden="true"]')];
+		expect(separators.map((one) => one.textContent)).toEqual(["›", "›"]);
+		for (const separator of separators) {
+			const style = (separator as HTMLElement).style;
+			expect(style.marginLeft).not.toBe("");
+			expect(style.marginRight).not.toBe("");
+		}
+		const links = [...target.querySelectorAll("a")];
+		expect(links).toHaveLength(2);
+		for (const link of links) {
+			expect((link as HTMLElement).style.textDecorationLine).toBe("underline");
+		}
+	});
+
 	it("shortens the middle crumbs to … on a phone width", () => {
 		const original = window.matchMedia;
 		window.matchMedia = (() =>
