@@ -97,6 +97,9 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
 				</a>
 				<span className="min-w-0 flex-1 truncate text-xs opacity-70">{info.agent.title}</span>
 				<span className="badge badge-ghost badge-sm border-base-content/20">{info.agent.role}</span>
+				{info.agent.made_by !== "" && (
+					<span className="text-xs opacity-60">{`made by ${info.agent.made_by}`}</span>
+				)}
 				<span className="text-xs opacity-60">
 					{info.queue.length === 0 ? "nothing queued" : `${info.queue.length} queued`}
 				</span>
@@ -148,7 +151,7 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
  * refused with the reason.
  */
 export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
-	const { items, usage, loaded, error, refresh } = useAgents(ctx);
+	const { items, usage, loaded, error, refresh, canMake, canAdmin } = useAgents(ctx);
 	const [editing, setEditing] = useState<AgentDetail | null>(null);
 	const [making, setMaking] = useState(false);
 	const reading = useReading(!loaded && error === null);
@@ -162,20 +165,24 @@ export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the agents…</Said>}
 			<div className="flex flex-wrap gap-2">
-				<button
-					className="btn btn-sm btn-primary"
-					onClick={() => {
-						setEditing(null);
-						setMaking(true);
-					}}
-					type="button"
-				>
-					New agent
-				</button>
+				{canMake && (
+					<button
+						className="btn btn-sm btn-primary"
+						onClick={() => {
+							setEditing(null);
+							setMaking(true);
+						}}
+						type="button"
+					>
+						New agent
+					</button>
+				)}
 			</div>
 			{(making || editing !== null) && (
 				<AgentEditor
 					agent={editing}
+					agents={items.map((one) => one.agent)}
+					canAdmin={canAdmin}
 					ctx={ctx}
 					onCancel={() => {
 						setMaking(false);

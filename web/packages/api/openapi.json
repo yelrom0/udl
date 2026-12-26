@@ -1849,6 +1849,18 @@
         "additionalProperties": false,
         "description": "Every agent, each as `AgentInfo` answers one.",
         "properties": {
+          "can_admin": {
+            "default": true,
+            "description": "Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited).",
+            "title": "Can Admin",
+            "type": "boolean"
+          },
+          "can_make": {
+            "default": true,
+            "description": "Whether the caller may make or change agents (`orch.agents` on the workspace).",
+            "title": "Can Make",
+            "type": "boolean"
+          },
           "items": {
             "description": "The agents, by name.",
             "items": {

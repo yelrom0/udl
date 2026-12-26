@@ -537,6 +537,10 @@ class Agents(_Model):
     note: str = Field(default="", exclude=True)
     """A hint for the CLI, never part of the API's answer: when more than two gate jobs wait,
     it says so and points at `gates_per_host` (63.6)."""
+    can_make: bool = True
+    """Whether the caller may make or change agents (`orch.agents` on the workspace)."""
+    can_admin: bool = True
+    """Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited)."""
 
 
 class GetAgentRequest(_Model):

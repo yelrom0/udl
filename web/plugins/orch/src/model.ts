@@ -451,6 +451,7 @@ export interface Powers {
 	readonly answer: boolean;
 	readonly review: boolean;
 	readonly plan: boolean;
+	readonly agents: boolean;
 }
 
 /** An agent, as its own page and its editor read it (27.9). */
@@ -471,6 +472,8 @@ export interface AgentDetail {
 	readonly max_open_tasks: number;
 	readonly enabled: boolean;
 	readonly paused: boolean;
+	/** Who made it: `user:alice`, `agent:boss`, `chat:…` or `automation:name`. */
+	readonly made_by: string;
 }
 
 /** One model an agent cannot use now (44.1): what is out, and when it may be back. */
@@ -1074,6 +1077,7 @@ function powersOf(value: JsonValue | undefined): Powers {
 		answer: asFlag(one.answer),
 		review: asFlag(one.review),
 		plan: asFlag(one.plan),
+		agents: asFlag(one.agents),
 	};
 }
 
@@ -1096,6 +1100,7 @@ function agentDetailOf(value: JsonValue | undefined): AgentDetail {
 		max_open_tasks: asNumber(one.max_open_tasks),
 		enabled: one.enabled === undefined ? true : asFlag(one.enabled),
 		paused: asFlag(one.paused),
+		made_by: asText(one.made_by),
 	};
 }
 
@@ -1187,6 +1192,18 @@ export function usagesOf(value: JsonValue | undefined): AgentUsage[] {
 /** Every agent, as `orch_list_agents` answers them, by name. */
 export function agentsOf(value: JsonValue | undefined): AgentInfo[] {
 	return asArray(asObject(value).items).map(agentInfoOf);
+}
+
+/** Whether the caller may make agents and set their bound fields (62.14). */
+export function agentsCapsOf(value: JsonValue | undefined): {
+	readonly canMake: boolean;
+	readonly canAdmin: boolean;
+} {
+	const one = asObject(value);
+	return {
+		canMake: one.can_make === undefined ? true : asFlag(one.can_make),
+		canAdmin: one.can_admin === undefined ? true : asFlag(one.can_admin),
+	};
 }
 
 /** The pull open on each task, from `orch_merge_list`'s three open lists (a merged or done one

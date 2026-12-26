@@ -132,6 +132,9 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 							<span className="text-xs opacity-70">{`Fallbacks: ${agent.fallbacks.join(", ")}`}</span>
 						)}
 						<span className="text-xs opacity-60">{`reports to ${whereOf(agents, agent.name)}`}</span>
+						{agent.made_by !== "" && (
+							<span className="text-xs opacity-60">{`made by ${agent.made_by}`}</span>
+						)}
 					</div>
 					<div className="flex flex-wrap gap-2">
 						<button

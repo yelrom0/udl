@@ -2087,6 +2087,7 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=OperationHints(permission="orch.agents", idempotent=True),
                 cli=CLISpec(
                     path=(*_AGENTS, "set"),
+                    arguments=("name",),
                     options={"fallbacks": "--fallback", "max_open_tasks": "--max-open-tasks"},
                 ),
             ),
@@ -2383,7 +2384,9 @@ class Orch(AppPlugin[OrchSettings]):
             if busy
             else ""
         )
-        return Agents(items=items, note=note)
+        can_make = (await self._read_filter("orch.agents")).allows(WORKSPACE)
+        can_admin = await self._caller_is_free_maker()
+        return Agents(items=items, note=note, can_make=can_make, can_admin=can_admin)
 
     async def get_agent(self, request: GetAgentRequest) -> AgentInfo:
         """One agent, with its queue, its current session and the agents that report to it.

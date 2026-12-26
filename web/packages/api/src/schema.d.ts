@@ -5515,6 +5515,18 @@ export interface components {
          */
         Agents: {
             /**
+             * Can Admin
+             * @description Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited).
+             * @default true
+             */
+            can_admin: boolean;
+            /**
+             * Can Make
+             * @description Whether the caller may make or change agents (`orch.agents` on the workspace).
+             * @default true
+             */
+            can_make: boolean;
+            /**
              * Items
              * @description The agents, by name.
              */
