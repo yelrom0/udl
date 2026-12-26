@@ -66,8 +66,8 @@ const NO_AGENTS: AgentsState = {
 	loaded: false,
 	error: null,
 	refused: false,
-	canMake: true,
-	canAdmin: true,
+	canMake: false,
+	canAdmin: false,
 };
 
 /** An agent's page before it is read. */
