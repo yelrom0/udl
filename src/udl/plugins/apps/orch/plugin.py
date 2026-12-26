@@ -19,7 +19,7 @@ import hashlib
 import logging
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatch
 from glob import escape as escape_glob
@@ -67,6 +67,7 @@ from udl.plugins.apps.orch import gate_jobs as gates_jobs
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
 from udl.plugins.apps.orch import merge as merged
+from udl.plugins.apps.orch import model_activity as models_seen
 from udl.plugins.apps.orch import name_rewrite, names, transitions
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
@@ -221,7 +222,13 @@ from udl.plugins.apps.orch.models import (
     MergeRow,
     MergerState,
     Message,
+    ModelActivity,
+    ModelActivityRequest,
+    ModelActivityRow,
+    ModelInUse,
     ModelOutageShape,
+    ModelsInUse,
+    ModelsInUseRequest,
     MoveTaskRequest,
     MyTaskNote,
     MyTaskRequest,
@@ -862,6 +869,8 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "inbox": _filtered_project_resource,
     "search": _filtered_project_resource,
     "list_agents": _filtered_project_resource,
+    "model_activity": _filtered_project_resource,
+    "models_in_use": _anywhere_resource,
     "list_projects": _anywhere_resource,
     **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
 }
@@ -1437,6 +1446,29 @@ class Orch(AppPlugin[OrchSettings]):
                 cli=CLISpec(path=_AGENTS, options={"project": "--project"}),
             ),
             cls.operation(
+                "models_in_use",
+                title="The models in use",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "models")),
+            ),
+            cls.operation(
+                "model_activity",
+                title="One model's activity",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(
+                    path=("orch", "models", "show"),
+                    arguments=("model",),
+                    options={
+                        "provider": "--provider",
+                        "project": "--project",
+                        "kind": "--kind",
+                        "since": "--since",
+                        "limit": "--limit",
+                        "offset": "--offset",
+                    },
+                ),
+            ),
+            cls.operation(
                 "usage",
                 title="What each agent has left",
                 # (Not read-only: a crossing publishes an event and may raise a To action (27.15).)
@@ -1727,6 +1759,265 @@ class Orch(AppPlugin[OrchSettings]):
             else ""
         )
         return Agents(items=items, note=note)
+
+    async def models_in_use(self, request: ModelsInUseRequest) -> ModelsInUse:
+        """The models in use: every model with an activity row or an agent on it, how many open
+        tasks run on it now, and when it was last used. Each kind is read once, not once per
+        model."""
+        service = self._permission_service()
+        visibility = await _visibility_for(service)
+        sessions = await self.records.list(stored.AgentSession, RecordQuery())
+        chats = await self.records.list(stored.Chat, RecordQuery())
+        tasks = await self.records.list(stored.Task, RecordQuery())
+        agents = await stored.AgentRecords(self.records).agents()
+        who = _caller()
+
+        running: dict[models_seen.ModelRef, int] = {}
+        last_used: dict[models_seen.ModelRef, datetime] = {}
+
+        def touch(ref: models_seen.ModelRef, when: datetime | None = None) -> None:
+            running.setdefault(ref, 0)
+            last = last_used.get(ref)
+            if when is not None and (last is None or when > last):
+                last_used[ref] = when
+
+        by_agent: dict[str, list[stored.AgentSession]] = {}
+        for session in sessions:
+            by_agent.setdefault(session.agent, []).append(session)
+        sessions_of = stored.SessionRecords(self.records)
+        for agent in sorted(agents, key=lambda one: one.name):
+            if (
+                not visibility.full
+                and agent.projects
+                and not (visibility.projects & set(agent.projects))
+            ):
+                continue
+            own = sorted(by_agent.get(agent.name, []), key=lambda one: one.created_at, reverse=True)
+            current = sessions_of.current_or_waiting_in(own)
+            model = current.model if current is not None and current.model else agent.model
+            if agent.model:
+                touch(models_seen.model_ref(agent.model))
+            if model:
+                touch(models_seen.model_ref(model))
+            if not model:
+                continue
+            ref = models_seen.model_ref(model)
+            assigned = [
+                one
+                for one in tasks
+                if one.assignee == agent.name
+                and one.state == IN_PROGRESS
+                and (not one.project or visibility.reads(one.project))
+            ]
+            if assigned:
+                opens = await self._open_tasks(agent, assigned)
+                running[ref] = running.get(ref, 0) + len(opens)
+
+        for session in sessions:
+            project = session.project
+            if project and not visibility.reads(project):
+                continue
+            for value in (session.model, session.switched_from):
+                if value:
+                    touch(models_seen.model_ref(value), session.updated_at)
+
+        for chat in chats:
+            if not _chat_visible(chat, who) or not chat.model:
+                continue
+            touch(models_seen.model_ref(chat.model), chat.updated_at)
+
+        rows = [
+            ModelInUse(
+                provider=ref.provider,
+                name=ref.name,
+                running=running.get(ref, 0),
+                last_used=last_used.get(ref),
+            )
+            for ref in sorted(running, key=lambda one: (one.provider, one.name))
+        ]
+        return ModelsInUse(models=rows)
+
+    async def model_activity(self, request: ModelActivityRequest) -> ModelActivity:
+        """One model's activity: the open tasks of agents whose current model it is (`now`), and
+        the recent tasks, chats and comment answers that used it, newest first. Never a
+        transcript, a prompt or an answer: only each row's title and its link."""
+        service = self._permission_service()
+        visibility = await _visibility_for(service)
+        ref = models_seen.model_ref(request.model, request.provider)
+        sessions = await self.records.list(stored.AgentSession, RecordQuery())
+        chats = await self.records.list(stored.Chat, RecordQuery())
+        tasks = await self.records.list(stored.Task, RecordQuery())
+        agents = await stored.AgentRecords(self.records).agents()
+        who = _caller()
+        by_task = {(one.project, one.key): one for one in tasks}
+
+        def visible_project(project: str) -> bool:
+            if request.project is not None and project != request.project:
+                return False
+            return not project or visibility.reads(project)
+
+        by_agent: dict[str, list[stored.AgentSession]] = {}
+        for session in sessions:
+            by_agent.setdefault(session.agent, []).append(session)
+        sessions_of = stored.SessionRecords(self.records)
+        now_rows: list[ModelActivityRow] = []
+        now_keys: set[tuple[str, str]] = set()
+        if request.kind in (None, "task"):
+            for agent in sorted(agents, key=lambda one: one.name):
+                if (
+                    not visibility.full
+                    and agent.projects
+                    and not (visibility.projects & set(agent.projects))
+                ):
+                    continue
+                own = sorted(
+                    by_agent.get(agent.name, []), key=lambda one: one.created_at, reverse=True
+                )
+                current = sessions_of.current_or_waiting_in(own)
+                model = current.model if current is not None and current.model else agent.model
+                if not model or models_seen.model_ref(model) != ref:
+                    continue
+                assigned = [
+                    one
+                    for one in tasks
+                    if one.assignee == agent.name
+                    and one.state == IN_PROGRESS
+                    and visible_project(one.project)
+                ]
+                for open_task in await self._open_tasks(agent, assigned):
+                    if not visible_project(open_task.project):
+                        continue
+                    now_keys.add((open_task.project, open_task.key))
+                    task = by_task.get((open_task.project, open_task.key))
+                    match = next(
+                        (
+                            one
+                            for one in own
+                            if one.task == open_task.key
+                            and one.project in (open_task.project, "")
+                            and one.state is not SessionState.ENDED
+                        ),
+                        None,
+                    )
+                    if match is None:
+                        match = next(
+                            (
+                                one
+                                for one in own
+                                if one.task == open_task.key
+                                and one.project in (open_task.project, "")
+                            ),
+                            None,
+                        )
+                    now_rows.append(
+                        ModelActivityRow(
+                            kind="task",
+                            title=task.title if task is not None else open_task.title,
+                            project=open_task.project,
+                            key=open_task.key,
+                            agent=agent.name,
+                            state=open_task.state,
+                            start=open_task.since,
+                            turns=match.turns if match is not None else 0,
+                            tokens=(match.tokens_in + match.tokens_out if match is not None else 0),
+                            cost=match.cost if match is not None else None,
+                        )
+                    )
+
+        recent: list[ModelActivityRow] = []
+        if request.kind in (None, "task"):
+            for session in sessions:
+                project = session.project
+                if request.project is not None and project != request.project:
+                    continue
+                if project and not visibility.reads(project):
+                    continue
+                task = by_task.get((project, session.task))
+                if task is None and not project:
+                    task = next(
+                        (one for (_, key), one in by_task.items() if key == session.task), None
+                    )
+                shown_project = task.project if task is not None else project
+                if request.project is not None and shown_project != request.project:
+                    continue
+                if (shown_project, session.task) in now_keys:
+                    continue
+                ended = session.state in (
+                    SessionState.ENDED,
+                    SessionState.FAILED,
+                    SessionState.LIMITED,
+                )
+                for index, value in enumerate((session.model, session.switched_from)):
+                    if not value or models_seen.model_ref(value) != ref:
+                        continue
+                    end = (
+                        (session.switched_at or session.updated_at)
+                        if index == 1
+                        else (session.updated_at if ended else None)
+                    )
+                    recent.append(
+                        ModelActivityRow(
+                            kind="task",
+                            title=task.title if task is not None else session.task,
+                            project=shown_project,
+                            key=session.task,
+                            agent=session.agent,
+                            state=session.state.value,
+                            start=session.created_at,
+                            end=end,
+                            turns=session.turns,
+                            tokens=session.tokens_in + session.tokens_out,
+                            cost=session.cost,
+                        )
+                    )
+
+        if request.kind in (None, "chat") and request.project is None:
+            for chat in chats:
+                if (
+                    not _chat_visible(chat, who)
+                    or not chat.model
+                    or models_seen.model_ref(chat.model) != ref
+                ):
+                    continue
+                ended = chat.state in (SessionState.ENDED, SessionState.FAILED)
+                recent.append(
+                    ModelActivityRow(
+                        kind="chat",
+                        title=chat.title,
+                        project="",
+                        key=str(chat.id),
+                        agent=chat.owner,
+                        state=chat.state.value,
+                        start=chat.created_at,
+                        end=chat.updated_at if ended else None,
+                        turns=chat.turns,
+                        tokens=chat.tokens_in + chat.tokens_out,
+                        cost=chat.cost,
+                    )
+                )
+
+        if request.kind is not None:
+            recent = [row for row in recent if row.kind == request.kind]
+        if request.since is not None:
+            since = request.since
+            recent = [
+                row
+                for row in recent
+                if (when := row.end or row.start) is not None and when >= since
+            ]
+        recent.sort(
+            key=lambda row: (
+                row.end or row.start or datetime.min.replace(tzinfo=UTC),
+                row.kind,
+                row.key,
+            ),
+            reverse=True,
+        )
+        recent = recent[request.offset : request.offset + request.limit]
+        now_rows.sort(
+            key=lambda row: (row.start or datetime.min.replace(tzinfo=UTC), row.key), reverse=True
+        )
+        return ModelActivity(now=now_rows, recent=recent)
 
     async def get_agent(self, request: GetAgentRequest) -> AgentInfo:
         """One agent, with its queue, its current session and the agents that report to it.
@@ -5506,6 +5797,21 @@ def _name_of(who: Caller | None) -> str:
     if names.is_person(person.name):
         return names.handle(person.name) or "owner"
     return person.name
+
+
+def _chat_visible(chat: stored.Chat, who: Caller | None) -> bool:
+    """Whether `who` may see `chat` in a list: udl's owner, a hub admin, the chat's own token or
+    the person it belongs to (as `chat_list` and `chat_for` decide)."""
+    if who is None or who.is_owner or who.is_hub_admin:
+        return True
+    if who.is_chat and who.chat == chat.id:
+        return True
+    person = _behind(who)
+    if person is not None and person.kind is principals.PrincipalKind.USER:
+        handle = _name_of(person)
+        if handle != "owner" and chat.owner == names.make(handle):
+            return True
+    return False
 
 
 async def chat_for(

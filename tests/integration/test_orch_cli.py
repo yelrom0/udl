@@ -23,7 +23,14 @@ from udl.config import Settings
 from udl.core.service import UDLService
 from udl.interfaces.cli.app import app
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.records import ProjectRecords, StateChange, TaskRecords
+from udl.plugins.apps.orch.records import (
+    Agent,
+    AgentRecords,
+    Chat,
+    ProjectRecords,
+    StateChange,
+    TaskRecords,
+)
 from udl.plugins.registry import PluginRegistry
 
 PULL = "https://github.com/yelrom0/udl/pull/57"
@@ -328,3 +335,50 @@ async def test_the_cli_prints_a_project_s_progress(tmp_path: Path) -> None:
     assert progress["models"][0]["hours_per_point"] == {"hours": 1.0, "source": "default"}
     assert progress["recent"][0]["actual"] == "PT2H"
     assert progress["recent"][0]["estimate"] == "PT1H"  # (one point at that rate)
+
+
+async def test_the_cli_lists_models_in_use_and_shows_one_models_activity(tmp_path: Path) -> None:
+    settings = Settings.load(config(tmp_path))
+    plugins = PluginRegistry.discover(builtin_only=True)
+    async with UDLService(settings, registry=plugins) as service:
+        await service.call("orch_set_project", {"name": "udl", "title": "udl"})
+        records = AppRecords(service.db)
+        await AgentRecords(records).save_agent(
+            Agent(name="doer", title="doer", runner="fake", model="openrouter/deepseek/x")
+        )
+        await records.save(
+            Chat(
+                owner="user:owner",
+                runner="fake",
+                model="openrouter/deepseek/x",
+                title="A chat about the board",
+            )
+        )
+
+    runner = CliRunner(env={"COLUMNS": "200"})
+    listed = await asyncio.to_thread(
+        runner.invoke,
+        app,
+        ["--config", str(config(tmp_path)), "orch", "models", "--json"],
+    )
+    assert listed.exit_code == 0, listed.output
+    models = json.loads(listed.stdout)["models"]
+    assert [(one["provider"], one["name"]) for one in models] == [("openrouter", "deepseek/x")]
+
+    shown = await asyncio.to_thread(
+        runner.invoke,
+        app,
+        [
+            "--config",
+            str(config(tmp_path)),
+            "orch",
+            "models",
+            "show",
+            "openrouter/deepseek/x",
+            "--json",
+        ],
+    )
+    assert shown.exit_code == 0, shown.output
+    activity = json.loads(shown.stdout)
+    assert activity["now"] == []
+    assert [row["title"] for row in activity["recent"]] == ["A chat about the board"]

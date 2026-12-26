@@ -16,6 +16,7 @@ it is given are the project's own text.
 import string
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Protocol, Self, get_args
 from uuid import UUID
@@ -2698,3 +2699,86 @@ class AddNoteRequest(_Model):
     """What kind of note it is (not `system`: that is udl's own)."""
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""
+
+
+type ActivityKind = Literal["task", "chat", "comment"]
+"""What a row of a model's activity is: a task's session, a chat, or a comment's answer."""
+
+
+class ModelActivityRequest(_Model):
+    """One model's activity: what runs on it now, and the recent history that used it."""
+
+    model: str = Field(min_length=1, max_length=300)
+    """The model: its id (`openrouter/deepseek/x`) or its name with `provider`."""
+    provider: str | None = Field(default=None, max_length=100)
+    """Its provider, when the model is given as the provider's own name (`deepseek/x`)."""
+    project: Name | None = None
+    """Only rows of this project (None: every project the caller may read)."""
+    kind: ActivityKind | None = None
+    """Only rows of this kind (None: all three)."""
+    since: AwareDatetime | None = None
+    """Only rows that ended (or started) at or after this time."""
+    limit: int = Field(default=50, ge=1, le=200)
+    """How many recent rows to answer (default 50)."""
+    offset: int = Field(default=0, ge=0)
+    """How many recent rows to skip."""
+
+
+class ModelActivityRow(_Model):
+    """One task, chat or comment answer that used a model."""
+
+    kind: ActivityKind
+    """What it is."""
+    title: str = ""
+    """Its title (a task's title, a chat's title, or a comment's item)."""
+    project: str = ""
+    """The project it belongs to (empty for a chat)."""
+    key: str
+    """Its key: a task's key, a chat's id, or a comment's item key."""
+    agent: str = ""
+    """The agent that ran on the model, or the person a chat belongs to."""
+    state: str = ""
+    """Where it is (a task's open state or a session's, or a chat's state)."""
+    start: AwareDatetime | None = None
+    """When it started."""
+    end: AwareDatetime | None = None
+    """When it ended, when it has."""
+    turns: NonNegativeInt = 0
+    """How many turns it had."""
+    tokens: NonNegativeInt = 0
+    """Tokens it sent and received together, when known."""
+    cost: Decimal | None = None
+    """What it cost, when known."""
+
+
+class ModelActivity(_Model):
+    """What is running on a model now, and the recent history that used it."""
+
+    now: list[ModelActivityRow] = Field(default_factory=list[ModelActivityRow])
+    """The open tasks of agents whose current model it is."""
+    recent: list[ModelActivityRow] = Field(default_factory=list[ModelActivityRow])
+    """Recent tasks, chats and comment answers that used it, newest first."""
+
+
+class ModelsInUseRequest(_Model):
+    """The models in use: those with a row or an agent on them."""
+
+
+class ModelInUse(_Model):
+    """One model with activity or an agent on it."""
+
+    provider: str
+    """Its provider (empty when the model id has no prefix)."""
+    name: str
+    """Its name within the provider."""
+    running: NonNegativeInt = 0
+    """How many open tasks are on it now."""
+    last_used: AwareDatetime | None = None
+    """When it was last used, when there is a row for it."""
+
+
+class ModelsInUse(_Model):
+    """Every model with a row or an agent on it, by provider and name."""
+
+    models: list[ModelInUse] = Field(default_factory=list[ModelInUse])
+    """The models, in a stable order."""

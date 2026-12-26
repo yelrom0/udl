@@ -681,6 +681,8 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "orch_add_note": False,
         "orch_import_plan": True,
         "orch_list_agents": False,
+        "orch_models_in_use": False,
+        "orch_model_activity": False,
         "orch_usage": False,
         "orch_get_agent": False,
         "orch_set_agent": False,
