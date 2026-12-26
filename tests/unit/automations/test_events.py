@@ -50,6 +50,7 @@ UDL_TYPES = {
     "schedule.fired",
     "people.group.changed",
     "people.access.changed",
+    "automation.owner.missing",
 }
 
 

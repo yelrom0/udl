@@ -22,12 +22,16 @@ to the humans at the top. `close()` is for a question nobody answers, with what 
 # System Imports
 import logging
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 # Package Imports
 from pydantic import BaseModel
 
 # Local Imports
 from udl.clock import Clock
+
+if TYPE_CHECKING:
+    from udl.core.service import UDLService
 from udl.db.records import Record
 from udl.errors import DoesNotExist, InUse, NotAllowed
 from udl.plugins.apps.orch import queue as queues
@@ -101,6 +105,7 @@ async def ask(
     features: Sequence[str] = (),
     asked_by: str = "",
     clock: Clock | None = None,
+    service: UDLService | None = None,
 ) -> Question:
     """Ask `title` in `task`, of the asker's manager when that manager may answer and of the
     humans otherwise. A blocking question moves `task` to `blocked`, in the same write — and its
@@ -125,7 +130,7 @@ async def ask(
             ),
         )
     named = await _named(questions, project=project, tasks=tasks, features=features)
-    to = await route(questions, asked_by=asked_by)
+    to = await route(questions, asked_by=asked_by, service=service)
     number = await Counters(questions.records).claim(project, QUESTIONS)
     asked = Question(
         project=project,
@@ -188,6 +193,7 @@ async def block(
     reason: str,
     asked_by: str = "",
     clock: Clock | None = None,
+    service: UDLService | None = None,
 ) -> Question:
     """`ask()`, blocking: only a person can do this (the card's `orch_block`)."""
     return await ask(
@@ -199,14 +205,17 @@ async def block(
         blocking=True,
         asked_by=asked_by,
         clock=clock,
+        service=service,
     )
 
 
-async def route(questions: QuestionRecords, *, asked_by: str) -> str:
+async def route(
+    questions: QuestionRecords, *, asked_by: str, service: UDLService | None = None
+) -> str:
     """Who a question asked by `asked_by` goes to: its manager when that manager is one and may
     answer, and the humans otherwise."""
     asker = await AgentRecords(questions.records).agent(asked_by) if asked_by else None
-    return await _up_from(questions, asker)
+    return await _up_from(questions, asker, service=service)
 
 
 async def answer(
@@ -282,6 +291,7 @@ async def escalate(
     key: str,
     why: str = "",
     by: Principal | None = None,
+    service: UDLService | None = None,
 ) -> Question:
     """Pass the question up: to the manager's manager when that one may answer, and to the humans
     at the top. A blocked task stays blocked (it still waits for the answer).
@@ -302,7 +312,7 @@ async def escalate(
     asked_of = await agents.agent(found.to)
     if asked_of is None:
         raise DoesNotExist(f"There is no agent called {found.to!r} to pass {key!r} up from")
-    up = await _up_from(questions, asked_of)
+    up = await _up_from(questions, asked_of, service=service)
     said = why or f"Passed up to {up}."
     author = (by.who if by is not None else "") or "udl"
     saved = await questions.records.save_all(
@@ -349,9 +359,13 @@ async def named(questions: QuestionRecords, question: Question) -> list[_Named]:
     return found
 
 
-async def _up_from(questions: QuestionRecords, agent: Agent | None) -> str:
+async def _up_from(
+    questions: QuestionRecords, agent: Agent | None, *, service: UDLService | None = None
+) -> str:
     """Who is above `agent`: its manager when that one is a manager with `answer`, else up its
     own managers to the first that may, and the humans at the top."""
+    from udl.plugins.apps.orch.agents import powers_of
+
     agents = AgentRecords(questions.records)
     seen: set[str] = set()
     found = agent
@@ -362,7 +376,12 @@ async def _up_from(questions: QuestionRecords, agent: Agent | None) -> str:
         manager = await agents.agent(found.manager)
         if manager is None:
             break
-        if manager.role == "manager" and manager.powers().answer:
+        may_answer = (
+            (await powers_of(service, manager)).answer
+            if service is not None
+            else manager.powers().answer
+        )
+        if manager.role == "manager" and may_answer:
             return manager.name
         found = manager
     return HUMANS
