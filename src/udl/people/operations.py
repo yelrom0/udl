@@ -22,10 +22,12 @@ from pydantic import (
     field_validator,
 )
 
-# Local Imports
 from udl.audit.keys import AuditAcceptedKey
 from udl.audit_choices import AuditChoices
 from udl.auth.addresses import locked_address
+
+# Local Imports
+from udl.core.markdown import Markdown
 from udl.core.operations import ui_field
 from udl.hub.records import WorkspaceName
 from udl.people.policy import Statement
@@ -712,7 +714,7 @@ class GroupSummary(_Frozen):
     workspace: WorkspaceName = Field(description="The workspace it belongs to.")
     name: GroupName = Field(description="Its name, unique in the workspace.")
     title: str = Field(default="", description="Its title.")
-    description: str = Field(default="", description="What it is for.")
+    description: Markdown = Field(default="", description="What it is for.")
     managed_by: GroupProvider = Field(description="Who manages it: people or `provider:<name>`.")
     members: list[GroupMemberName] = Field(
         default_factory=list, description="Its members: `user:<handle>` or `agent:<name>`."
@@ -742,7 +744,7 @@ class SetGroupRequest(_Frozen):
     title: str | None = Field(
         default=None, description="Its title.", json_schema_extra=ui_field(label="Title")
     )
-    description: str | None = Field(
+    description: Markdown | None = Field(
         default=None, description="What it is for.", json_schema_extra=ui_field(label="Description")
     )
 
@@ -810,7 +812,7 @@ class RoleSummary(_Frozen):
 
     name: RoleName = Field(description="The role's name.")
     title: str = Field(default="", description="Its title.")
-    description: str = Field(default="", description="What it is for.")
+    description: Markdown = Field(default="", description="What it is for.")
     built_in: bool = Field(description="Whether it is one of udl's built-in roles.")
     statements: list[Statement] = Field(
         default_factory=lambda: list[Statement](),
@@ -834,7 +836,7 @@ class SetRoleRequest(_Frozen):
     title: str | None = Field(
         default=None, description="Its title.", json_schema_extra=ui_field(label="Title")
     )
-    description: str | None = Field(
+    description: Markdown | None = Field(
         default=None, description="What it is for.", json_schema_extra=ui_field(label="Description")
     )
     statements: list[Statement] = Field(
@@ -929,7 +931,7 @@ class AccessRuleSummary(_Frozen):
     workspace: WorkspaceName = Field(description="The workspace it is in.")
     subject: RoleSubject = Field(description="Who it is for: user:, agent: or group:.")
     statement: Statement = Field(description="The statement it adds.")
-    reason: str = Field(default="", description="Why it exists (required for a deny).")
+    reason: Markdown = Field(default="", description="Why it exists (required for a deny).")
     expires_at: AwareDatetime | None = Field(
         default=None, description="When the rule stops applying."
     )
@@ -944,7 +946,7 @@ class SetAccessRuleRequest(_Frozen):
         json_schema_extra=ui_field(label="Subject", placeholder="user:alice"),
     )
     statement: Statement = Field(description="The statement to add.")
-    reason: str = Field(
+    reason: Markdown = Field(
         default="",
         max_length=500,
         description="Why it exists: required for a deny, and shown to the person it denies.",

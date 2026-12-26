@@ -33,11 +33,13 @@ from pydantic import (
     model_validator,
 )
 
-# Local Imports
 from udl.automations.events import CUSTOM, Event, EventType, EventTypes
 from udl.automations.filters import FilterField, check
 from udl.automations.filters import matches as matches_filter
 from udl.config import Duration, format_duration
+
+# Local Imports
+from udl.core.markdown import Markdown
 from udl.db.models import JsonObject
 from udl.db.records import Name, Record
 from udl.errors import AlreadyExists, ConfigError
@@ -96,7 +98,7 @@ class Subscription(Record):
 
     name: Name
     """Its name."""
-    description: str = ""
+    description: Markdown = ""
     """What it is for."""
     events: Annotated[list[Glob], Field(min_length=1)]
     """The event types it wants, or globs of them (e.g. gmail.message.received, slack.*)."""

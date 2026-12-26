@@ -211,12 +211,8 @@ describe("a question's thread (29.7)", () => {
 			key: "Q-8",
 			outcome: "Patched it by hand",
 		});
-		expect(
-			await screen.findByText(
-				(_, element) =>
-					element?.tagName === "P" && element.textContent === "Closed: Patched it by hand",
-			),
-		).toBeTruthy();
+		expect(await screen.findByText(/Closed:/)).toBeTruthy();
+		expect(await screen.findByText("Patched it by hand")).toBeTruthy();
 		// (Closed: there is nothing to answer or follow up.)
 		expect(screen.queryByLabelText("Close with outcome")).toBeNull();
 	});

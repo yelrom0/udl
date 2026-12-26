@@ -49,9 +49,11 @@ from pydantic import (
     ValidationError,
 )
 
-# Local Imports
 from udl.automations.subscriptions import SCHEDULE_PREFIX
 from udl.config import Duration, format_duration
+
+# Local Imports
+from udl.core.markdown import Markdown
 from udl.db.models import JsonObject
 from udl.db.records import NAME_LENGTH, NAME_PATTERN, Record
 
@@ -362,7 +364,7 @@ class Schedule(Record):
 
     name: ScheduleName
     """Its name."""
-    description: str = ""
+    description: Markdown = ""
     """What it is for."""
     spec: ScheduleSpec
     """When it fires: {"cron": "0 8 * * 1-5"}, {"every": "15m", "start": ...} or {"at": ...}."""

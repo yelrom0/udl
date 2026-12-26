@@ -96,6 +96,7 @@
           "description": {
             "default": "",
             "description": "What it is for.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },
@@ -449,6 +450,7 @@
           "reason": {
             "default": "",
             "description": "Why it exists (required for a deny).",
+            "format": "markdown",
             "title": "Reason",
             "type": "string"
           },
@@ -882,6 +884,7 @@
           "description": {
             "default": "",
             "description": "What it is for.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },
@@ -3215,6 +3218,7 @@
           },
           "reason": {
             "description": "What is needed, and why the agent cannot do it itself.",
+            "format": "markdown",
             "title": "Reason",
             "type": "string"
           },
@@ -4194,6 +4198,7 @@
           },
           "body": {
             "description": "What they said.",
+            "format": "markdown",
             "title": "Body",
             "type": "string"
           },
@@ -5480,6 +5485,7 @@
           "reason": {
             "default": "",
             "description": "Why it is dropped.",
+            "format": "markdown",
             "title": "Reason",
             "type": "string"
           }
@@ -5782,6 +5788,7 @@
           "description": {
             "default": "",
             "description": "What it is.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },
@@ -6073,6 +6080,7 @@
           },
           "summary": {
             "description": "What it is.",
+            "format": "markdown",
             "title": "Summary",
             "type": "string"
           }
@@ -8375,6 +8383,7 @@
           },
           "body": {
             "description": "What to say.",
+            "format": "markdown",
             "title": "Body",
             "type": "string"
           },
@@ -8769,6 +8778,7 @@
           "body": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -9008,6 +9018,7 @@
           "description": {
             "default": "",
             "description": "What it is for.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },
@@ -10727,6 +10738,7 @@
           "body": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -15143,6 +15155,7 @@
           "body": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -17014,6 +17027,7 @@
           },
           "body": {
             "description": "What they said.",
+            "format": "markdown",
             "title": "Body",
             "type": "string"
           },
@@ -17081,6 +17095,7 @@
           "body": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -17435,6 +17450,7 @@
           "description": {
             "default": "",
             "description": "What it is for.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },
@@ -18239,6 +18255,7 @@
           "description": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -18580,6 +18597,7 @@
           },
           "description": {
             "description": "What it is for.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },
@@ -19603,6 +19621,7 @@
           "description": {
             "default": "",
             "description": "What it is for.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },
@@ -19682,6 +19701,7 @@
           "reason": {
             "default": "",
             "description": "Why it exists: required for a deny, and shown to the person it denies.",
+            "format": "markdown",
             "maxLength": 500,
             "title": "Reason",
             "type": "string",
@@ -19826,6 +19846,7 @@
           "description": {
             "default": "",
             "description": "What it is for.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },
@@ -20508,6 +20529,7 @@
           "description": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -21017,6 +21039,7 @@
           "description": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -21113,6 +21136,7 @@
           "description": {
             "default": "",
             "description": "What it is for.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },
@@ -21207,6 +21231,7 @@
           "description": {
             "default": "",
             "description": "What it is for.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },
@@ -22328,6 +22353,7 @@
           "reason": {
             "default": "",
             "description": "Why it was stopped (kept in the job's `why`).",
+            "format": "markdown",
             "title": "Reason",
             "type": "string"
           }
@@ -22379,6 +22405,7 @@
           "reason": {
             "default": "",
             "description": "Why it was stopped.",
+            "format": "markdown",
             "title": "Reason",
             "type": "string"
           },
@@ -22605,6 +22632,7 @@
           "description": {
             "default": "",
             "description": "What it is for.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },

@@ -531,6 +531,7 @@ describe("a markdown field in a generated page (45.31)", () => {
 		expect(container.querySelector(".udl-md")?.className).toContain("udl-md-lines-3");
 		expect(container.querySelector(".udl-md")?.className).toContain("udl-md-compact");
 		expect(container.querySelector("pre")).toBeNull();
+		expect(container.textContent).not.toContain("echo hi");
 	});
 
 	it("is full style when one record is shown alone", async () => {

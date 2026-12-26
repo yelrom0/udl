@@ -35,8 +35,10 @@ from uuid import UUID
 # Package Imports
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, NonNegativeInt
 
-# Local Imports
 from udl.config import PersonMode
+
+# Local Imports
+from udl.core.markdown import Markdown
 from udl.db.models import JsonObject, utcnow
 from udl.db.records import Record, RecordScope, SyncRule
 from udl.errors import ConfigError, ErrorCode, ErrorInfo, PluginError
@@ -122,7 +124,7 @@ class EventField(BaseModel):
     """What its text is, e.g. date-time (compared as times) or uuid."""
     items: str | None = None
     """An array's items' JSON type."""
-    description: str = ""
+    description: Markdown = ""
     """What it is."""
     optional: bool = False
     """Whether an event may lack it (a filter on it then does not match, unless under not)."""
@@ -141,7 +143,7 @@ class EventTypeInfo(BaseModel):
 
     name: str
     """The type's name (custom.* stands for every custom.<name>)."""
-    summary: str
+    summary: Markdown
     """What it is."""
     source: str
     """What publishes it: udl, or the plugin that adds it."""

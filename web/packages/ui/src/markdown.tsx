@@ -51,8 +51,7 @@ function previewOf(text: string): string {
 		}
 		kept.push(line);
 	}
-	const prose = kept.join("\n").trim();
-	return prose === "" ? "…" : prose;
+	return kept.join("\n").trim();
 }
 
 const COMMAND_LANGUAGES: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "shell", "console"]);

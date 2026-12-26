@@ -4800,6 +4800,7 @@ export interface components {
             default_model?: string | null;
             /**
              * Description
+             * Format: markdown
              * @description What it is for.
              * @default
              */
@@ -5017,6 +5018,7 @@ export interface components {
             id: string;
             /**
              * Reason
+             * Format: markdown
              * @description Why it exists (required for a deny).
              * @default
              */
@@ -5254,6 +5256,7 @@ export interface components {
             created_at: string;
             /**
              * Description
+             * Format: markdown
              * @description What it is for.
              * @default
              */
@@ -6518,6 +6521,7 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
             /**
              * Reason
+             * Format: markdown
              * @description What is needed, and why the agent cannot do it itself.
              */
             reason: string;
@@ -7089,6 +7093,7 @@ export interface components {
             author: string;
             /**
              * Body
+             * Format: markdown
              * @description What they said.
              */
             body: string;
@@ -7781,6 +7786,7 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
             /**
              * Reason
+             * Format: markdown
              * @description Why it is dropped.
              * @default
              */
@@ -7907,6 +7913,7 @@ export interface components {
             choices?: components["schemas"]["JsonValue"][] | null;
             /**
              * Description
+             * Format: markdown
              * @description What it is.
              * @default
              */
@@ -8082,6 +8089,7 @@ export interface components {
             source: string;
             /**
              * Summary
+             * Format: markdown
              * @description What it is.
              */
             summary: string;
@@ -9380,6 +9388,7 @@ export interface components {
             account?: string | null;
             /**
              * Body
+             * Format: markdown
              * @description What to say.
              */
             body: string;
@@ -9760,6 +9769,7 @@ export interface components {
         GroupSummary: {
             /**
              * Description
+             * Format: markdown
              * @description What it is for.
              * @default
              */
@@ -14305,6 +14315,7 @@ export interface components {
             author: string;
             /**
              * Body
+             * Format: markdown
              * @description What they said.
              */
             body: string;
@@ -14569,6 +14580,7 @@ export interface components {
             built_in: boolean;
             /**
              * Description
+             * Format: markdown
              * @description What it is for.
              * @default
              */
@@ -15210,6 +15222,7 @@ export interface components {
             data: components["schemas"]["JsonObject"];
             /**
              * Description
+             * Format: markdown
              * @description What it is for.
              */
             description: string;
@@ -15843,6 +15856,7 @@ export interface components {
             default_model?: string | null;
             /**
              * Description
+             * Format: markdown
              * @description What it is for.
              * @default
              */
@@ -15881,6 +15895,7 @@ export interface components {
             expires_at?: string | null;
             /**
              * Reason
+             * Format: markdown
              * @description Why it exists: required for a deny, and shown to the person it denies.
              * @default
              */
@@ -15949,6 +15964,7 @@ export interface components {
             access?: string[];
             /**
              * Description
+             * Format: markdown
              * @description What it is for.
              * @default
              */
@@ -16441,6 +16457,7 @@ export interface components {
             data?: components["schemas"]["JsonObject"];
             /**
              * Description
+             * Format: markdown
              * @description What it is for.
              * @default
              */
@@ -16500,6 +16517,7 @@ export interface components {
             actions: components["schemas"]["Name"][];
             /**
              * Description
+             * Format: markdown
              * @description What it is for.
              * @default
              */
@@ -17077,6 +17095,7 @@ export interface components {
             job: string;
             /**
              * Reason
+             * Format: markdown
              * @description Why it was stopped (kept in the job's `why`).
              * @default
              */
@@ -17113,6 +17132,7 @@ export interface components {
         StopTestRequest: {
             /**
              * Reason
+             * Format: markdown
              * @description Why it was stopped.
              * @default
              */
@@ -17244,6 +17264,7 @@ export interface components {
             created_at: string;
             /**
              * Description
+             * Format: markdown
              * @description What it is for.
              * @default
              */

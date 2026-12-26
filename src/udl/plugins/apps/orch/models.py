@@ -1416,7 +1416,7 @@ class DropActionRequest(_Model):
 
     key: Key
     """The action to drop (`A-<n>`)."""
-    reason: str = ""
+    reason: Markdown = ""
     """Why it is dropped."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
@@ -1561,7 +1561,7 @@ class BlockRequest(_Model):
 
     task: Key
     """The task that cannot go on."""
-    reason: str
+    reason: Markdown
     """What is needed, and why the agent cannot do it itself."""
     project: Name | None = None
     """The project it is in (None: the only one, while udl has one)."""
@@ -1807,7 +1807,7 @@ class StopGateRequest(_Model):
 
     job: UUID
     """The job's id."""
-    reason: str = ""
+    reason: Markdown = ""
     """Why it was stopped (kept in the job's `why`)."""
 
 
@@ -1857,7 +1857,7 @@ class StopTestRequest(_Model):
 
     test: UUID
     """udl's id for it."""
-    reason: str = ""
+    reason: Markdown = ""
     """Why it was stopped."""
 
 

@@ -28,7 +28,6 @@ from pydantic import (
     model_validator,
 )
 
-# Local Imports
 from udl.automations.events import CUSTOM_PREFIX, EventRecord, EventStatus, EventTypes
 from udl.automations.filters import Filter, FilterField, shorthand
 from udl.automations.runs import ActionRun, RunStatus
@@ -49,6 +48,9 @@ from udl.automations.schedules import (
 )
 from udl.automations.subscriptions import Glob, Subscription, Throttle
 from udl.config import Duration
+
+# Local Imports
+from udl.core.markdown import Markdown
 from udl.db.models import JsonObject
 from udl.db.records import Name
 from udl.errors import ErrorInfo
@@ -284,7 +286,7 @@ class RunRequest(_Frozen):
 
 
 class _SubscriptionFields(_Frozen):
-    description: str = ""
+    description: Markdown = ""
     """What it is for."""
     events: Annotated[list[Glob], Field(min_length=1)]
     """The event types it wants, or globs of them (e.g. gmail.message.received, custom.*)."""
@@ -415,7 +417,7 @@ def _some_time(timeout: timedelta) -> timedelta:
 
 
 class _ActionFields(_Frozen):
-    description: str = ""
+    description: Markdown = ""
     """What it is for."""
     plugin: str = Field(min_length=1)
     """Its kind: the action plugin that runs it (script, operation, webhook, emit, notify...:
@@ -574,7 +576,7 @@ class SetScheduleRequest(_Frozen):
 
     name: ScheduleName
     """Its name."""
-    description: str = ""
+    description: Markdown = ""
     """What it is for."""
     cron: CronText | None = None
     """A cron expression, in its time zone: five fields (minute hour day month weekday, e.g.
@@ -636,7 +638,7 @@ class ScheduleInfo(_Frozen):
     """Its name."""
     id: UUID
     """Its id."""
-    description: str
+    description: Markdown
     """What it is for."""
     spec: ScheduleSpec
     """When it fires: {"cron": ...}, {"every": ..., "start": ...} or {"at": ...}."""

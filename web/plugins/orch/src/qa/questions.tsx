@@ -23,12 +23,12 @@ export function AnsweredRow({ question }: { readonly question: Question }) {
 				{question.title}
 			</a>
 			{outcome !== "" && (
-				<p className="text-sm opacity-80">
+				<div className="text-sm opacity-80">
 					{question.answered_by !== null && question.answered_by !== ""
 						? `${question.answered_by}: `
 						: ""}
-					<Markdown inline text={outcome} />
-				</p>
+					<Markdown lines={3} text={outcome} />
+				</div>
 			)}
 		</li>
 	);

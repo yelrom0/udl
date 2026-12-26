@@ -627,9 +627,18 @@ describe("markdown in a list or table cell (45.31)", () => {
 		expect(container.textContent).not.toContain("echo hi");
 	});
 
-	it("shows an ellipsis when the preview is only a code block or table", () => {
+	it("draws nothing for a preview that is only a code block or a table", () => {
 		const { container } = render(<Markdown lines={3} text={"```\nonly code\n```"} />);
-		expect(container.textContent).toContain("…");
+		expect(container.querySelector(".udl-md")?.textContent).toBe("");
 		expect(container.querySelector("pre")).toBeNull();
+	});
+
+	it("clamps one, two or three lines and keeps the count within that range", () => {
+		const { container, rerender } = render(<Markdown lines={1} text="one line" />);
+		expect(container.querySelector(".udl-md")?.className).toContain("udl-md-lines-1");
+		rerender(<Markdown lines={2} text="one line" />);
+		expect(container.querySelector(".udl-md")?.className).toContain("udl-md-lines-2");
+		rerender(<Markdown lines={9} text="one line" />);
+		expect(container.querySelector(".udl-md")?.className).toContain("udl-md-lines-3");
 	});
 });

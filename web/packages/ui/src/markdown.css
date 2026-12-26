@@ -402,30 +402,27 @@
 	margin: 0;
 }
 
-.udl-md-lines {
-	position: relative;
+.udl-md.udl-md-lines {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
 	overflow: hidden;
 }
 
+.udl-md.udl-md-lines .contents > * {
+	display: block;
+}
+
 .udl-md-lines-1 {
-	max-height: 1.5em;
+	-webkit-line-clamp: 1;
+	line-clamp: 1;
 }
 
 .udl-md-lines-2 {
-	max-height: 3em;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
 }
 
 .udl-md-lines-3 {
-	max-height: 4.5em;
-}
-
-.udl-md-lines::after {
-	position: absolute;
-	right: 0;
-	bottom: 0;
-	padding-left: 0.75rem;
-	background: linear-gradient(to right, transparent, var(--color-base-100, #fff) 35%);
-	color: var(--udl-md-muted);
-	content: "…";
-	line-height: inherit;
+	-webkit-line-clamp: 3;
+	line-clamp: 3;
 }

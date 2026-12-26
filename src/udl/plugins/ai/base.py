@@ -38,8 +38,10 @@ from pydantic import (
     model_validator,
 )
 
-# Local Imports
 from udl.clock import Clock
+
+# Local Imports
+from udl.core.markdown import Markdown
 from udl.core.operations import ui_field
 from udl.db.models import JsonObject
 from udl.db.records import Name, Record
@@ -426,7 +428,7 @@ class AIProviderConnection(Record):
 
     name: Name
     """Its name."""
-    description: str = ""
+    description: Markdown = ""
     """What it is for."""
     plugin: Annotated[str, StringConstraints(min_length=1)]
     """Which provider plugin answers for it (its name, e.g. ollama)."""
