@@ -270,8 +270,10 @@ CANCEL_COOKIE_TIMEOUT: Final[float] = 0.5
 """After a cancel: how long saving the session cookies may take."""
 
 CANCEL_CLOSE_TIMEOUT: Final[float] = 1.5
-CANCEL_CLEANUP_GRACE: Final[float] = 2.5
 """After a cancel: how long Playwright gets to close before udl ends its driver and browser."""
+
+CANCEL_CLEANUP_GRACE: Final[float] = 2.5
+"""How long a cancelled browser call waits for its cleanup before leaving it in the background."""
 
 KILL_GRACE: Final[float] = 0.3
 """How long those processes get to end after SIGTERM before SIGKILL."""
@@ -334,17 +336,22 @@ def playwright_private(
     return driver, bool(getattr(manager, "_exit_was_called", False))
 
 
+def _exists(pid: int) -> bool:
+    """Whether the kernel says `pid` exists (PermissionError means it does)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def _alive(pid: int) -> bool:
     """Whether `pid` is still a running process (a zombie is not). Needs Linux's `/proc` for
     zombies; without it, asks the kernel whether the process exists."""
     if not Path("/proc").exists():
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-        return True
+        return _exists(pid)
     try:
         state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
     except OSError, IndexError:

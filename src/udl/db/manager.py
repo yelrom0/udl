@@ -329,6 +329,7 @@ class DBManager:
                 key=lambda record: (
                     getattr(record, field) is not None,
                     getattr(record, field),
+                    record.created_at,
                     record.id,
                 ),
                 reverse=True,

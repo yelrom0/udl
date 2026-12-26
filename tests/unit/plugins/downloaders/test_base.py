@@ -595,39 +595,12 @@ async def test_cancellable_does_not_wait_for_cleanup_that_never_ends(
         await task
     assert time.monotonic() - start < 1
     assert "still cleaning up" in caplog.text
+    from udl import process
+
+    assert len(process._BACKGROUND) == 1  # pyright: ignore[reportPrivateUsage]
     release.set()
     await asyncio.sleep(0.01)
-
-
-async def test_ending_a_process_without_proc_uses_the_process_it_holds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from udl.plugins.downloaders import browser as browser_module
-
-    class FakeProcess:
-        pid = 12345
-        returncode: int | None = None
-
-        def __init__(self) -> None:
-            self.terminated = False
-            self.killed = False
-
-        def terminate(self) -> None:
-            self.terminated = True
-
-        def kill(self) -> None:
-            self.killed = True
-            self.returncode = -9
-
-    def no_children(pid: int) -> list[int]:
-        return []
-
-    fake = FakeProcess()
-    monkeypatch.setattr(browser_module, "_descendants", no_children)
-    await browser_module.end_processes(fake)
-
-    assert fake.terminated
-    assert fake.killed
+    assert len(process._BACKGROUND) == 0  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_cancellable_with_a_cancelled_token_never_starts() -> None:

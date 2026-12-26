@@ -2614,8 +2614,8 @@ class ReportRecords:
         limit: int | None = None,
         offset: int = 0,
     ) -> list[AgentReport]:
-        """Reports newest first (created_at), for `project`, `projects` or all, paged by the
-        database; `until` keeps those whose `at` is before it."""
+        """Reports newest first by `at`, then `created_at` and id, for `project`, `projects`
+        or all, paged by the database; `until` keeps those whose `at` is before it."""
         query = self._query(
             project=project,
             projects=projects,

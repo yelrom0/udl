@@ -59,7 +59,7 @@ person's or a reviewer's mark, never an agent's own.
 
 A supervisor may write a **report** — a markdown summary of what is going on (up to 16 KiB) — for
 the project's dashboard: `udl orch report --text "..."` (MCP `orch_report`, with an optional
-`period_from`/`period_to`). `udl orch reports` lists them newest first, one project or every project
+`period_from`/`period_to`). `udl orch reports` lists them newest first by `at`, one project or every project
 the caller may read whole (`--project`, `--limit` up to 100, `--offset`, `--until`; the answer also
 has `newer` and `oldest_at` for the dashboard's date field); `udl orch reports rm <id>` deletes
 one, by its author or somebody who may write to its project. Reports are immutable; a new report

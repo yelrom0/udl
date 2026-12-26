@@ -18,7 +18,7 @@ import signal
 import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Final, Literal, overload
+from typing import Any, Final, Literal, overload
 
 # Package Imports
 from pydantic import BaseModel, ConfigDict
@@ -54,7 +54,7 @@ class CancelToken:
             raise Cancelled(message)
 
 
-_BACKGROUND: set[object] = set()
+_BACKGROUND: set[asyncio.Future[Any]] = set()
 """Tasks left behind after their cleanup grace, held until they end."""
 
 

@@ -733,6 +733,30 @@ async def test_records_are_listed_from_every_connection_newest_first(
     assert found == [newer]
 
 
+async def test_mirror_listing_sorts_by_field_then_created_at_then_id(
+    registry: PluginRegistry,
+) -> None:
+    async with make_manager(
+        registry,
+        conn("primary", 0, primary=True),
+        conn("mirror", 10),
+        write_policy=WritePolicy.ALL,
+    ) as db:
+        due = T0 + timedelta(days=1)
+        oldest, middle, newest = (
+            note("old", created_at=T0, due=due),
+            note("middle", created_at=T0 + timedelta(seconds=1), due=due),
+            note("new", created_at=T0 + timedelta(seconds=2), due=due),
+        )
+        for record in (oldest, middle, newest):
+            for name in ("primary", "mirror"):
+                await db.database(name).upsert_record(record)
+        with_mirror = await db.list_records(Note, RecordQuery(order_by="due"))
+        one = await db.database("primary").list_records(Note, RecordQuery(order_by="due"))
+
+    assert with_mirror == one == [newest, middle, oldest]
+
+
 async def test_one_live_database_counts_without_reading_ids(
     registry: PluginRegistry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
