@@ -414,7 +414,6 @@ describe("the bell follows changes in every workspace", () => {
 				configurable: true,
 			});
 		}
-
 	});
 });
 
