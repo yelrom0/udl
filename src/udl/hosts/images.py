@@ -354,7 +354,6 @@ def build_hash(
 
 
 _BUILD_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
-_BUILD_MEMORY_FLAGS: dict[tuple[str, str], str | None] = {}
 
 
 def _build_lock(host: str, key: str) -> asyncio.Lock:
@@ -367,17 +366,11 @@ def _build_lock(host: str, key: str) -> asyncio.Lock:
 
 async def _build_memory_flag(base: HostShell, engine: str) -> str | None:
     """How this host's builder takes a memory limit for a build, or None when it cannot."""
-    key = (base.host.name, engine)
-    if key in _BUILD_MEMORY_FLAGS:
-        return _BUILD_MEMORY_FLAGS[key]
     if engine.endswith("podman"):
-        flag: str | None = "--memory"
-    else:
-        helped = await base.run([engine, "build", "--help"], check=False)
-        text = (helped.stdout or "") + (helped.stderr or "")
-        flag = "--resource" if helped.returncode == 0 and "--resource" in text else None
-    _BUILD_MEMORY_FLAGS[key] = flag
-    return flag
+        return "--memory"
+    helped = await base.run([engine, "build", "--help"], check=False)
+    text = (helped.stdout or "") + (helped.stderr or "")
+    return "--resource" if helped.returncode == 0 and "--resource" in text else None
 
 
 async def ensure_built_image(

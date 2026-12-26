@@ -262,7 +262,7 @@ async def test_a_docker_build_has_the_guards_memory_when_the_builder_knows_it(
     assert "cannot limit" not in said
 
 
-async def test_a_docker_build_without_a_memory_limit_says_so_once(tmp_path: Path) -> None:
+async def test_a_docker_build_without_a_memory_limit_says_so_at_each_build(tmp_path: Path) -> None:
     repo, sha = _repo(tmp_path)
     folder = tmp_path / "bin"
     folder.mkdir()
@@ -314,7 +314,7 @@ async def test_a_docker_build_without_a_memory_limit_says_so_once(tmp_path: Path
     builds = [line for line in lines if line.startswith("build ") and "--help" not in line]
     assert len(builds) == 2
     assert all("--resource" not in line and "--memory" not in line for line in builds)
-    assert len([line for line in lines if line.startswith("build --help")]) == 1
+    assert len([line for line in lines if line.startswith("build --help")]) == 2
 
 
 async def test_a_podman_build_has_the_guards_memory_and_network(tmp_path: Path) -> None:
