@@ -15,6 +15,7 @@ a pull as a GhPull rather than as a dictionary. A test reaches it in-process, th
 """
 
 # System Imports
+import asyncio
 import base64
 import hashlib
 import json
@@ -33,6 +34,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
 
 # Local Imports
 from udl.db.models import JsonObject
@@ -178,6 +180,19 @@ class _Installation(TypedDict):
     suspended: bool
 
 
+class _Delayed:
+    """An ASGI app that waits `delay()` seconds before each HTTP call (a slow GitHub)."""
+
+    def __init__(self, app: Starlette, delay: Callable[[], float]) -> None:
+        self._app = app
+        self._delay = delay
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and self._delay() > 0:
+            await asyncio.sleep(self._delay())
+        await self._app(scope, receive, send)
+
+
 @dataclass
 class FakeGitHub:
     """A GitHub API with state: the repositories, their pulls, comments and checks.
@@ -207,6 +222,8 @@ class FakeGitHub:
     """Whether every call is 403 for want of permission (not the rate limit)."""
     refuse: bool = False
     """Whether every call fails as a connection that was refused."""
+    delay: float = 0.0
+    """How many seconds every answer waits before it is sent (0: at once)."""
     fail: dict[str, int] = field(default_factory=dict[str, int])
     """Statuses to force, by "METHOD /path" (e.g. "PUT /repos/a/b/pulls/7/merge": 409)."""
     link_base: str | None = None
@@ -225,6 +242,8 @@ class FakeGitHub:
         default_factory=dict[str, list[GhReviewComment]]
     )
     """The diff comments of each pull, by "owner/name#number"."""
+    reviews: dict[str, list[JsonObject]] = field(default_factory=dict[str, list[JsonObject]])
+    """The reviews of each pull, by "owner/name#number"."""
     checks: dict[str, list[GhCheckRun]] = field(default_factory=dict[str, list[GhCheckRun]])
     """The check runs of each commit, by "owner/name@sha"."""
     commits: dict[str, datetime] = field(default_factory=dict[str, datetime])
@@ -233,6 +252,18 @@ class FakeGitHub:
         default_factory=dict[str, GhCommit.Verification]
     )
     """GitHub's verification of each commit, by "owner/name@sha" (absent: GitHub said nothing)."""
+    commit_messages: dict[str, str] = field(default_factory=dict[str, str])
+    """A commit's message, by "owner/name@sha" (absent: a default message)."""
+    commit_authors: dict[str, str] = field(default_factory=dict[str, str])
+    """A commit's author, by "owner/name@sha" (absent: the fake's login)."""
+    _commit_urls: dict[str, str] = field(default_factory=dict[str, str])
+    """A commit's page, by "owner/name@sha"."""
+    issues: dict[str, JsonObject] = field(default_factory=dict[str, JsonObject])
+    """Issues, by "owner/name#number", as GitHub sends them."""
+    branch_heads: dict[str, dict[str, str]] = field(default_factory=dict[str, dict[str, str]])
+    """Branch heads, by repository and branch: "owner/name" -> branch -> sha."""
+    trees: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    """The files of a tree, by "owner/name@sha" (or "owner/name@branch")."""
     merged: list[str] = field(default_factory=list[str])
     """The pulls that were merged ("owner/name#number")."""
     reruns: list[str] = field(default_factory=list[str])
@@ -409,6 +440,56 @@ class FakeGitHub:
         assert found is not None, f"the fake has no pull {repo}#{number}"
         return found
 
+    def set_branch(self, repo: str, branch: str, sha: str, paths: list[str] | None = None) -> None:
+        """Let `branch` of `repo` be at `sha`, with its files `paths`."""
+        self.branch_heads.setdefault(repo, {})[branch] = sha
+        if paths is not None:
+            self.trees[f"{repo}@{sha}"] = list(paths)
+
+    def add_commit(
+        self,
+        repo: str,
+        sha: str,
+        *,
+        message: str = "",
+        author: str = "dev",
+        committed_at: datetime | None = None,
+        html_url: str | None = None,
+    ) -> None:
+        """Let `sha` be a commit of `repo`."""
+        self.commits[f"{repo}@{sha}"] = committed_at or datetime.now(UTC)
+        if message:
+            self.commit_messages[f"{repo}@{sha}"] = message
+        self.commit_authors[f"{repo}@{sha}"] = author
+        owner, _, name = repo.partition("/")
+        self.trees.setdefault(f"{repo}@{sha}", [])
+        self._commit_urls[f"{repo}@{sha}"] = (
+            html_url or f"https://github.com/{owner}/{name}/commit/{sha}"
+        )
+
+    def add_issue(
+        self,
+        repo: str,
+        number: int,
+        *,
+        title: str = "An issue",
+        body: str | None = "It says something.",
+        state: str = "open",
+        author: str = "dev",
+        updated_at: datetime | None = None,
+    ) -> None:
+        """Add an issue to `repo`."""
+        owner, _, name = repo.partition("/")
+        self.issues[_key(repo, number)] = {
+            "number": number,
+            "title": title,
+            "state": state,
+            "body": body,
+            "user": {"login": author, "id": 12},
+            "html_url": f"https://github.com/{owner}/{name}/issues/{number}",
+            "updated_at": (updated_at or datetime.now(UTC)).isoformat(),
+        }
+
     # -- the app -------------------------------------------------------------------------------
 
     def app(self) -> Starlette:
@@ -465,13 +546,33 @@ class FakeGitHub:
                     methods=["GET"],
                 ),
                 Route(
+                    "/repos/{owner}/{repo}/issues/{number:int}",
+                    self._issue,
+                    methods=["GET"],
+                ),
+                Route(
                     "/repos/{owner}/{repo}/issues/{number:int}/comments",
                     self._comments,
                     methods=["GET", "POST"],
                 ),
                 Route(
+                    "/repos/{owner}/{repo}/branches/{branch:path}",
+                    self._branch,
+                    methods=["GET"],
+                ),
+                Route(
+                    "/repos/{owner}/{repo}/git/trees/{ref:path}",
+                    self._tree,
+                    methods=["GET"],
+                ),
+                Route(
                     "/repos/{owner}/{repo}/pulls/{number:int}/comments",
                     self._review_comments,
+                    methods=["GET"],
+                ),
+                Route(
+                    "/repos/{owner}/{repo}/pulls/{number:int}/reviews",
+                    self._reviews,
                     methods=["GET"],
                 ),
                 Route(
@@ -488,7 +589,7 @@ class FakeGitHub:
         @asynccontextmanager
         async def factory(*, tool: str) -> AsyncGenerator[httpx.AsyncClient]:
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(self.app()),
+                transport=httpx.ASGITransport(_Delayed(self.app(), lambda: self.delay)),
                 base_url=BASE,
                 headers={"Accept": "application/vnd.github+json"},
             ) as client:
@@ -498,7 +599,10 @@ class FakeGitHub:
 
     def client(self) -> httpx.AsyncClient:
         """A bare httpx client of this fake (for a test that reads a response's headers)."""
-        return httpx.AsyncClient(transport=httpx.ASGITransport(self.app()), base_url=BASE)
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(_Delayed(self.app(), lambda: self.delay)),
+            base_url=BASE,
+        )
 
     # -- the endpoints -------------------------------------------------------------------------
 
@@ -718,7 +822,10 @@ class FakeGitHub:
 
     async def _one_pull(self, request: Request) -> Response:
         repo = self._name(request)
-        pull = self.pull_of(repo, int(request.path_params["number"]))
+        number = int(request.path_params["number"])
+        pull = next((item for item in self.pulls.get(repo, []) if item.number == number), None)
+        if pull is None:
+            return self._answer(request, 404, {"message": "Not Found"})
         if request.method == "PATCH":
             body = await self._read(request)
             # (`draft` is not a REST field: GitHub ignores one, and so does the fake, so a
@@ -760,14 +867,78 @@ class FakeGitHub:
     async def _commit(self, request: Request) -> Response:
         repo = self._name(request)
         sha = request.path_params["sha"]
-        if sha not in {pull.head.sha for pull in self.pulls.get(repo, [])}:
+        known = {pull.head.sha for pull in self.pulls.get(repo, [])}
+        if sha not in known and f"{repo}@{sha}" not in self.commits:
             return self._answer(request, 404, {"message": "Not Found"})
         committed = self.commits.get(f"{repo}@{sha}", datetime.now(UTC) - timedelta(minutes=1))
-        details: JsonObject = {"committer": {"date": committed.isoformat()}}
+        message = self.commit_messages.get(f"{repo}@{sha}", f"Commit {sha}")
+        author = self.commit_authors.get(f"{repo}@{sha}", self.login)
+        details: JsonObject = {
+            "message": message,
+            "author": {"name": author, "date": committed.isoformat()},
+            "committer": {"name": author, "date": committed.isoformat()},
+        }
         verification = self.verifications.get(f"{repo}@{sha}")
         if verification is not None:
             details["verification"] = _json(verification)
-        return self._answer(request, 200, {"sha": sha, "commit": details})
+        owner, _, name = repo.partition("/")
+        return self._answer(
+            request,
+            200,
+            {
+                "sha": sha,
+                "html_url": self._commit_urls.get(
+                    f"{repo}@{sha}", f"https://github.com/{owner}/{name}/commit/{sha}"
+                ),
+                "commit": details,
+            },
+        )
+
+    async def _issue(self, request: Request) -> Response:
+        repo = self._name(request)
+        number = int(request.path_params["number"])
+        found = self.issues.get(_key(repo, number))
+        if found is None:
+            pull = next((one for one in self.pulls.get(repo, []) if one.number == number), None)
+            if pull is None:
+                return self._answer(request, 404, {"message": "Not Found"})
+            found = {
+                "number": pull.number,
+                "title": pull.title,
+                "state": pull.state.value,
+                "body": pull.body,
+                "user": _json(pull.user),
+                "html_url": pull.html_url,
+                "updated_at": pull.updated_at.isoformat() if pull.updated_at else None,
+                "pull_request": {"url": pull.html_url},
+            }
+        return self._answer(request, 200, found)
+
+    async def _branch(self, request: Request) -> Response:
+        repo = self._name(request)
+        branch = request.path_params["branch"]
+        sha = self.branch_heads.get(repo, {}).get(branch)
+        if sha is None:
+            pull = next((one for one in self.pulls.get(repo, []) if one.head.ref == branch), None)
+            sha = pull.head.sha if pull is not None else None
+        if sha is None:
+            return self._answer(request, 404, {"message": "Not Found"})
+        return self._answer(request, 200, {"name": branch, "commit": {"sha": sha}})
+
+    async def _tree(self, request: Request) -> Response:
+        repo = self._name(request)
+        ref = request.path_params["ref"]
+        paths = self.trees.get(f"{repo}@{ref}")
+        if paths is None:
+            sha = self.branch_heads.get(repo, {}).get(ref)
+            if sha is not None:
+                paths = self.trees.get(f"{repo}@{sha}")
+        if paths is None:
+            return self._answer(request, 404, {"message": "Not Found"})
+        tree: list[JsonObject] = [
+            {"path": path, "type": "blob", "mode": "100644", "sha": "0" * 40} for path in paths
+        ]
+        return self._answer(request, 200, {"sha": ref, "tree": tree, "truncated": False})
 
     async def _check_runs(self, request: Request) -> Response:
         repo = self._name(request)
@@ -808,6 +979,12 @@ class FakeGitHub:
         number = int(request.path_params["number"])
         found = self.review_comments.get(_key(repo, number), [])
         return self._page(request, [_json(note) for note in found])
+
+    async def _reviews(self, request: Request) -> Response:
+        repo = self._name(request)
+        number = int(request.path_params["number"])
+        found = self.reviews.get(_key(repo, number), [])
+        return self._page(request, found)
 
     async def _rerun(self, request: Request) -> Response:
         repo = self._name(request)

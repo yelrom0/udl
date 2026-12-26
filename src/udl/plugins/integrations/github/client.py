@@ -56,13 +56,17 @@ from udl.errors import (
 )
 from udl.http import HttpClientFactory, api_client
 from udl.plugins.integrations.github.models import (
+    GhBranch,
     GhCheckRun,
     GhComment,
     GhCommit,
+    GhIssue,
     GhMerge,
     GhPull,
     GhRepo,
+    GhReview,
     GhReviewComment,
+    GhTree,
     GhUser,
 )
 
@@ -266,6 +270,19 @@ class GitHubClient:
         """One commit (GET /repos/{repo}/commits/{sha}): who committed it, and when."""
         return await self._get(f"/repos/{repo_name(repo)}/commits/{sha}", GhCommit)
 
+    async def get_issue(self, repo: str, number: int) -> GhIssue:
+        """One issue (GET /repos/{repo}/issues/{number})."""
+        return await self._get(f"/repos/{repo_name(repo)}/issues/{number}", GhIssue)
+
+    async def get_branch(self, repo: str, branch: str) -> GhBranch:
+        """One branch (GET /repos/{repo}/branches/{branch})."""
+        return await self._get(f"/repos/{repo_name(repo)}/branches/{branch}", GhBranch)
+
+    async def list_paths(self, repo: str, ref: str) -> GhTree:
+        """The files of a branch or commit (GET /repos/{repo}/git/trees/{ref}?recursive=1)."""
+        path = f"/repos/{repo_name(repo)}/git/trees/{ref}?recursive=1"
+        return await self._get(path, GhTree)
+
     async def pulls_if_changed(
         self, repo: str, *, state: PullStateFilter = "all", etag: str | None = None
     ) -> ChangedPulls:
@@ -351,6 +368,12 @@ class GitHubClient:
         if not found.merged:
             raise NotAllowed(f"GitHub did not merge the pull request ({found.message})")
         return found
+
+    async def list_reviews(self, repo: str, number: int) -> list[GhReview]:
+        """Every review of a pull request (GET /repos/{repo}/pulls/{number}/reviews)."""
+        path = f"/repos/{repo_name(repo)}/pulls/{number}/reviews"
+        answer, _ = await self._ask("GET", f"{self.base_url}{path}", params={"per_page": "100"})
+        return self._each(GhReview, answer, path)
 
     async def list_check_runs(self, repo: str, sha: str) -> list[GhCheckRun]:
         """Every check run of a commit (GET /repos/{repo}/commits/{sha}/check-runs), all its
@@ -756,7 +779,11 @@ def app_permissions(method: str, url: str) -> dict[str, str]:
         if rest == "/user" or (found is not None and rest == ""):
             return {"metadata": "read"}
         if rest.startswith("/pulls") or rest.startswith("/issues/"):
+            if rest.startswith("/issues/") and not rest.endswith("/comments"):
+                return {"issues": "read"}
             return {"pull_requests": "read"}
+        if rest.startswith("/branches/") or rest.startswith("/git/trees/"):
+            return {"contents": "read"}
         if rest.startswith("/commits/") and "/check-runs" in rest:
             return {"checks": "read"}
         if "/check-runs/" in rest and rest.endswith("/annotations"):

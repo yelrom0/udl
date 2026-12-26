@@ -159,6 +159,10 @@ __all__ = [
     "Principal",
     "Progress",
     "ProgressRequest",
+    "Reference",
+    "ReferenceKind",
+    "References",
+    "ReferencesRequest",
     "Project",
     "ProjectInfo",
     "Projects",
@@ -3497,3 +3501,69 @@ class ModelsInUse(_Model):
 
     models: list[ModelInUse] = Field(default_factory=list[ModelInUse])
     """The models, in a stable order."""
+
+
+ReferenceKind = Literal[
+    "task",
+    "feature",
+    "question",
+    "action",
+    "agent",
+    "pull",
+    "issue",
+    "commit",
+    "branch",
+    "file",
+]
+"""What a reference in a text points at (45.22)."""
+
+
+class ReferencesRequest(_Model):
+    """Asking what the references in a text point at."""
+
+    project: Name
+    """The project the text is in."""
+    repo: str | None = None
+    """The repo of the project the text is in (None: its only repo)."""
+    refs: list[str] = Field(default_factory=list[str])
+    """The reference texts found in the text, in order."""
+
+
+class Reference(_Model):
+    """One reference found in a text: what it is, where it is and what is known of it (45.22)."""
+
+    ref: str
+    """The text as it was found (a key, `#254`, a commit, a branch, a path)."""
+    kind: ReferenceKind
+    """What it points at."""
+    key: str
+    """Its own key or name: a task's key, a branch's name, a commit's sha, a file's path."""
+    title: str = ""
+    """What it is called, when known."""
+    state: str = ""
+    """Where it is, when known (a task's state, a pull's state, an agent's status)."""
+    url: str
+    """Where it is: a `udl:` URL for udl's own, a GitHub URL for GitHub's."""
+    project: str = ""
+    """The project it belongs to, when it is udl's own."""
+    summary: str | None = None
+    """The first 200 characters of its spec or text, as plain text."""
+    assignee: str | None = None
+    """Who it is assigned to, when known."""
+    size: Size | None = None
+    """How big it is, when sized."""
+    updated_at: AwareDatetime | None = None
+    """When it last changed, when known."""
+    checks: PullChecksWord | None = None
+    """How its pull's checks are, when it has one."""
+    review: PullReviewWord | None = None
+    """How its pull's review is, when known."""
+
+
+class References(_Model):
+    """What the references in a text point at (45.22)."""
+
+    project: Name
+    """The project the text is in."""
+    refs: list[Reference] = Field(default_factory=list[Reference])
+    """The references found, in the order they were asked for (missing ones are left out)."""

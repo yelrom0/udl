@@ -442,6 +442,16 @@ def test_every_known_github_call_has_a_permission_and_unknown_ones_are_refused()
         "pull_requests": "write",
         "contents": "write",
     }
+    assert app_permissions("GET", "https://api.github.com/repos/a/b/issues/1") == {"issues": "read"}
+    assert app_permissions("GET", "https://api.github.com/repos/a/b/issues/1/comments") == {
+        "pull_requests": "read"
+    }
+    assert app_permissions("GET", "https://api.github.com/repos/a/b/branches/main") == {
+        "contents": "read"
+    }
+    assert app_permissions("GET", "https://api.github.com/repos/a/b/git/trees/main") == {
+        "contents": "read"
+    }
     with pytest.raises(ConfigError):
         app_permissions("GET", "https://api.github.com/repos/a/b/unknown")
     with pytest.raises(ConfigError):
@@ -461,6 +471,10 @@ async def test_every_public_github_client_call_has_a_permission(
         "pulls_page": ("acme/widgets",),
         "get_pull": ("acme/widgets", 7),
         "get_commit": ("acme/widgets", "abc"),
+        "get_issue": ("acme/widgets", 1),
+        "get_branch": ("acme/widgets", "main"),
+        "list_paths": ("acme/widgets", "main"),
+        "list_reviews": ("acme/widgets", 7),
         "pulls_if_changed": ("acme/widgets", None),
         "open_pull": ("acme/widgets", "branch", "main", "Title"),
         "update_pull": ("acme/widgets", 7, "Title"),

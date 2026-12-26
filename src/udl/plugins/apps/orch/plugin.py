@@ -163,6 +163,7 @@ from udl.plugins.apps.orch.links import (
     canonical,
     event_url,
     pull_ref,
+    pull_state_of,
 )
 from udl.plugins.apps.orch.managers import in_subtree, managers_of
 from udl.plugins.apps.orch.merge import TASK_MERGED, TaskMerged, after_close, after_merge, order
@@ -292,6 +293,9 @@ from udl.plugins.apps.orch.models import (
     Readiness,
     ReadinessRequest,
     ReadyRequest,
+    Reference,
+    References,
+    ReferencesRequest,
     RemoveGuardRequest,
     RemoveLinkRequest,
     ReorderQueueRequest,
@@ -336,6 +340,22 @@ from udl.plugins.apps.orch.records import (
     UsageAlert,
     UsageAlertRecords,
     scan_links,
+)
+from udl.plugins.apps.orch.references import (
+    BranchAnswer,
+    CommitAnswer,
+    GitHubAddress,
+    IssueAnswer,
+    PathsAnswer,
+    PullAnswer,
+    canonical_udl,
+    github_address,
+    parse_branch,
+    parse_commit,
+    parse_file,
+    parse_number,
+    parse_task_key,
+    plain_summary,
 )
 from udl.plugins.apps.orch.reporting import Reporting
 from udl.plugins.apps.orch.sessions import (
@@ -1580,6 +1600,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "models_in_use": _anywhere_resource,
     "list_projects": _anywhere_resource,
     "find_links": _anywhere_resource,
+    "references": _project_resource,
     **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
 }
 
@@ -2278,6 +2299,11 @@ class Orch(AppPlugin[OrchSettings]):
                 title="What hangs on a URL",
                 hints=OperationHints(read_only=True),
                 cli=CLISpec(path=(*_LINKS, "find")),
+            ),
+            cls.operation(
+                "references",
+                title="What the references in a text point at",
+                hints=OperationHints(read_only=True, open_world=True),
             ),
             cls.operation(
                 "add_note",
@@ -4652,6 +4678,428 @@ class Orch(AppPlugin[OrchSettings]):
         )
         found = [one for one in all_links if read.allows(_link_resource(one, resources))]
         return Links(url=canonical(request.url), links=[as_shape(Link, one) for one in found])
+
+    # -- what a text names (45.22) -------------------------------------------------------------
+
+    async def references(self, request: ReferencesRequest) -> References:
+        """What the references in a text point at (45.22): each one resolved against udl and
+        GitHub, in the order asked; one that is missing is left out."""
+        read = await self._read_filter()
+        service = self.service
+        repo = await self._reference_repo(request.project, request.repo)
+        found: list[Reference] = []
+        for text in request.refs:
+            one = await self._resolve_reference(
+                text, project=request.project, repo=repo, read=read, service=service
+            )
+            if one is not None:
+                found.append(one)
+        return References(project=request.project, refs=found)
+
+    async def _reference_repo(self, project: str, name: str | None) -> stored.Repo | None:
+        """The repo a text is in: `name` (its own name or GitHub slug), or the project's only
+        repo when it has one."""
+        repos = stored.RepoRecords(self.records)
+        if name:
+            found = await repos.repo(project, name)
+            if found is not None:
+                return found
+            for one in await repos.repos(project):
+                if one.github.lower() == name.lower():
+                    return one
+            return None
+        every = await repos.repos(project)
+        return every[0] if len(every) == 1 else None
+
+    async def _resolve_reference(
+        self,
+        text: str,
+        *,
+        project: str,
+        repo: stored.Repo | None,
+        read: ResourceFilter,
+        service: UDLService | None,
+    ) -> Reference | None:
+        """One reference text, resolved to what it points at, or None when it is missing."""
+        ref = text.strip()
+        if not ref:
+            return None
+        udl = canonical_udl(ref)
+        if udl is not None:
+            return await self._udl_reference(ref, udl, project=project, read=read)
+        address = github_address(ref)
+        if address is not None:
+            return await self._github_address_reference(
+                ref, address, project=project, service=service
+            )
+        number = parse_number(ref)
+        if number is not None:
+            if repo is None:
+                return None
+            return await self._github_number_reference(ref, repo, number, service=service)
+        key = parse_task_key(ref)
+        if key is not None:
+            return await self._udl_reference(
+                ref, ("task", project, key), project=project, read=read
+            )
+        branch = parse_branch(ref)
+        if branch is not None:
+            if repo is None:
+                return None
+            return await self._github_branch_reference(ref, repo.github, branch, service=service)
+        commit = parse_commit(ref)
+        if commit is not None:
+            if repo is None:
+                return None
+            return await self._github_commit_reference(ref, repo.github, commit, service=service)
+        parsed = parse_file(ref)
+        if parsed is not None:
+            if repo is None:
+                return None
+            account = await self._repo_account(service, project, repo.github)
+            return await self._github_file_at(
+                ref,
+                repo.github,
+                repo.base_branch,
+                parsed.path,
+                parsed.fragment,
+                account=account,
+                service=service,
+            )
+        return None
+
+    async def _udl_reference(
+        self,
+        ref: str,
+        udl: tuple[str, str, str],
+        *,
+        project: str,
+        read: ResourceFilter,
+    ) -> Reference | None:
+        """A `udl:` URL or a task key, resolved to its record."""
+        kind, named, key = udl
+        where = named or project
+        if where and not read.may_see(f"project:{where}"):
+            return None
+        if kind == "task":
+            task = await stored.TaskRecords(self.records).task(where, key)
+            if task is None:
+                return None
+            return Reference(
+                ref=ref,
+                kind="task",
+                key=key,
+                title=task.title,
+                state=task.state,
+                url=f"udl:task/{where}/{key}",
+                project=where,
+                summary=plain_summary(task.spec),
+                assignee=task.assignee,
+                size=task.size,
+                updated_at=task.updated_at,
+            )
+        if kind == "feature":
+            feature = await stored.FeatureRecords(self.records).feature(where, key)
+            if feature is None:
+                return None
+            return Reference(
+                ref=ref,
+                kind="feature",
+                key=key,
+                title=feature.title,
+                state=feature.status,
+                url=f"udl:feature/{where}/{key}",
+                project=where,
+                summary=plain_summary(feature.spec),
+                updated_at=feature.updated_at,
+            )
+        if kind == "question":
+            question = await stored.QuestionRecords(self.records).question(where, key)
+            if question is None:
+                return None
+            return Reference(
+                ref=ref,
+                kind="question",
+                key=key,
+                title=question.title,
+                state=question.state.value,
+                url=f"udl:question/{where}/{key}",
+                project=where,
+                summary=plain_summary(question.text),
+                updated_at=question.updated_at,
+            )
+        if kind == "action":
+            action = await acted.ActionRecords(self.records).action(where, key)
+            if action is None:
+                return None
+            return Reference(
+                ref=ref,
+                kind="action",
+                key=key,
+                title=action.title,
+                state=action.state.value,
+                url=f"udl:action/{where}/{key}",
+                project=where,
+                summary=plain_summary(action.text),
+                assignee=action.assignee,
+                updated_at=action.updated_at,
+            )
+        if kind == "agent":
+            agent = await stored.AgentRecords(self.records).agent(key)
+            if agent is None:
+                return None
+            info = await self._agent_info(agent)
+            return Reference(
+                ref=ref,
+                kind="agent",
+                key=agent.name,
+                title=agent.title,
+                state=info.status.value,
+                url=f"udl:agent/{agent.name}",
+                summary=plain_summary(agent.brief),
+                updated_at=agent.updated_at,
+            )
+        return None
+
+    async def _github_answer(
+        self,
+        service: UDLService | None,
+        name: str,
+        request: dict[str, object],
+    ) -> BaseModel | None:
+        """One GitHub answer, or None when the thing is missing or GitHub cannot be asked."""
+        if service is None:
+            return None
+        try:
+            return await service.call(name, request)
+        except DoesNotExist, PluginError:
+            return None
+
+    async def _github_address_reference(
+        self,
+        ref: str,
+        address: GitHubAddress,
+        *,
+        project: str,
+        service: UDLService | None,
+    ) -> Reference | None:
+        """A GitHub URL, resolved by what part of GitHub it names."""
+        account = await self._repo_account(service, project, address.slug)
+        if address.kind == "pull":
+            if address.number is None:
+                return None
+            return await self._github_pull_reference(
+                ref, address.slug, address.number, account=account, service=service
+            )
+        if address.kind == "issue":
+            if address.number is None:
+                return None
+            return await self._github_issue_reference(
+                ref, address.slug, address.number, account=account, service=service
+            )
+        if address.kind == "commit":
+            return await self._github_commit_reference(
+                ref, address.slug, address.sha, account=account, service=service
+            )
+        if address.kind == "branch":
+            return await self._github_branch_reference(
+                ref, address.slug, address.rest, account=account, service=service
+            )
+        pieces = [piece for piece in address.rest.split("/") if piece]
+        for index in range(len(pieces) - 1, 0, -1):
+            branch = "/".join(pieces[:index])
+            found = await self._github_answer(
+                service,
+                "github_get_branch",
+                self._with_account({"repo": address.slug, "branch": branch}, account),
+            )
+            if found is None:
+                continue
+            path = "/".join(pieces[index:])
+            return await self._github_file_at(
+                ref,
+                address.slug,
+                branch,
+                path,
+                address.fragment,
+                account=account,
+                service=service,
+            )
+        return None
+
+    def _with_account(self, request: dict[str, object], account: str | None) -> dict[str, object]:
+        """`request` with `account` when there is one."""
+        if account is not None:
+            return {**request, "account": account}
+        return request
+
+    async def _github_pull_reference(
+        self,
+        ref: str,
+        slug: str,
+        number: int,
+        *,
+        account: str | None,
+        service: UDLService | None,
+    ) -> Reference | None:
+        """A pull, resolved through `github_get_pull`."""
+        detail = await self._github_answer(
+            service,
+            "github_get_pull",
+            self._with_account({"repo": slug, "number": number}, account),
+        )
+        if detail is None:
+            return None
+        answer = PullAnswer.model_validate(detail)
+        state = pull_state_of(detail)
+        return Reference(
+            ref=ref,
+            kind="pull",
+            key=str(number),
+            title=answer.title,
+            state=state.state,
+            url=f"https://github.com/{slug}/pull/{number}",
+            summary=plain_summary(answer.body),
+            updated_at=answer.updated_at,
+            checks=state.checks,
+            review=state.review,
+        )
+
+    async def _github_issue_reference(
+        self,
+        ref: str,
+        slug: str,
+        number: int,
+        *,
+        account: str | None,
+        service: UDLService | None,
+    ) -> Reference | None:
+        """An issue, resolved through `github_get_issue`."""
+        detail = await self._github_answer(
+            service,
+            "github_get_issue",
+            self._with_account({"repo": slug, "number": number}, account),
+        )
+        if detail is None:
+            return None
+        answer = IssueAnswer.model_validate(detail)
+        return Reference(
+            ref=ref,
+            kind="issue",
+            key=str(number),
+            title=answer.title,
+            state=answer.state,
+            url=f"https://github.com/{slug}/issues/{number}",
+            summary=plain_summary(answer.body),
+            updated_at=answer.updated_at,
+        )
+
+    async def _github_number_reference(
+        self,
+        ref: str,
+        repo: stored.Repo,
+        number: int,
+        *,
+        service: UDLService | None,
+    ) -> Reference | None:
+        """A bare `#254`: the repo's pull with that number, else its issue."""
+        account = await self._repo_account(service, repo.project, repo.github)
+        found = await self._github_pull_reference(
+            ref, repo.github, number, account=account, service=service
+        )
+        if found is not None:
+            return found
+        return await self._github_issue_reference(
+            ref, repo.github, number, account=account, service=service
+        )
+
+    async def _github_commit_reference(
+        self,
+        ref: str,
+        slug: str,
+        sha: str,
+        *,
+        account: str | None = None,
+        service: UDLService | None,
+    ) -> Reference | None:
+        """A commit, resolved through `github_get_commit`."""
+        detail = await self._github_answer(
+            service,
+            "github_get_commit",
+            self._with_account({"repo": slug, "sha": sha}, account),
+        )
+        if detail is None:
+            return None
+        answer = CommitAnswer.model_validate(detail)
+        return Reference(
+            ref=ref,
+            kind="commit",
+            key=sha,
+            title=answer.title,
+            url=f"https://github.com/{slug}/commit/{sha}",
+            summary=plain_summary(answer.message),
+            updated_at=answer.committed_at,
+        )
+
+    async def _github_branch_reference(
+        self,
+        ref: str,
+        slug: str,
+        branch: str,
+        *,
+        account: str | None = None,
+        service: UDLService | None,
+    ) -> Reference | None:
+        """A branch, resolved through `github_get_branch`."""
+        detail = await self._github_answer(
+            service,
+            "github_get_branch",
+            self._with_account({"repo": slug, "branch": branch}, account),
+        )
+        if detail is None:
+            return None
+        answer = BranchAnswer.model_validate(detail)
+        name = answer.name or branch
+        return Reference(
+            ref=ref,
+            kind="branch",
+            key=name,
+            title=name,
+            url=f"https://github.com/{slug}/tree/{name}",
+        )
+
+    async def _github_file_at(
+        self,
+        ref: str,
+        slug: str,
+        branch: str,
+        path: str,
+        fragment: str,
+        *,
+        account: str | None,
+        service: UDLService | None,
+    ) -> Reference | None:
+        """A file, checked against `github_list_paths` (a truncated listing leaves it out)."""
+        detail = await self._github_answer(
+            service,
+            "github_list_paths",
+            self._with_account({"repo": slug, "ref": branch}, account),
+        )
+        if detail is None:
+            return None
+        answer = PathsAnswer.model_validate(detail)
+        if path not in answer.paths:
+            return None
+        url = f"https://github.com/{slug}/blob/{branch}/{path}"
+        if fragment:
+            url = f"{url}#{fragment}"
+        return Reference(
+            ref=ref,
+            kind="file",
+            key=path,
+            title=path,
+            url=url,
+        )
 
     async def import_plan(self, request: ImportPlanRequest) -> ImportReport:
         """Read plan files into udl: their features and their tasks, by key (26.7).

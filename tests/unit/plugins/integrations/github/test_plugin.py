@@ -29,12 +29,16 @@ from udl.plugins.integrations.base import Account, AccountStatus, ConnectMethod
 from udl.plugins.integrations.github.models import GhCheckRun, GhCommit
 from udl.plugins.integrations.github.plugin import (
     CommentRequest,
+    GetBranchRequest,
+    GetCommitRequest,
+    GetIssueRequest,
     GetPullRequest,
     GitHubIntegration,
     GitHubOptions,
     GitHubSettings,
     GitHubState,
     GitHubToken,
+    ListPathsRequest,
     ListPullsRequest,
     MergePullRequest,
     OpenPullRequest,
@@ -210,6 +214,110 @@ async def test_a_pull_is_read_with_its_checks_and_comments(
         ("human", "Please fix the test")
     ]
     assert [(note.path, note.line) for note in found.review_comments] == [("src/app.py", 42)]
+
+
+async def test_a_pull_is_read_with_its_reviews(github: GitHubIntegration, fake: FakeGitHub) -> None:
+    submitted = datetime(2026, 12, 26, 10, 0, tzinfo=UTC)
+    fake.reviews["acme/widgets#7"] = [
+        {
+            "id": 3,
+            "state": "CHANGES_REQUESTED",
+            "user": {"login": "human", "id": 12},
+            "body": "Please fix",
+            "submitted_at": submitted.isoformat(),
+        }
+    ]
+
+    found = await github.get_pull(handle(), GetPullRequest(repo=REPO, number=7))
+
+    assert [(one.state, one.author, one.body, one.submitted_at) for one in found.reviews] == [
+        ("CHANGES_REQUESTED", "human", "Please fix", submitted)
+    ]
+
+
+async def test_an_issue_is_read(github: GitHubIntegration, fake: FakeGitHub) -> None:
+    updated = datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
+    fake.add_issue(
+        REPO,
+        12,
+        title="Something broke",
+        body="It says something.",
+        author="human",
+        updated_at=updated,
+    )
+
+    found = await github.get_issue(handle(), GetIssueRequest(repo=REPO, number=12))
+
+    assert (found.repo, found.number, found.title, found.state) == (
+        REPO,
+        12,
+        "Something broke",
+        "open",
+    )
+    assert (found.body, found.author, found.updated_at, found.is_pull) == (
+        "It says something.",
+        "human",
+        updated,
+        False,
+    )
+    assert found.html_url == "https://github.com/acme/widgets/issues/12"
+
+
+async def test_a_pull_read_as_an_issue_says_it_is_a_pull(
+    github: GitHubIntegration,
+) -> None:
+    found = await github.get_issue(handle(), GetIssueRequest(repo=REPO, number=7))
+
+    assert found.is_pull is True
+    assert found.title == "Add a widget"
+
+
+async def test_a_commit_is_read_with_its_message_and_author(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    committed = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)
+    fake.add_commit(
+        REPO, "0edfd354", message="First line\n\nThe body", author="Dev", committed_at=committed
+    )
+
+    found = await github.get_commit(handle(), GetCommitRequest(repo=REPO, sha="0edfd354"))
+
+    assert (found.sha, found.title, found.message, found.author, found.committed_at) == (
+        "0edfd354",
+        "First line",
+        "First line\n\nThe body",
+        "Dev",
+        committed,
+    )
+    assert found.html_url == "https://github.com/acme/widgets/commit/0edfd354"
+
+
+async def test_a_branch_is_read_with_its_head_and_files(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    fake.set_branch(REPO, "feat/x", "abc123", ["src/a.py", "README.md"])
+
+    branch = await github.get_branch(handle(), GetBranchRequest(repo=REPO, branch="feat/x"))
+    paths = await github.list_paths(handle(), ListPathsRequest(repo=REPO, ref="abc123"))
+
+    assert (branch.repo, branch.name, branch.sha) == (REPO, "feat/x", "abc123")
+    assert (paths.repo, paths.ref, paths.paths, paths.truncated) == (
+        REPO,
+        "abc123",
+        ["src/a.py", "README.md"],
+        False,
+    )
+
+
+async def test_paths_without_a_ref_are_the_default_branch_s(
+    github: GitHubIntegration, fake: FakeGitHub
+) -> None:
+    fake.set_branch(REPO, "main", "abc123", ["src/a.py"])
+
+    paths = await github.list_paths(handle(), ListPathsRequest(repo=REPO))
+
+    assert paths.ref == "main"
+    assert paths.paths == ["src/a.py"]
 
 
 async def test_a_pull_is_read_with_when_its_head_was_committed(
