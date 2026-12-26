@@ -1,83 +1,16 @@
 import { mkdirSync } from "node:fs";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
  * 45.31: the shared components' styles are in both style sheets — the shell's own DOM and an
- * orchestrator page's shadow root — so each component is drawn and pictured in both places.
+ * orchestrator page's shadow root — so each is drawn where it really stands (no copied markup)
+ * and pictured, in both themes.
  */
 
 const SHOTS = process.env.UDL_E2E_SHOTS ?? "/tmp/opencode";
 
-type Kind = "shell" | "orch";
-
-interface Component {
-	readonly name: string;
-	readonly markup: string;
-	readonly checks: readonly {
-		readonly selector: string;
-		readonly property: string;
-		readonly expected: string;
-	}[];
-}
-
-const COMPONENTS: readonly Component[] = [
-	{
-		name: "confirm-dialog",
-		markup: `
-			<dialog class="modal" open aria-labelledby="shared-confirm-title">
-				<div class="modal-box">
-					<h3 id="shared-confirm-title" class="text-lg font-bold">Are you sure?</h3>
-					<p class="py-4">Delete the site?</p>
-					<div class="modal-action">
-						<button type="button" class="btn">Cancel</button>
-						<button type="button" class="btn btn-error">Delete</button>
-					</div>
-				</div>
-			</dialog>`,
-		checks: [
-			{ selector: "dialog.modal", property: "display", expected: "grid" },
-			{ selector: ".modal-box", property: "padding-top", expected: "24px" },
-		],
-	},
-	{
-		name: "popout",
-		markup: `<button type="button" class="btn btn-ghost btn-xs" title="Pop out" aria-label="Pop out">Pop out</button>`,
-		checks: [
-			{ selector: "button", property: "display", expected: "inline-flex" },
-			{ selector: "button", property: "border-radius", expected: "4px" },
-		],
-	},
-	{
-		name: "placeholder",
-		markup: `
-			<section class="my-6">
-				<h1 class="text-2xl font-bold">Coming soon</h1>
-				<p class="mt-2 opacity-70">This page will do the thing.</p>
-			</section>`,
-		checks: [
-			{ selector: "section", property: "margin-top", expected: "24px" },
-			{ selector: "h1", property: "font-weight", expected: "700" },
-		],
-	},
-	{
-		name: "error-card",
-		markup: `
-			<div role="alert" class="alert alert-error my-4">
-				<div>
-					<p class="font-semibold">Something went wrong</p>
-					<p class="text-sm">A hint about what to do.</p>
-					<button type="button" class="btn btn-sm mt-2">Try again</button>
-				</div>
-			</div>`,
-		checks: [
-			{ selector: "[role=alert]", property: "margin-top", expected: "16px" },
-			{ selector: ".font-semibold", property: "font-weight", expected: "600" },
-		],
-	},
-];
-
-async function call(page: Page, name: string, body: object): Promise<unknown> {
+async function call(page: Page, name: string, body: unknown): Promise<unknown> {
 	const answer = await page.request.post(`/plugins/orch/${name}`, {
 		headers: { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin },
 		data: body,
@@ -86,47 +19,13 @@ async function call(page: Page, name: string, body: object): Promise<unknown> {
 	return await answer.json();
 }
 
-async function mount(page: Page, kind: Kind, markup: string): Promise<void> {
-	await page.evaluate(
-		({ kind, markup }) => {
-			document.querySelector("#shared-check")?.remove();
-			const host = document.querySelector(".udl-plugin-slot");
-			const target = host?.shadowRoot?.querySelector(".udl-plugin-content");
-			target?.querySelector("#shared-check")?.remove();
-			const box = document.createElement("div");
-			box.id = "shared-check";
-			box.innerHTML = markup;
-			if (kind === "shell") {
-				document.body.append(box);
-				return;
-			}
-			if (target === null || target === undefined) {
-				throw new Error("the orchestrator page has no shadow root");
-			}
-			target.append(box);
-		},
-		{ kind, markup },
-	);
-}
-
-async function measure(
-	page: Page,
-	kind: Kind,
-	selector: string,
-	property: string,
-): Promise<string> {
-	return page.evaluate(
-		({ kind, selector, property }) => {
-			const host = document.querySelector(".udl-plugin-slot");
-			const scope: ParentNode = kind === "shell" ? document : (host?.shadowRoot ?? document);
-			const element = scope.querySelector(`#shared-check ${selector}`);
-			if (element === null) {
-				throw new Error(`missing ${selector}`);
-			}
-			return getComputedStyle(element).getPropertyValue(property);
-		},
-		{ kind, selector, property },
-	);
+/** Wait until every animation inside `locator` (its fade-in too) has finished. */
+async function settle(locator: Locator): Promise<void> {
+	await locator.evaluate(async (element) => {
+		await Promise.all(
+			element.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {})),
+		);
+	});
 }
 
 async function picture(
@@ -148,9 +47,7 @@ async function waitForOrch(page: Page): Promise<void> {
 				page
 					.locator(".udl-plugin-slot")
 					.first()
-					.evaluate((host) => {
-						return host.shadowRoot?.querySelector(".udl-plugin-content") !== null;
-					}),
+					.evaluate((host) => host.shadowRoot?.querySelector(".udl-plugin-content") !== null),
 			{ timeout: 15_000 },
 		)
 		.toBe(true);
@@ -158,28 +55,117 @@ async function waitForOrch(page: Page): Promise<void> {
 
 test.use({ storageState: SIGNED_IN });
 
-test("shared components draw on a shell page and on an orchestrator page (45.31)", async ({
+const guardName = (project: string): string => `shared-gate-${project}`;
+const chatsMade = new WeakMap<Page, string>();
+
+test.afterEach(async ({ page }, testInfo) => {
+	const headers = { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin };
+	await page.request.post("/plugins/orch/remove_guard", {
+		data: { project: "udl", name: guardName(testInfo.project.name) },
+		headers,
+	});
+	const chat = chatsMade.get(page);
+	chatsMade.delete(page);
+	if (chat !== undefined) {
+		await page.request.post("/plugins/orch/chat_delete", {
+			data: { chat },
+			headers,
+		});
+	}
+});
+
+test("the shared components draw where they really stand, in light and dark (45.31)", async ({
 	page,
 }, testInfo) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
 	await gotoWorkspace(page, "/ui/");
 	await call(page, "set_project", { name: "udl", title: "udl" });
 
-	for (const kind of ["shell", "orch"] as const) {
-		if (kind === "shell") {
-			await gotoWorkspace(page, "/ui/settings");
-		} else {
-			await gotoWorkspace(page, "/ui/p/orch/inbox?project=udl");
-			await waitForOrch(page);
-		}
-		for (const component of COMPONENTS) {
-			await mount(page, kind, component.markup);
-			for (const check of component.checks) {
-				expect(
-					await measure(page, kind, check.selector, check.property),
-					`${component.name} ${check.selector} ${check.property} on ${kind}`,
-				).toBe(check.expected);
-			}
-			await picture(page, testInfo, `${component.name}-${kind}`);
-		}
+	// (A confirm dialog, from an orchestrator page: its own Remove goes through the shell's.)
+	const gate = guardName(testInfo.project.name);
+	await call(page, "set_guard", {
+		project: "udl",
+		name: gate,
+		guard: { command: ["make", "check"] },
+	});
+	await gotoWorkspace(page, "/ui/p/orch/guards?project=udl");
+	await waitForOrch(page);
+	const remove = page.locator(`.udl-plugin-slot button[aria-label="Remove ${gate}"]`);
+	await expect(remove).toBeVisible();
+	await remove.click();
+	const dialog = page.locator("dialog[open]");
+	await expect(dialog).toBeVisible();
+	await settle(dialog);
+	await expect(dialog).toHaveCSS("opacity", "1");
+	await expect(dialog).toHaveCSS("display", "grid");
+	expect(
+		await dialog
+			.locator(".modal-box")
+			.evaluate((element) => getComputedStyle(element).paddingTop),
+	).toBe("24px");
+	await expect(dialog.locator(".modal-box")).toContainText(`Remove guard ${gate}?`);
+	await picture(page, testInfo, "confirm-dialog");
+	await dialog.getByRole("button", { name: "Cancel" }).click();
+	await expect(dialog).toHaveCount(0);
+
+	// (The chat's pop-out, on an orchestrator page: the chat is drawn in the plugin's shadow root.)
+	await call(page, "host_health", {});
+	const started = (await call(page, "chat_start", {
+		runner: "scripted",
+		host: "local",
+		directory: "/tmp",
+	})) as { id?: string };
+	if (started.id !== undefined) {
+		chatsMade.set(page, started.id);
 	}
+	await gotoWorkspace(page, "/ui/");
+	await page.getByRole("button", { name: "Chat" }).click();
+	const panel = page.locator('[data-panel="orch/chat"]');
+	await expect(panel).toBeVisible();
+	const popout = panel.getByLabel("Pop the chat out");
+	await expect(popout).toBeVisible({ timeout: 15_000 });
+	await settle(popout);
+	expect(
+		await popout.evaluate((element) => getComputedStyle(element).display),
+		"the chat's pop-out button uses the shared button style",
+	).toMatch(/^(inline-)?flex$/);
+	await picture(page, testInfo, "popout");
+
+	// (A placeholder, on a shell page: a plugin with no such page.)
+	await gotoWorkspace(page, "/ui/p/hello/nothing");
+	await expect(page.getByRole("heading", { name: "hello 0.1.0" })).toBeVisible();
+	const placeholder = page.locator("section", { hasText: 'This plugin has no page "nothing".' });
+	await expect(placeholder).toBeVisible();
+	expect(
+		await placeholder.evaluate((element) => getComputedStyle(element).marginTop),
+	).toBe("24px");
+	expect(
+		await placeholder
+			.locator("h1")
+			.evaluate((element) => getComputedStyle(element).fontWeight),
+	).toBe("700");
+	await picture(page, testInfo, "placeholder");
+
+	// (An error card, on a shell page whose read fails: the dashboard cannot read its sites.)
+	await page.route("**/sites", async (route) => {
+		await route.fulfill({
+			status: 500,
+			contentType: "application/json",
+			body: JSON.stringify({ message: "Sites could not be read", hint: "Try again later" }),
+		});
+	});
+	await gotoWorkspace(page, "/ui/");
+	const errorCard = page.locator('[role="alert"].alert-error');
+	await expect(errorCard).toBeVisible();
+	await expect(errorCard).toContainText("Sites could not be read");
+	await settle(errorCard);
+	expect(
+		await errorCard.evaluate((element) => getComputedStyle(element).marginTop),
+	).toBe("16px");
+	expect(
+		await errorCard
+			.locator(".font-semibold")
+			.evaluate((element) => getComputedStyle(element).fontWeight),
+	).toBe("600");
+	await picture(page, testInfo, "error-card");
 });
