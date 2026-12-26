@@ -40,6 +40,7 @@ const WATCHED: readonly string[] = [
 	"orch.chat.ended",
 	"orch.chat.failed",
 	"orch.chat.answered",
+	"orch.mention.changed",
 ];
 
 /** The shortest gap between two reads this page asks for (ms). */

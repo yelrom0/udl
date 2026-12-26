@@ -212,6 +212,10 @@ describe("a model page's reads", () => {
 			expect(reads()).toBe(2);
 			await vi.advanceTimersByTimeAsync(3000);
 			expect(reads()).toBe(3);
+
+			fake.emit("orch.mention.changed", {});
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(reads()).toBe(4);
 			store.stop();
 		} finally {
 			vi.useRealTimers();
