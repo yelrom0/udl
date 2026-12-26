@@ -37,18 +37,28 @@ export function Page({ title, crumbs, ctx, query, children }: PageProps) {
 		ctx?.remember?.(title);
 	}, [ctx, title]);
 	const here = pathOf(window.location.pathname);
+	const workspace = /^\/ui\/w\/([^/]+)(?:\/|$)/.exec(window.location.pathname)?.[1] ?? "default";
 	const previous = ctx?.cameFrom?.() ?? null;
+	const sameWorkspace = previous === null || previous.workspace === workspace;
 	const onTrail =
 		previous === null ||
-		previous.path === here ||
-		(crumbs ?? []).some(
-			(crumb) => crumb.href !== undefined && pathOf(crumb.href) === previous.path,
-		);
+		(sameWorkspace &&
+			(previous.path === here ||
+				(crumbs ?? []).some(
+					(crumb) => crumb.href !== undefined && pathOf(crumb.href) === previous.path,
+				)));
 	const back =
 		previous !== null && !onTrail
 			? {
-					label: previous.title === "" ? previous.path : previous.title,
-					href: ctx?.lastAddress?.(previous.path) ?? previous.address,
+					label:
+						previous.title === ""
+							? "Back"
+							: sameWorkspace
+								? previous.title
+								: `${previous.title} (${previous.workspace})`,
+					href: sameWorkspace
+						? (ctx?.lastAddress?.(previous.path) ?? previous.address)
+						: previous.address,
 				}
 			: undefined;
 	const shownCrumbs = (crumbs ?? []).map((crumb) =>

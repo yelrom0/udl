@@ -1,18 +1,45 @@
 /**
- * The pages this tab has visited (45.14): at most 30, one per path, newest last, in
- * sessionStorage. Nothing of the signing-in pages, and no address with a `code`, `token` or
- * `state` in its query. The router fills it, plugins' `ctx.navigate` does too, and a plugin may
- * remember the title of the page it is drawing.
+ * The pages this tab has visited (45.14): at most 30, one per workspace and path, newest last,
+ * in sessionStorage. Nothing of the signing-in pages, and no address with a `code`, `token`,
+ * `access_token`, `id_token`, or `state` together with `code`/`error`, in its query or hash.
+ * The router fills it, plugins' `ctx.navigate` does too, and a plugin may remember the title of
+ * the page it is drawing (even before the visit is recorded).
  */
 
-import type { VisitedPage } from "@udl/ui-sdk";
-import { basePath } from "../workspace";
+import type { Crumb, VisitedPage } from "@udl/ui-sdk";
+import { basePath, workspaceFromLocation } from "../workspace";
+import { person } from "./person";
 
 const KEY = "udl.visited";
+const PERSON_KEY = "udl.visited.person";
 const MOST = 30;
 
 /** The pages that never go into the trail. */
 const NEVER: readonly string[] = ["/login", "/pair", "/invite", "/reset", "/authorize", "/device"];
+
+/** The workspace the open page is showing (a workspace-free page is the default one). */
+function currentWorkspaceOfPage(): string {
+	return workspaceFromLocation() ?? "default";
+}
+
+/** The workspace an address names; one without `/ui/w/<name>` belongs to the open workspace. */
+export function workspaceOfAddress(address: string): string {
+	try {
+		const pathname = new URL(address, window.location.origin).pathname;
+		const match = /^\/ui\/w\/([^/]+)(?:\/|$)/.exec(pathname);
+		if (match !== null) {
+			const name = match[1] ?? "";
+			try {
+				return decodeURIComponent(name);
+			} catch {
+				return name;
+			}
+		}
+	} catch {
+		// (An address that cannot be parsed belongs to the open workspace.)
+	}
+	return currentWorkspaceOfPage();
+}
 
 /** The path under `/ui` (and any workspace), without a query or a trailing slash. */
 export function normalizePath(input: string): string {
@@ -38,17 +65,18 @@ export function normalizePath(input: string): string {
 	return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
 }
 
-/** Whether an address has a sign-in value in its query (never kept). */
+/** Whether an address has a sign-in value in its query or hash (never kept). */
 function hasSignInValue(address: string): boolean {
 	try {
 		const url = new URL(address, window.location.origin);
-		for (const name of url.searchParams.keys()) {
-			const lower = name.toLowerCase();
-			if (lower === "code" || lower === "token" || lower === "state") {
-				return true;
-			}
+		const hash = url.hash.startsWith("#") ? url.hash.slice(1) : url.hash;
+		const names = [...url.searchParams.keys(), ...new URLSearchParams(hash).keys()].map((name) =>
+			name.toLowerCase(),
+		);
+		if (names.some((name) => ["code", "token", "access_token", "id_token"].includes(name))) {
+			return true;
 		}
-		return false;
+		return names.includes("state") && (names.includes("code") || names.includes("error"));
 	} catch {
 		return true;
 	}
@@ -82,7 +110,11 @@ function read(): VisitedPage[] {
 				typeof item.address === "string" &&
 				typeof item.title === "string"
 			) {
-				found.push({ path: item.path, address: item.address, title: item.title });
+				const workspace =
+					"workspace" in item && typeof item.workspace === "string"
+						? item.workspace
+						: workspaceOfAddress(item.address);
+				found.push({ path: item.path, address: item.address, title: item.title, workspace });
 			}
 		}
 		return found.slice(-MOST);
@@ -99,23 +131,46 @@ function write(entries: readonly VisitedPage[]): void {
 	}
 }
 
+/** Titles remembered before their visit was recorded, by workspace and path. */
+const pendingTitles = new Map<string, string>();
+
+function titleKey(workspace: string, path: string): string {
+	return `${workspace}\u0000${path}`;
+}
+
 /** The visited pages, oldest first. */
 export function visitedPages(): readonly VisitedPage[] {
 	return read();
 }
 
-/** Remember a visit: one entry per path, newest last, at most 30. */
-export function recordVisit(entry: { path: string; address: string; title?: string }): void {
+/** Remember a visit: one entry per workspace and path, newest last, at most 30. */
+export function recordVisit(entry: {
+	path: string;
+	address: string;
+	title?: string;
+	workspace?: string;
+}): void {
 	const path = normalizePath(entry.path);
+	const workspace = entry.workspace ?? workspaceOfAddress(entry.address);
 	if (neverKept(path) || hasSignInValue(entry.address)) {
 		return;
 	}
 	const entries = read();
-	const was = entries.find((one) => one.path === path);
-	const title = entry.title !== undefined && entry.title !== "" ? entry.title : (was?.title ?? "");
-	const next = entries.filter((one) => one.path !== path);
-	next.push({ path, address: entry.address, title });
+	const was = entries.find((one) => one.workspace === workspace && one.path === path);
+	const pending = pendingTitles.get(titleKey(workspace, path));
+	const title =
+		entry.title !== undefined && entry.title !== "" ? entry.title : (pending ?? was?.title ?? "");
+	const next = entries.filter((one) => !(one.workspace === workspace && one.path === path));
+	next.push({ path, address: entry.address, title, workspace });
 	write(next);
+	const owner = person.getState().id;
+	if (owner !== null) {
+		try {
+			sessionStorage.setItem(PERSON_KEY, owner);
+		} catch {
+			// (Nothing can be kept in this tab.)
+		}
+	}
 }
 
 /** Record where `ctx.navigate` is going, before the router draws it. */
@@ -128,10 +183,16 @@ export function recordNavigation(to: string): void {
 	recordVisit({ path, address });
 }
 
-/** The last address this tab had for `path`, or null. */
+/** The last address this tab had for `path` in the open workspace, or null. */
 export function lastAddress(path: string): string | null {
 	const wanted = normalizePath(path);
-	return read().find((one) => one.path === wanted)?.address ?? null;
+	const workspace = currentWorkspaceOfPage();
+	return read().find((one) => one.workspace === workspace && one.path === wanted)?.address ?? null;
+}
+
+/** A crumb's address: the last one this tab had for its path, else the crumb's own. */
+export function crumbHref(href: string): string {
+	return lastAddress(normalizePath(href)) ?? href;
 }
 
 /** The page before the current one, or null on a first page. */
@@ -140,23 +201,63 @@ export function cameFrom(): VisitedPage | null {
 	if (entries.length === 0) {
 		return null;
 	}
+	const workspace = currentWorkspaceOfPage();
 	const current = normalizePath(window.location.pathname);
 	const last = entries[entries.length - 1];
-	if (last !== undefined && last.path === current) {
+	if (last !== undefined && last.workspace === workspace && last.path === current) {
 		return entries.length >= 2 ? (entries[entries.length - 2] ?? null) : null;
 	}
 	return last ?? null;
 }
 
-/** Remember the title of the page being drawn (the newest entry for the current path). */
+/**
+ * The arrow back to the page before, or undefined when the page before is on the trail or there
+ * is none. Another workspace's page is named with its workspace (`Board (a)`); a page with no
+ * title says "Back", never an address.
+ */
+export function wayBack(
+	trail: readonly Crumb[] | null | undefined,
+): { readonly label: string; readonly href: string } | undefined {
+	const previous = cameFrom();
+	if (previous === null) {
+		return undefined;
+	}
+	const workspace = currentWorkspaceOfPage();
+	const here = normalizePath(window.location.pathname);
+	const onTrail =
+		previous.workspace === workspace &&
+		(previous.path === here ||
+			(trail ?? []).some(
+				(crumb) => crumb.href !== undefined && normalizePath(crumb.href) === previous.path,
+			));
+	if (onTrail) {
+		return undefined;
+	}
+	const otherWorkspace = previous.workspace !== workspace;
+	const label =
+		previous.title === ""
+			? "Back"
+			: otherWorkspace
+				? `${previous.title} (${previous.workspace})`
+				: previous.title;
+	const href =
+		previous.workspace === workspace
+			? (lastAddress(previous.path) ?? previous.address)
+			: previous.address;
+	return { label, href };
+}
+
+/** Remember the title of the page being drawn, also when its visit is not recorded yet. */
 export function rememberTitle(title: string): void {
 	const trimmed = title.trim();
 	if (trimmed === "") {
 		return;
 	}
+	const workspace = currentWorkspaceOfPage();
 	const current = normalizePath(window.location.pathname);
+	pendingTitles.set(titleKey(workspace, current), trimmed);
 	const entries = read();
-	const at = entries.findIndex((one) => one.path === current);
+	const at = entries.findIndex((one) => one.workspace === workspace && one.path === current);
 	if (at < 0) {
 		return;
 	}
@@ -168,11 +269,38 @@ export function rememberTitle(title: string): void {
 	write(entries);
 }
 
-/** Forget every visited page (signing out). */
+/** Forget every visited page (signing out, or another person in this tab). */
 export function clearVisited(): void {
+	pendingTitles.clear();
 	try {
 		sessionStorage.removeItem(KEY);
+		sessionStorage.removeItem(PERSON_KEY);
 	} catch {
 		// (Nothing kept to clear.)
 	}
 }
+
+/** The person the kept pages belong to, remembered across a reload of this tab. */
+function storedPerson(): string | null {
+	try {
+		return sessionStorage.getItem(PERSON_KEY);
+	} catch {
+		return null;
+	}
+}
+
+let lastPerson = person.getState().id;
+person.subscribe((state) => {
+	if (state.id === lastPerson) {
+		return;
+	}
+	lastPerson = state.id;
+	if (state.id === null) {
+		clearVisited();
+		return;
+	}
+	const before = storedPerson();
+	if (before !== null && before !== state.id) {
+		clearVisited();
+	}
+});

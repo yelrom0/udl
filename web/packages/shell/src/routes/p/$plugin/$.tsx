@@ -26,7 +26,7 @@ import {
 	useGeneratedPlugin,
 } from "../../../stores/generated";
 import { type UIPluginInfo, usePlugins, usePluginsLoaded } from "../../../stores/plugins";
-import { cameFrom, normalizePath, rememberTitle } from "../../../stores/visited";
+import { crumbHref, rememberTitle, wayBack } from "../../../stores/visited";
 import { basePath } from "../../../workspace";
 
 /** A generated plugin page's trail: Settings › Plugins › its name, and the way back. */
@@ -40,17 +40,15 @@ function GeneratedTrail({ plugin }: { readonly plugin: string }) {
 		{ label: "Plugins", href: `${base}/plugins` },
 		{ label: plugin },
 	];
-	const previous = cameFrom();
-	const here = normalizePath(window.location.pathname);
-	const onTrail =
-		previous === null ||
-		previous.path === here ||
-		["/settings", "/plugins"].includes(previous.path);
-	const back =
-		previous !== null && !onTrail
-			? { label: previous.title === "" ? previous.path : previous.title, href: previous.address }
-			: undefined;
-	return <Breadcrumbs back={back} crumbs={crumbs} />;
+	const back = wayBack(crumbs);
+	return (
+		<Breadcrumbs
+			back={back}
+			crumbs={crumbs.map((crumb) =>
+				crumb.href === undefined ? crumb : { ...crumb, href: crumbHref(crumb.href) },
+			)}
+		/>
+	);
 }
 
 export const Route = createFileRoute("/p/$plugin/$")({

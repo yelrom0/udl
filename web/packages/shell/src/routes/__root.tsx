@@ -172,11 +172,11 @@ function Layout() {
 		}
 		const trail = shellTrail(clean);
 		recordVisit({
-			path: window.location.pathname,
-			address: `${window.location.pathname}${window.location.search}${window.location.hash}`,
+			path: location.pathname,
+			address: `${location.pathname}${location.searchStr}${location.hash === "" ? "" : `#${location.hash}`}`,
 			title: trail?.title ?? "",
 		});
-	}, [state, path]);
+	}, [state, path, location.pathname, location.searchStr, location.hash]);
 
 	useEffect(() => {
 		applyTheme(theme);

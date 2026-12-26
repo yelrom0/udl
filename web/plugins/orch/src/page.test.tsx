@@ -43,6 +43,7 @@ describe("<Page>", () => {
 			path: "/p/orch/merge",
 			address: "/ui/p/orch/merge?project=udl",
 			title: "Ready to merge",
+			workspace: "default",
 		});
 		fake.ctx.lastAddress = (path) =>
 			path === "/p/orch/merge" ? "/ui/p/orch/merge?project=udl&from=task" : null;
@@ -66,13 +67,14 @@ describe("<Page>", () => {
 		expect(remember).toHaveBeenCalledWith("Task 1.1");
 	});
 
-	it("names the way back by its path when the page before had no title, and keeps its address when no kept address is there", () => {
+	it("says Back when the page before had no title, and keeps its address when no kept address is there", () => {
 		window.history.replaceState(null, "", "/ui/p/orch/tasks/1.1");
 		const fake = fakeCtx(async () => ({}));
 		fake.ctx.cameFrom = () => ({
 			path: "/p/orch/merge",
 			address: "/ui/p/orch/merge?project=udl",
 			title: "",
+			workspace: "default",
 		});
 		fake.ctx.lastAddress = () => null;
 		render(
@@ -80,7 +82,7 @@ describe("<Page>", () => {
 				<p>its spec</p>
 			</Page>,
 		);
-		expect(screen.getByRole("link", { name: "← /p/orch/merge" }).getAttribute("href")).toBe(
+		expect(screen.getByRole("link", { name: "← Back" }).getAttribute("href")).toBe(
 			"/ui/p/orch/merge?project=udl",
 		);
 	});
@@ -92,6 +94,7 @@ describe("<Page>", () => {
 			path: "/p/orch/board",
 			address: "/ui/p/orch/board?project=udl",
 			title: "Board",
+			workspace: "default",
 		});
 		render(
 			<Page

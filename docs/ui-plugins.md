@@ -13,7 +13,7 @@ answers), or stand on its own (`"plugin": null`: a page, a widget, a theme of it
 | Field | What it is |
 |---|---|
 | `name`, `version` | Its own name and version (the version is what the shell shows when it fails). |
-| `sdk` | The `@udl/ui-sdk` range it was built for: `^MAJOR.MINOR`, which the shell's must satisfy. `^1.1` is the first with guidance (`generated`); a manifest that says `^1.0` gets no guidance. |
+| `sdk` | The `@udl/ui-sdk` range it was built for: `^MAJOR.MINOR`, which the shell's must satisfy. `^1.1` is the first with guidance (`generated`), `^1.2` the first with `callIn`, `lastAddress`, `cameFrom` and `remember`; a manifest that says `^1.0` gets no guidance. |
 | `entry`, `styles` | Files of the bundle: its ES module, and the stylesheets adopted into its root. |
 | `isolation` | `shadow` (its own root, the default) or `none` (the shell's DOM and CSS). |
 | `contributes` | What it adds, by point — a closed set (`POINTS` in `src/udl/plugins/ui/base.py`). |

@@ -6,7 +6,7 @@
 
 import { Breadcrumbs } from "@udl/ui-sdk/react";
 import { shellTrail } from "../plugins/trails";
-import { cameFrom, normalizePath } from "../stores/visited";
+import { crumbHref, wayBack } from "../stores/visited";
 import { basePath } from "../workspace";
 
 export function ShellBreadcrumbs({ path }: { readonly path: string }) {
@@ -19,17 +19,13 @@ export function ShellBreadcrumbs({ path }: { readonly path: string }) {
 		label: crumb.label,
 		href: crumb.href === undefined ? undefined : `${base}${crumb.href}`,
 	}));
-	const previous = cameFrom();
-	const here = normalizePath(path);
-	const onTrail =
-		previous === null ||
-		previous.path === here ||
-		trail.crumbs.some(
-			(crumb) => crumb.href !== undefined && normalizePath(crumb.href) === previous.path,
-		);
-	const back =
-		previous !== null && !onTrail
-			? { label: previous.title === "" ? previous.path : previous.title, href: previous.address }
-			: undefined;
-	return <Breadcrumbs back={back} crumbs={crumbs} />;
+	const back = wayBack(crumbs);
+	return (
+		<Breadcrumbs
+			back={back}
+			crumbs={crumbs.map((crumb) =>
+				crumb.href === undefined ? crumb : { ...crumb, href: crumbHref(crumb.href) },
+			)}
+		/>
+	);
 }

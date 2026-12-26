@@ -16,7 +16,7 @@ async function call(page: Page, name: string, body: unknown): Promise<void> {
 	expect(answer.ok(), `${name}: ${await answer.text()}`).toBe(true);
 }
 
-async function seed(page: Page, run: string): Promise<void> {
+async function seed(page: Page, run: string, title = "A thing worth doing"): Promise<void> {
 	await gotoWorkspace(page, "/ui/");
 	const feature = `e2e-bc-${run}`;
 	await call(page, "set_project", { name: "udl", title: "udl" });
@@ -25,7 +25,7 @@ async function seed(page: Page, run: string): Promise<void> {
 		project: "udl",
 		key: `${feature}.1`,
 		feature,
-		title: "A thing worth doing",
+		title,
 	});
 }
 
@@ -33,7 +33,7 @@ test("a filtered board's project crumb goes back to what it was filtered to", as
 	page,
 }, testInfo) => {
 	await seed(page, testInfo.project.name);
-	await gotoWorkspace(page, "/ui/p/orch/board?project=udl&text=thing");
+	await gotoWorkspace(page, "/ui/p/orch/board?project=udl&state=open");
 	const taskLink = page.locator(
 		`.udl-plugin-slot a[href*="/tasks/e2e-bc-${testInfo.project.name}.1"]`,
 	);
@@ -44,8 +44,8 @@ test("a filtered board's project crumb goes back to what it was filtered to", as
 	await expect(nav).toBeVisible();
 	await nav.getByRole("link", { name: "udl" }).click();
 	await expect(page).toHaveURL(/\/p\/orch\/board/);
-	await expect(page).toHaveURL(/text=thing/);
-	await expect(page.locator('.udl-plugin-slot input[aria-label="Text"]')).toHaveValue("thing");
+	await expect(page).toHaveURL(/state=open/);
+	await expect(page.locator('.udl-plugin-slot select[aria-label="State"]')).toHaveValue("open");
 });
 
 test("from a page that is not on the trail, the page before is the way back", async ({
@@ -100,15 +100,21 @@ test("Settings → Accounts → the Settings crumb goes back to Settings", async
 	await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
 });
 
-test("the trail stays on one line on a phone", async ({ page }, testInfo) => {
-	await seed(page, `${testInfo.project.name}-phone`);
+test("the trail stays on one line on a phone, every link and the last crumb inside", async ({
+	page,
+}, testInfo) => {
+	const long = `${"A very long task title that keeps going ".repeat(2)}end`;
+	await seed(page, `${testInfo.project.name}-phone`, long);
 	await page.setViewportSize({ width: 360, height: 780 });
-	await gotoWorkspace(page, "/ui/p/orch/board?project=udl&text=thing");
-	await page
-		.locator(`.udl-plugin-slot a[href*="/tasks/e2e-bc-${testInfo.project.name}-phone.1"]`)
-		.click();
+	await gotoWorkspace(page, "/ui/");
+	await gotoWorkspace(page, `/ui/p/orch/tasks/e2e-bc-${testInfo.project.name}-phone.1?project=udl`);
 	const nav = page.getByRole("navigation", { name: "Breadcrumb" });
 	await expect(nav).toBeVisible();
+	await expect(nav.getByRole("link", { name: /^←/ })).toBeVisible();
+	for (const link of await nav.getByRole("link").all()) {
+		await expect(link).toBeInViewport({ ratio: 1 });
+	}
+	await expect(nav.locator('[aria-current="page"]')).toBeInViewport({ ratio: 1 });
 	const box = await nav.boundingBox();
 	expect(box).not.toBeNull();
 	if (box !== null) {

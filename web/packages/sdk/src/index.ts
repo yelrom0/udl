@@ -34,7 +34,7 @@ export {
 } from "./schema";
 
 /** The SDK's version: what a manifest's `sdk` range (`^MAJOR.MINOR`) is checked against. */
-export const version = "1.1.0";
+export const version = "1.2.0";
 
 /** A crumb: a page on the way here, or (the last) the page itself, which is never a link. */
 export type Crumb = {
@@ -48,6 +48,8 @@ export type VisitedPage = {
 	readonly path: string;
 	readonly address: string;
 	readonly title: string;
+	/** The workspace the page belongs to (`default` when its address names none). */
+	readonly workspace: string;
 };
 
 /** JSON, as the API sends it. */

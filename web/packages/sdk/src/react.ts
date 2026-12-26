@@ -103,19 +103,25 @@ export function Breadcrumbs({
 			"ul",
 			{
 				className: "flex-nowrap",
-				style: { display: "flex", flexWrap: "nowrap", alignItems: "center", minWidth: 0 },
+				style: {
+					display: "flex",
+					flexWrap: "nowrap",
+					alignItems: "center",
+					minWidth: 0,
+					maxWidth: "100%",
+				},
 			},
 			back !== undefined &&
 				createElement(
 					"li",
-					{ style: { minWidth: 0, flexShrink: 0 } },
+					{ style: { minWidth: 0, flex: "0 1 auto", maxWidth: "100%" } },
 					createElement(
 						"a",
 						{
 							className: "link link-hover",
 							href: back.href,
 							title: back.label,
-							style: cut("12rem"),
+							style: cut(narrow ? "100%" : "12rem"),
 						},
 						`← ${back.label}`,
 					),
@@ -126,14 +132,17 @@ export function Breadcrumbs({
 				const text = crumb.label;
 				return createElement(
 					"li",
-					{ key: `${crumb.label} ${String(index)}`, style: { minWidth: 0, flexShrink: 1 } },
+					{
+						key: `${crumb.label} ${String(index)}`,
+						style: { minWidth: 0, flex: "0 1 auto", maxWidth: "100%" },
+					},
 					crumb.href === undefined
 						? createElement(
 								"span",
 								{
 									"aria-current": "page",
 									title: text,
-									style: cut(narrow ? "12rem" : "20rem"),
+									style: cut(narrow ? "100%" : "20rem"),
 								},
 								text,
 							)
@@ -144,7 +153,7 @@ export function Breadcrumbs({
 									href: crumb.href,
 									title: text,
 									"aria-label": text,
-									style: cut(narrow ? "8rem" : "16rem"),
+									style: cut(narrow ? "100%" : "16rem"),
 								},
 								middle && narrow ? "…" : text,
 							),
