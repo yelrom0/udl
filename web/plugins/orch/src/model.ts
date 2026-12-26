@@ -269,11 +269,16 @@ export interface Link {
 	readonly state: PullState;
 }
 
-/** What a feature's or a project's tasks come to, in points (26.8). */
+/** What a feature's or a project's tasks come to, in points (26.8) and in tasks (45.19). */
 export interface Totals {
 	readonly points: number;
 	readonly points_merged: number;
 	readonly points_ready: number;
+	/** How many tasks it has, or null when an older udl sent no task counts. */
+	readonly tasks: number | null;
+	readonly tasks_merged: number;
+	/** How many of its tasks have no size yet. */
+	readonly unsized: number;
 }
 
 /** A feature, with what hangs on it: its spec, its tasks, its links, its notes, its totals. */
@@ -416,11 +421,12 @@ export interface ProgressCount {
 /**
  * What a feature's progress says, in words (45.19): the points when every task has a size,
  * the tasks when any has none (and how many have none when some do), and `No tasks yet` when
- * it has none. An answer without task counts (an older udl) says the points.
+ * it has none. An answer without task counts (an older udl) says the points, or nothing when
+ * there are none (the progress is not known yet).
  */
-export function progressWords(one: ProgressCount): string {
+export function progressWords(one: ProgressCount): string | null {
 	if (one.tasks === null) {
-		return one.points === 0 ? "No tasks yet" : `${one.merged} of ${one.points} points`;
+		return one.points === 0 ? null : `${one.merged} of ${one.points} points`;
 	}
 	if (one.tasks === 0) {
 		return "No tasks yet";
@@ -1706,6 +1712,9 @@ function totalsOf(value: JsonValue | undefined): Totals {
 		points: asNumber(totals.points),
 		points_merged: asNumber(totals.points_merged),
 		points_ready: asNumber(totals.points_ready),
+		tasks: asCount(totals.tasks),
+		tasks_merged: asNumber(totals.tasks_merged),
+		unsized: asNumber(totals.unsized),
 	};
 }
 

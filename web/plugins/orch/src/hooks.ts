@@ -186,6 +186,7 @@ const NO_FEATURE: FeatureState = {
 	points: { points: 0, merged: 0, tasks: null, tasks_merged: 0, unsized: 0, forecast: null },
 	pace: 0,
 	pulls: {},
+	progressAnswered: false,
 	error: null,
 	refused: false,
 };

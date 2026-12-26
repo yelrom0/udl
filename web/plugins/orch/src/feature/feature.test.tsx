@@ -250,6 +250,17 @@ describe("a feature's true progress (45.19)", () => {
 	async function drawWith(row: Record<string, unknown>): Promise<void> {
 		const answers: Record<string, unknown> = {
 			...ANSWERS,
+			orch_get_feature: {
+				...(ANSWERS.orch_get_feature as Record<string, unknown>),
+				totals: {
+					points: row.points,
+					points_merged: row.merged,
+					points_ready: 0,
+					tasks: row.tasks,
+					tasks_merged: row.tasks_merged,
+					unsized: row.unsized,
+				},
+			},
 			orch_progress: {
 				...(ANSWERS.orch_progress as Record<string, unknown>),
 				features: [{ key: "29", title: "Screens", ...row }],
@@ -269,6 +280,36 @@ describe("a feature's true progress (45.19)", () => {
 		const one = found as HTMLProgressElement;
 		return { value: one.value, max: one.max };
 	}
+
+	it("draws its words and bar from the feature when the progress cannot be read", async () => {
+		const answers: Record<string, unknown> = {
+			...ANSWERS,
+			orch_get_feature: {
+				...(ANSWERS.orch_get_feature as Record<string, unknown>),
+				totals: {
+					points: 0,
+					points_merged: 0,
+					points_ready: 0,
+					tasks: 3,
+					tasks_merged: 0,
+					unsized: 3,
+				},
+			},
+		};
+		const fake = fakeCtx((name) => {
+			if (name === "orch_progress") {
+				throw new Error("not allowed");
+			}
+			return answers[name] as never;
+		});
+		render(<FeaturePage ctx={fake.ctx} params={{ key: "29" }} path="features/$key" search={{}} />);
+		await read();
+
+		expect(screen.getByText("0 of 3 tasks")).toBeTruthy();
+		expect(bar()).toEqual({ value: 0, max: 3 });
+		expect(screen.queryByText(/no agent works/i)).toBeNull();
+		expect(screen.queryByText("No tasks yet")).toBeNull();
+	});
 
 	it("says No tasks yet, with no bar and no forecast, when it has no tasks", async () => {
 		await drawWith({

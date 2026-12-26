@@ -40,6 +40,8 @@ export interface FeatureState {
 	readonly pace: number;
 	/** The pull open on each task, by its key. */
 	readonly pulls: Readonly<Record<string, OpenPull>>;
+	/** Whether `orch_progress` answered (its forecast is known, even when it gave none). */
+	readonly progressAnswered: boolean;
 	readonly error: string | null;
 	readonly refused: boolean;
 }
@@ -72,6 +74,7 @@ export function featureStore(
 				points: NO_POINTS,
 				pace: 0,
 				pulls: {},
+				progressAnswered: false,
 				error: null,
 				refused: false,
 			},
@@ -98,6 +101,7 @@ export function featureStore(
 					points: pointsOf(progress, feature.feature.key),
 					pace: asNumber(asObject(progress).pace),
 					pulls: pullsOf(merge),
+					progressAnswered: progress !== undefined,
 					error: null,
 					refused: false,
 				});
@@ -112,6 +116,7 @@ export function featureStore(
 								points: NO_POINTS,
 								pace: 0,
 								pulls: {},
+								progressAnswered: false,
 								error: messageOf(error),
 								refused: true,
 							}

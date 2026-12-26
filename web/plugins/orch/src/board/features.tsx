@@ -148,6 +148,7 @@ function FeatureBlock({
 		merged: 0,
 	};
 	const bar = progressBar(points);
+	const words = progressWords(points);
 	const mine = tasks.filter((task) => task.feature === feature.key);
 	return (
 		<section
@@ -164,7 +165,7 @@ function FeatureBlock({
 							<span className="font-mono">{feature.key}</span> {feature.title}
 						</a>
 					</h2>
-					{progressArrived && <span className="text-xs opacity-70">{progressWords(points)}</span>}
+					{progressArrived && words !== null && <span className="text-xs opacity-70">{words}</span>}
 				</summary>
 				{progressArrived && bar !== null && (
 					<progress

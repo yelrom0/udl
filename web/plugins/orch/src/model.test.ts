@@ -219,6 +219,24 @@ describe("a feature's and a task's pages (29.5)", () => {
 		expect(info.spec).toBe("## What it is");
 		expect(info.totals.points).toBe(13);
 		expect(info.totals.points_merged).toBe(5);
+		// (An older udl sent no task counts: they are unknown, never zero.)
+		expect(info.totals.tasks).toBeNull();
+		expect(info.totals.tasks_merged).toBe(0);
+		expect(info.totals.unsized).toBe(0);
+
+		const counted = featureInfoOf({
+			totals: {
+				points: 5,
+				points_merged: 3,
+				points_ready: 0,
+				tasks: 4,
+				tasks_merged: 1,
+				unsized: 3,
+			},
+		});
+		expect(counted.totals.tasks).toBe(4);
+		expect(counted.totals.tasks_merged).toBe(1);
+		expect(counted.totals.unsized).toBe(3);
 		expect(info.tasks[0]?.state).toBe("merged");
 		expect(info.links[0]?.link_kind).toBe("pull");
 		expect(info.notes[0]?.author).toBe("deepseek-a");
@@ -829,9 +847,12 @@ describe("true progress: the words and the bar (45.19)", () => {
 		expect(progressWords({ tasks: null, tasks_merged: 0, unsized: 0, points: 13, merged: 5 })).toBe(
 			"5 of 13 points",
 		);
-		expect(progressWords({ tasks: null, tasks_merged: 0, unsized: 0, points: 0, merged: 0 })).toBe(
-			"No tasks yet",
-		);
+	});
+
+	it("says nothing with unknown task counts and no points", () => {
+		expect(
+			progressWords({ tasks: null, tasks_merged: 0, unsized: 0, points: 0, merged: 0 }),
+		).toBeNull();
 	});
 
 	it("draws the bar by points when every task has a size, else by tasks, and none without tasks", () => {

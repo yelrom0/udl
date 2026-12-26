@@ -144,6 +144,7 @@ function Card({
 /** A feature's bar (45.19): by points when every task has a size, else by tasks. */
 function FeatureRow({ feature }: { readonly feature: FeatureProgress }) {
 	const bar = progressBar(feature);
+	const words = progressWords(feature);
 	const done =
 		feature.tasks !== null
 			? feature.tasks > 0 && feature.tasks_merged >= feature.tasks
@@ -152,7 +153,7 @@ function FeatureRow({ feature }: { readonly feature: FeatureProgress }) {
 		<li className="flex flex-col gap-1">
 			<div className="flex items-baseline gap-2 text-sm">
 				<KeyLink kind="feature" label={feature.key} title={feature.title} />
-				<span className="ml-auto text-xs opacity-70">{progressWords(feature)}</span>
+				{words !== null && <span className="ml-auto text-xs opacity-70">{words}</span>}
 				{done ? (
 					<span className="badge badge-success badge-sm">done</span>
 				) : (

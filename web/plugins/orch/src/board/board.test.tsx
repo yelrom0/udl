@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { RouteProps } from "@udl/ui-sdk";
+import type { JsonValue, RouteProps } from "@udl/ui-sdk";
 import { useLayoutEffect } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { fakeCtx, settle } from "../testing/fake";
@@ -911,5 +911,54 @@ describe("the board's true progress (45.19)", () => {
 		expect(bar(feature)).toEqual({ value: 8, max: 26 });
 		expect(feature.textContent).not.toContain("NaN");
 		expect(feature.textContent).not.toContain("undefined");
+	});
+
+	it("draws no words or bar before the progress has arrived", async () => {
+		let release: (value: JsonValue) => void = () => {};
+		const fake = fakeCtx((name) => {
+			if (name === "orch_progress") {
+				return new Promise<JsonValue>((done) => {
+					release = done;
+				});
+			}
+			return ANSWERS[name] as never;
+		});
+		const props: RouteProps & { ctx: typeof fake.ctx } = {
+			path: "board",
+			params: {},
+			search: {},
+			ctx: fake.ctx,
+		};
+		render(<BoardPage {...props} />);
+		await read();
+
+		const feature = screen.getByRole("region", { name: /29 · Screens/ });
+		expect(within(feature).getByRole("article", { name: /29\.2/ })).toBeTruthy();
+		expect(within(feature).queryByText("No tasks yet")).toBeNull();
+		expect(bar(feature)).toBeNull();
+		release(ANSWERS.orch_progress as JsonValue);
+		await settle();
+	});
+
+	it("draws no words or bar for a feature the progress doesn't know", async () => {
+		const answers: Record<string, unknown> = {
+			...ANSWERS,
+			orch_progress: { ...(ANSWERS.orch_progress as Record<string, unknown>), features: [] },
+		};
+		const fake = fakeCtx((name) => answers[name] as never);
+		const props: RouteProps & { ctx: typeof fake.ctx } = {
+			path: "board",
+			params: {},
+			search: {},
+			ctx: fake.ctx,
+		};
+		render(<BoardPage {...props} />);
+		await read();
+		await settle();
+
+		const feature = screen.getByRole("region", { name: /29 · Screens/ });
+		expect(within(feature).getByRole("article", { name: /29\.2/ })).toBeTruthy();
+		expect(within(feature).queryByText("No tasks yet")).toBeNull();
+		expect(bar(feature)).toBeNull();
 	});
 });
