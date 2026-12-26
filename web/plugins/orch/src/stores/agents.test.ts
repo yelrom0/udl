@@ -189,6 +189,77 @@ describe("the agents' store (29.6)", () => {
 		expect(loaded.store.getState().loaded).toBe(true);
 	});
 
+	it("starts without the right to make or administer agents, and takes the answer's", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_agents") {
+				return {
+					...(ANSWERS.orch_list_agents as object),
+					can_make: true,
+					can_admin: true,
+				} as never;
+			}
+			return ANSWERS[name] as never;
+		});
+		const loaded = agentsStore(fake.ctx);
+		expect(loaded.store.getState().canMake).toBe(false);
+		expect(loaded.store.getState().canAdmin).toBe(false);
+		await settle();
+		expect(loaded.store.getState().canMake).toBe(true);
+		expect(loaded.store.getState().canAdmin).toBe(true);
+	});
+
+	it("drops the right to make or administer agents after an error", async () => {
+		let failing = false;
+		const fake = fakeCtx((name) => {
+			if (failing) {
+				throw new Error("it is down");
+			}
+			if (name === "orch_list_agents") {
+				return {
+					...(ANSWERS.orch_list_agents as object),
+					can_make: true,
+					can_admin: true,
+				} as never;
+			}
+			return ANSWERS[name] as never;
+		});
+		const loaded = agentsStore(fake.ctx);
+		await settle();
+		expect(loaded.store.getState().canMake).toBe(true);
+		failing = true;
+		fake.emit("orch.agent.changed", { agent: "boss" });
+		await settle();
+		expect(loaded.store.getState().error).toBe("it is down");
+		expect(loaded.store.getState().canMake).toBe(false);
+		expect(loaded.store.getState().canAdmin).toBe(false);
+	});
+
+	it("drops the right to make or administer agents after a refusal", async () => {
+		let refusing = false;
+		const fake = fakeCtx((name) => {
+			if (refusing) {
+				throw Object.assign(new Error("not allowed"), { status: 403 });
+			}
+			if (name === "orch_list_agents") {
+				return {
+					...(ANSWERS.orch_list_agents as object),
+					can_make: true,
+					can_admin: true,
+				} as never;
+			}
+			return ANSWERS[name] as never;
+		});
+		const loaded = agentsStore(fake.ctx);
+		await settle();
+		expect(loaded.store.getState().canMake).toBe(true);
+		refusing = true;
+		fake.emit("orch.agent.changed", { agent: "boss" });
+		await settle();
+		expect(loaded.store.getState().refused).toBe(true);
+		expect(loaded.store.getState().canMake).toBe(false);
+		expect(loaded.store.getState().canAdmin).toBe(false);
+	});
+
 	it("reads again when an agent or a session moves, and stops when the page does", async () => {
 		const fake = fakeCtx((name) => ANSWERS[name] as never);
 		const loaded = agentsStore(fake.ctx);

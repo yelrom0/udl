@@ -162,19 +162,21 @@ def test_orch_offers_the_agents_operations() -> None:
         update={"resource_async": None}
     ) == OperationHints(admin=True, read_only=True, sensitive=True, permission="sessions.read")
     assert offered["set_agent"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        admin=True, idempotent=True
+        permission="orch.agents", narrow="orch.agents", idempotent=True
     )
     assert offered["delete_agent"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(admin=True, destructive=True, idempotent=True)
+    ) == OperationHints(
+        permission="orch.agents", narrow="orch.agents", destructive=True, idempotent=True
+    )
     # (Pausing, resuming, stopping a session and reading its transcript are the owner's: an
     # agent's role table admits every non-admin orch_* operation, and these are not its own.)
     assert offered["pause_agent"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(admin=True, idempotent=True)
+    ) == OperationHints(permission="orch.agents", narrow="orch.agents", idempotent=True)
     assert offered["resume_agent"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(admin=True, idempotent=True)
+    ) == OperationHints(permission="orch.agents", narrow="orch.agents", idempotent=True)
     assert offered["stop_session"].hints.model_copy(
         update={"resource_async": None}
     ) == OperationHints(admin=True, destructive=True)
@@ -414,7 +416,7 @@ async def test_a_binding_does_not_stick_as_a_manager_power_after_a_role_change(
     agents = AgentRecords(AppRecords(service.db))
     stored = await agents.agent("boss")
     assert stored is not None
-    assert stored.manages == ManagerPowers()
+    assert stored.manages == ManagerPowers(agents=True)
     await service.call("unbind_role", {"subject": "agent:boss", "role": "planner"})
     await service.call("orch_set_agent", {"name": "boss", "role": "implementer"})
     stored = await agents.agent("boss")
@@ -696,8 +698,8 @@ async def test_a_message_from_an_agent_is_refused(service: UDLService) -> None:
 @pytest.mark.parametrize(
     ("name", "asked"),
     [
-        ("orch_pause_agent", {"agent": "ernie-c"}),
-        ("orch_resume_agent", {"agent": "ernie-c"}),
+        ("orch_pause_agent", {"name": "ernie-c"}),
+        ("orch_resume_agent", {"name": "ernie-c"}),
         ("orch_stop_session", {"session": "00000000-0000-0000-0000-000000000000"}),
         ("orch_get_session", {"session": "00000000-0000-0000-0000-000000000000"}),
     ],

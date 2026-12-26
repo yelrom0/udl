@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 /**
@@ -13,6 +13,14 @@ import { gotoWorkspace, SIGNED_IN } from "./helpers";
  */
 
 test.use({ storageState: SIGNED_IN });
+
+/** This run's name: the project's, plus the repeat and retry when they are not the first. */
+function run(testInfo: TestInfo): string {
+	const parts = [testInfo.project.name];
+	if (testInfo.repeatEachIndex !== 0) parts.push(String(testInfo.repeatEachIndex));
+	if (testInfo.retry !== 0) parts.push(String(testInfo.retry));
+	return parts.join("-");
+}
 
 /** The board's own element, by its accessible name (`section[aria-label]`), in its shadow root. */
 function named(page: Page, name: string) {
@@ -65,8 +73,7 @@ async function seed(page: Page, run: string): Promise<Seeded & { readonly title:
 }
 
 test("a suggestion dragged onto an agent is assigned to it (29.4)", async ({ page }, testInfo) => {
-	const run = `${testInfo.project.name}-${testInfo.repeatEachIndex}`;
-	const { agent, task, title } = await seed(page, run);
+	const { agent, task, title } = await seed(page, run(testInfo));
 
 	// (The text filter keeps this run's suggestion alone: other specs' tasks are in the same
 	// project, and the board shows only its ten best suggestions.)
@@ -92,7 +99,7 @@ test("a suggestion dragged onto an agent is assigned to it (29.4)", async ({ pag
 test("the board's filters are in the URL, and the page is given them (29.4)", async ({
 	page,
 }, testInfo) => {
-	await seed(page, `${testInfo.project.name}-${testInfo.repeatEachIndex}`);
+	await seed(page, run(testInfo));
 
 	await gotoWorkspace(page, "/ui/p/orch/board?text=nothing-like-this");
 	// (The text filter is the query's: the page draws nothing that matches it, and says so.)

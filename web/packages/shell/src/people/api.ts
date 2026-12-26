@@ -82,8 +82,31 @@ export interface TokenInfo {
 	readonly last_used_at: string | null;
 }
 
+export interface AIStepInfo {
+	readonly command: string | null;
+	readonly text: string | null;
+}
+
+export interface AIProgramInfo {
+	readonly key: string;
+	readonly name: string;
+	readonly steps: readonly AIStepInfo[];
+	readonly note: string | null;
+}
+
+export interface AISetupInfo {
+	readonly available: boolean;
+	readonly text: string;
+	readonly address: string;
+	readonly workspace: string;
+	readonly hub: boolean;
+	readonly check_operation: string;
+	readonly programs: readonly AIProgramInfo[];
+}
+
 export interface Account {
 	readonly user: AccountUser;
+	readonly ai_setup: AISetupInfo;
 	readonly memberships: readonly MembershipInfo[];
 	readonly passkeys: readonly PasskeyInfo[];
 	readonly has_password: boolean;
@@ -535,11 +558,41 @@ export async function confirmWithPasskey(credential: unknown): Promise<void> {
 	});
 }
 
+function parseAIProgram(value: unknown): AIProgramInfo {
+	const body = object(value, "ai program");
+	return {
+		key: text(body.key, "ai program key"),
+		name: text(body.name, "ai program name"),
+		steps: list(body.steps, "ai program steps").map((item) => {
+			const step = object(item, "ai program step");
+			return {
+				command: optionalText(step.command, "ai program step command"),
+				text: optionalText(step.text, "ai program step text"),
+			};
+		}),
+		note: optionalText(body.note, "ai program note"),
+	};
+}
+
+function parseAISetup(value: unknown): AISetupInfo {
+	const body = object(value, "ai setup");
+	return {
+		available: flag(body.available, "ai setup available"),
+		text: text(body.text, "ai setup text"),
+		address: text(body.address, "ai setup address"),
+		workspace: text(body.workspace, "ai setup workspace"),
+		hub: flag(body.hub, "ai setup hub"),
+		check_operation: text(body.check_operation, "ai setup check operation"),
+		programs: list(body.programs, "ai setup programs").map(parseAIProgram),
+	};
+}
+
 export async function getAccount(): Promise<Account> {
 	const body = object(await request("/auth/account"), "account");
 	const totp = object(body.totp, "totp");
 	return {
 		user: parseUser(body.user),
+		ai_setup: parseAISetup(body.ai_setup),
 		memberships: list(body.memberships, "memberships").map((item) => {
 			const membership = object(item, "membership");
 			return {

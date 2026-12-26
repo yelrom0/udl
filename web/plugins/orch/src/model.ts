@@ -451,6 +451,7 @@ export interface Powers {
 	readonly answer: boolean;
 	readonly review: boolean;
 	readonly plan: boolean;
+	readonly agents: boolean;
 }
 
 /** An agent, as its own page and its editor read it (27.9). */
@@ -471,6 +472,8 @@ export interface AgentDetail {
 	readonly max_open_tasks: number;
 	readonly enabled: boolean;
 	readonly paused: boolean;
+	/** Who made it: `user:alice`, `agent:boss`, `chat:…` or `automation:name`. */
+	readonly made_by: string;
 }
 
 /** One model an agent cannot use now (44.1): what is out, and when it may be back. */
@@ -534,6 +537,10 @@ export interface AgentInfo {
 	readonly switched_from: string;
 	/** The models that are out for it now, earliest back first (44.2). */
 	readonly outages: readonly ModelOutage[];
+	/** Whether the caller may use this agent as `like` (62.14). */
+	readonly can_like: boolean;
+	/** Whether the caller may pause, edit, delete or issue a token for it. */
+	readonly can_control: boolean;
 }
 
 /** What a provider key has left, as its provider says (27.14's `KeyUsage`): never the key. */
@@ -889,24 +896,6 @@ export interface RecentTask {
 	readonly actual: string;
 }
 
-/** A project's progress (27.10), as the progress page draws it. */
-export interface ProgressReport {
-	readonly project: string;
-	readonly series: readonly SeriesPoint[];
-	/** The whole scope: every sized task's points, merged or not. */
-	readonly points: number;
-	/** The points merged, all of them (not only those the series' days hold). */
-	readonly merged: number;
-	/** The points merged a day over the last seven. */
-	readonly pace: number;
-	readonly forecast: Forecast;
-	readonly features: readonly FeatureProgress[];
-	readonly models: readonly ModelRow[];
-	readonly recent: readonly RecentTask[];
-	/** The median of actual ÷ estimated over them. */
-	readonly estimate_ratio: number;
-}
-
 /** A forecast, as `orch_progress` sends it, or one that says nothing. */
 function forecastOf(value: JsonValue | undefined): Forecast {
 	const one = asObject(value);
@@ -963,6 +952,64 @@ function recentTaskOf(value: JsonValue): RecentTask {
 		size: asText(one.size),
 		estimate: asText(one.estimate),
 		actual: asText(one.actual),
+	};
+}
+
+/** One sized task merged on a day, as `orch_progress`'s day list sends it (45.5). */
+export interface DayTask {
+	readonly key: string;
+	readonly title: string;
+	readonly feature: string;
+	readonly size: Size | null;
+	readonly points: number;
+	readonly merged_at: string;
+}
+
+/** The tasks merged on the day asked for (45.5). */
+export interface DayProgress {
+	readonly day: string;
+	readonly points: number;
+	readonly tasks: readonly DayTask[];
+}
+
+/** A project's progress (27.10), as `orch_progress` sends it. */
+export interface ProgressReport {
+	readonly project: string;
+	readonly series: readonly SeriesPoint[];
+	/** The whole scope: every sized task's points, merged or not. */
+	readonly points: number;
+	/** The points merged, all of them (not only those the series' days hold). */
+	readonly merged: number;
+	/** The points merged a day over the last seven. */
+	readonly pace: number;
+	readonly forecast: Forecast;
+	readonly features: readonly FeatureProgress[];
+	readonly models: readonly ModelRow[];
+	readonly recent: readonly RecentTask[];
+	/** The median of actual ÷ estimated over them. */
+	readonly estimate_ratio: number;
+}
+
+/** One day's task, as `orch_progress` sends it. */
+function dayTaskOf(value: JsonValue): DayTask {
+	const one = asObject(value);
+	return {
+		key: asText(one.key),
+		title: asText(one.title),
+		feature: asText(one.feature),
+		size: asSize(one.size),
+		points: asNumber(one.points),
+		merged_at: asText(one.merged_at),
+	};
+}
+
+/** A day's list, as `orch_progress_day` sends it (45.5). */
+export function dayProgressOf(value: JsonValue | undefined): DayProgress {
+	const one = asObject(value);
+	return {
+		day: asText(one.day),
+		points: asNumber(one.points),
+		tasks: asArray(one.tasks).map(dayTaskOf),
 	};
 }
 
@@ -1029,6 +1076,7 @@ function powersOf(value: JsonValue | undefined): Powers {
 		answer: asFlag(one.answer),
 		review: asFlag(one.review),
 		plan: asFlag(one.plan),
+		agents: asFlag(one.agents),
 	};
 }
 
@@ -1051,6 +1099,7 @@ function agentDetailOf(value: JsonValue | undefined): AgentDetail {
 		max_open_tasks: asNumber(one.max_open_tasks),
 		enabled: one.enabled === undefined ? true : asFlag(one.enabled),
 		paused: asFlag(one.paused),
+		made_by: asText(one.made_by),
 	};
 }
 
@@ -1095,7 +1144,18 @@ export function agentInfoOf(value: JsonValue | undefined): AgentInfo {
 		current_model: asText(info.current_model),
 		switched_from: asText(info.switched_from),
 		outages: asArray(info.outages).map(modelOutageOf),
+		can_like: info.can_like === true,
+		can_control: info.can_control === true,
 	};
+}
+
+/** Who made an agent (62.14), with the kind's prefix taken off for showing. */
+export function madeByOf(value: string): { readonly kind: string; readonly name: string } {
+	const at = value.indexOf(":");
+	if (at < 0) {
+		return { kind: "", name: value };
+	}
+	return { kind: value.slice(0, at), name: value.slice(at + 1) };
 }
 
 /** One agent's usage, as `orch_usage` answers it (27.14). Its key's label is not read: it is
@@ -1142,6 +1202,18 @@ export function usagesOf(value: JsonValue | undefined): AgentUsage[] {
 /** Every agent, as `orch_list_agents` answers them, by name. */
 export function agentsOf(value: JsonValue | undefined): AgentInfo[] {
 	return asArray(asObject(value).items).map(agentInfoOf);
+}
+
+/** Whether the caller may make agents and set their bound fields (62.14). */
+export function agentsCapsOf(value: JsonValue | undefined): {
+	readonly canMake: boolean;
+	readonly canAdmin: boolean;
+} {
+	const one = asObject(value);
+	return {
+		canMake: asFlag(one.can_make),
+		canAdmin: asFlag(one.can_admin),
+	};
 }
 
 /** The pull open on each task, from `orch_merge_list`'s three open lists (a merged or done one

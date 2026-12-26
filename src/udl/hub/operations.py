@@ -727,6 +727,11 @@ class HubOperations:
             role=who.role,
             scopes=sorted(who.scopes) if who.scopes is not None else None,
             hub_admin=who.is_hub_admin,
+            public_url=(
+                str(self.settings.hub.public_url).rstrip("/")
+                if self.settings.hub.public_url is not None
+                else None
+            ),
         )
 
     async def _holds(self, who: Principal, workspace: str, permission: str) -> bool:

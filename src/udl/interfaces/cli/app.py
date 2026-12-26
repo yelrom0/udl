@@ -43,6 +43,7 @@ from udl.interfaces.cli.commands import (
     secrets,
     servers,
     service,
+    setup,
     sites,
     system,
     web,
@@ -260,6 +261,7 @@ app.add_typer(people.oauth, name="oauth")
 app.add_typer(people.audit, name="audit")
 app.command("serve")(servers.serve)
 app.command("mcp")(servers.mcp)
+app.command("setup")(setup.setup)
 app.command("login")(remote.login)
 app.command("logout")(remote.logout)
 app.add_typer(service.app, name="service")

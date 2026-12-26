@@ -7,6 +7,7 @@ import type { AgentDetail, AgentInfo, AgentUsage } from "../model";
 import { Page, Said } from "../page";
 import { workspaceHref } from "../workspace";
 import { AgentEditor } from "./editor";
+import { MadeBy } from "./madeBy";
 import { OpenTasks } from "./openTasks";
 import { carryAgent, carryingAgent, dropped, reportsOf, rootsOf, whereOf } from "./tree";
 import { usageLineOf, usageToneOf } from "./usage";
@@ -97,21 +98,24 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
 				</a>
 				<span className="min-w-0 flex-1 truncate text-xs opacity-70">{info.agent.title}</span>
 				<span className="badge badge-ghost badge-sm border-base-content/20">{info.agent.role}</span>
+				{info.agent.made_by !== "" && <MadeBy value={info.agent.made_by} />}
 				<span className="text-xs opacity-60">
 					{info.queue.length === 0 ? "nothing queued" : `${info.queue.length} queued`}
 				</span>
 				{line !== "" && left !== null && (
 					<span className={`text-xs ${usageToneOf(left)}`}>{line}</span>
 				)}
-				<button
-					className="btn btn-xs btn-ghost"
-					onClick={() => {
-						onEdit(info.agent);
-					}}
-					type="button"
-				>
-					Edit
-				</button>
+				{info.can_control && (
+					<button
+						className="btn btn-xs btn-ghost"
+						onClick={() => {
+							onEdit(info.agent);
+						}}
+						type="button"
+					>
+						Edit
+					</button>
+				)}
 			</div>
 			{info.open.length > 0 && (
 				<div className="pl-4">
@@ -148,7 +152,7 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
  * refused with the reason.
  */
 export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
-	const { items, usage, loaded, error, refresh } = useAgents(ctx);
+	const { items, usage, loaded, error, refresh, canMake, canAdmin } = useAgents(ctx);
 	const [editing, setEditing] = useState<AgentDetail | null>(null);
 	const [making, setMaking] = useState(false);
 	const reading = useReading(!loaded && error === null);
@@ -162,20 +166,24 @@ export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
 			{error !== null && <p className="text-error">{error}</p>}
 			{reading && <Said>Reading the agents…</Said>}
 			<div className="flex flex-wrap gap-2">
-				<button
-					className="btn btn-sm btn-primary"
-					onClick={() => {
-						setEditing(null);
-						setMaking(true);
-					}}
-					type="button"
-				>
-					New agent
-				</button>
+				{canMake && (
+					<button
+						className="btn btn-sm btn-primary"
+						onClick={() => {
+							setEditing(null);
+							setMaking(true);
+						}}
+						type="button"
+					>
+						New agent
+					</button>
+				)}
 			</div>
 			{(making || editing !== null) && (
 				<AgentEditor
 					agent={editing}
+					agents={items.filter((one) => one.can_like).map((one) => one.agent)}
+					canAdmin={canAdmin}
 					ctx={ctx}
 					onCancel={() => {
 						setMaking(false);

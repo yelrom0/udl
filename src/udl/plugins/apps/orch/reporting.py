@@ -14,7 +14,7 @@ day, each feature's points — and the answers are put together.
 # System Imports
 import statistics
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Final
 from uuid import UUID
 
@@ -37,6 +37,8 @@ from udl.plugins.apps.orch.models import (
     IN_PROGRESS,
     MERGED,
     POINTS,
+    DayProgress,
+    DayTask,
     Estimate,
     FeatureProgress,
     ForecastInfo,
@@ -99,7 +101,13 @@ class Reporting:
         self._records = records
         self._now = now
 
-    async def progress(self, project: str, *, since: datetime | None = None) -> Progress:
+    async def progress(
+        self,
+        project: str,
+        *,
+        since: datetime | None = None,
+        all_days: bool = False,
+    ) -> Progress:
         """The project's burn-up, pace, forecast, features, models and recent tasks."""
         await ProjectRecords(self._records).require(project)
         tasks = await TaskRecords(self._records).tasks(project)
@@ -127,7 +135,25 @@ class Reporting:
             for task in tasks
             if points_of(task.size) is not None
         ]
-        points = series(cards, since=since or self._now - timedelta(days=SPAN), now=self._now)
+        if all_days:
+            earliest = [
+                one
+                for card in cards
+                for one in (
+                    card.created_at.date(),
+                    card.merged_at.date() if card.merged_at is not None else None,
+                    card.cancelled_at.date() if card.cancelled_at is not None else None,
+                )
+                if one is not None
+            ]
+            start = datetime.combine(
+                min(earliest) if earliest else self._now.date(),
+                datetime.min.time(),
+                tzinfo=self._now.tzinfo,
+            )
+        else:
+            start = since or self._now - timedelta(days=SPAN)
+        points = series(cards, since=start, now=self._now)
         features = await FeatureRecords(self._records).features(project)
         return Progress(
             project=project,
@@ -164,6 +190,65 @@ class Reporting:
             models=self._model_rows(samples, rates, agents),
             recent=self._recent(tasks, history, rests, rates, agents),
             estimate_ratio=self._ratio(tasks, history, rests, rates, agents),
+        )
+
+    async def day_progress(self, project: str, day: date) -> DayProgress:
+        """The tasks merged on `day`, by key (unsized ones have no size and no points).
+
+        Reads the StateChange pages for every project from the end of that day back to its
+        start, then the StateChange and Wait records of the candidates those moves name (by
+        their ids), and each candidate task by its id; it does not read the project's whole
+        history or its other tasks.
+        """
+        await ProjectRecords(self._records).require(project)
+        start = datetime.combine(day, datetime.min.time(), tzinfo=self._now.tzinfo)
+        end = start + timedelta(days=1)
+        candidates: set[UUID] = set()
+        offset = 0
+        page_size = 200
+        while True:
+            page = await self._records.list(
+                StateChange,
+                RecordQuery(before={"at": end}, order_by="at", limit=page_size, offset=offset),
+            )
+            if not page:
+                break
+            stopped = False
+            for change in page:
+                if change.at < start:
+                    stopped = True
+                    continue
+                if change.to_state == MERGED:
+                    candidates.add(change.task)
+            if stopped or len(page) < page_size:
+                break
+            offset += page_size
+        if not candidates:
+            return DayProgress(day=day, points=0, tasks=[])
+        history, _ = await self._histories(candidates)
+        merged_tasks: list[DayTask] = []
+        for task_id in candidates:
+            task = await self._records.get(Task, task_id)
+            if task is None or task.project != project:
+                continue
+            at = moved_at(history.get(task_id, []))
+            if at is None or not (start <= at < end):
+                continue
+            merged_tasks.append(
+                DayTask(
+                    key=task.key,
+                    title=task.title,
+                    feature=task.feature,
+                    size=task.size,
+                    points=points_of(task.size) or 0,
+                    merged_at=at,
+                )
+            )
+        merged_tasks.sort(key=lambda one: one.key)
+        return DayProgress(
+            day=day,
+            points=sum(one.points for one in merged_tasks),
+            tasks=merged_tasks,
         )
 
     async def estimate(self, project: str, key: str) -> Estimate:

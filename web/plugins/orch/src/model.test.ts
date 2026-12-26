@@ -7,6 +7,7 @@ import {
 	chainOf,
 	chatOf,
 	chatsOf,
+	dayProgressOf,
 	durationOf,
 	estimateOf,
 	featureInfoOf,
@@ -395,7 +396,13 @@ describe("an agent's page (29.6)", () => {
 		expect(info.agent.host).toBe("local");
 		expect(info.agent.role).toBe("implementer");
 		expect(info.agent.manager).toBe("boss");
-		expect(info.agent.manages).toEqual({ assign: true, answer: false, review: true, plan: false });
+		expect(info.agent.manages).toEqual({
+			assign: true,
+			answer: false,
+			review: true,
+			plan: false,
+			agents: false,
+		});
 		expect(info.agent.projects).toEqual(["udl"]);
 		expect(info.agent.brief).toBe("You build udl.");
 		expect(info.agent.max_nudges).toBe(4);
@@ -431,6 +438,7 @@ describe("an agent's page (29.6)", () => {
 			answer: false,
 			review: false,
 			plan: false,
+			agents: false,
 		});
 		expect(info.agent.projects).toEqual([]);
 		expect(info.agent.enabled).toBe(true);
@@ -874,6 +882,54 @@ describe("reading a project's progress (29.11)", () => {
 		expect(nothing.recent).toEqual([]);
 		expect(nothing.forecast.likely).toBe("");
 		expect(nothing.forecast.unsized).toBe(0);
+	});
+
+	it("reads a day's list of what was merged, with each task's size and points (45.5)", () => {
+		const day = dayProgressOf({
+			day: "2026-11-14",
+			points: 5,
+			tasks: [
+				{
+					key: "27.6",
+					title: "Readiness",
+					feature: "27",
+					size: "L",
+					points: 5,
+					merged_at: "2026-11-14T12:00:00Z",
+				},
+				{
+					key: "27.7",
+					title: "Unsized",
+					feature: "27",
+					size: null,
+					points: 0,
+					merged_at: "2026-11-14T13:00:00Z",
+				},
+			],
+		});
+
+		expect(day).toEqual({
+			day: "2026-11-14",
+			points: 5,
+			tasks: [
+				{
+					key: "27.6",
+					title: "Readiness",
+					feature: "27",
+					size: "L",
+					points: 5,
+					merged_at: "2026-11-14T12:00:00Z",
+				},
+				{
+					key: "27.7",
+					title: "Unsized",
+					feature: "27",
+					size: null,
+					points: 0,
+					merged_at: "2026-11-14T13:00:00Z",
+				},
+			],
+		});
 	});
 });
 
