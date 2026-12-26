@@ -28,7 +28,6 @@ AREAS: Final = {
     "actions": ("Actions", "20.3"),
     "runs": ("Runs", "20.3"),
     "schedules": ("Schedules", "20.4"),
-    "ai": ("AI", "20.5"),
     "accounts": ("Accounts", "20.6"),
     "settings": ("Settings", "19.5"),
 }
