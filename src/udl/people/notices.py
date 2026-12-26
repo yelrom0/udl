@@ -60,7 +60,8 @@ def make_access_notice(
     """The notice for `user` when somebody else made the change (None when they did).
 
     `even_own=True` writes the notice also when the person made the change themselves
-    (signing in on another device), and `actor` names what made it (that browser)."""
+    (signing in on another device, adding a password), and `actor` names what made it
+    (that browser)."""
     from udl.people.principals import current_principal
 
     caller = by if by is not None else current_principal.get()

@@ -548,6 +548,7 @@ const NOTICE_WORDS: Record<string, string> = {
 	hub_admin_given: "You were made a hub admin",
 	hub_admin_taken: "Your hub admin rights were taken away",
 	signed_in_elsewhere: "Another device was signed in to your account",
+	password_added: "A password was added to your account",
 };
 
 function noticeWords(notice: AccessNoticeInfo): string {
@@ -630,7 +631,7 @@ function NoticesSection() {
 									{one.what === "signed_in_elsewhere" ? "With" : "By"} {one.by} · {whenDate(one.at)}
 									{one.seen ? "" : " · unseen"}
 								</p>
-								{one.what === "signed_in_elsewhere" ? (
+								{one.what === "signed_in_elsewhere" || one.what === "password_added" ? (
 									<a className="link text-xs" href={`${basePath()}/account`}>
 										Account
 									</a>

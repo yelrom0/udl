@@ -1473,6 +1473,17 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 clock=clock,
                 who=current_principal.get(),
             )
+            try:
+                await record_access_notice(
+                    hub,
+                    user=user.handle,
+                    user_id=user.id,
+                    what=AccessNoticeKind.PASSWORD_ADDED,
+                    at=clock.now(),
+                    even_own=True,
+                )
+            except Exception:
+                log.exception("Writing an access notice for %r failed", user.handle)
             return answer(request, {"added": True, "recovery_codes": pending.recovery_codes})
 
     async def totp_setup(request: Request) -> Response:

@@ -1784,6 +1784,34 @@ async def test_a_person_changing_their_own_role_leaves_no_notice(hub: Hub) -> No
     assert await hub.db.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id})) == []
 
 
+async def test_adding_a_password_leaves_a_notice_even_for_oneself(hub: Hub) -> None:
+    from udl.people.notices import record_access_notice
+
+    bob = await add_user(hub, "bob", Role.MEMBER)
+    bob_who = user_who("bob", "a", user_id=bob.id)
+    notice = await record_access_notice(
+        hub.db,
+        user="bob",
+        user_id=bob.id,
+        what=AccessNoticeKind.PASSWORD_ADDED,
+        by=bob_who,
+        even_own=True,
+    )
+    assert notice is not None
+    assert notice.what is AccessNoticeKind.PASSWORD_ADDED
+    assert notice.by == "bob"
+    assert (
+        await record_access_notice(
+            hub.db,
+            user="bob",
+            user_id=bob.id,
+            what=AccessNoticeKind.PASSKEY_REMOVED,
+            by=bob_who,
+        )
+        is None
+    )
+
+
 async def test_a_change_that_fails_leaves_no_notice(hub: Hub) -> None:
     await add_user(hub, "bob", Role.OWNER)
     await add_user(hub, "carol", Role.ADMIN)

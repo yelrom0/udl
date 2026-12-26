@@ -2747,6 +2747,40 @@ async def test_a_passkey_only_person_adds_a_password_and_authenticator_in_one_go
         assert recovered.status_code == 200, recovered.text
 
 
+async def test_adding_a_password_leaves_the_person_a_notice_of_their_own_change(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        confirmed = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": totp(secret, at=clock.now())},
+            headers=write_headers(cookie),
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        notices = await hub.list_records(AccessNotice, RecordQuery(where={"user_id": bob.id}))
+        [notice] = [one for one in notices if one.what is AccessNoticeKind.PASSWORD_ADDED]
+        assert notice.by == "bob"
+        listed = await client.get("/hub/notices", headers=write_headers(cookie))
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["unseen"] >= 1
+        [listed_notice] = [
+            one for one in listed.json()["notices"] if one["what"] == "password_added"
+        ]
+        assert listed_notice["seen"] is False
+        seen = await client.post("/hub/notices/seen", headers=write_headers(cookie))
+        assert seen.status_code == 200, seen.text
+        cleared = await client.get("/hub/notices", headers=write_headers(cookie))
+        assert all(one["seen"] for one in cleared.json()["notices"])
+
+
 async def test_adding_a_password_stores_nothing_until_the_code_is_right(
     tmp_path: Path,
 ) -> None:
