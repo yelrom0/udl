@@ -38,6 +38,7 @@ from udl.core.operations import (
     OperationRegistry,
     needs_local_run,
     operations,
+    resolved_view,
     route,
 )
 from udl.core.service import UDLService
@@ -750,3 +751,13 @@ def test_every_local_operation_says_whether_it_needs_local_run() -> None:
         "orch_chat_send": False,
         "orch_chat_permission": False,
     }
+
+
+def test_test_subscription_opens_in_a_form() -> None:
+    assert resolved_view(operations()["test_subscription"]) == "form"
+
+
+def test_every_operation_opened_as_a_list_may_be_called_with_nothing() -> None:
+    for op in operations().values():
+        if resolved_view(op) == "list":
+            op.request.model_validate({})

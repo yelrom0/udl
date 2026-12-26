@@ -69,7 +69,7 @@ async function runOnce(
 		// makes a read's fields its query, whether the route is the plugin's or the API's.)
 		return api.callAt(operation.method, operation.path, body ?? {}, params);
 	}
-	return api.callNamed(operation.name, body, params);
+	return api.callNamed(operation.name, body ?? {}, params);
 }
 
 /** Run `operation`, asking the signed-in person to confirm it's them when udl asks. */
