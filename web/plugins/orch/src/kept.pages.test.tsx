@@ -169,8 +169,8 @@ describe("a page kept across visits", () => {
 		const beforeTwo = two.calls.filter((one) => one.name === "orch_list_tasks").length;
 
 		// (An event published in one tab is published to the other too by its own connection.)
-		one.emit("orch.task.changed", { task: "29.2" });
-		two.emit("orch.task.changed", { task: "29.2" });
+		one.emitChange("orch_task", "feature:udl/29");
+		two.emitChange("orch_task", "feature:udl/29");
 		await waitFor(() =>
 			expect(two.calls.filter((one) => one.name === "orch_list_tasks").length).toBeGreaterThan(
 				beforeTwo,

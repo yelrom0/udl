@@ -3,7 +3,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { isRefusal, messageOf } from "../json";
 import { type Inbox, inboxOf } from "../model";
 import { setQuestionCount } from "../navCount";
-import { coalesced, on } from "./once";
+import { coalesced, onChanges } from "./once";
 
 /** What the inbox store holds: the inbox, or what reading it failed with. */
 export interface InboxState {
@@ -28,22 +28,24 @@ export interface Loaded<T> {
  * answered, a to-action needed and an agent gone idle. Not `orch.session.event`: that fires for
  * every line a runner streams, and `orch_inbox` reads GitHub.
  */
-const WATCHED: readonly string[] = [
-	"orch.task.ready",
-	"orch.task.merged",
-	"orch.link.changed",
-	"orch.project.changed",
-	"orch.session.started",
-	"orch.session.ended",
-	"orch.session.failed",
-	"orch.agent.limited",
-	"orch.agent.model_switched",
-	"orch.question.asked",
-	"orch.question.answered",
-	"orch.note.added",
-	"orch.mention.changed",
-	"orch.action.needed",
-	"orch.agent.idle",
+const KINDS: readonly string[] = [
+	"orch_project",
+	"orch_feature",
+	"orch_task",
+	"orch_link",
+	"orch_action",
+	"orch_question",
+	"orch_message",
+	"orch_note",
+	"orch_agent",
+	"orch_agent_session",
+	"orch_state_change",
+	"orch_wait",
+	"orch_review",
+	"orch_gate_job",
+	"orch_host_issue",
+	"orch_model_outage",
+	"orch_usage_alert",
 ];
 
 /**
@@ -86,10 +88,16 @@ export function inboxStore(
 				);
 			}
 		},
+		true,
 	);
-	const unsubscribes = on(ctx, WATCHED, () => {
-		void reads.ask();
-	});
+	const unsubscribe = onChanges(
+		ctx,
+		KINDS,
+		() => project || store.getState().inbox?.project || "",
+		() => {
+			void reads.ask();
+		},
+	);
 	void reads.ask();
 	return {
 		store,
@@ -97,9 +105,7 @@ export function inboxStore(
 		stop: () => {
 			stopped = true;
 			reads.stop();
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
-			}
+			unsubscribe();
 		},
 	};
 }

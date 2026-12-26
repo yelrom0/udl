@@ -1,4 +1,4 @@
-import type { JsonObject, JsonValue, UIContext } from "@udl/ui-sdk";
+import type { ChangeNotice, JsonObject, JsonValue, UIContext } from "@udl/ui-sdk";
 
 /** What a fake call answers: the operation's name and request, and what udl would say. */
 export type Answer = (name: string, request: JsonObject) => JsonValue | Promise<JsonValue>;
@@ -7,6 +7,12 @@ export type Answer = (name: string, request: JsonObject) => JsonValue | Promise<
 interface Listener {
 	readonly filter: string | JsonObject;
 	readonly heard: (event: JsonObject) => void;
+}
+
+/** A listener the fake change source keeps. */
+interface ChangeListener {
+	readonly kinds: readonly string[];
+	readonly heard: (change: ChangeNotice) => void;
 }
 
 /** A fake `UIContext`: its calls recorded, and its events publishable, for a store's tests. */
@@ -27,7 +33,9 @@ export interface Fake {
 	openedPanels: string[];
 	closedPanels: string[];
 	emit(type: string, data?: JsonObject): void;
+	emitChange(kind: string, resource?: string, workspace?: string): void;
 	listeners(): number;
+	changeListeners(): number;
 }
 
 /** The field `path` names in `event`, following its dots (`data.agent`). */
@@ -63,6 +71,7 @@ export function matches(filter: string | JsonObject, event: JsonObject): boolean
 export function fakeCtx(answer: Answer): Fake {
 	const calls: { name: string; request: JsonObject; workspace?: string }[] = [];
 	const kept = new Set<Listener>();
+	const changed = new Set<ChangeListener>();
 	const fake: Fake = {
 		// (Filled in below, so the context's own callbacks can push onto these.)
 		ctx: undefined as unknown as UIContext,
@@ -83,6 +92,20 @@ export function fakeCtx(answer: Answer): Fake {
 			}
 		},
 		listeners: () => kept.size,
+		emitChange(kind, resource = "project:udl", workspace = "default") {
+			const notice: ChangeNotice = { workspace, kind, resource };
+			for (const listener of [...changed]) {
+				if (
+					kind === "*" ||
+					workspace === "*" ||
+					listener.kinds.includes(kind) ||
+					listener.kinds.includes("*")
+				) {
+					listener.heard(notice);
+				}
+			}
+		},
+		changeListeners: () => changed.size,
 	};
 	fake.ctx = {
 		api: null,
@@ -115,6 +138,15 @@ export function fakeCtx(answer: Answer): Fake {
 				kept.add(listener);
 				return () => {
 					kept.delete(listener);
+				};
+			},
+		},
+		changes: {
+			subscribe(kinds, callback) {
+				const listener: ChangeListener = { kinds, heard: callback };
+				changed.add(listener);
+				return () => {
+					changed.delete(listener);
 				};
 			},
 		},

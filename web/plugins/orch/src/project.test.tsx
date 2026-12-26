@@ -336,7 +336,7 @@ describe("usePageProject (45.12)", () => {
 			expect(result.current.projects.map((one) => one.name)).toEqual(["alpha", "zebra"]);
 		});
 		act(() => {
-			fake.emit("orch.project.changed", {});
+			fake.emitChange("orch_project");
 		});
 		await waitFor(() => {
 			expect(calls).toBe(2);

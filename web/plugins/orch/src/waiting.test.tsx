@@ -225,7 +225,7 @@ describe("the waiting read", () => {
 		const fake = fakeCtx(async () => ({ lines: [] }));
 		render(<Bell ctx={fake.ctx} />);
 		await act(async () => {
-			fake.emit("orch.question.asked");
+			fake.emitChange("orch_question", "project:p", "alpha");
 			release();
 		});
 		await waitFor(() => {
@@ -338,7 +338,7 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		});
 		await act(async () => {
 			for (let index = 0; index < 10; index += 1) {
-				fake.emit("orch.question.asked");
+				fake.emitChange("orch_question", "project:p", "alpha");
 			}
 		});
 		await waitFor(() => {
@@ -410,7 +410,7 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		});
 		const before = fake.calls.filter((one) => one.name === "orch_waiting").length;
 		await act(async () => {
-			fake.emit("orch.question.asked");
+			fake.emitChange("orch_question", "project:p", "alpha");
 		});
 		expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBe(before);
 	});

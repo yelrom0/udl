@@ -10,7 +10,7 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MergeList, MergeRow } from "../model";
 import { fakeCtx } from "../testing/fake";
 import { Actions } from "./actions";
@@ -457,6 +457,29 @@ describe("To action (29.8)", () => {
 			key: "A-1",
 			result: "Reviewed it by hand",
 		});
+	});
+
+	it("takes the finished to-do out at once, before the list is read again", async () => {
+		const fake = draw();
+		let release = (): void => {};
+		const held = new Promise<void>((done) => {
+			release = done;
+		});
+		const refresh = vi.fn(async () => {
+			await held;
+		});
+		render(<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={refresh} />);
+		fireEvent.change(screen.getByLabelText("Result for A-1"), {
+			target: { value: "Done" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+		await waitFor(() => {
+			expect(screen.queryByLabelText("Result for A-1")).toBeNull();
+		});
+		expect(screen.getByText("Nothing needs a person.")).toBeTruthy();
+		release();
+		await waitFor(() => expect(refresh).toHaveBeenCalled());
 	});
 
 	it("takes nothing when the result box is empty", () => {

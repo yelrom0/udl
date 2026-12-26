@@ -8,6 +8,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Bell } from "./bell";
 import { type Fake, fakeCtx, settle } from "./testing/fake";
+import { refreshWaitingNow } from "./waiting";
 
 interface Line {
 	readonly kind: string;
@@ -262,7 +263,7 @@ describe("the bell across workspaces", () => {
 			expect(screen.getByLabelText("Nothing waits on you")).toBeTruthy();
 		});
 		await act(async () => {
-			fake.emit("orch.question.asked");
+			fake.emitChange("orch_question", "project:p", "default");
 			await settle();
 		});
 		await waitFor(() => {
@@ -318,5 +319,96 @@ describe("the bell across workspaces", () => {
 		expect(taskLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/tasks/29.1");
 		const questionLink = screen.getByRole("link", { name: /Sonnet answered on Q-1/ });
 		expect(questionLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-1");
+	});
+});
+
+describe("the bell follows changes in every workspace", () => {
+	it("reads a changed workspace that is not the open one, and ignores unknown workspaces", async () => {
+		const fake = withWorkspaces(["alpha", "beta"], () => []);
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting")).toHaveLength(2);
+		});
+		const before = fake.calls.length;
+
+		await act(async () => {
+			fake.emitChange("orch_question", "project:p", "beta");
+			await settle();
+		});
+		expect(fake.calls.slice(before).map((one) => one.workspace)).toEqual(["beta"]);
+
+		const afterBeta = fake.calls.length;
+		await act(async () => {
+			fake.emitChange("orch_question", "project:p", "gamma");
+			await settle();
+		});
+		expect(fake.calls.length).toBe(afterBeta);
+	});
+
+	it("reads all workspaces on a workspace wildcard or a kind wildcard", async () => {
+		const fake = withWorkspaces(["alpha", "beta"], () => []);
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting")).toHaveLength(2);
+		});
+		const before = fake.calls.length;
+
+		await act(async () => {
+			fake.emitChange("orch_question", "project:p", "*");
+			await settle();
+		});
+		expect(fake.calls.length - before).toBe(2);
+
+		const beforeReload = fake.calls.length;
+		await act(async () => {
+			fake.emitChange("*", "workspace", "*");
+			await settle();
+		});
+		expect(fake.calls.length - beforeReload).toBe(2);
+	});
+
+	it("reads again after a person finishes something locally", async () => {
+		const fake = withWorkspaces(["alpha"], () => []);
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting")).toHaveLength(1);
+		});
+		const before = fake.calls.length;
+
+		await act(async () => {
+			refreshWaitingNow();
+			await settle();
+		});
+		expect(fake.calls.length).toBeGreaterThan(before);
+	});
+
+	it("reads all workspaces again when the tab becomes visible, not when it hides", async () => {
+		const fake = withWorkspaces(["alpha", "beta"], () => []);
+		const original = document.visibilityState;
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting")).toHaveLength(2);
+		});
+		try {
+			Object.defineProperty(document, "visibilityState", {
+				value: "hidden",
+				configurable: true,
+			});
+			document.dispatchEvent(new Event("visibilitychange"));
+			await settle();
+			const before = fake.calls.length;
+			Object.defineProperty(document, "visibilityState", {
+				value: "visible",
+				configurable: true,
+			});
+			document.dispatchEvent(new Event("visibilitychange"));
+			await settle();
+			expect(fake.calls.length).toBeGreaterThan(before);
+		} finally {
+			Object.defineProperty(document, "visibilityState", {
+				value: original,
+				configurable: true,
+			});
+		}
 	});
 });

@@ -49,7 +49,7 @@ describe("pages kept while the tab is open", () => {
 		first.unmount();
 		const before = fake.calls.length;
 
-		fake.emit("orch.task.changed", { task: "29.2" });
+		fake.emitChange("orch_task", "feature:udl/29");
 		await settle();
 		expect(fake.calls).toHaveLength(before);
 		const second = renderHook(() => useBoard(fake.ctx, "udl"));
@@ -225,7 +225,7 @@ describe("pages kept while the tab is open", () => {
 
 	it("keeps the refusal's message when another part fails with a network error afterwards", async () => {
 		for (const failedPart of ["agents", "features"] as const) {
-			let refuse = true;
+			const refuse = true;
 			const fake = fakeCtx((name) => ANSWERS[name] as never);
 			const real = fake.ctx.call;
 			fake.ctx.call = async (call, request) => {

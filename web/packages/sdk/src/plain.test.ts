@@ -36,6 +36,7 @@ const context: UIContext = {
 	call: async () => null,
 	callIn: async () => null,
 	events: { subscribe: () => () => {} },
+	changes: { subscribe: () => () => {} },
 	theme: {
 		mode: "light",
 		name: "udl",

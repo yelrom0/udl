@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import { Markdown } from "../markdown";
 import type { Action } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
+import { refreshWaitingNow } from "../waiting";
 import { workspaceHref } from "../workspace";
 
 /** What the page is given: the actions, the project, and what it does with a finish. */
@@ -126,6 +127,7 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 	const [finishing, setFinishing] = useState<string | null>(null);
 	const [failed, setFailed] = useState<string | null>(null);
 	const [said, setSaid] = useState<string | null>(null);
+	const [done, setDone] = useState<ReadonlySet<string>>(() => new Set());
 	// (Coming in at `#A-1`, from the inbox or the bell: the to-do is scrolled into view, also
 	// when the list only arrives after the page opened — once per address, so a later read of
 	// the list does not pull the page back while somebody reads or types elsewhere.)
@@ -163,10 +165,17 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 		setFinishing(key);
 		setFailed(null);
 		setSaid(null);
+		setDone((was) => new Set([...was, key]));
 		try {
 			await ctx.call("orch_finish_action", { project, key, result });
+			refreshWaitingNow();
 			await refresh();
 		} catch (failure) {
+			setDone((was) => {
+				const next = new Set(was);
+				next.delete(key);
+				return next;
+			});
 			setFailed(key);
 			setSaid(failure instanceof Error ? failure.message : String(failure));
 		} finally {
@@ -174,6 +183,7 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 		}
 	};
 
+	const shownActions = actions.filter((one) => !done.has(one.key));
 	return (
 		<div className="flex flex-col gap-3">
 			{failed !== null && said !== null && said !== "" && (
@@ -181,9 +191,9 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 					{failed}: {said}
 				</p>
 			)}
-			{actions.length === 0 && <p className="text-sm opacity-70">Nothing needs a person.</p>}
+			{shownActions.length === 0 && <p className="text-sm opacity-70">Nothing needs a person.</p>}
 			{GROUPS.map((group) => {
-				const mine = actions.filter((one) => one.when === group.when);
+				const mine = shownActions.filter((one) => one.when === group.when);
 				if (mine.length === 0) {
 					return null;
 				}

@@ -59,7 +59,7 @@ describe("the inbox store", () => {
 		const { stop } = inboxStore(fake.ctx);
 		await settle();
 
-		fake.emit("orch.task.ready");
+		fake.emitChange("orch_task");
 		await settle();
 
 		expect(fake.calls.map((one) => one.name)).toEqual(["orch_inbox", "orch_inbox"]);
@@ -67,18 +67,17 @@ describe("the inbox store", () => {
 	});
 
 	it.each([
-		["orch.question.asked", { question: "Q-8" }],
-		["orch.question.answered", { question: "Q-8" }],
-		["orch.action.needed", { action: "A-2" }],
-		["orch.agent.idle", { agent: "claude" }],
-	])("reads it again when %s arrives (28.5)", async (event, payload) => {
+		["orch_question"],
+		["orch_action"],
+		["orch_agent"],
+	])("reads it again when %s changes (28.5)", async (kind) => {
 		// (A blocking question an agent asks, and a to-action a person must do, reach the inbox
 		// because they are published — not because something else happened to make it read.)
 		const fake = fakeCtx(() => INBOX);
 		const { stop } = inboxStore(fake.ctx);
 		await settle();
 
-		fake.emit(event, payload);
+		fake.emitChange(kind);
 		await settle();
 
 		expect(fake.calls.map((one) => one.name)).toEqual(["orch_inbox", "orch_inbox"]);
@@ -93,7 +92,7 @@ describe("the inbox store", () => {
 		await settle();
 
 		for (let line = 0; line < 20; line += 1) {
-			fake.emit("orch.session.event", { session: "ses_1" });
+			fake.emitChange("orch_session_event");
 		}
 		await settle();
 
@@ -106,9 +105,9 @@ describe("the inbox store", () => {
 		const { stop } = inboxStore(fake.ctx);
 		await settle();
 
-		fake.emit("orch.task.ready", { task: "29.2" });
-		fake.emit("orch.task.merged", { task: "28.7" });
-		fake.emit("orch.project.changed", {});
+		fake.emitChange("orch_task");
+		fake.emitChange("orch_link");
+		fake.emitChange("orch_project");
 		await settle();
 
 		// (Three events published together are one read, not three.)
@@ -128,7 +127,7 @@ describe("the inbox store", () => {
 		await settle();
 
 		fail = true;
-		fake.emit("orch.task.ready", { task: "29.2" });
+		fake.emitChange("orch_task");
 		await settle();
 
 		expect(store.getState().error).toBe("udl is not answering");
@@ -141,7 +140,7 @@ describe("the inbox store", () => {
 		const { stop } = inboxStore(fake.ctx);
 		await settle();
 
-		fake.emit("orch.link.changed", { kind: "pull", key: "80" });
+		fake.emitChange("orch_link");
 		await settle();
 
 		expect(fake.calls.map((one) => one.name)).toEqual(["orch_inbox", "orch_inbox"]);
@@ -165,7 +164,7 @@ describe("the inbox store", () => {
 		const { stop } = inboxStore(fake.ctx);
 		await settle();
 
-		fake.emit("github.pull.updated");
+		fake.emitChange("orch_chat");
 		await settle();
 
 		expect(fake.calls).toHaveLength(1);
@@ -178,11 +177,11 @@ describe("the inbox store", () => {
 		await settle();
 
 		stop();
-		fake.emit("orch.task.ready");
+		fake.emitChange("orch_task");
 		await settle();
 
 		expect(fake.calls).toHaveLength(1);
-		expect(fake.listeners()).toBe(0);
+		expect(fake.changeListeners()).toBe(0);
 	});
 
 	it("changes nothing when a read finishes after it was stopped", async () => {
@@ -242,11 +241,36 @@ describe("the inbox store", () => {
 		await settle();
 
 		fail = true;
-		fake.emit("orch.task.ready");
+		fake.emitChange("orch_task");
 		await settle();
 
 		expect(store.getState().error).toBe("udl is not answering");
 		expect(store.getState().inbox?.project).toBe("udl");
+		stop();
+	});
+
+	it("reads again only for its own project, workspace and wildcards", async () => {
+		const fake = fakeCtx(() => INBOX);
+		const { stop } = inboxStore(fake.ctx);
+		await settle();
+		const count = (): number => fake.calls.filter((one) => one.name === "orch_inbox").length;
+		const before = count();
+
+		fake.emitChange("orch_task", "feature:other/1");
+		await settle();
+		expect(count()).toBe(before);
+		fake.emitChange("orch_task", "feature:udl/29", "other");
+		await settle();
+		expect(count()).toBe(before);
+		fake.emitChange("orch_task", "feature:udl/29");
+		await settle();
+		expect(count()).toBe(before + 1);
+		fake.emitChange("orch_task", "project:udl", "*");
+		await settle();
+		expect(count()).toBe(before + 2);
+		fake.emitChange("*", "workspace", "*");
+		await settle();
+		expect(count()).toBe(before + 3);
 		stop();
 	});
 });

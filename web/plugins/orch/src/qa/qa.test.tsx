@@ -147,7 +147,7 @@ describe("the Q&A page (29.7)", () => {
 		const before = fake.calls.filter((one) => one.name === "orch_list_questions").length;
 
 		await act(async () => {
-			fake.emit("orch.question.asked", { project: "udl", question: "Q-9" });
+			fake.emitChange("orch_question", "project:udl");
 			await settle();
 		});
 

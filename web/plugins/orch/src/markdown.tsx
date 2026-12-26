@@ -4,12 +4,7 @@ import { marked } from "marked";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Entry } from "./contents";
 import { slugOf } from "./contents";
-import {
-	candidateRefs,
-	linkReferences,
-	type Reference,
-	requestReferences,
-} from "./references";
+import { candidateRefs, linkReferences, type Reference, requestReferences } from "./references";
 import "./markdown.css";
 
 /** What `<Markdown>` is given: the text, as a spec, a note or a question's thread writes it. */

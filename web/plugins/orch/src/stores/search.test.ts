@@ -41,7 +41,7 @@ describe("the search store", () => {
 		const { store, stop } = searchStore(fake.ctx, "tag:bug");
 		await settle();
 
-		fake.emit("orch.task.changed", { key: "26.1" });
+		fake.emitChange("orch_task", "feature:udl/29");
 		await settle();
 		stop();
 
@@ -66,10 +66,35 @@ describe("the search store", () => {
 		await settle();
 
 		stop();
-		fake.emit("orch.task.changed", { key: "26.1" });
+		fake.emitChange("orch_task", "feature:udl/29");
 		await settle();
 
 		expect(fake.calls).toHaveLength(1);
 		expect(fake.listeners()).toBe(0);
+	});
+
+	it("reads again only for its own project, workspace and wildcards", async () => {
+		const fake = fakeCtx(() => FOUND);
+		const { stop } = searchStore(fake.ctx, "tag:bug");
+		await settle();
+		const count = (): number => fake.calls.filter((one) => one.name === "orch_search").length;
+		const before = count();
+
+		fake.emitChange("orch_task", "feature:other/1");
+		await settle();
+		expect(count()).toBe(before);
+		fake.emitChange("orch_task", "feature:udl/29", "other");
+		await settle();
+		expect(count()).toBe(before);
+		fake.emitChange("orch_task", "feature:udl/29");
+		await settle();
+		expect(count()).toBe(before + 1);
+		fake.emitChange("orch_task", "feature:udl/29", "*");
+		await settle();
+		expect(count()).toBe(before + 2);
+		fake.emitChange("*", "workspace", "*");
+		await settle();
+		expect(count()).toBe(before + 3);
+		stop();
 	});
 });

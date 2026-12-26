@@ -9,7 +9,7 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useState } from "react";
 import { asArray, asObject, asText, isRefusal, messageOf } from "./json";
-import { coalesced, on } from "./stores/once";
+import { coalesced } from "./stores/once";
 import { openWorkspace, workspaceHrefIn } from "./workspace";
 
 export { openWorkspace };
@@ -44,21 +44,35 @@ export const NO_WAITING: WaitingState = {
 };
 
 /** What changes what waits on a person (the inbox's own list, 28.4/28.5). */
-const WATCHED: readonly string[] = [
-	"orch.task.ready",
-	"orch.task.merged",
-	"orch.link.changed",
-	"orch.project.changed",
-	"orch.session.started",
-	"orch.session.ended",
-	"orch.session.failed",
-	"orch.agent.limited",
-	"orch.agent.model_switched",
-	"orch.question.asked",
-	"orch.question.answered",
-	"orch.action.needed",
-	"orch.agent.idle",
+const KINDS: readonly string[] = [
+	"orch_project",
+	"orch_feature",
+	"orch_task",
+	"orch_link",
+	"orch_action",
+	"orch_question",
+	"orch_message",
+	"orch_note",
+	"orch_agent",
+	"orch_agent_session",
+	"orch_state_change",
+	"orch_wait",
+	"orch_review",
+	"orch_gate_job",
+	"orch_host_issue",
+	"orch_model_outage",
+	"orch_usage_alert",
 ];
+
+const localListeners = new Set<() => void>();
+
+/** A page whose own action just finished asks the bell to read again at once, without waiting
+ * for the change notice. */
+export function refreshWaitingNow(): void {
+	for (const listener of [...localListeners]) {
+		listener();
+	}
+}
 
 /** The lines `orch_waiting` answered for `workspace`. */
 export function waitingLinesOf(workspace: string, value: JsonValue): WaitingLine[] {
@@ -256,22 +270,61 @@ export function useWaiting(ctx: UIContext): WaitingState {
 			await read(known);
 		};
 
-		const allReads = coalesced(readAllNow);
-		const openReads = coalesced(async () => {
-			if (known === null) {
-				await allReads.ask();
-				return;
-			}
-			if (!known.includes(open)) {
-				return;
-			}
-			await read([open]);
-		});
+		const allReads = coalesced(readAllNow, undefined, true);
+		const openReads = coalesced(
+			async () => {
+				if (known === null) {
+					await allReads.ask();
+					return;
+				}
+				if (!known.includes(open)) {
+					return;
+				}
+				await read([open]);
+			},
+			undefined,
+			true,
+		);
+		const pending = new Set<string>();
+		const changeReads = coalesced(
+			async () => {
+				const targets = [...pending].filter((name) => known === null || known.includes(name));
+				pending.clear();
+				if (targets.length > 0) {
+					await read(targets);
+				}
+			},
+			undefined,
+			true,
+		);
 
 		void allReads.ask();
-		const unsubscribes = on(ctx, WATCHED, () => {
-			void openReads.ask();
+		const unsubscribe = ctx.changes.subscribe(KINDS, (change) => {
+			if (change.kind === "*") {
+				pending.clear();
+				void allReads.ask();
+				void openReads.ask();
+				return;
+			}
+			const workspace = change.workspace;
+			if (workspace === "*") {
+				void allReads.ask();
+				return;
+			}
+			if (workspace === open) {
+				void openReads.ask();
+				return;
+			}
+			if (known === null || known.includes(workspace)) {
+				pending.add(workspace);
+				void changeReads.ask();
+			}
 		});
+		const local = (): void => {
+			void allReads.ask();
+			void openReads.ask();
+		};
+		localListeners.add(local);
 		const visible = (): void => {
 			if (document.visibilityState === "visible") {
 				void allReads.ask();
@@ -283,11 +336,11 @@ export function useWaiting(ctx: UIContext): WaitingState {
 			stopped = true;
 			allReads.stop();
 			openReads.stop();
+			changeReads.stop();
+			localListeners.delete(local);
 			clearInterval(timer);
 			document.removeEventListener("visibilitychange", visible);
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
-			}
+			unsubscribe();
 		};
 	}, [ctx]);
 	return state;

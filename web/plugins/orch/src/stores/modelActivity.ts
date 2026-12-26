@@ -2,7 +2,7 @@ import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
 import { asArray, asNumber, asObject, asText, isRefusal, messageOf } from "../json";
 import type { Loaded } from "./inbox";
-import { coalesced, on } from "./once";
+import { coalesced, onChanges } from "./once";
 
 /** One row of what a model worked on. */
 export interface ActivityRow {
@@ -30,7 +30,14 @@ export interface ModelActivityState {
 }
 
 /** What changes a model's activity: sessions, tasks and chats moving. */
-const WATCHED: readonly string[] = ["orch.session.*", "orch.task.changed", "orch.chat.*"];
+const KINDS: readonly string[] = [
+	"orch_agent_session",
+	"orch_task",
+	"orch_agent",
+	"orch_link",
+	"orch_action",
+	"orch_question",
+];
 
 /** The rows of an answer's `now` or `recent` list. */
 export function rowsOf(value: JsonValue | undefined): ActivityRow[] {
@@ -124,10 +131,16 @@ export function modelActivityStore(
 				);
 			}
 		},
+		true,
 	);
-	const unsubscribes = on(ctx, WATCHED, () => {
-		void reads.ask();
-	});
+	const unsubscribe = onChanges(
+		ctx,
+		KINDS,
+		() => project,
+		() => {
+			void reads.ask();
+		},
+	);
 	void reads.ask();
 	return {
 		store,
@@ -135,9 +148,7 @@ export function modelActivityStore(
 		stop: () => {
 			stopped = true;
 			reads.stop();
-			for (const unsubscribe of unsubscribes) {
-				unsubscribe();
-			}
+			unsubscribe();
 		},
 	};
 }

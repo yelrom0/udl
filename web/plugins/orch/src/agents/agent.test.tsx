@@ -876,12 +876,7 @@ describe("an agent's page: it says when its model switches, without a reload (44
 		await read();
 		expect(screen.queryByText(/instead of/)).toBeNull();
 
-		fake.emit("orch.agent.model_switched", {
-			agent: "deepseek-a",
-			task: "29.6",
-			from: "deepseek-v4.1",
-			to: "two",
-		});
+		fake.emitChange("orch_agent", "agent:deepseek-a");
 		await settle();
 
 		const shown = screen.getByRole("link", { name: "two" });

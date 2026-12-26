@@ -27,6 +27,7 @@ import {
 	runnersOf,
 	sessionOf,
 	sessionOfTask,
+	switchedNote,
 	taskInfoOf,
 	usageOf,
 	usagesOf,
@@ -1175,5 +1176,104 @@ describe("what an agent has left (29.6-usage, 27.14)", () => {
 
 		expect(info.usage).toBe("$6.36 of $8 left");
 		expect(agentInfoOf(undefined).usage).toBe("");
+	});
+});
+
+describe("mention runs, answers and model notes", () => {
+	it("reads an answer's note, and null when it is not a string", () => {
+		const withNote = inboxOf({
+			answers: [
+				{
+					run: "r-1",
+					note: "n",
+					answer_note: "the answer",
+					project: "udl",
+					owner_kind: "task",
+					owner_key: "29.2",
+					name: "boss",
+					at: "2026-12-26T00:00:00Z",
+				},
+			],
+		});
+		expect(withNote.answers[0]?.answer_note).toBe("the answer");
+		const without = inboxOf({ answers: [{ run: "r-1", answer_note: 7 }] });
+		expect(without.answers[0]?.answer_note).toBeNull();
+	});
+
+	it("reads every field of a mention run, and null for what is missing or wrong", () => {
+		const full = taskInfoOf(
+			{
+				task: { key: "29.2" },
+				notes: [
+					{
+						at: "2026-12-26T00:00:00Z",
+						text: "note",
+						runs: [
+							{
+								id: "r-1",
+								note: "note",
+								project: "udl",
+								owner_kind: "task",
+								owner_key: "29.2",
+								model: {
+									kind: "model",
+									runner: "opencode",
+									provider: "local",
+									host: "box",
+									model: "m",
+								},
+								name: "boss",
+								state: "answered",
+								asked_by: "claude",
+								started_at: "t1",
+								answered_at: "t2",
+								ended_at: "t3",
+								error: "",
+								answer_note: "answer",
+								tokens_in: 10,
+								tokens_out: 20,
+								cost_usd: "0.10",
+							},
+						],
+					},
+				],
+			},
+			[],
+		);
+		const run = full.notes[0]?.runs?.[0];
+		expect(run?.model.runner).toBe("opencode");
+		expect(run?.model.provider).toBe("local");
+		expect(run?.model.host).toBe("box");
+		expect(run?.answered_at).toBe("t2");
+		expect(run?.ended_at).toBe("t3");
+		expect(run?.answer_note).toBe("answer");
+		expect(run?.tokens_in).toBe(10);
+		expect(run?.tokens_out).toBe(20);
+		expect(run?.cost_usd).toBe("0.10");
+
+		const bare = taskInfoOf(
+			{
+				task: { key: "29.2" },
+				notes: [{ at: "t", text: "n", runs: [{ id: "r-2", model: {} }] }],
+			},
+			[],
+		);
+		const missing = bare.notes[0]?.runs?.[0];
+		expect(missing?.model.kind).toBe("model");
+		expect(missing?.model.runner).toBeNull();
+		expect(missing?.model.provider).toBeNull();
+		expect(missing?.model.host).toBeNull();
+		expect(missing?.answered_at).toBeNull();
+		expect(missing?.ended_at).toBeNull();
+		expect(missing?.answer_note).toBeNull();
+		expect(missing?.tokens_in).toBeNull();
+		expect(missing?.tokens_out).toBeNull();
+		expect(missing?.cost_usd).toBeNull();
+	});
+
+	it("names the first choice when a model switch has no primary", () => {
+		expect(switchedNote("two", "", [])).toBe("instead of its first choice");
+		expect(switchedNote("two", "one", [])).toBe("instead of one");
+		expect(switchedNote("one", "one", [])).toBe("");
 	});
 });

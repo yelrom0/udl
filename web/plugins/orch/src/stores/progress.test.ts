@@ -98,12 +98,12 @@ describe("the progress store (29.11, 45.5)", () => {
 		const { stop } = progressStore(fake.ctx, "udl", "6w");
 		await settle();
 
-		fake.emit("orch.task.merged", { task: "29.2" });
+		fake.emitChange("orch_task");
 		await settle();
 		expect(fake.calls).toHaveLength(2);
 
 		for (let line = 0; line < 20; line += 1) {
-			fake.emit("orch.session.ended", { agent: "deepseek-a" });
+			fake.emitChange("orch_agent_session");
 		}
 		await settle();
 		expect(fake.calls).toHaveLength(3);
@@ -123,7 +123,7 @@ describe("the progress store (29.11, 45.5)", () => {
 
 		fail = true;
 		await store.getState().project;
-		fake.emit("orch.task.merged", { task: "29.2" });
+		fake.emitChange("orch_task");
 		await settle();
 
 		expect(store.getState().error).toBe("udl is not answering");

@@ -113,7 +113,7 @@ describe("a task's store (29.5)", () => {
 		await settle();
 		const before = fake.calls.filter((one) => one.name === "orch_get_task").length;
 
-		fake.emit("orch.link.changed");
+		fake.emitChange("orch_link", "feature:udl/29");
 		await settle();
 
 		expect(fake.calls.filter((one) => one.name === "orch_get_task").length).toBe(before + 1);
@@ -155,6 +155,31 @@ describe("a task's store's reads beside the task (29.5)", () => {
 		expect(state.info?.unblocks).toEqual([]);
 		expect(state.estimate).toBeNull();
 		expect(state.error).toBeNull();
+		loaded.stop();
+	});
+
+	it("reads again only for its own project, workspace and wildcards", async () => {
+		const fake = fakeCtx((name) => ANSWERS[name] as never);
+		const loaded = taskStore(fake.ctx, "29.2");
+		await settle();
+		const count = (): number => fake.calls.filter((one) => one.name === "orch_get_task").length;
+		const before = count();
+
+		fake.emitChange("orch_task", "feature:other/1");
+		await settle();
+		expect(count()).toBe(before);
+		fake.emitChange("orch_task", "feature:udl/29", "other");
+		await settle();
+		expect(count()).toBe(before);
+		fake.emitChange("orch_task", "feature:udl/29");
+		await settle();
+		expect(count()).toBe(before + 1);
+		fake.emitChange("orch_agent", "agent:deepseek-a", "*");
+		await settle();
+		expect(count()).toBe(before + 2);
+		fake.emitChange("*", "workspace", "*");
+		await settle();
+		expect(count()).toBe(before + 3);
 		loaded.stop();
 	});
 });

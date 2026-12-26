@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { settle } from "../testing/fake";
-import { coalesced } from "./once";
+import { fakeCtx, settle } from "../testing/fake";
+import { coalesced, onChanges } from "./once";
 
 /** A read that is finished by hand, and how many times it was started. */
 function slow(): { started: number; run: () => Promise<void>; finish: () => void } {
@@ -124,5 +124,126 @@ describe("one read at a time", () => {
 		await settle();
 
 		expect(one.started).toBe(1);
+	});
+});
+
+describe("reads on the record kinds a page draws", () => {
+	it("waits while the tab is hidden, then reads when it is seen", async () => {
+		const original = document.visibilityState;
+		Object.defineProperty(document, "visibilityState", {
+			value: "hidden",
+			configurable: true,
+		});
+		try {
+			let started = 0;
+			const { ask, stop } = coalesced(
+				async () => {
+					started += 1;
+				},
+				undefined,
+				true,
+			);
+			ask();
+			await settle();
+			expect(started).toBe(0);
+			Object.defineProperty(document, "visibilityState", {
+				value: "visible",
+				configurable: true,
+			});
+			document.dispatchEvent(new Event("visibilitychange"));
+			await settle();
+			expect(started).toBe(1);
+			stop();
+		} finally {
+			Object.defineProperty(document, "visibilityState", {
+				value: original,
+				configurable: true,
+			});
+		}
+	});
+
+	it("stops a read waiting for a hidden tab to be seen", async () => {
+		const original = document.visibilityState;
+		Object.defineProperty(document, "visibilityState", {
+			value: "hidden",
+			configurable: true,
+		});
+		try {
+			let started = 0;
+			const { ask, stop } = coalesced(
+				async () => {
+					started += 1;
+				},
+				undefined,
+				true,
+			);
+			const pending = ask();
+			stop();
+			await pending;
+			expect(started).toBe(0);
+		} finally {
+			Object.defineProperty(document, "visibilityState", {
+				value: original,
+				configurable: true,
+			});
+		}
+	});
+
+	it("hears its kinds in its project and the workspace's own, and a wildcard", () => {
+		const fake = fakeCtx(() => ({}));
+		let heard = 0;
+		const unsubscribe = onChanges(
+			fake.ctx,
+			["orch_task", "orch_agent"],
+			() => "udl",
+			() => {
+				heard += 1;
+			},
+		);
+		fake.emitChange("orch_task", "feature:udl/29");
+		expect(heard).toBe(1);
+		fake.emitChange("orch_task", "project:udl");
+		expect(heard).toBe(2);
+		fake.emitChange("orch_task", "feature:other/1");
+		expect(heard).toBe(2);
+		fake.emitChange("orch_task", "project:udl", "other");
+		expect(heard).toBe(2);
+		fake.emitChange("orch_chat", "project:udl");
+		expect(heard).toBe(2);
+		fake.emitChange("orch_agent", "agent:boss");
+		expect(heard).toBe(3);
+		fake.emitChange("orch_task", "workspace");
+		expect(heard).toBe(4);
+		fake.emitChange("*", "workspace", "*");
+		expect(heard).toBe(5);
+		fake.emitChange("orch_task", "project:udl", "*");
+		expect(heard).toBe(6);
+		unsubscribe();
+		fake.emitChange("orch_task", "feature:udl/29");
+		expect(heard).toBe(6);
+	});
+
+	it("hears any project when none is known yet", () => {
+		const fake = fakeCtx(() => ({}));
+		let heard = 0;
+		const unsubscribe = onChanges(
+			fake.ctx,
+			["orch_task"],
+			() => "",
+			() => {
+				heard += 1;
+			},
+		);
+		fake.emitChange("orch_task", "feature:other/1");
+		expect(heard).toBe(1);
+		fake.emitChange("orch_task", "host:box");
+		expect(heard).toBe(2);
+		fake.emitChange("orch_task", "account:github:me");
+		expect(heard).toBe(3);
+		fake.emitChange("orch_task", "ai:local");
+		expect(heard).toBe(4);
+		fake.emitChange("orch_task", "something:else");
+		expect(heard).toBe(5);
+		unsubscribe();
 	});
 });
