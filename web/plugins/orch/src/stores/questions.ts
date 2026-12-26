@@ -2,6 +2,7 @@ import type { UIContext } from "@udl/ui-sdk";
 import { createStore } from "zustand/vanilla";
 import { asArray, asObject, asText, messageOf } from "../json";
 import { type Question, questionOf } from "../model";
+import { setQuestionCount } from "../navCount";
 import type { Loaded } from "./inbox";
 import { coalesced, on } from "./once";
 
@@ -44,7 +45,7 @@ export function questionsStore(ctx: UIContext, project = ""): Loaded<QuestionsSt
 				// here as well as on the inbox, so it is live on whichever of the two pages is
 				// open — and none while nothing waits.)
 				const open = questions.filter((one) => one.state === "open").length;
-				ctx.setNavCount("questions", open === 0 ? null : open);
+				setQuestionCount(ctx, project !== "" ? project : asText(body.project), open);
 			}
 		},
 		(error) => {

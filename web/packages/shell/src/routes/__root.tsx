@@ -25,6 +25,7 @@ import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { SettingsNav } from "../components/SettingsNav";
+import { ShellBreadcrumbs } from "../components/ShellBreadcrumbs";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { WorkspaceMenu } from "../components/WorkspaceMenu";
 import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load";
@@ -39,12 +40,15 @@ import {
 	visiblePages,
 } from "../people/nav";
 import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
+import { shellTrail } from "../plugins/trails";
 import { BASE } from "../router";
 import { useLive } from "../stores/live";
 import { useNav, usePlugins } from "../stores/plugins";
 import { preferences, usePreferences } from "../stores/preferences";
 import { check, session, signOut, useSession } from "../stores/session";
 import { applyTheme, useTheme } from "../stores/theme";
+import { clearVisited, recordVisit } from "../stores/visited";
+import { basePath } from "../workspace";
 
 export const Route = createRootRoute({
 	beforeLoad: async ({ location }) => {
@@ -139,7 +143,8 @@ function Layout() {
 	const manifests = usePlugins();
 	const wide = useWide();
 	const nav = useRef<HTMLInputElement>(null);
-	const at = useLocation({ select: (location) => location.pathname });
+	const location = useLocation();
+	const at = location.pathname;
 	const path = at.replace(/^\/ui(?=\/)/, "") || "/";
 	// (The shell's own pages and each plugin's: one list, from 18.9's registry.)
 	const pages = useNav();
@@ -153,8 +158,30 @@ function Layout() {
 	const onSettings = isSettingsPath(path, [...pages, ACCOUNT_PAGE]);
 	const canReadEvents = mayReadArea("events", reads, hubAdmin, isPerson);
 	const signOutNow = () => {
+		clearVisited();
 		void signOut().then(() => navigate({ to: "/login" }));
 	};
+
+	useEffect(() => {
+		if (state !== "signed-in") {
+			return;
+		}
+		const clean = path.length > 1 ? path.replace(/\/+$/, "") : path;
+		// (The authorization page carries a request in its address; it is never kept.)
+		if (clean === "/authorize" || clean.startsWith("/authorize/")) {
+			return;
+		}
+		const trail = shellTrail(clean);
+		// (The router's location is under its base path; the trail keeps the browser's own address,
+		// with its workspace, so a crumb's last address is one the server can answer.)
+		const search = location.searchStr ?? "";
+		const hash = location.hash === "" ? "" : `#${location.hash}`;
+		recordVisit({
+			path: clean,
+			address: `${basePath()}${location.pathname}${search}${hash}`,
+			title: trail?.title ?? "",
+		});
+	}, [state, path, location.searchStr, location.hash, location.pathname]);
 
 	useEffect(() => {
 		applyTheme(theme);
@@ -346,7 +373,10 @@ function Layout() {
 						<div className="flex min-h-0 flex-1">
 							<main id="main" tabIndex={-1} className="min-w-0 flex-1 p-4 lg:p-8">
 								{mayRead ? (
-									<Outlet />
+									<>
+										<ShellBreadcrumbs path={path} />
+										<Outlet />
+									</>
 								) : (
 									<p className="my-6">Your role doesn't include this page.</p>
 								)}
