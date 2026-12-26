@@ -50,7 +50,7 @@ async def test_access_and_manages_agree_with_each_other() -> None:
     assert worker.powers() == ManagerPowers()
     planner = Agent(name="b", title="B", runner="fake", access=["agent-supervisor", "agent-plans"])
     assert planner.powers() == ManagerPowers(plan=True)
-    assert (await powers_for_access(["agent-assigns"])).assign
+    assert powers_for_access(["agent-assigns"]).assign
     old = Agent(
         name="c",
         title="C",

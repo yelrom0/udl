@@ -771,6 +771,19 @@ def test_playwright_treats_an_empty_port_variable_as_missing() -> None:
     assert "portNames.filter((name) => !process.env[name])" in text
 
 
+def test_playwright_names_its_fake_github_files_with_the_users_id_and_removes_them() -> None:
+    text = (ROOT / "web" / "playwright.config.ts").read_text()
+    assert "const uid =" in text
+    assert "process.getuid" in text
+    assert "`udl-e2e-github-${uid}-${port}.json`" in text
+    assert "`udl-e2e-hub-github-${uid}-${hubPort}.json`" in text
+    assert "globalTeardown" in text
+    teardown = (ROOT / "web" / "e2e" / "global-teardown.ts").read_text()
+    assert "UDL_E2E_GITHUB" in teardown
+    assert "UDL_E2E_HUB_GITHUB" in teardown
+    assert "rm" in teardown
+
+
 # ---------------------------------------------------------------------------------------------
 # main(): the port, the self-stop and SIGTERM
 # ---------------------------------------------------------------------------------------------

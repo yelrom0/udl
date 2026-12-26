@@ -27,6 +27,14 @@ init(
 	"/openapi.json",
 	{
 		disableTelemetry: true,
+		theme: {
+			typography: {
+				fontFamily: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+				code: {
+					fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+				},
+			},
+		},
 	},
 	document.getElementById("redoc"),
 );

@@ -189,7 +189,7 @@ def powers_for_statements(statements: Iterable[object]) -> ManagerPowers:
     )
 
 
-async def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
+def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
     """The manager powers the built-in names in `roles` give; what custom roles and bindings
     give is read live by `powers_of`, never stored in `manages`."""
     from udl.people.permissions import workspace_statements
