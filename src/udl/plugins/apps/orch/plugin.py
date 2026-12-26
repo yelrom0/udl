@@ -2359,6 +2359,14 @@ class Orch(AppPlugin[OrchSettings]):
                         hidden_names.add(one.name)
             found = [one for one in found if one.name not in hidden_names]
         items = [await self._agent_info(one) for one in sorted(found, key=lambda one: one.name)]
+        free = await self._caller_is_free_maker()
+        agent_maker_name, maker_handle = await self._maker_who()
+        by_name = {one.name: one for one in found}
+        for at, item in enumerate(items):
+            usable = free or await self._may_use_example(
+                by_name[item.agent.name], agent_maker_name, maker_handle
+            )
+            items[at] = item.model_copy(update={"can_like": usable})
         if not full:
             items = _redact_agent_list(
                 items,
@@ -2997,7 +3005,10 @@ class Orch(AppPlugin[OrchSettings]):
                     "fallback_after",
                     "fallback_retry",
                 ):
-                    if getattr(request, field) is not None:
+                    wanted = getattr(request, field)
+                    if wanted is not None and (
+                        original is None or wanted != getattr(original, field)
+                    ):
                         raise NotAllowed(
                             f"Only a hub admin or the server's owner may set {field}",
                             hint="Use `like` on an agent you may use, or ask a hub admin.",
@@ -3236,7 +3247,7 @@ class Orch(AppPlugin[OrchSettings]):
                             hint="Choose from your own projects.",
                         )
                     return []
-                if not allowed or any(project not in allowed for project in projects):
+                if allowed and any(project not in allowed for project in projects):
                     raise NotAllowed(
                         "You cannot give an agent a project you do not work on",
                         hint="Choose from your own projects.",
@@ -3246,7 +3257,13 @@ class Orch(AppPlugin[OrchSettings]):
                 return list(projects)
             if not projects:
                 return allowed
-            return [project for project in projects if project in allowed]
+            narrowed = [project for project in projects if project in allowed]
+            if not narrowed:
+                raise NotAllowed(
+                    "You cannot give an agent a project you do not work on",
+                    hint="Choose from your own projects.",
+                )
+            return narrowed
         service = self.service
         if service is None:
             return list(projects)
@@ -3266,7 +3283,13 @@ class Orch(AppPlugin[OrchSettings]):
                 )
             return []
         if projects:
-            return [project for project in projects if write.allows(f"project:{project}")]
+            narrowed = [project for project in projects if write.allows(f"project:{project}")]
+            if not narrowed:
+                raise NotAllowed(
+                    "You cannot give an agent a project you may not write in",
+                    hint="Choose projects you may write in.",
+                )
+            return narrowed
         if write.allows(WORKSPACE):
             return []
         existing = await stored.ProjectRecords(self.records).projects()

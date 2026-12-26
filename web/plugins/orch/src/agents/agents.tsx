@@ -3,13 +3,32 @@ import type { Component } from "@udl/ui-sdk/react";
 import { useState } from "react";
 import { pageCrumbs } from "../crumbs";
 import { useAgents, useReading } from "../hooks";
-import type { AgentDetail, AgentInfo, AgentUsage } from "../model";
+import { type AgentDetail, type AgentInfo, type AgentUsage, madeByOf } from "../model";
 import { Page, Said } from "../page";
 import { workspaceHref } from "../workspace";
 import { AgentEditor } from "./editor";
 import { OpenTasks } from "./openTasks";
 import { carryAgent, carryingAgent, dropped, reportsOf, rootsOf, whereOf } from "./tree";
 import { usageLineOf, usageToneOf } from "./usage";
+
+/** Who made an agent: the name without its kind's prefix, linked when it is an agent. */
+function MadeBy({ value }: { readonly value: string }) {
+	const made = madeByOf(value);
+	if (made.kind === "agent") {
+		return (
+			<span className="text-xs opacity-60">
+				{"made by "}
+				<a
+					className="link link-hover"
+					href={workspaceHref(`/ui/p/orch/agents/${encodeURIComponent(made.name)}`)}
+				>
+					{made.name}
+				</a>
+			</span>
+		);
+	}
+	return <span className="text-xs opacity-60">{`made by ${made.name}`}</span>;
+}
 
 /** What a status looks like: its word and the dot's colour (DESIGN.md's own table). */
 const DOTS: Readonly<Record<string, string>> = {
@@ -97,9 +116,7 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
 				</a>
 				<span className="min-w-0 flex-1 truncate text-xs opacity-70">{info.agent.title}</span>
 				<span className="badge badge-ghost badge-sm border-base-content/20">{info.agent.role}</span>
-				{info.agent.made_by !== "" && (
-					<span className="text-xs opacity-60">{`made by ${info.agent.made_by}`}</span>
-				)}
+				{info.agent.made_by !== "" && <MadeBy value={info.agent.made_by} />}
 				<span className="text-xs opacity-60">
 					{info.queue.length === 0 ? "nothing queued" : `${info.queue.length} queued`}
 				</span>
@@ -181,7 +198,7 @@ export const AgentsPage: Component<RouteProps> = ({ ctx }) => {
 			{(making || editing !== null) && (
 				<AgentEditor
 					agent={editing}
-					agents={items.map((one) => one.agent)}
+					agents={items.filter((one) => one.can_like).map((one) => one.agent)}
 					canAdmin={canAdmin}
 					ctx={ctx}
 					onCancel={() => {

@@ -511,6 +511,8 @@ class AgentInfo(_Model):
     """The model it switched from, when its session is on another model (44.2)."""
     outages: list[ModelOutageShape] = Field(default_factory=list[ModelOutageShape])
     """The models that are out for it now, earliest back first (44.2)."""
+    can_like: bool = True
+    """Whether the caller may use this agent as `like` (62.14)."""
 
 
 class ClearOutageRequest(_Model):

@@ -151,7 +151,7 @@ export function AgentEditor({
 						}}
 						value={like}
 					>
-						<option value="">No model</option>
+						<option value="">Nobody</option>
 						{agents.map((one) => (
 							<option key={one.name} value={one.name}>
 								{one.name}

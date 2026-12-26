@@ -537,6 +537,8 @@ export interface AgentInfo {
 	readonly switched_from: string;
 	/** The models that are out for it now, earliest back first (44.2). */
 	readonly outages: readonly ModelOutage[];
+	/** Whether the caller may use this agent as `like` (62.14). */
+	readonly can_like: boolean;
 }
 
 /** What a provider key has left, as its provider says (27.14's `KeyUsage`): never the key. */
@@ -1145,7 +1147,17 @@ export function agentInfoOf(value: JsonValue | undefined): AgentInfo {
 		current_model: asText(info.current_model),
 		switched_from: asText(info.switched_from),
 		outages: asArray(info.outages).map(modelOutageOf),
+		can_like: info.can_like === undefined ? true : info.can_like === true,
 	};
+}
+
+/** Who made an agent (62.14), with the kind's prefix taken off for showing. */
+export function madeByOf(value: string): { readonly kind: string; readonly name: string } {
+	const at = value.indexOf(":");
+	if (at < 0) {
+		return { kind: "", name: value };
+	}
+	return { kind: value.slice(0, at), name: value.slice(at + 1) };
 }
 
 /** One agent's usage, as `orch_usage` answers it (27.14). Its key's label is not read: it is
