@@ -276,7 +276,7 @@ function SignIns({
 								onSignIn(host, runner, signIn.name === "Default" ? undefined : signIn.name)
 							}
 						>
-							Sign in {signIn.name}
+							Sign in as {signIn.name}
 						</button>
 					)}
 					{renaming === signIn.name ? (

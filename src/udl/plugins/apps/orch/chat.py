@@ -577,10 +577,15 @@ class Chats:
     async def _last_sign_in(self, owner: str, host: str, runner: str) -> str:
         """The sign-in this person last used with this harness on this host, else Default."""
         chats = await self._records.list(stored.Chat, RecordQuery(where={"owner": owner}))
-        for chat in chats:
-            if chat.host == host and chat.runner == runner and not chat.provider:
-                return chat.sign_in
-        return "Default"
+        matching = [
+            chat
+            for chat in chats
+            if chat.host == host and chat.runner == runner and not chat.provider
+        ]
+        if not matching:
+            return "Default"
+        matching.sort(key=lambda chat: (chat.updated_at, chat.created_at), reverse=True)
+        return matching[0].sign_in
 
     def _temp_folder(self) -> Path:
         """An empty folder of the chat's own under udl's temporary folder (66.3)."""

@@ -247,7 +247,7 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 				</label>
 				<FallbackList models={models} onChange={setFallbacks} primary={model} value={fallbacks} />
 				<fieldset className="flex flex-col gap-1 text-xs">
-					<legend>Sign-ins, in order (empty: Default)</legend>
+					<legend>Sign-ins in order (empty: Default)</legend>
 					<div className="flex flex-wrap gap-1">
 						{offeredSignIns
 							.filter((name) => !signIns.includes(name))

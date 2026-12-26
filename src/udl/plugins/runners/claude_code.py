@@ -171,7 +171,7 @@ class ClaudeCode(AgentRunner[ClaudeCodeOptions]):
     capabilities: ClassVar[frozenset[str]] = frozenset({"several_sign_ins"})
     sign_in_variable: ClassVar[str | None] = "CLAUDE_CONFIG_DIR"
     auth_variables: ClassVar[frozenset[str]] = frozenset(
-        {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
+        {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
     )
 
     name: ClassVar[str] = "claude-code"

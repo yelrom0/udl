@@ -2850,10 +2850,11 @@ class Orch(AppPlugin[OrchSettings]):
             raise ConfigError(
                 f"The model {merged_model!r} cannot also be one of {request.name!r}'s fallbacks"
             )
-        if request.sign_ins is not None:
-            if len(set(request.sign_ins)) != len(request.sign_ins):
+        if "sign_ins" in request.model_fields_set:
+            names = list(request.sign_ins or [])
+            if len(set(names)) != len(names):
                 raise NotAllowed("sign_ins may not repeat a sign-in")
-            if "Default" in request.sign_ins:
+            if "Default" in names:
                 raise NotAllowed(
                     "'Default' is the harness's present sign-in, not a named one",
                     hint="Leave sign_ins empty to use Default, or name added sign-ins.",
@@ -2861,7 +2862,7 @@ class Orch(AppPlugin[OrchSettings]):
             check_host = request.host or (found.host if found is not None else "local")
             check_runner = request.runner or (found.runner if found is not None else None)
             if check_runner is not None:
-                for sign_in in request.sign_ins:
+                for sign_in in names:
                     try:
                         await self.harnesses.sign_in_record(check_host, check_runner, sign_in)
                     except DoesNotExist as error:
@@ -2869,6 +2870,7 @@ class Orch(AppPlugin[OrchSettings]):
                             f"There is no sign-in {sign_in!r} for {check_runner} on {check_host}",
                             hint="Add it first with orch_add_sign_in, or use Default.",
                         ) from error
+            given["sign_ins"] = names
         if found is None:
             if request.title is None or request.runner is None:
                 raise NotAllowed(

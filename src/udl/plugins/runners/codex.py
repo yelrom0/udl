@@ -184,7 +184,7 @@ class Codex(AgentRunner[CodexOptions]):
     name: ClassVar[str] = "codex"
     capabilities: ClassVar[frozenset[str]] = frozenset({"several_sign_ins"})
     sign_in_variable: ClassVar[str | None] = "CODEX_HOME"
-    auth_variables: ClassVar[frozenset[str]] = frozenset({"OPENAI_API_KEY"})
+    auth_variables: ClassVar[frozenset[str]] = frozenset({"OPENAI_API_KEY", "CODEX_API_KEY"})
     options_model: ClassVar[type[RunnerOptions]] = CodexOptions
     requires: ClassVar[tuple[Requirement, ...]] = (Requirement.binary("codex"),)
 

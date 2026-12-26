@@ -18,6 +18,7 @@ the program is here or on another machine.
 import asyncio
 import contextlib
 import re
+import secrets
 import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -557,7 +558,7 @@ class Harnesses:
             shell = signed_in_shell(
                 shell,
                 variable=variable,
-                folder=record.folder,
+                folder=await self._folder_path(found, shell, record.folder),
                 drop=frozenset(getattr(cls, "auth_variables", ())),
             )
         runner = cls(made, shell=shell, clock=self._service.clock)
@@ -714,14 +715,19 @@ class Harnesses:
 
     async def _agents_using(self, host: str, runner: str, name: str) -> list[str]:
         """The agents whose sessions use this sign-in."""
+        return (await self._agents_by_sign_in(host, runner)).get(name, [])
+
+    async def _agents_by_sign_in(self, host: str, runner: str) -> dict[str, list[str]]:
+        """The agents using each named sign-in of one harness on one machine, read once."""
         from udl.plugins.apps.orch import records as orch_records
 
-        agents = await self._records().list(orch_records.Agent)
-        return sorted(
-            agent.name
-            for agent in agents
-            if agent.host == host and agent.runner == runner and name in agent.sign_ins
-        )
+        found: dict[str, list[str]] = {}
+        for agent in await self._records().list(orch_records.Agent):
+            if agent.host != host or agent.runner != runner:
+                continue
+            for name in agent.sign_ins:
+                found.setdefault(name, []).append(agent.name)
+        return {name: sorted(names) for name, names in found.items()}
 
     async def _home(self, found: Host, shell: HostShell) -> str:
         """The home folder of the host's user."""
@@ -732,6 +738,15 @@ class Harnesses:
         if not home.startswith("/"):
             raise UDLError(f"Could not find the home folder on {found.name}")
         return home
+
+    async def _folder_path(self, found: Host, shell: HostShell, folder: str) -> str:
+        """A sign-in record's folder, checked and with a leading `~` expanded on the host."""
+        if folder == "~" or folder.startswith("~/"):
+            home = await self._home(found, shell)
+            folder = f"{home}{folder[1:]}"
+        if not folder.startswith("/") or ".." in Path(folder).parts:
+            raise NotAllowed(f"The sign-in folder {folder!r} is not an absolute path")
+        return folder
 
     async def _make_folder(self, found: Host, shell: HostShell, folder: str) -> None:
         """Make a sign-in's folder, mode 0700."""
@@ -786,12 +801,22 @@ class Harnesses:
         return record
 
     async def _sign_ins_for(
-        self, host: str, runner: str, *, include_health: bool = True
+        self,
+        host: str,
+        runner: str,
+        *,
+        include_health: bool = True,
+        allowed: frozenset[str] | None = None,
+        checked: bool = False,
+        agents: dict[str, list[str]] | None = None,
     ) -> list[SignInInfo]:
         """The Default and named sign-ins of one harness on one machine, filtered to what the
-        caller may see (62.12)."""
+        caller may see (62.12). Each sign-in's harness is asked once."""
+        if not checked:
+            allowed = await self._allowed_sign_ins([host], [runner])
+        if agents is None:
+            agents = await self._agents_by_sign_in(host, runner)
         items: list[SignInInfo] = []
-        allowed = await self._allowed_sign_ins()
         if allowed is None or f"sign_in:{host}/{runner}/Default" in allowed:
             health: RunnerHealth | None = None
             if include_health:
@@ -810,6 +835,7 @@ class Harnesses:
                     account=(health.account or "") if health else "",
                     plan=(health.plan or "") if health else "",
                     problems=list(health.problems) if health else [],
+                    agents=[],
                     health=health,
                 )
             )
@@ -817,8 +843,6 @@ class Harnesses:
         for record in records:
             if allowed is not None and f"sign_in:{host}/{runner}/{record.name}" not in allowed:
                 continue
-            if include_health:
-                record = await self._refresh_sign_in(record)
             health = None
             if include_health:
                 try:
@@ -836,15 +860,25 @@ class Harnesses:
                     account=(health.account or record.account) if health else record.account,
                     plan=(health.plan or record.plan) if health else record.plan,
                     problems=list(health.problems) if health else [],
-                    agents=await self._agents_using(host, runner, record.name),
+                    agents=agents.get(record.name, []),
                     health=health,
                 )
             )
-        return items
+        return sorted(
+            items,
+            key=lambda item: (
+                len(item.agents),
+                item.name != "Default",
+                item.name.casefold(),
+            ),
+        )
 
-    async def _allowed_sign_ins(self) -> frozenset[str] | None:
+    async def _allowed_sign_ins(
+        self, hosts: Sequence[str] | None = None, runners: Sequence[str] | None = None
+    ) -> frozenset[str] | None:
         """The `sign_in:<host>/<runner>/<name>` resources the current caller may read, or None
-        when they may read the whole workspace (or there is no permission check)."""
+        when they may read the whole workspace (or there is no permission check). Only the
+        hosts and runners asked about are looked at."""
         from udl.people import principals
         from udl.people.grants import ResourceFilter, needs_permission_check, statements_for
 
@@ -861,15 +895,20 @@ class Harnesses:
         filter_ = ResourceFilter(statements, "orch.read")
         if filter_.may_see("workspace"):
             return None
-        # (A caller allowed sign-ins somewhere sees only those the filter lets through.)
+        host_names = (
+            list(hosts)
+            if hosts is not None
+            else [found.name for found in await self._service.hosts.all()]
+        )
+        runner_names = list(runners) if runners is not None else self._names()
         allowed: set[str] = set()
-        for host in await self._service.hosts.all():
-            for runner in self._names():
+        for host in host_names:
+            for runner in runner_names:
                 for name in [
                     "Default",
-                    *[r.name for r in await self._sign_in_records(host.name, runner)],
+                    *[r.name for r in await self._sign_in_records(host, runner)],
                 ]:
-                    resource = f"sign_in:{host.name}/{runner}/{name}"
+                    resource = f"sign_in:{host}/{runner}/{name}"
                     if filter_.may_see(resource):
                         allowed.add(resource)
         return frozenset(allowed)
@@ -882,15 +921,18 @@ class Harnesses:
             else (await self._service.hosts.all())
         )
         names = [request.runner] if request.runner else self._names()
+        allowed = await self._allowed_sign_ins([found.name for found in hosts], names)
         items: list[SignInInfo] = []
         for found in hosts:
             for name in names:
-                items.extend(await self._sign_ins_for(found.name, name))
+                items.extend(
+                    await self._sign_ins_for(found.name, name, allowed=allowed, checked=True)
+                )
         return SignInList(items=items)
 
     async def add_sign_in(self, request: AddSignInRequest) -> SignInInfo:
         """Make a named sign-in with its own folder, mode 0700, under
-        `~/.local/share/udl/sign-ins/<harness>/<name>`."""
+        `~/.local/share/udl/sign-ins/<harness>/s-<short id>`."""
         if "several_sign_ins" not in self._capabilities(request.runner):
             raise NotAllowed(
                 f"{request.runner} cannot hold several sign-ins",
@@ -911,7 +953,20 @@ class Harnesses:
         found = await self._service.hosts.get(request.host)
         shell = self._service.hosts.shell_of(found)
         home = await self._home(found, shell)
-        folder = f"{home}/.local/share/udl/sign-ins/{request.runner}/{request.name}"
+        folder = ""
+        for _ in range(100):
+            candidate = (
+                f"{home}/.local/share/udl/sign-ins/{request.runner}/s-{secrets.token_hex(4)}"
+            )
+            if found.transport is HostTransport.LOCAL:
+                if not await asyncio.to_thread(Path(candidate).exists):
+                    folder = candidate
+                    break
+            else:
+                folder = candidate
+                break
+        if not folder:
+            raise PluginError("Could not find a free folder name for the sign-in")
         await self._make_folder(found, shell, folder)
         saved = await self._records().save(
             SignIn(
@@ -947,13 +1002,7 @@ class Harnesses:
                 f"There is already a sign-in {request.new_name!r} for {request.runner} on "
                 f"{request.host}"
             )
-        found = await self._service.hosts.get(request.host)
-        shell = self._service.hosts.shell_of(found)
-        folder = f"{Path(record.folder).parent}/{request.new_name}"
-        await self._move_folder(found, shell, record.folder, folder)
-        updated = await self._records().save(
-            record.model_copy(update={"name": request.new_name, "folder": folder})
-        )
+        updated = await self._records().save(record.model_copy(update={"name": request.new_name}))
         from udl.plugins.apps.orch import records as orch_records
 
         agents = await self._records().list(orch_records.Agent)
@@ -1009,7 +1058,8 @@ class Harnesses:
             )
         found = await self._service.hosts.get(request.host)
         shell = self._service.hosts.shell_of(found)
-        await self._remove_folder(found, shell, record.folder)
+        folder = await self._folder_path(found, shell, record.folder)
+        await self._remove_folder(found, shell, folder)
         await self._records().delete(SignIn, record.id)
         return SignInRemoved(
             host=request.host, runner=request.runner, name=request.name, removed=True

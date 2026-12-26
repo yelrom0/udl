@@ -8,6 +8,9 @@ under `~/.local/share/udl/sign-ins/<harness>/<name>`, and what the harness itsel
 it (whether it is signed in, the account and the plan).
 """
 
+# Package Imports
+from pydantic import field_validator
+
 # Local Imports
 from udl.db.records import Name, Record, SignInName
 
@@ -29,13 +32,29 @@ class SignIn(Record):
     name: SignInName
     """What it is called (`Work`, `Personal Plan`)."""
     folder: str
-    """Its own folder: `~/.local/share/udl/sign-ins/<harness>/<name>`, made by udl."""
+    """Its own folder: `~/.local/share/udl/sign-ins/<harness>/s-<short id>`, made by udl."""
     signed_in: bool = False
     """What the harness last said: whether this folder holds a working sign-in."""
     account: str = ""
     """The account the harness says it is signed in as (empty when unknown)."""
     plan: str = ""
     """The plan the harness says it is on (empty when unknown)."""
+
+    @field_validator("folder")
+    @classmethod
+    def _a_folder(cls, value: str) -> str:
+        if not (value.startswith("/") or value == "~" or value.startswith("~/")):
+            raise ValueError("a sign-in's folder must be an absolute path (or start with ~/)")
+        if ".." in value.split("/"):
+            raise ValueError("a sign-in's folder may not contain '..'")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _not_default(cls, value: str) -> str:
+        if value == "Default":
+            raise ValueError("'Default' is not a named sign-in")
+        return value
 
     @classmethod
     def example(cls) -> SignIn:

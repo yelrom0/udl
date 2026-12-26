@@ -401,6 +401,18 @@ class _EnvShell:
             if key not in self.drop and key != self.variable
         }
 
+    def _argv(self, argv: Sequence[str]) -> list[str]:
+        """The argv with the harness's inherited auth variables cleared (a real shell starts
+        from the process environment, which may hold a key from the account's profile)."""
+        from udl.hosts.shell import LocalShell, SshShell
+
+        if not self.drop or not isinstance(self._shell, (LocalShell, SshShell)):
+            return list(argv)
+        cleared = ["env"]
+        for variable in sorted(self.drop):
+            cleared.extend(["-u", variable])
+        return [*cleared, *argv]
+
     def run(
         self,
         argv: Sequence[str],
@@ -417,7 +429,7 @@ class _EnvShell:
         unit: str | None = None,
     ) -> Awaitable[ProcessResult]:
         return self._shell.run(
-            argv,
+            self._argv(argv),
             cwd=cwd,
             env=self._env(env),
             secret_env=self._secret(secret_env),
@@ -443,7 +455,7 @@ class _EnvShell:
         unit: str | None = None,
     ) -> AsyncIterator[bytes]:
         return self._shell.stream(
-            argv,
+            self._argv(argv),
             cwd=cwd,
             env=self._env(env),
             secret_env=self._secret(secret_env),
@@ -463,7 +475,7 @@ class _EnvShell:
         within: timedelta | None = None,
     ) -> Awaitable[Interaction]:
         return self._shell.interact(
-            argv,
+            self._argv(argv),
             cwd=cwd,
             env=self._env(env),
             secret_env=self._secret(secret_env),
