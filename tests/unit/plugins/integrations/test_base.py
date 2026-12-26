@@ -60,6 +60,7 @@ PUBLIC_API = {
     "udl.process",
     "udl.errors",
     "udl.plugins.requirements",
+    "udl.core.markdown",
 }
 
 
