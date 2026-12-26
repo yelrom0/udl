@@ -6079,7 +6079,7 @@ describe("signing in with another device", () => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
 			}
-			if (call.path === "/sites") {
+			if (call.path === "/session/workspaces") {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
