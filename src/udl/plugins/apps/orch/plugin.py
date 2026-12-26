@@ -2686,19 +2686,30 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def models_in_use(self, request: ModelsInUseRequest) -> ModelsInUse:
         """The models in use: every model with an activity row or an agent on it, how many open
-        tasks run on it now, and when it was last used. Each kind is read once, not once per
-        model."""
+        tasks run on it now, and when it was last used."""
         service = self._permission_service()
         visibility = await _visibility_for(service)
-        sessions = await self.records.list(stored.AgentSession, RecordQuery())
-        chats = await self.records.list(stored.Chat, RecordQuery())
-        tasks = await self.records.list(stored.Task, RecordQuery())
+        newest = 50
+        sessions = await self.records.list(stored.AgentSession, RecordQuery(limit=newest))
+        chats = await self.records.list(stored.Chat, RecordQuery(limit=newest))
+        active = await self.records.list(
+            stored.AgentSession,
+            RecordQuery(among={"state": frozenset(stored.UNENDED_SESSION_STATES)}),
+        )
+        tasks = await self.records.list(stored.Task, RecordQuery(where={"state": IN_PROGRESS}))
         agents = await stored.AgentRecords(self.records).agents()
-        by_task = {(one.project, one.key): one for one in tasks}
         who = _caller()
+        keys = {one.task for one in sessions if one.task}
+        named = (
+            await self.records.list(stored.Task, RecordQuery(among={"key": frozenset(keys)}))
+            if keys
+            else []
+        )
+        by_task = {(one.project, one.key): one for one in named}
 
         running: dict[models_seen.ModelRef, int] = {}
         last_used: dict[models_seen.ModelRef, datetime] = {}
+        window_refs: set[models_seen.ModelRef] = set()
 
         def touch(ref: models_seen.ModelRef, when: datetime | None = None) -> None:
             running.setdefault(ref, 0)
@@ -2706,10 +2717,26 @@ class Orch(AppPlugin[OrchSettings]):
             if when is not None and (last is None or when > last):
                 last_used[ref] = when
 
-        by_agent: dict[str, list[stored.AgentSession]] = {}
         for session in sessions:
+            if _session_task_shown(session, by_task, visibility) is None:
+                continue
+            for value in (session.model, session.switched_from):
+                if value:
+                    ref = models_seen.model_ref(value)
+                    window_refs.add(ref)
+                    touch(ref, session.updated_at)
+        for chat in chats:
+            if not _chat_visible(chat, who) or not chat.model:
+                continue
+            ref = models_seen.model_ref(chat.model)
+            window_refs.add(ref)
+            touch(ref, chat.updated_at)
+
+        by_agent: dict[str, list[stored.AgentSession]] = {}
+        for session in active:
             by_agent.setdefault(session.agent, []).append(session)
         sessions_of = stored.SessionRecords(self.records)
+        missing: set[str] = set()
         for agent in sorted(agents, key=lambda one: one.name):
             if (
                 not visibility.full
@@ -2721,9 +2748,15 @@ class Orch(AppPlugin[OrchSettings]):
             current = sessions_of.current_or_waiting_in(own)
             model = current.model if current is not None and current.model else agent.model
             if agent.model:
-                touch(models_seen.model_ref(agent.model))
+                ref_agent = models_seen.model_ref(agent.model)
+                touch(ref_agent)
+                if ref_agent not in window_refs:
+                    missing.add(agent.model)
             if model:
-                touch(models_seen.model_ref(model))
+                ref_model = models_seen.model_ref(model)
+                touch(ref_model)
+                if current is not None:
+                    touch(ref_model, current.updated_at)
             if not model:
                 continue
             ref = models_seen.model_ref(model)
@@ -2736,20 +2769,18 @@ class Orch(AppPlugin[OrchSettings]):
                 and visibility.reads_task(one)
             ]
             if assigned:
-                opens = await self._open_tasks(agent, assigned)
-                running[ref] = running.get(ref, 0) + len(opens)
+                running[ref] = running.get(ref, 0) + len(assigned)
 
-        for session in sessions:
-            if _session_task_shown(session, by_task, visibility) is None:
-                continue
-            for value in (session.model, session.switched_from):
-                if value:
-                    touch(models_seen.model_ref(value), session.updated_at)
-
-        for chat in chats:
-            if not _chat_visible(chat, who) or not chat.model:
-                continue
-            touch(models_seen.model_ref(chat.model), chat.updated_at)
+        for value in sorted(missing):
+            ref = models_seen.model_ref(value)
+            for kind, query in (
+                (stored.AgentSession, RecordQuery(where={"model": value}, limit=1)),
+                (stored.AgentSession, RecordQuery(where={"switched_from": value}, limit=1)),
+                (stored.Chat, RecordQuery(where={"model": value}, limit=1)),
+            ):
+                found = await self.records.list(kind, query)
+                for one in found:
+                    touch(ref, one.updated_at)
 
         rows = [
             ModelInUse(
@@ -2771,12 +2802,17 @@ class Orch(AppPlugin[OrchSettings]):
             await self._project_for_read(request.project, await self._read_filter())
         visibility = await _visibility_for(service)
         ref = models_seen.model_ref(request.model, request.provider)
-        sessions = await self.records.list(stored.AgentSession, RecordQuery())
-        chats = await self.records.list(stored.Chat, RecordQuery())
-        tasks = await self.records.list(stored.Task, RecordQuery())
+        model_key = f"{ref.provider}/{ref.name}" if ref.provider else ref.name
         agents = await stored.AgentRecords(self.records).agents()
+        tasks_in_progress = await self.records.list(
+            stored.Task, RecordQuery(where={"state": IN_PROGRESS})
+        )
+        active = await self.records.list(
+            stored.AgentSession,
+            RecordQuery(among={"state": frozenset(stored.UNENDED_SESSION_STATES)}),
+        )
         who = _caller()
-        by_task = {(one.project, one.key): one for one in tasks}
+        in_progress_by_key = {(one.project, one.key): one for one in tasks_in_progress}
 
         def visible_task(task: stored.Task) -> bool:
             if request.project is not None and task.project != request.project:
@@ -2786,7 +2822,7 @@ class Orch(AppPlugin[OrchSettings]):
             return visibility.reads_task(task)
 
         by_agent: dict[str, list[stored.AgentSession]] = {}
-        for session in sessions:
+        for session in active:
             by_agent.setdefault(session.agent, []).append(session)
         sessions_of = stored.SessionRecords(self.records)
         now_rows: list[ModelActivityRow] = []
@@ -2808,32 +2844,30 @@ class Orch(AppPlugin[OrchSettings]):
                     continue
                 assigned = [
                     one
-                    for one in tasks
+                    for one in tasks_in_progress
                     if one.assignee == agent.name and one.state == IN_PROGRESS and visible_task(one)
                 ]
                 for open_task in await self._open_tasks(agent, assigned):
-                    task = by_task[(open_task.project, open_task.key)]
-                    if not visible_task(task):
+                    task = in_progress_by_key.get((open_task.project, open_task.key))
+                    if task is None or not visible_task(task):
                         continue
                     now_keys.add((open_task.project, open_task.key))
+                    found = await self.records.list(
+                        stored.AgentSession,
+                        RecordQuery(where={"agent": agent.name, "task": open_task.key}),
+                    )
                     match = next(
                         (
                             one
-                            for one in own
-                            if one.task == open_task.key
-                            and one.project in (open_task.project, "")
+                            for one in found
+                            if one.project in (open_task.project, "")
                             and one.state is not SessionState.ENDED
                         ),
                         None,
                     )
                     if match is None:
                         match = next(
-                            (
-                                one
-                                for one in own
-                                if one.task == open_task.key
-                                and one.project in (open_task.project, "")
-                            ),
+                            (one for one in found if one.project in (open_task.project, "")),
                             None,
                         )
                     now_rows.append(
@@ -2851,9 +2885,64 @@ class Orch(AppPlugin[OrchSettings]):
                         )
                     )
 
-        recent: list[ModelActivityRow] = []
-        if request.kind in (None, "task"):
-            for session in sessions:
+        needed = request.offset + request.limit
+        page_size = max(needed, 50)
+        session_model_offset = 0
+        session_switched_offset = 0
+        chat_offset = 0
+        exhausted_model = request.kind not in (None, "task")
+        exhausted_switched = request.kind not in (None, "task")
+        exhausted_chats = request.kind not in (None, "chat") or request.project is not None
+        by_task: dict[tuple[str, str], stored.Task] = {}
+        known_keys: set[str] = set()
+        candidates: list[ModelActivityRow] = []
+        while True:
+            new_sessions: list[tuple[stored.AgentSession, int, str]] = []
+            if not exhausted_model:
+                page = await self.records.list(
+                    stored.AgentSession,
+                    RecordQuery(
+                        where={"model": model_key},
+                        limit=page_size,
+                        offset=session_model_offset,
+                    ),
+                )
+                if len(page) < page_size:
+                    exhausted_model = True
+                session_model_offset += len(page)
+                new_sessions.extend((one, 0, one.model) for one in page)
+            if not exhausted_switched:
+                page = await self.records.list(
+                    stored.AgentSession,
+                    RecordQuery(
+                        where={"switched_from": model_key},
+                        limit=page_size,
+                        offset=session_switched_offset,
+                    ),
+                )
+                if len(page) < page_size:
+                    exhausted_switched = True
+                session_switched_offset += len(page)
+                new_sessions.extend((one, 1, one.switched_from) for one in page)
+            new_chats: list[stored.Chat] = []
+            if not exhausted_chats:
+                page = await self.records.list(
+                    stored.Chat,
+                    RecordQuery(where={"model": model_key}, limit=page_size, offset=chat_offset),
+                )
+                if len(page) < page_size:
+                    exhausted_chats = True
+                chat_offset += len(page)
+                new_chats.extend(page)
+            new_keys = {one.task for one, _, _ in new_sessions if one.task} - known_keys
+            if new_keys:
+                named = await self.records.list(
+                    stored.Task, RecordQuery(among={"key": frozenset(new_keys)})
+                )
+                known_keys.update(new_keys)
+                for task in named:
+                    by_task[(task.project, task.key)] = task
+            for session, index, value in new_sessions:
                 shown = _session_task_shown(session, by_task, visibility)
                 if shown is None:
                     continue
@@ -2862,37 +2951,37 @@ class Orch(AppPlugin[OrchSettings]):
                     continue
                 if (shown_project, session.task) in now_keys:
                     continue
+                if not value or models_seen.model_ref(value) != ref:
+                    continue
                 ended = session.state in (
                     SessionState.ENDED,
                     SessionState.FAILED,
                     SessionState.LIMITED,
                 )
-                for index, value in enumerate((session.model, session.switched_from)):
-                    if not value or models_seen.model_ref(value) != ref:
+                end = (
+                    (session.switched_at or session.updated_at)
+                    if index == 1
+                    else (session.updated_at if ended else None)
+                )
+                row = ModelActivityRow(
+                    kind="task",
+                    title=shown_title,
+                    project=shown_project,
+                    key=session.task,
+                    agent=session.agent,
+                    state=session.state.value,
+                    start=session.created_at,
+                    end=end,
+                    turns=session.turns,
+                    tokens=session.tokens_in + session.tokens_out,
+                    cost=session.cost,
+                )
+                if request.since is not None:
+                    when = row.end or row.start
+                    if when is None or when < request.since:
                         continue
-                    end = (
-                        (session.switched_at or session.updated_at)
-                        if index == 1
-                        else (session.updated_at if ended else None)
-                    )
-                    recent.append(
-                        ModelActivityRow(
-                            kind="task",
-                            title=shown_title,
-                            project=shown_project,
-                            key=session.task,
-                            agent=session.agent,
-                            state=session.state.value,
-                            start=session.created_at,
-                            end=end,
-                            turns=session.turns,
-                            tokens=session.tokens_in + session.tokens_out,
-                            cost=session.cost,
-                        )
-                    )
-
-        if request.kind in (None, "chat") and request.project is None:
-            for chat in chats:
+                candidates.append(row)
+            for chat in new_chats:
                 if (
                     not _chat_visible(chat, who)
                     or not chat.model
@@ -2900,32 +2989,32 @@ class Orch(AppPlugin[OrchSettings]):
                 ):
                     continue
                 ended = chat.state in (SessionState.ENDED, SessionState.FAILED)
-                recent.append(
-                    ModelActivityRow(
-                        kind="chat",
-                        title=chat.title,
-                        project="",
-                        key=str(chat.id),
-                        agent=chat.owner,
-                        state=chat.state.value,
-                        start=chat.created_at,
-                        end=chat.updated_at if ended else None,
-                        turns=chat.turns,
-                        tokens=chat.tokens_in + chat.tokens_out,
-                        cost=chat.cost,
-                    )
+                row = ModelActivityRow(
+                    kind="chat",
+                    title=chat.title,
+                    project="",
+                    key=str(chat.id),
+                    agent=chat.owner,
+                    state=chat.state.value,
+                    start=chat.created_at,
+                    end=chat.updated_at if ended else None,
+                    turns=chat.turns,
+                    tokens=chat.tokens_in + chat.tokens_out,
+                    cost=chat.cost,
                 )
+                if request.since is not None:
+                    when = row.end or row.start
+                    if when is None or when < request.since:
+                        continue
+                candidates.append(row)
+            if len(candidates) >= needed:
+                break
+            if exhausted_model and exhausted_switched and exhausted_chats:
+                break
 
         if request.kind is not None:
-            recent = [row for row in recent if row.kind == request.kind]
-        if request.since is not None:
-            since = request.since
-            recent = [
-                row
-                for row in recent
-                if (when := row.end or row.start) is not None and when >= since
-            ]
-        recent.sort(
+            candidates = [row for row in candidates if row.kind == request.kind]
+        candidates.sort(
             key=lambda row: (
                 row.end or row.start or datetime.min.replace(tzinfo=UTC),
                 row.kind,
@@ -2933,14 +3022,40 @@ class Orch(AppPlugin[OrchSettings]):
             ),
             reverse=True,
         )
-        total = len(recent)
-        recent = recent[request.offset : request.offset + request.limit]
+        page_rows = candidates[request.offset : request.offset + request.limit]
+        all_chats = who is None or who.is_owner or who.is_hub_admin
+        if (
+            not now_keys
+            and visibility.full
+            and request.project is None
+            and request.since is None
+            and (request.kind == "task" or all_chats)
+        ):
+            total = 0
+            if request.kind in (None, "task"):
+                total += await self.records.count(
+                    stored.AgentSession, RecordQuery(where={"model": model_key})
+                )
+                total += await self.records.count(
+                    stored.AgentSession, RecordQuery(where={"switched_from": model_key})
+                )
+            if request.kind in (None, "chat"):
+                total += await self.records.count(
+                    stored.Chat, RecordQuery(where={"model": model_key})
+                )
+        else:
+            more = not (exhausted_model and exhausted_switched and exhausted_chats)
+            total = (
+                request.offset
+                + len(page_rows)
+                + (1 if more and len(page_rows) == request.limit else 0)
+            )
         now_rows.sort(
             key=lambda row: (row.start or datetime.min.replace(tzinfo=UTC), row.key), reverse=True
         )
         return ModelActivity(
             now=now_rows,
-            recent=recent,
+            recent=page_rows,
             total=total,
             offset=request.offset,
             limit=request.limit,

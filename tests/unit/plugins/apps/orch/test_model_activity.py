@@ -8,7 +8,7 @@ answers that used it — and the models in use, read once per kind.
 """
 
 # System Imports
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -413,8 +413,97 @@ async def test_models_in_use_reads_each_kind_once_whatever_the_model_count(
     many = await calls_with(18)
     assert few == many
     assert few.get("Chat") == 1
-    assert few.get("AgentSession") == 1
+    assert few.get("AgentSession") == 2
     assert few.get("Agent") == 1
+
+
+async def read_records(service: UDLService, call: Awaitable[object]) -> int:
+    """How many records `call` reads from the database, counting every returned row."""
+    original = service.db.list_records
+    reads = 0
+
+    async def counting(kind: type[Record], query: RecordQuery) -> list[Record]:
+        nonlocal reads
+        found = list(await original(kind, query))
+        reads += len(found)
+        return found
+
+    name = "list_records"
+    setattr(service.db, name, counting)
+    try:
+        await call
+    finally:
+        setattr(service.db, name, original)
+    return reads
+
+
+async def test_model_activity_and_models_in_use_read_about_the_same_with_30_and_3_000_sessions(
+    service: UDLService,
+) -> None:
+    for index in range(30):
+        await add_session(
+            service,
+            task="26.1",
+            state=SessionState.ENDED,
+            model="openrouter/deepseek/x",
+            created_at=NOW - timedelta(minutes=index),
+            updated_at=NOW - timedelta(minutes=index),
+        )
+    few_activity = await read_records(
+        service,
+        service.call("orch_model_activity", {"model": "deepseek/x", "provider": "openrouter"}),
+    )
+    few_models = await read_records(service, service.call("orch_models_in_use", {}))
+    for index in range(30, 3000):
+        await add_session(
+            service,
+            task="26.1",
+            state=SessionState.ENDED,
+            model="openrouter/deepseek/x",
+            created_at=NOW - timedelta(minutes=index),
+            updated_at=NOW - timedelta(minutes=index),
+        )
+    many_activity = await read_records(
+        service,
+        service.call("orch_model_activity", {"model": "deepseek/x", "provider": "openrouter"}),
+    )
+    many_models = await read_records(service, service.call("orch_models_in_use", {}))
+    assert many_activity <= few_activity + 100
+    assert many_models <= few_models + 100
+
+
+async def test_models_in_use_finds_last_used_of_an_agent_model_outside_the_newest_rows(
+    service: UDLService,
+) -> None:
+    await AgentRecords(AppRecords(service.db)).save_agent(
+        Agent(
+            name="old-model-agent",
+            title="old-model-agent",
+            runner="fake",
+            model="anthropic/claude-sonnet",
+        )
+    )
+    old = await add_session(
+        service,
+        task="26.1",
+        state=SessionState.ENDED,
+        model="anthropic/claude-sonnet",
+        created_at=NOW - timedelta(days=2),
+        updated_at=NOW - timedelta(days=2),
+    )
+    for index in range(60):
+        await add_session(
+            service,
+            task="26.2",
+            state=SessionState.ENDED,
+            model="openrouter/deepseek/x",
+            created_at=NOW - timedelta(minutes=index),
+            updated_at=NOW - timedelta(minutes=index),
+        )
+    found = await service.call("orch_models_in_use", {})
+    assert isinstance(found, ModelsInUse)
+    by_model = {(one.provider, one.name): one for one in found.models}
+    assert by_model[("anthropic", "claude-sonnet")].last_used == old.updated_at
 
 
 def hub_settings() -> HubSettings:
