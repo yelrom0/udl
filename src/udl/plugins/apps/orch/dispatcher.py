@@ -2072,6 +2072,7 @@ class Dispatcher:
                 blocking=blocking,
                 asked_by=name,
                 clock=self._clock,
+                service=self._service,
             )
         except UDLError:
             # (A blocking question is the task's state: dropping it would leave the task running
