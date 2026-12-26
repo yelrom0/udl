@@ -25,6 +25,7 @@ htmlcov/
 
 # Web: dependencies, build output and Playwright's reports (web/node_modules is reflinked from
 # the pnpm store, so it must never be committed)
+/node_modules/
 web/node_modules/
 web/**/node_modules/
 web/packages/*/dist/
