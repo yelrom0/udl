@@ -1791,6 +1791,7 @@ class UDLService:
         "test_subscription",
         title="Test a subscription",
         hints=OperationHints(read_only=True),
+        ui=UISpec(view="form"),
         cli=CLISpec(path=("subs", "test"), arguments=("name",)),
         api=APISpec(method="POST", path="/subscriptions/test"),
     )

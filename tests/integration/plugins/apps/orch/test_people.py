@@ -1093,7 +1093,6 @@ async def test_waiting_reads_only_open_records_and_the_tasks_they_name(
     assert seen < 100, f"waiting read {seen} records"
 
 
-
 async def test_a_guest_sees_their_projects_guards_and_no_other(
     hub_service: tuple[UDLService, DBManager],
 ) -> None:
