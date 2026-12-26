@@ -11,6 +11,7 @@ import { Page, Said } from "../page";
 import { Comments, useCommentSource } from "../parts/comments";
 import { Links } from "../parts/links";
 import { SpecCard } from "../parts/spec";
+import { RepoLink } from "../repoLink";
 import { Contents, entryOf, Section, specEntry } from "../sections";
 import { Tasks } from "./tasks";
 
@@ -101,13 +102,16 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 					<div className="flex flex-col gap-4 lg:col-span-2">
 						<div className="flex flex-wrap items-baseline gap-2">
 							<h2 className="text-xl font-semibold">{feature.title}</h2>
+							<RepoLink ctx={ctx} project={project} />
 							<span className="badge badge-ghost badge-sm border-base-content/20">
 								{feature.status}
 							</span>
 						</div>
 						<SpecCard
+							ctx={ctx}
 							id="spec"
 							page={page}
+							project={project}
 							onSave={async (spec) => {
 								await ctx.call("orch_set_feature", { key, project, spec });
 								await refresh();

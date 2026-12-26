@@ -21,6 +21,7 @@ import { useChat, useChatRunners, useKeys } from "../hooks";
 import { messageOf } from "../json";
 import { KeyLink } from "../keyLink";
 import { isChatting, isOver } from "../model";
+import { useSelectedProject } from "../stores/project";
 import { Composer } from "./composer";
 import { Chats, Context } from "./header";
 import { NewChat } from "./new";
@@ -46,6 +47,8 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 	const here = inWindow ? "window" : "panel";
 	const about = aboutItem(said?.about);
 	const aboutRef = parseAbout(about);
+	const selected = useSelectedProject();
+	const project = aboutRef?.project || selected;
 	const currentItem = useCurrentAbout();
 	const currentRef = parseAbout(currentItem ?? "");
 
@@ -194,6 +197,8 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 				{said !== null && place !== "box" && (
 					<Transcript
 						chat={said}
+						ctx={ctx}
+						project={project}
 						onPutInComment={
 							about === ""
 								? undefined

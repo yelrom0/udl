@@ -82,6 +82,7 @@ const WATCHED: readonly string[] = [
 export interface CommentChatProps {
 	readonly ctx: UIContext;
 	readonly item: string;
+	readonly project?: string | undefined;
 	readonly source?: (() => Promise<MentionSource>) | undefined;
 	readonly draft: string;
 	readonly quote: string;
@@ -95,6 +96,7 @@ export interface CommentChatProps {
 export function CommentChat({
 	ctx,
 	item,
+	project = "",
 	source,
 	draft,
 	quote,
@@ -499,7 +501,7 @@ export function CommentChat({
 									className="flex flex-col gap-1 rounded-lg border border-base-content/10 p-2"
 									key={key}
 								>
-									<Markdown compact text={block.text} />
+									<Markdown compact ctx={ctx} project={project} text={block.text} />
 									<div className="flex flex-wrap gap-1">
 										<button
 											className="btn btn-ghost btn-xs"

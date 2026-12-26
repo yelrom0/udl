@@ -1,3 +1,4 @@
+import type { UIContext } from "@udl/ui-sdk";
 import { Markdown } from "../markdown";
 import type { Chat } from "../model";
 import { blocksOf } from "./blocks";
@@ -35,10 +36,16 @@ function Tool({
 export function Transcript({
 	chat,
 	onPutInComment,
+	ctx,
+	project,
+	repo,
 }: {
 	readonly chat: Chat;
 	/** Put an answer into the comment draft of the item this chat is about (66.4). */
 	readonly onPutInComment?: ((text: string) => void) | undefined;
+	readonly ctx?: UIContext | undefined;
+	readonly project?: string | undefined;
+	readonly repo?: string | undefined;
 }) {
 	const blocks = blocksOf(chat.events);
 	return (
@@ -63,7 +70,7 @@ export function Transcript({
 				if (block.kind === "text") {
 					return (
 						<div key={key} className="flex flex-col gap-1">
-							<Markdown compact text={block.text} />
+							<Markdown compact ctx={ctx} project={project} repo={repo} text={block.text} />
 							{onPutInComment !== undefined && (
 								<button
 									type="button"

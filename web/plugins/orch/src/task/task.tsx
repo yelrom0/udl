@@ -13,6 +13,7 @@ import { Comments, useCommentSource } from "../parts/comments";
 import { Links } from "../parts/links";
 import { SpecCard } from "../parts/spec";
 import { wrote } from "../parts/writing";
+import { RepoLink } from "../repoLink";
 import { Contents, entryOf, Section, specEntry } from "../sections";
 import { SizeChip } from "../sizeChip";
 import { TagChips } from "../tagChip";
@@ -68,6 +69,7 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 				<>
 					<div className="flex flex-wrap items-baseline gap-2">
 						<h2 className="text-xl font-semibold">{task.title}</h2>
+						<RepoLink ctx={ctx} project={project} repo={task.repo} />
 						<SizeChip size={task.size} />
 						<TagChips tags={task.tags} />
 						{estimate !== null && estimate.estimate !== null && (
@@ -80,8 +82,11 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 					<div className="grid gap-4 lg:grid-cols-3">
 						<div className="flex flex-col gap-4 lg:col-span-2">
 							<SpecCard
+								ctx={ctx}
 								id="spec"
 								page={page}
+								project={project}
+								repo={task.repo}
 								onSave={async (spec) => {
 									await ctx.call("orch_set_task", { key, project, spec });
 									await refresh();

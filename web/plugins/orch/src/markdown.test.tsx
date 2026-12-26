@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Markdown } from "./markdown";
+import { fakeCtx } from "./testing/fake";
 
 /** Give the browser a clipboard (or none), as the page has. */
 function clipboard(value: unknown): void {
@@ -421,5 +422,139 @@ describe("<Markdown> formatted text (45.21)", () => {
 		unmount();
 		const compact = render(<Markdown compact text={"Hello"} />);
 		expect(compact.container.querySelector(".udl-md-compact")).not.toBeNull();
+	});
+});
+
+describe("<Markdown> references (45.22)", () => {
+	const task = {
+		ref: "45.19",
+		kind: "task",
+		key: "45.19",
+		title: "Progress words",
+		state: "done",
+		url: "udl:task/udl/45.19",
+		project: "udl",
+		summary: "A summary",
+	};
+
+	function answering(): ReturnType<typeof fakeCtx> {
+		return fakeCtx((name) =>
+			name === "orch_references"
+				? {
+						project: "udl",
+						refs: [
+							task,
+							{
+								ref: "https://github.com/acme/widgets/pull/7",
+								kind: "pull",
+								key: "7",
+								title: "Add a widget",
+								state: "open",
+								url: "https://github.com/acme/widgets/pull/7",
+							},
+						],
+					}
+				: {},
+		);
+	}
+
+	it("links a reference only after udl answers, with the project in a udl link", async () => {
+		const fake = answering();
+		render(<Markdown ctx={fake.ctx} project="udl" text={"See 45.19."} />);
+
+		expect(screen.queryByRole("link", { name: "45.19" })).toBeNull();
+		expect(screen.getByText("See 45.19.")).toBeTruthy();
+		const link = await screen.findByRole("link", { name: "45.19" });
+		expect(link.getAttribute("href")).toBe("/ui/p/orch/tasks/45.19");
+		expect(link.getAttribute("target")).toBeNull();
+	});
+
+	it("opens a GitHub link in a new tab, safely", async () => {
+		const fake = answering();
+		render(
+			<Markdown
+				ctx={fake.ctx}
+				project="udl"
+				text={"See https://github.com/acme/widgets/pull/7."}
+			/>,
+		);
+
+		const link = await screen.findByRole("link", {
+			name: "https://github.com/acme/widgets/pull/7",
+		});
+		expect(link.getAttribute("href")).toBe("https://github.com/acme/widgets/pull/7");
+		expect(link.getAttribute("target")).toBe("_blank");
+		expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+	});
+
+	it("asks in one call for five texts drawn together", async () => {
+		const fake = fakeCtx((name, request) => {
+			if (name !== "orch_references") {
+				return {};
+			}
+			const refs = Array.isArray(request.refs) ? request.refs : [];
+			return {
+				project: "udl",
+				refs: refs.map((ref) => ({
+					ref,
+					kind: "task",
+					key: String(ref),
+					title: "",
+					state: "open",
+					url: `udl:task/udl/${String(ref)}`,
+					project: "udl",
+				})),
+			};
+		});
+		render(
+			["45.19", "45.20", "45.21", "45.22", "45.23"].map((ref) => (
+				<Markdown ctx={fake.ctx} key={ref} project="udl" text={`See ${ref}.`} />
+			)),
+		);
+
+		await waitFor(() => {
+			expect(screen.getAllByRole("link")).toHaveLength(5);
+		});
+		const asked = fake.calls.filter((call) => call.name === "orch_references");
+		expect(asked).toHaveLength(1);
+		expect(asked[0]?.request.refs).toEqual(["45.19", "45.20", "45.21", "45.22", "45.23"]);
+	});
+
+	it("leaves the text as it is when the call fails", async () => {
+		const fake = fakeCtx(() => {
+			throw new Error("down");
+		});
+		render(<Markdown ctx={fake.ctx} project="udl" text={"See 45.19."} />);
+
+		await new Promise((resolve) => setTimeout(resolve, 120));
+		expect(screen.queryByRole("link")).toBeNull();
+		expect(screen.getByText("See 45.19.")).toBeTruthy();
+	});
+
+	it("links whole inline code, but never a code block", async () => {
+		const fake = answering();
+		const { container } = render(
+			<Markdown ctx={fake.ctx} project="udl" text={"`45.19` and\n\n```\n45.19\n```"} />,
+		);
+
+		const link = await screen.findByRole("link", { name: "45.19" });
+		expect(link.querySelector("code")?.textContent).toBe("45.19");
+		expect(container.querySelector("pre a")).toBeNull();
+		expect(container.querySelector("pre")?.textContent).toContain("45.19");
+	});
+
+	it("keeps a sanitised text sanitised while linking it", async () => {
+		const fake = answering();
+		const { container } = render(
+			<Markdown
+				ctx={fake.ctx}
+				project="udl"
+				text={'<script>alert(1)</script><img src="x" onerror="alert(2)"> See 45.19.'}
+			/>,
+		);
+
+		await screen.findByRole("link", { name: "45.19" });
+		expect(container.querySelector("script")).toBeNull();
+		expect(container.querySelector("img")?.getAttribute("onerror")).toBeNull();
 	});
 });

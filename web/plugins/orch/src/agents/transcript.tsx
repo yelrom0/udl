@@ -1,3 +1,4 @@
+import type { UIContext } from "@udl/ui-sdk";
 import { counted } from "../format";
 import { Markdown } from "../markdown";
 import type { Spoken } from "../model";
@@ -5,6 +6,9 @@ import type { Spoken } from "../model";
 /** What `<Transcript>` is given: what the session's runner said, in order. */
 export interface TranscriptProps {
 	readonly said: readonly Spoken[];
+	readonly ctx?: UIContext | undefined;
+	readonly project?: string | undefined;
+	readonly repo?: string | undefined;
 }
 
 /** A run of text, as one paragraph: a runner streams a line in fragments. */
@@ -49,7 +53,7 @@ function when(at: string): string {
  * used, what a turn cost, and how a turn ended. The shell re-reads the session as the runner
  * streams, so this is drawn again per line.
  */
-export function Transcript({ said }: TranscriptProps) {
+export function Transcript({ said, ctx, project, repo }: TranscriptProps) {
 	if (said.length === 0) {
 		return <p className="text-sm opacity-60">Nothing said yet.</p>;
 	}
@@ -57,7 +61,11 @@ export function Transcript({ said }: TranscriptProps) {
 		<ol aria-label="Transcript" className="flex flex-col gap-2 text-sm">
 			{runsOf(said).map((one, at) => (
 				<li className="flex flex-col gap-1" key={`${one.turn}-${at}`}>
-					{isRun(one) ? <Markdown compact text={one.text} /> : <SaidLine said={one} />}
+					{isRun(one) ? (
+						<Markdown compact ctx={ctx} project={project} repo={repo} text={one.text} />
+					) : (
+						<SaidLine said={one} />
+					)}
 				</li>
 			))}
 		</ol>

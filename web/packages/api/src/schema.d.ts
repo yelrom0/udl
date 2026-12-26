@@ -1667,6 +1667,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/integrations/github/get_branch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read one branch: the commit at its head.
+         * @description Read one branch: the commit at its head.
+         */
+        post: operations["github_get_branch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/get_commit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read one commit: its message, its author and when it was committed.
+         * @description Read one commit: its message, its author and when it was committed.
+         */
+        post: operations["github_get_commit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/get_issue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read one issue (or a pull request as an issue).
+         * @description Read one issue (or a pull request as an issue).
+         */
+        post: operations["github_get_issue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/integrations/github/get_pull": {
         parameters: {
             query?: never;
@@ -1702,6 +1762,27 @@ export interface paths {
          * @description The repositories the GitHub App may use (after choosing them on GitHub).
          */
         post: operations["github_installations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/list_paths": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * List the files of a branch or commit (the repository's default branch when none is
+         * @description List the files of a branch or commit (the repository's default branch when none is
+         *     named).
+         */
+        post: operations["github_list_paths"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3278,6 +3359,27 @@ export interface paths {
          *     (it is built now and merged later, 28.3).
          */
         post: operations["orch_ready"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/references": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What the references in a text point at (45.22): each one resolved against udl and
+         * @description What the references in a text point at (45.22): each one resolved against udl and
+         *     GitHub, in the order asked; one that is missing is left out.
+         */
+        post: operations["orch_references"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6417,6 +6519,27 @@ export interface components {
              */
             task: string;
         };
+        /**
+         * BranchInfo
+         * @description A branch, as udl shows it.
+         */
+        BranchInfo: {
+            /**
+             * Name
+             * @description Its name.
+             */
+            name: string;
+            /**
+             * Repo
+             * @description The repository (owner/name).
+             */
+            repo: string;
+            /**
+             * Sha
+             * @description The commit at its head.
+             */
+            sha: string;
+        };
         /** BrowserInfo */
         BrowserInfo: {
             /**
@@ -6974,6 +7097,50 @@ export interface components {
              * @default false
              */
             is_bot: boolean;
+        };
+        /**
+         * CommitInfo
+         * @description A commit, as udl shows it.
+         */
+        CommitInfo: {
+            /**
+             * Author
+             * @description Who wrote it.
+             * @default
+             */
+            author: string;
+            /**
+             * Committed At
+             * @description When it was committed.
+             */
+            committed_at?: string | null;
+            /**
+             * Html Url
+             * @description Its page on GitHub.
+             * @default
+             */
+            html_url: string;
+            /**
+             * Message
+             * @description Its whole message.
+             * @default
+             */
+            message: string;
+            /**
+             * Repo
+             * @description The repository (owner/name).
+             */
+            repo: string;
+            /**
+             * Sha
+             * @description Its sha.
+             */
+            sha: string;
+            /**
+             * Title
+             * @description The first line of its message.
+             */
+            title: string;
         };
         /**
          * Condition
@@ -9215,6 +9382,69 @@ export interface components {
             repo: string;
         };
         /**
+         * GithubGetBranchRequest
+         * @description Read one branch.
+         */
+        GithubGetBranchRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+            /**
+             * Branch
+             * @description Its name.
+             */
+            branch: string;
+            /**
+             * Repo
+             * @description The repository (owner/name), one of the account's.
+             */
+            repo: string;
+        };
+        /**
+         * GithubGetCommitRequest
+         * @description Read one commit.
+         */
+        GithubGetCommitRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+            /**
+             * Repo
+             * @description The repository (owner/name), one of the account's.
+             */
+            repo: string;
+            /**
+             * Sha
+             * @description Its sha.
+             */
+            sha: string;
+        };
+        /**
+         * GithubGetIssueRequest
+         * @description Read one issue.
+         */
+        GithubGetIssueRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+            /**
+             * Number
+             * @description Its number.
+             */
+            number: number;
+            /**
+             * Repo
+             * @description The repository (owner/name), one of the account's.
+             */
+            repo: string;
+        };
+        /**
          * GithubGetPullRequest
          * @description Read one pull request, with its checks and comments.
          */
@@ -9245,6 +9475,28 @@ export interface components {
              * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
              */
             account?: string | null;
+        };
+        /**
+         * GithubListPathsRequest
+         * @description List the files of a branch or commit.
+         */
+        GithubListPathsRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+            /**
+             * Ref
+             * @description The branch or commit (empty: the repository's default branch).
+             * @default
+             */
+            ref: string;
+            /**
+             * Repo
+             * @description The repository (owner/name), one of the account's.
+             */
+            repo: string;
         };
         /**
          * GithubListPullsRequest
@@ -10463,6 +10715,60 @@ export interface components {
             role: components["schemas"]["Role"];
             /** @description The workspace to invite them to. */
             workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
+         * IssueInfo
+         * @description An issue (or a pull request as an issue), as udl shows it.
+         */
+        IssueInfo: {
+            /**
+             * Author
+             * @description Who opened it.
+             * @default
+             */
+            author: string;
+            /**
+             * Body
+             * @description What it says (None: nothing).
+             */
+            body?: string | null;
+            /**
+             * Html Url
+             * @description Its page on GitHub.
+             * @default
+             */
+            html_url: string;
+            /**
+             * Is Pull
+             * @description Whether it is a pull request.
+             * @default false
+             */
+            is_pull: boolean;
+            /**
+             * Number
+             * @description Its number.
+             */
+            number: number;
+            /**
+             * Repo
+             * @description The repository (owner/name).
+             */
+            repo: string;
+            /**
+             * State
+             * @description Whether it is open or closed.
+             */
+            state: string;
+            /**
+             * Title
+             * @description Its title.
+             */
+            title: string;
+            /**
+             * Updated At
+             * @description When GitHub last said it changed.
+             */
+            updated_at?: string | null;
         };
         /**
          * IssueTokenRequest
@@ -12674,6 +12980,8 @@ export interface components {
              * @description The burn-up, a day at a time (from the day asked for, so the days before it are not here).
              */
             series?: components["schemas"]["SeriesPoint"][];
+            /** @description How many tasks it has, in all and in each state. */
+            tasks?: components["schemas"]["TaskCounts"];
         };
         /**
          * ProgressRequest
@@ -12994,6 +13302,11 @@ export interface components {
              * @description The comments on its diff.
              */
             review_comments?: components["schemas"]["ReviewCommentInfo"][];
+            /**
+             * Reviews
+             * @description Its reviews.
+             */
+            reviews?: components["schemas"]["ReviewInfo"][];
             /**
              * State
              * @description Where it is: open, closed or merged.
@@ -13542,6 +13855,112 @@ export interface components {
             title: string;
         };
         /**
+         * Reference
+         * @description One reference found in a text: what it is, where it is and what is known of it (45.22).
+         */
+        Reference: {
+            /**
+             * Assignee
+             * @description Who it is assigned to, when known.
+             */
+            assignee?: string | null;
+            /**
+             * Checks
+             * @description How its pull's checks are, when it has one.
+             */
+            checks?: ("pass" | "fail" | "pending" | "none") | null;
+            /**
+             * Key
+             * @description Its own key or name: a task's key, a branch's name, a commit's sha, a file's path.
+             */
+            key: string;
+            /**
+             * Kind
+             * @description What it points at.
+             * @enum {string}
+             */
+            kind: "task" | "feature" | "question" | "action" | "agent" | "pull" | "issue" | "commit" | "branch" | "file";
+            /**
+             * Project
+             * @description The project it belongs to, when it is udl's own.
+             * @default
+             */
+            project: string;
+            /**
+             * Ref
+             * @description The text as it was found (a key, `#254`, a commit, a branch, a path).
+             */
+            ref: string;
+            /**
+             * Review
+             * @description How its pull's review is, when known.
+             */
+            review?: ("approved" | "changes" | "pending" | "none") | null;
+            /**
+             * Size
+             * @description How big it is, when sized.
+             */
+            size?: ("S" | "M" | "L" | "XL") | null;
+            /**
+             * State
+             * @description Where it is, when known (a task's state, a pull's state, an agent's status).
+             * @default
+             */
+            state: string;
+            /**
+             * Summary
+             * @description The first 200 characters of its spec or text, as plain text.
+             */
+            summary?: string | null;
+            /**
+             * Title
+             * @description What it is called, when known.
+             * @default
+             */
+            title: string;
+            /**
+             * Updated At
+             * @description When it last changed, when known.
+             */
+            updated_at?: string | null;
+            /**
+             * Url
+             * @description Where it is: a `udl:` URL for udl's own, a GitHub URL for GitHub's.
+             */
+            url: string;
+        };
+        /**
+         * References
+         * @description What the references in a text point at (45.22).
+         */
+        References: {
+            /** @description The project the text is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Refs
+             * @description The references found, in the order they were asked for (missing ones are left out).
+             */
+            refs?: components["schemas"]["Reference"][];
+        };
+        /**
+         * ReferencesRequest
+         * @description Asking what the references in a text point at.
+         */
+        ReferencesRequest: {
+            /** @description The project the text is in. */
+            project: components["schemas"]["Name"];
+            /**
+             * Refs
+             * @description The reference texts found in the text, in order.
+             */
+            refs?: string[];
+            /**
+             * Repo
+             * @description The repo of the project the text is in (None: its only repo).
+             */
+            repo?: string | null;
+        };
+        /**
          * RegexStep
          * @description The matches of a regex in each value: its first group, if it has groups, else the whole
          *     match.
@@ -13705,6 +14124,33 @@ export interface components {
                 [key: string]: components["schemas"]["TestCommand"];
             };
         };
+        /**
+         * RepoPaths
+         * @description A branch's files, as udl shows them.
+         */
+        RepoPaths: {
+            /**
+             * Paths
+             * @description The files' paths.
+             */
+            paths?: string[];
+            /**
+             * Ref
+             * @description The branch or commit the files are of.
+             */
+            ref: string;
+            /**
+             * Repo
+             * @description The repository (owner/name).
+             */
+            repo: string;
+            /**
+             * Truncated
+             * @description Whether GitHub left files out.
+             * @default false
+             */
+            truncated: boolean;
+        };
         RequestURL: string;
         /**
          * Requirement
@@ -13855,6 +14301,40 @@ export interface components {
              * @default
              */
             path: string;
+        };
+        /**
+         * ReviewInfo
+         * @description A review of a pull request.
+         */
+        ReviewInfo: {
+            /**
+             * Author
+             * @description Who wrote it.
+             * @default
+             */
+            author: string;
+            /**
+             * Body
+             * @description What they said.
+             */
+            body?: string | null;
+            /**
+             * Id
+             * @description Its number.
+             * @default 0
+             */
+            id: number;
+            /**
+             * State
+             * @description Its verdict: APPROVED, CHANGES_REQUESTED, COMMENTED or PENDING.
+             * @default
+             */
+            state: string;
+            /**
+             * Submitted At
+             * @description When they submitted it.
+             */
+            submitted_at?: string | null;
         };
         /**
          * ReviewItem
@@ -17144,6 +17624,25 @@ export interface components {
              * @description The worktree it is done in, once the dispatcher has made one.
              */
             worktree?: string | null;
+        };
+        /**
+         * TaskCounts
+         * @description How many tasks a project has, in all and in each state (45.24).
+         */
+        TaskCounts: {
+            /**
+             * By State
+             * @description The count of each state, every state present, in the order the states follow each other.
+             */
+            by_state?: {
+                [key: string]: number;
+            };
+            /**
+             * Total
+             * @description Every task the caller may read, cancelled ones too.
+             * @default 0
+             */
+            total: number;
         };
         /**
          * TaskInfo
@@ -25010,6 +25509,240 @@ export interface operations {
             };
         };
     };
+    github_get_branch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubGetBranchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BranchInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    github_get_commit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubGetCommitRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    github_get_issue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubGetIssueRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     github_get_pull: {
         parameters: {
             query?: never;
@@ -25108,6 +25841,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GitHubInstallations"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    github_list_paths: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubListPathsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepoPaths"];
                 };
             };
             /** @description Bad Request */
@@ -30624,6 +31435,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Readiness"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_references: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReferencesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["References"];
                 };
             };
             /** @description Bad Request */

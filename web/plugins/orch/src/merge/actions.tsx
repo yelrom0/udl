@@ -55,7 +55,7 @@ function Row({
 				<span className="badge badge-ghost badge-sm">{action.key}</span>
 				<span className="min-w-0 flex-1">{action.title}</span>
 			</span>
-			{action.text !== "" && <Markdown text={action.text} />}
+			{action.text !== "" && <Markdown ctx={ctx} project={project} text={action.text} />}
 			{action.task !== null && (
 				<a className="link text-xs" href={workspaceHref(`/ui/p/orch/tasks/${action.task}`)}>
 					{action.task}
