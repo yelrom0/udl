@@ -44,7 +44,12 @@ from udl.db.records import RecordQuery
 from udl.hub.config import HubSettings
 from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
-from udl.interfaces.web.sessions import CSRF_HEADER, CSRF_VALUE, SESSION_COOKIE
+from udl.interfaces.web.sessions import (
+    CSRF_HEADER,
+    CSRF_VALUE,
+    DEVICE_WAITING_COOKIE,
+    SESSION_COOKIE,
+)
 from udl.people.records import (
     Invite,
     Membership,
@@ -156,6 +161,15 @@ def session_cookie(answer: httpx.Response) -> str:
         if header.startswith(f"{SESSION_COOKIE}="):
             return header.split(";", 1)[0].split("=", 1)[1]
     raise AssertionError(f"no {SESSION_COOKIE} cookie in {answer.headers.get_list('set-cookie')}")
+
+
+def waiting_cookie(answer: httpx.Response) -> str:
+    for header in answer.headers.get_list("set-cookie"):
+        if header.startswith(f"{DEVICE_WAITING_COOKIE}="):
+            return header.split(";", 1)[0].split("=", 1)[1]
+    raise AssertionError(
+        f"no {DEVICE_WAITING_COOKIE} cookie in {answer.headers.get_list('set-cookie')}"
+    )
 
 
 def write_headers(cookie: str) -> dict[str, str]:
@@ -340,7 +354,8 @@ async def test_no_password_code_or_token_is_logged_or_stored(
         recovery_cookie = session_cookie(recovery)
         remember("session cookie from recovery sign-in", recovery_cookie)
 
-        # 2b. Signing in another device: its token, code and session cookie.
+        # 2b. Signing in another device: its link, waiting cookie, code, number and session
+        # cookie.
         device_started = await client.post(
             "/auth/device/start",
             json={},
@@ -348,9 +363,12 @@ async def test_no_password_code_or_token_is_logged_or_stored(
         )
         assert device_started.status_code == 200, device_started.text
         device_body = device_started.json()
-        device_token = device_body["token"]
+        device_link = device_body["link"]
         device_code = device_body["code"]
-        remember("device sign-in token", device_token)
+        device_number = device_body["number"]
+        device_waiting = waiting_cookie(device_started)
+        remember("device sign-in link", device_link)
+        remember("device sign-in waiting", device_waiting)
         remember("device sign-in code", device_code)
         remember("device sign-in raw code", device_code.replace("-", ""))
         device_inspect = await client.post(
@@ -361,14 +379,14 @@ async def test_no_password_code_or_token_is_logged_or_stored(
         assert device_inspect.status_code == 200, device_inspect.text
         device_approve = await client.post(
             "/auth/device/approve",
-            json={"token": device_token},
+            json={"link": device_link, "number": device_number},
             headers=write_headers(sign_in_cookie),
         )
         assert device_approve.status_code == 200, device_approve.text
         device_claimed = await client.post(
             "/auth/device/status",
-            json={"token": device_token},
-            headers={"Origin": ORIGIN},
+            json={},
+            headers={"Origin": ORIGIN, "Cookie": f"{DEVICE_WAITING_COOKIE}={device_waiting}"},
         )
         assert device_claimed.status_code == 200, device_claimed.text
         remember("session cookie from another device", session_cookie(device_claimed))
@@ -711,19 +729,16 @@ async def test_no_password_code_or_token_is_logged_or_stored(
             ("/auth/account/tokens", {"name": ""}),
             ("/auth/account/tokens", {"name": too_long_name}),
             # signing in another device
-            ("/auth/device/status", {}),
-            ("/auth/device/status", {"token": ""}),
-            ("/auth/device/status", {"token": too_long_token}),
             ("/auth/device/inspect", {}),
-            ("/auth/device/inspect", {"token": "", "code": ""}),
-            ("/auth/device/inspect", {"token": too_long_token}),
+            ("/auth/device/inspect", {"link": "", "code": ""}),
+            ("/auth/device/inspect", {"link": too_long_token}),
             ("/auth/device/inspect", {"code": too_long_code}),
-            ("/auth/device/inspect", {"token": "x", "code": "y"}),
+            ("/auth/device/inspect", {"link": "x", "code": "y"}),
             ("/auth/device/approve", {}),
-            ("/auth/device/approve", {"token": "", "code": ""}),
-            ("/auth/device/approve", {"token": too_long_token}),
+            ("/auth/device/approve", {"link": "", "code": ""}),
+            ("/auth/device/approve", {"link": too_long_token}),
             ("/auth/device/approve", {"code": too_long_code}),
-            ("/auth/device/approve", {"token": "x", "code": "y"}),
+            ("/auth/device/approve", {"link": "x", "code": "y"}),
             # passkeys
             ("/auth/passkeys/register/options", {}),
             ("/auth/passkeys/register/options", {"user": ""}),

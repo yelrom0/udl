@@ -137,6 +137,7 @@ function account(overrides: Partial<Account> = {}): Account {
 				last_seen_at: "2026-01-01T01:00:00Z",
 				expires_at: "2026-01-01T12:00:00Z",
 				current: true,
+				signed_in_with: null,
 			},
 		],
 		tokens: [],
@@ -2287,6 +2288,50 @@ describe("the account page", () => {
 		expect(screen.queryByRole("button", { name: "Mark as seen" })).toBeNull();
 	});
 
+	it("shows a notice for another device signed in to the account, with its browser", async () => {
+		let current = [
+			{
+				id: "n-device",
+				what: "signed_in_elsewhere",
+				workspace: null,
+				by: "Firefox on Linux",
+				at: "2026-01-02T03:04:05Z",
+				seen: false,
+			},
+		];
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices" && call.method === "GET") {
+				return answer(200, {
+					notices: current,
+					unseen: current.filter((one) => !one.seen).length,
+				});
+			}
+			if (call.path === "/hub/notices/seen" && call.method === "POST") {
+				current = current.map((one) => ({ ...one, seen: true }));
+				return answer(200, { marked: 1, unseen: 0 });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false, unseenNotices: 1 });
+		draw("/ui/account");
+		const list = await screen.findByRole("list", { name: "Changes by others" });
+		expect(within(list).getByText("Another device was signed in to your account")).toBeTruthy();
+		expect(within(list).getByText(/With Firefox on Linux/)).toBeTruthy();
+		expect(within(list).getByRole("link", { name: "Account" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Mark as seen" }));
+		expect(await screen.findByText("1 change marked as seen.")).toBeTruthy();
+		expect(usePeople.getState().unseenNotices).toBe(0);
+	});
+
 	it("still shows changes by others after being removed from the last workspace", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
@@ -2649,6 +2694,7 @@ describe("the account page", () => {
 			last_seen_at: "2026-01-01T01:00:00Z",
 			expires_at: "2026-01-01T12:00:00Z",
 			current: false,
+			signed_in_with: null,
 		};
 		let current = account({
 			sessions: [...account().sessions, other],
@@ -2832,6 +2878,7 @@ describe("the account page", () => {
 								last_seen_at: "bad",
 								expires_at: "bad",
 								current: true,
+								signed_in_with: null,
 							},
 						],
 						tokens: [
@@ -5672,10 +5719,11 @@ describe("signing in with another device", () => {
 				}
 				if (call.path === "/auth/device/start") {
 					return answer(200, {
-						token: "tok-123",
+						link: "link-123",
 						code: "ABCD-EFGH",
+						number: "42",
 						expires_at: "2099-01-01T00:05:00Z",
-						url: "https://hub.example/ui/another-device#tok-123",
+						url: "https://hub.example/ui/another-device#link-123",
 					});
 				}
 				if (call.path === "/auth/device/status") {
@@ -5697,6 +5745,7 @@ describe("signing in with another device", () => {
 			draw("/ui/login");
 			fireEvent.click(await screen.findByRole("button", { name: "Sign in with another device" }));
 			expect(await screen.findByText("ABCD-EFGH")).toBeTruthy();
+			expect(screen.getByText("42")).toBeTruthy();
 			expect(
 				screen.getByRole("img", { name: "QR code to sign in with another device" }),
 			).toBeTruthy();
@@ -5709,7 +5758,7 @@ describe("signing in with another device", () => {
 			expect(session.getState().state).toBe("signed-in");
 			const statusCalls = calls.filter((call) => call.path === "/auth/device/status");
 			expect(statusCalls.length).toBe(3);
-			expect(statusCalls[0]?.body).toEqual({ token: "tok-123" });
+			expect(statusCalls[0]?.body).toEqual({});
 		} finally {
 			vi.useRealTimers();
 		}
@@ -5719,6 +5768,7 @@ describe("signing in with another device", () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		try {
 			let starts = 0;
+			let polls = 0;
 			serve((call) => {
 				if (call.path === "/auth/methods") {
 					return answer(200, { people: true, oauth: true });
@@ -5726,17 +5776,22 @@ describe("signing in with another device", () => {
 				if (call.path === "/auth/device/start") {
 					starts += 1;
 					return answer(200, {
-						token: `tok-${starts}`,
+						link: `link-${starts}`,
 						code: starts === 1 ? "AAAA-AAAA" : "BBBB-BBBB",
+						number: "42",
 						expires_at: "2099-01-01T00:05:00Z",
-						url: `https://hub.example/ui/another-device#tok-${starts}`,
+						url: `https://hub.example/ui/another-device#link-${starts}`,
 					});
 				}
 				if (call.path === "/auth/device/status") {
-					return answer(404, {
-						message: "This sign-in request is not valid or has expired",
-						hint: "Start again on the device that wants to sign in.",
-					});
+					polls += 1;
+					if (polls === 1) {
+						return answer(404, {
+							message: "This sign-in request is not valid or has expired",
+							hint: "Start again on the device that wants to sign in.",
+						});
+					}
+					return answer(200, { state: "pending" });
 				}
 				if (call.path === "/sites") {
 					return answer(401, { message: "Sign in required" });
@@ -5745,8 +5800,6 @@ describe("signing in with another device", () => {
 			});
 			draw("/ui/login");
 			fireEvent.click(await screen.findByRole("button", { name: "Sign in with another device" }));
-			expect(await screen.findByText("AAAA-AAAA")).toBeTruthy();
-			await vi.advanceTimersByTimeAsync(2_000);
 			expect(await screen.findByRole("alert")).toHaveProperty(
 				"textContent",
 				expect.stringContaining("This sign-in request is not valid or has expired"),
@@ -5760,8 +5813,8 @@ describe("signing in with another device", () => {
 		}
 	});
 
-	it("approves a browser from the link, showing which browser asks and from where", async () => {
-		window.history.replaceState({}, "", "/ui/another-device#tok-abc");
+	it("asks which number the other device shows when opened from the link, then approves", async () => {
+		window.history.replaceState({}, "", "/ui/another-device#link-abc");
 		const calls = serve((call) => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
@@ -5773,7 +5826,9 @@ describe("signing in with another device", () => {
 				return answer(200, {
 					browser: "Firefox on Linux",
 					address: "203.0.113.9",
+					asked_at: "2026-01-01T00:00:00Z",
 					expires_at: "2026-01-01T00:05:00Z",
+					numbers: ["17", "42", "83"],
 				});
 			}
 			if (call.path === "/auth/device/approve") {
@@ -5788,6 +5843,13 @@ describe("signing in with another device", () => {
 		draw("/ui/another-device");
 		expect(await screen.findByText("Firefox on Linux")).toBeTruthy();
 		expect(screen.getByText("203.0.113.9")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Go on only if you are signing in yourself right now. udl never sends you such a link.",
+			),
+		).toBeTruthy();
+		expect(screen.getByText("Which number does the other device show?")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "It isn't me" })).toBeTruthy();
 		expect(window.location.hash).toBe("");
 		const kept = [
 			...Array.from({ length: localStorage.length }, (_, at) =>
@@ -5797,13 +5859,13 @@ describe("signing in with another device", () => {
 				sessionStorage.getItem(sessionStorage.key(at) ?? ""),
 			),
 		];
-		expect(kept.some((value) => (value ?? "").includes("tok-abc"))).toBe(false);
-		fireEvent.click(screen.getByRole("button", { name: "Approve sign-in" }));
+		expect(kept.some((value) => (value ?? "").includes("link-abc"))).toBe(false);
+		fireEvent.click(screen.getByRole("button", { name: "42" }));
 		expect(await screen.findByText("Firefox on Linux is now signed in.")).toBeTruthy();
 		const inspected = calls.find((call) => call.path === "/auth/device/inspect");
-		expect(inspected?.body).toEqual({ token: "tok-abc" });
+		expect(inspected?.body).toEqual({ link: "link-abc" });
 		const approved = calls.find((call) => call.path === "/auth/device/approve");
-		expect(approved?.body).toEqual({ token: "tok-abc", allow: true });
+		expect(approved?.body).toEqual({ link: "link-abc", number: "42", allow: true });
 	});
 
 	it("asks for the code when the page was not opened by scanning, and can refuse", async () => {
@@ -5825,7 +5887,9 @@ describe("signing in with another device", () => {
 				return answer(200, {
 					browser: "Safari on iPhone",
 					address: "198.51.100.7",
+					asked_at: "2026-01-01T00:00:00Z",
 					expires_at: "2026-01-01T00:05:00Z",
+					numbers: null,
 				});
 			}
 			if (call.path === "/auth/device/approve") {
@@ -5847,10 +5911,118 @@ describe("signing in with another device", () => {
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 		expect(await screen.findByText("Safari on iPhone")).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: "Not me — refuse" }));
+		fireEvent.click(screen.getByRole("button", { name: "It isn't me" }));
 		expect(await screen.findByText(/was refused/)).toBeTruthy();
 		const approved = calls.find((call) => call.path === "/auth/device/approve");
 		expect(approved?.body).toEqual({ code: "ABCD-EFGH", allow: false });
+	});
+
+	it("shows the sentence when the other device refused the sign-in and stops polling", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			let polls = 0;
+			serve((call) => {
+				if (call.path === "/auth/methods") {
+					return answer(200, { people: true, oauth: true });
+				}
+				if (call.path === "/auth/device/start") {
+					return answer(200, {
+						link: "link-1",
+						code: "AAAA-AAAA",
+						number: "42",
+						expires_at: "2099-01-01T00:05:00Z",
+						url: "https://hub.example/ui/another-device#link-1",
+					});
+				}
+				if (call.path === "/auth/device/status") {
+					polls += 1;
+					return answer(200, {
+						state: "refused",
+						message: "The sign-in was refused on the other device.",
+					});
+				}
+				if (call.path === "/sites") {
+					return answer(401, { message: "Sign in required" });
+				}
+				return answer(200, EMPTY);
+			});
+			draw("/ui/login");
+			fireEvent.click(await screen.findByRole("button", { name: "Sign in with another device" }));
+			expect(await screen.findByRole("alert")).toHaveProperty(
+				"textContent",
+				expect.stringContaining("The sign-in was refused on the other device."),
+			);
+			expect(screen.queryByText("AAAA-AAAA")).toBeNull();
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(polls).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("shows an error and returns to the code form when the number is wrong", async () => {
+		window.history.replaceState({}, "", "/ui/another-device#link-abc");
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/device/inspect") {
+				return answer(200, {
+					browser: "Firefox on Linux",
+					address: "203.0.113.9",
+					asked_at: "2026-01-01T00:00:00Z",
+					expires_at: "2026-01-01T00:05:00Z",
+					numbers: ["17", "42", "83"],
+				});
+			}
+			if (call.path === "/auth/device/approve") {
+				return answer(401, {
+					message: "That number is not the one shown on the other device",
+					hint: "The sign-in request has ended; start again on that device.",
+				});
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/another-device");
+		fireEvent.click(await screen.findByRole("button", { name: "17" }));
+		expect(await screen.findByRole("alert")).toHaveProperty(
+			"textContent",
+			expect.stringContaining("That number is not the one shown on the other device"),
+		);
+		expect(await screen.findByLabelText("Code shown on the other device")).toBeTruthy();
+	});
+
+	it("marks a session signed in with another device on the account page", async () => {
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(
+					200,
+					account({
+						sessions: [
+							{
+								id: "s1",
+								ip: "127.0.0.1",
+								user_agent: "Firefox on Linux",
+								created_at: "2026-01-01T00:00:00Z",
+								last_seen_at: "2026-01-01T01:00:00Z",
+								expires_at: "2026-01-01T12:00:00Z",
+								current: true,
+								signed_in_with: "another_device",
+							},
+						],
+					}),
+				);
+			}
+			return answer(200, EMPTY);
+		});
+		draw("/ui/account");
+		expect(await screen.findByText("signed in with another device")).toBeTruthy();
 	});
 
 	it("asks a signed-out visitor to sign in first and approves nothing", async () => {

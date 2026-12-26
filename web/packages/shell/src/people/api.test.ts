@@ -420,6 +420,7 @@ describe("sign-in reset answers", () => {
 describe("signing in with another device", () => {
 	it("starts, checks, inspects and answers a device sign-in", async () => {
 		const calls: Array<{ path: string; body: string | undefined }> = [];
+		let statusCalls = 0;
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async (path: string, init?: RequestInit) => {
@@ -429,24 +430,33 @@ describe("signing in with another device", () => {
 				});
 				if (path === "/auth/device/start") {
 					return answer(200, {
-						token: "tok-123",
+						link: "link-123",
 						code: "ABCD-EFGH",
+						number: "42",
 						expires_at: "2026-01-01T00:05:00Z",
-						url: "https://hub.example/ui/another-device#tok-123",
+						url: "https://hub.example/ui/another-device#link-123",
 					});
 				}
 				if (path === "/auth/device/status") {
-					const body = JSON.parse(String(init?.body)) as { token: string };
-					return answer(200, {
-						state: body.token === "done" ? "signed_in" : "pending",
-						user: "alice",
-					});
+					statusCalls += 1;
+					if (statusCalls === 1) {
+						return answer(200, { state: "pending" });
+					}
+					if (statusCalls === 2) {
+						return answer(200, {
+							state: "refused",
+							message: "The sign-in was refused on the other device.",
+						});
+					}
+					return answer(200, { state: "signed_in", user: "alice" });
 				}
 				if (path === "/auth/device/inspect") {
 					return answer(200, {
 						browser: "Firefox on Linux",
 						address: "203.0.113.9",
+						asked_at: "2026-01-01T00:00:00Z",
 						expires_at: "2026-01-01T00:05:00Z",
+						numbers: ["42", "17", "83"],
 					});
 				}
 				const body = JSON.parse(String(init?.body)) as { allow: boolean };
@@ -454,52 +464,64 @@ describe("signing in with another device", () => {
 			}),
 		);
 		await expect(api.startDeviceSignIn()).resolves.toEqual({
-			token: "tok-123",
+			link: "link-123",
 			code: "ABCD-EFGH",
+			number: "42",
 			expires_at: "2026-01-01T00:05:00Z",
-			url: "https://hub.example/ui/another-device#tok-123",
+			url: "https://hub.example/ui/another-device#link-123",
 		});
-		await expect(api.deviceSignInStatus("tok-123")).resolves.toEqual({ state: "pending" });
-		await expect(api.deviceSignInStatus("done")).resolves.toEqual({
+		await expect(api.deviceSignInStatus()).resolves.toEqual({ state: "pending" });
+		await expect(api.deviceSignInStatus()).resolves.toEqual({
+			state: "refused",
+			message: "The sign-in was refused on the other device.",
+		});
+		await expect(api.deviceSignInStatus()).resolves.toEqual({
 			state: "signed_in",
 			user: "alice",
 		});
 		await expect(api.inspectDeviceSignIn({ code: "ABCD-EFGH" })).resolves.toEqual({
 			browser: "Firefox on Linux",
 			address: "203.0.113.9",
+			asked_at: "2026-01-01T00:00:00Z",
 			expires_at: "2026-01-01T00:05:00Z",
+			numbers: ["42", "17", "83"],
 		});
-		await expect(api.answerDeviceSignIn({ token: "tok-123", allow: true })).resolves.toBe(true);
+		await expect(
+			api.answerDeviceSignIn({ link: "link-123", number: "42", allow: true }),
+		).resolves.toBe(true);
 		await expect(api.answerDeviceSignIn({ code: "ABCD-EFGH", allow: false })).resolves.toBe(false);
 		expect(calls.map((call) => call.path)).toEqual([
 			"/auth/device/start",
+			"/auth/device/status",
 			"/auth/device/status",
 			"/auth/device/status",
 			"/auth/device/inspect",
 			"/auth/device/approve",
 			"/auth/device/approve",
 		]);
-		expect(calls[1]?.body).toBe('{"token":"tok-123"}');
-		expect(calls[3]?.body).toBe('{"code":"ABCD-EFGH"}');
-		expect(calls[4]?.body).toBe('{"token":"tok-123","allow":true}');
-		expect(calls[5]?.body).toBe('{"code":"ABCD-EFGH","allow":false}');
+		expect(calls[1]?.body).toBe("{}");
+		expect(calls[4]?.body).toBe('{"code":"ABCD-EFGH"}');
+		expect(calls[5]?.body).toBe('{"link":"link-123","number":"42","allow":true}');
+		expect(calls[6]?.body).toBe('{"code":"ABCD-EFGH","allow":false}');
 	});
 
 	it("refuses malformed device sign-in answers", async () => {
-		serve(200, { token: 1 });
-		await expect(api.startDeviceSignIn()).rejects.toThrow("unexpected answer (token)");
+		serve(200, { link: 1 });
+		await expect(api.startDeviceSignIn()).rejects.toThrow("unexpected answer (link)");
 		serve(200, { state: "weird" });
-		await expect(api.deviceSignInStatus("t")).rejects.toThrow(
+		await expect(api.deviceSignInStatus()).rejects.toThrow(
 			"unexpected answer (device sign-in state)",
 		);
 		serve(200, { state: "signed_in", user: 5 });
-		await expect(api.deviceSignInStatus("t")).rejects.toThrow("unexpected answer (user)");
+		await expect(api.deviceSignInStatus()).rejects.toThrow("unexpected answer (user)");
+		serve(200, { state: "refused", message: 5 });
+		await expect(api.deviceSignInStatus()).rejects.toThrow("unexpected answer (message)");
 		serve(200, { browser: 1 });
-		await expect(api.inspectDeviceSignIn({ token: "t" })).rejects.toThrow(
+		await expect(api.inspectDeviceSignIn({ link: "t" })).rejects.toThrow(
 			"unexpected answer (browser)",
 		);
 		serve(200, { approved: "yes" });
-		await expect(api.answerDeviceSignIn({ token: "t", allow: true })).rejects.toThrow(
+		await expect(api.answerDeviceSignIn({ link: "t", allow: true })).rejects.toThrow(
 			"unexpected answer (approved)",
 		);
 	});

@@ -725,6 +725,7 @@ class AccessNoticeKind(StrEnum):
     MEMBER_REMOVED = "member_removed"
     HUB_ADMIN_GIVEN = "hub_admin_given"
     HUB_ADMIN_TAKEN = "hub_admin_taken"
+    SIGNED_IN_ELSEWHERE = "signed_in_elsewhere"
 
 
 class AccessNotice(Record):

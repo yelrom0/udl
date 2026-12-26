@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import hashlib
 import hmac
+import logging
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -41,6 +42,7 @@ from udl.errors import (
     ConfigError,
     DoesNotExist,
     NotAllowed,
+    RateLimited,
     SecretStoreError,
     Unauthorized,
 )
@@ -48,6 +50,7 @@ from udl.hub.operations import HubOperations
 from udl.hub.records import WorkspaceName
 from udl.interfaces.security import no_tokens
 from udl.interfaces.web.sessions import (
+    DEVICE_WAITING_COOKIE,
     authenticate,
     browser_label,
     check_write_origin,
@@ -77,10 +80,12 @@ from udl.people.ai_setup import setup_for
 from udl.people.credentials import consume_recovery_code, consume_totp
 from udl.people.grants import manageable_areas, readable_areas, statements_for
 from udl.people.lockout import Lockout
+from udl.people.notices import record_access_notice
 from udl.people.oauth_server import OAuthServer
 from udl.people.permissions import may_connect
-from udl.people.principals import current_principal
+from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import (
+    AccessNoticeKind,
     AccessToken,
     Invite,
     Membership,
@@ -94,10 +99,11 @@ from udl.people.records import (
     User,
     UserStatus,
 )
-from udl.people.sessions import PersonSessions
+from udl.people.sessions import PERSON_SESSION_MAX, PersonSessions
 from udl.plugins.secrets.base import SecretRef
 
 _NO_STORE: Final = {"Cache-Control": "no-store"}
+log = logging.getLogger(__name__)
 _DUMMY_HASH: Final = hash_password("not-a-real-password")
 """A valid argon2id hash an unknown name is checked against, so it costs the same work."""
 
@@ -118,6 +124,11 @@ BAD_DEVICE_CODE_HINT: Final = "Check the code shown on the other device and try 
 DEVICE_SIGN_IN_LIFETIME: Final = timedelta(minutes=5)
 """How long a code shown on a browser waiting to be signed in from another device lasts."""
 DEVICE_CODE_ALPHABET: Final = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+DEVICE_SIGN_IN_PER_ADDRESS: Final = 5
+"""At most this many device sign-in requests may wait from one address at once."""
+DEVICE_SIGN_IN_TOTAL: Final = 500
+"""At most this many device sign-in requests may wait in all at once."""
+DEVICE_REFUSED: Final = "The sign-in was refused on the other device."
 
 INVITE_PENDING_LIFETIME: Final = timedelta(minutes=15)
 RESET_PENDING_LIFETIME: Final = timedelta(minutes=15)
@@ -199,14 +210,20 @@ class _PasswordAdditionPending:
 @dataclass
 class _DeviceSignInPending:
     """A browser waiting to be signed in from another device (57.11). Held in memory only;
-    its token and code are kept as hashes, and nothing is stored until it is approved."""
+    its waiting secret, link secret and code are kept as hashes, and nothing is stored until
+    it is approved."""
 
-    token_hash: str
+    waiting_hash: str
+    link_hash: str
     code_hash: str
     browser: str
     address: str
+    number: str
+    asked_at: datetime
     expires_at: datetime
     approved_by: UUID | None = None
+    approver_session: UUID | None = None
+    refused: bool = False
 
 
 class SignInBody(BaseModel):
@@ -217,17 +234,12 @@ class SignInBody(BaseModel):
     code: str | None = Field(default=None, max_length=64)
 
 
-class DeviceTokenBody(BaseModel):
-    """Checking whether a browser waiting to sign in was approved."""
-
-    token: str = Field(min_length=1, max_length=256)
-
-
 class DeviceLookupBody(BaseModel):
-    """Looking up or answering a browser waiting to sign in: its link's token or its code."""
+    """Looking up or answering a browser waiting to sign in: its link or its code."""
 
-    token: str | None = Field(default=None, min_length=1, max_length=256)
+    link: str | None = Field(default=None, min_length=1, max_length=256)
     code: str | None = Field(default=None, min_length=1, max_length=64)
+    number: str | None = Field(default=None, min_length=2, max_length=2)
     allow: bool = True
 
 
@@ -339,6 +351,7 @@ def _session_json(record: PersonSession, current_id: UUID) -> JsonObject:
         "last_seen_at": record.last_seen_at.isoformat(),
         "expires_at": record.expires_at.isoformat(),
         "current": record.id == current_id,
+        "signed_in_with": record.signed_in_with,
     }
 
 
@@ -557,9 +570,17 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             if pending.expires_at <= now:
                 del device_sign_ins[key]
 
-    def pending_by_token(token: str) -> _DeviceSignInPending | None:
+    def pending_by_waiting(waiting: str) -> _DeviceSignInPending | None:
         prune_device_sign_ins()
-        return device_sign_ins.get(_invite_hash(token))
+        return device_sign_ins.get(_invite_hash(waiting))
+
+    def pending_by_link(link: str) -> _DeviceSignInPending | None:
+        prune_device_sign_ins()
+        wanted = _invite_hash(link)
+        for pending in device_sign_ins.values():
+            if hmac.compare_digest(pending.link_hash, wanted):
+                return pending
+        return None
 
     def pending_by_code(code: str) -> _DeviceSignInPending | None:
         prune_device_sign_ins()
@@ -570,22 +591,35 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 return pending
         return None
 
-    async def pending_from_lookup(body: DeviceLookupBody, client: str) -> _DeviceSignInPending:
-        if body.token is not None:
-            pending = pending_by_token(body.token)
+    async def pending_from_lookup(
+        body: DeviceLookupBody, user: User, client: str
+    ) -> tuple[_DeviceSignInPending, bool]:
+        if body.link is not None:
+            pending = pending_by_link(body.link)
             if pending is None:
                 raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
-            return pending
+            return pending, True
         prune_device_sign_ins()
         if not device_sign_ins:
             raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
-        async with lockout.attempt(f"device:{client}", client, known=False) as attempt:
+        async with lockout.attempt(user.handle, client) as attempt:
             found = pending_by_code(body.code or "")
             if found is None:
                 attempt.failed()
                 raise Unauthorized(BAD_DEVICE_CODE, hint=BAD_DEVICE_CODE_HINT)
             attempt.succeeded()
-            return found
+            return found, False
+
+    def three_numbers(right: str) -> list[str]:
+        numbers = [right]
+        while len(numbers) < 3:
+            other = f"{secrets.randbelow(90) + 10}"
+            if other not in numbers:
+                numbers.append(other)
+        for at in range(len(numbers) - 1, 0, -1):
+            pick = secrets.randbelow(at + 1)
+            numbers[at], numbers[pick] = numbers[pick], numbers[at]
+        return numbers
 
     async def check_invite_available(invite: Invite, handle: str) -> None:
         if handle.casefold() == "owner":
@@ -1668,47 +1702,104 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             raise DoesNotExist("No such passkey")
         return answer(request, {"renamed": True})
 
+    def clear_waiting_cookie(response: Response) -> None:
+        response.delete_cookie(
+            DEVICE_WAITING_COOKIE,
+            path="/auth/device",
+            httponly=True,
+            samesite="strict",
+            secure=True,
+        )
+
     async def device_start(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
         prune_device_sign_ins()
-        token = secrets.token_urlsafe(32)
+        client = client_of(request)
+        waiting_from_address = sum(
+            1 for pending in device_sign_ins.values() if pending.address == client
+        )
+        if waiting_from_address >= DEVICE_SIGN_IN_PER_ADDRESS:
+            raise RateLimited(
+                "Too many sign-in requests are waiting from this address",
+                hint="Wait for one to finish or expire, then try again.",
+            )
+        if len(device_sign_ins) >= DEVICE_SIGN_IN_TOTAL:
+            raise RateLimited(
+                "Too many sign-in requests are waiting right now",
+                hint="Wait for one to finish or expire, then try again.",
+            )
+        waiting = secrets.token_urlsafe(32)
+        link = secrets.token_urlsafe(32)
         raw_code = "".join(secrets.choice(DEVICE_CODE_ALPHABET) for _ in range(8))
         code = f"{raw_code[:4]}-{raw_code[4:]}"
-        token_hash = _invite_hash(token)
-        expires_at = clock.now() + DEVICE_SIGN_IN_LIFETIME
-        device_sign_ins[token_hash] = _DeviceSignInPending(
-            token_hash=token_hash,
+        number = f"{secrets.randbelow(90) + 10}"
+        waiting_hash = _invite_hash(waiting)
+        asked_at = clock.now()
+        expires_at = asked_at + DEVICE_SIGN_IN_LIFETIME
+        device_sign_ins[waiting_hash] = _DeviceSignInPending(
+            waiting_hash=waiting_hash,
+            link_hash=_invite_hash(link),
             code_hash=_invite_hash(raw_code),
             browser=browser_label(request.headers.get("user-agent")),
-            address=client_of(request),
+            address=client,
+            number=number,
+            asked_at=asked_at,
             expires_at=expires_at,
         )
         base = settings.public_url.rstrip("/") if settings.public_url else ""
-        return JSONResponse(
+        response = JSONResponse(
             {
-                "token": token,
+                "link": link,
                 "code": code,
+                "number": number,
                 "expires_at": expires_at.isoformat(),
-                "url": f"{base}/ui/another-device#{token}",
+                "url": f"{base}/ui/another-device#{link}",
             },
             headers=_NO_STORE,
         )
+        response.set_cookie(
+            DEVICE_WAITING_COOKIE,
+            waiting,
+            max_age=int(DEVICE_SIGN_IN_LIFETIME.total_seconds()),
+            httponly=True,
+            samesite="strict",
+            secure=True,
+            path="/auth/device",
+        )
+        return response
 
     async def device_status(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
-        try:
-            body = DeviceTokenBody.model_validate_json(await request.body())
-        except ValueError:
-            return _bad_body('A device sign-in check is {"token"}')
-        pending = pending_by_token(body.token)
+        waiting = request.cookies.get(DEVICE_WAITING_COOKIE)
+        pending = pending_by_waiting(waiting) if waiting else None
         if pending is None:
             raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
+        if pending.refused:
+            device_sign_ins.pop(pending.waiting_hash, None)
+            response = JSONResponse(
+                {"state": "refused", "message": DEVICE_REFUSED}, headers=_NO_STORE
+            )
+            clear_waiting_cookie(response)
+            return response
         if pending.approved_by is None:
             return JSONResponse({"state": "pending"}, headers=_NO_STORE)
-        if device_sign_ins.pop(pending.token_hash, None) is not pending:
+        if device_sign_ins.pop(pending.waiting_hash, None) is not pending:
             raise DoesNotExist(BAD_DEVICE_REQUEST, hint=BAD_DEVICE_REQUEST_HINT)
         user = await hub.get_record(User, pending.approved_by)
-        if user is None or user.status is not UserStatus.ACTIVE:
+        now = clock.now()
+        approver = (
+            await person_sessions().get(pending.approver_session)
+            if pending.approver_session is not None
+            else None
+        )
+        if (
+            user is None
+            or user.status is not UserStatus.ACTIVE
+            or approver is None
+            or approver.user_id != pending.approved_by
+            or approver.expires_at <= now
+            or approver.created_at + PERSON_SESSION_MAX <= now
+        ):
             raise Unauthorized(
                 "This account's session is no longer valid",
                 hint="Sign in again.",
@@ -1719,53 +1810,80 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             user_agent=pending.browser,
             signed_in_with="another_device",
         )
+        try:
+            await record_access_notice(
+                hub,
+                user=user.handle,
+                user_id=user.id,
+                what=AccessNoticeKind.SIGNED_IN_ELSEWHERE,
+                by=Principal(kind=PrincipalKind.USER, name=user.handle, user_id=user.id),
+                at=now,
+                even_own=True,
+                actor=pending.browser,
+            )
+        except Exception:
+            log.exception("Writing an access notice for %r failed", user.handle)
         response = JSONResponse({"state": "signed_in", "user": user.handle}, headers=_NO_STORE)
         set_person_session_cookie(response, token, settings)
+        clear_waiting_cookie(response)
         return response
 
     async def device_inspect(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
-        await current_person(request)
+        user, _session = await current_person(request)
         try:
             body = DeviceLookupBody.model_validate_json(await request.body())
         except ValueError:
-            return _bad_body('A device sign-in check is {"token"} or {"code"}')
-        if (body.token is None) == (body.code is None):
-            return _bad_body('A device sign-in check is {"token"} or {"code"}')
-        pending = await pending_from_lookup(body, client_of(request))
-        if pending.approved_by is not None:
+            return _bad_body('A device sign-in check is {"link"} or {"code"}')
+        if (body.link is None) == (body.code is None):
+            return _bad_body('A device sign-in check is {"link"} or {"code"}')
+        pending, via_link = await pending_from_lookup(body, user, client_of(request))
+        if pending.approved_by is not None or pending.refused:
             raise DoesNotExist(
-                "This sign-in request was already approved",
+                "This sign-in request was already answered",
                 hint=BAD_DEVICE_REQUEST_HINT,
             )
-        return JSONResponse(
-            {
-                "browser": pending.browser,
-                "address": pending.address,
-                "expires_at": pending.expires_at.isoformat(),
-            },
-            headers=_NO_STORE,
-        )
+        found: dict[str, object] = {
+            "browser": pending.browser,
+            "address": pending.address,
+            "asked_at": pending.asked_at.isoformat(),
+            "expires_at": pending.expires_at.isoformat(),
+        }
+        if via_link:
+            found["numbers"] = three_numbers(pending.number)
+        return JSONResponse(found, headers=_NO_STORE)
 
     async def device_approve(request: Request) -> Response:
         check_write_origin(settings, request.method, request.headers)
-        user, _session = await confirmed_person(request)
+        user, session = await confirmed_person(request)
         try:
             body = DeviceLookupBody.model_validate_json(await request.body())
         except ValueError:
-            return _bad_body('A device sign-in answer is {"token"} or {"code"}')
-        if (body.token is None) == (body.code is None):
-            return _bad_body('A device sign-in answer is {"token"} or {"code"}')
-        pending = await pending_from_lookup(body, client_of(request))
-        if pending.approved_by is not None:
+            return _bad_body('A device sign-in answer is {"link"} or {"code"}')
+        if (body.link is None) == (body.code is None):
+            return _bad_body('A device sign-in answer is {"link"} or {"code"}')
+        client = client_of(request)
+        pending, via_link = await pending_from_lookup(body, user, client)
+        if pending.approved_by is not None or pending.refused:
             raise DoesNotExist(
-                "This sign-in request was already approved",
+                "This sign-in request was already answered",
                 hint=BAD_DEVICE_REQUEST_HINT,
             )
         if not body.allow:
-            device_sign_ins.pop(pending.token_hash, None)
+            pending.refused = True
             return answer(request, {"approved": False})
+        if via_link:
+            async with lockout.attempt(user.handle, client) as attempt:
+                if body.number is None or not hmac.compare_digest(body.number, pending.number):
+                    device_sign_ins.pop(pending.waiting_hash, None)
+                    attempt.failed()
+                    raise Unauthorized(
+                        "That number is not the one shown on the other device",
+                        hint="The sign-in request has ended; start again on that device.",
+                    )
+                attempt.succeeded()
         pending.approved_by = user.id
+        pending.approver_session = session.id
         await audit_device_sign_in(
             state=services.audit_state,
             db=hub,

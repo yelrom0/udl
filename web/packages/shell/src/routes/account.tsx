@@ -44,6 +44,7 @@ import { ask } from "../stores/confirms";
 import { useNav } from "../stores/plugins";
 import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
+import { basePath } from "../workspace";
 
 export const Route = createFileRoute("/account")({
 	component: AccountPage,
@@ -546,6 +547,7 @@ const NOTICE_WORDS: Record<string, string> = {
 	member_removed: "You were removed from a workspace",
 	hub_admin_given: "You were made a hub admin",
 	hub_admin_taken: "Your hub admin rights were taken away",
+	signed_in_elsewhere: "Another device was signed in to your account",
 };
 
 function noticeWords(notice: AccessNoticeInfo): string {
@@ -621,13 +623,18 @@ function NoticesSection() {
 							<li
 								key={one.id}
 								className="rounded-box bg-base-200 p-3 text-sm"
-								aria-label={`${noticeWords(one)}, by ${one.by}, ${whenDate(one.at)}${one.seen ? "" : ", unseen"}`}
+								aria-label={`${noticeWords(one)}, ${one.what === "signed_in_elsewhere" ? "with" : "by"} ${one.by}, ${whenDate(one.at)}${one.seen ? "" : ", unseen"}`}
 							>
 								<p className="font-medium break-words">{noticeWords(one)}</p>
 								<p className="text-xs opacity-70">
-									By {one.by} · {whenDate(one.at)}
+									{one.what === "signed_in_elsewhere" ? "With" : "By"} {one.by} · {whenDate(one.at)}
 									{one.seen ? "" : " · unseen"}
 								</p>
+								{one.what === "signed_in_elsewhere" ? (
+									<a className="link text-xs" href={`${basePath()}/account`}>
+										Account
+									</a>
+								) : null}
 							</li>
 						))}
 					</ul>
@@ -1076,6 +1083,9 @@ function SessionsSection({
 							<p className="font-medium break-words">
 								{item.user_agent || "Unknown device"}{" "}
 								{item.current ? <span className="badge badge-sm">This session</span> : null}
+								{item.signed_in_with === "another_device" ? (
+									<span className="badge badge-sm">signed in with another device</span>
+								) : null}
 							</p>
 							<p className="text-xs break-all opacity-70">
 								{item.ip} · started {when(item.created_at)} · last seen {when(item.last_seen_at)}

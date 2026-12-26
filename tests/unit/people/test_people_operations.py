@@ -1742,6 +1742,37 @@ async def test_each_change_by_an_admin_leaves_a_notice_and_own_changes_leave_non
     assert kinds.count(AccessNoticeKind.PASSKEY_REMOVED) == 0
 
 
+async def test_signing_in_on_another_device_leaves_a_notice_even_for_oneself(
+    hub: Hub,
+) -> None:
+    from udl.people.notices import record_access_notice
+
+    bob = await add_user(hub, "bob", Role.MEMBER)
+    bob_who = user_who("bob", "a", user_id=bob.id)
+    notice = await record_access_notice(
+        hub.db,
+        user="bob",
+        user_id=bob.id,
+        what=AccessNoticeKind.SIGNED_IN_ELSEWHERE,
+        by=bob_who,
+        even_own=True,
+        actor="Firefox on Linux",
+    )
+    assert notice is not None
+    assert notice.what is AccessNoticeKind.SIGNED_IN_ELSEWHERE
+    assert notice.by == "Firefox on Linux"
+    assert (
+        await record_access_notice(
+            hub.db,
+            user="bob",
+            user_id=bob.id,
+            what=AccessNoticeKind.PASSKEY_REMOVED,
+            by=bob_who,
+        )
+        is None
+    )
+
+
 async def test_a_person_changing_their_own_role_leaves_no_notice(hub: Hub) -> None:
     bob = await add_user(hub, "bob", Role.MEMBER, hub_admin=True)
     await call(

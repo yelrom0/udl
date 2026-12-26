@@ -54,25 +54,30 @@ def make_access_notice(
     workspace: str | None = None,
     by: Principal | None = None,
     at: datetime | None = None,
+    even_own: bool = False,
+    actor: str | None = None,
 ) -> AccessNotice | None:
-    """The notice for `user` when somebody else made the change (None when they did)."""
+    """The notice for `user` when somebody else made the change (None when they did).
+
+    `even_own=True` writes the notice also when the person made the change themselves
+    (signing in on another device), and `actor` names what made it (that browser)."""
     from udl.people.principals import current_principal
 
     caller = by if by is not None else current_principal.get()
     if caller is None:
         return None
-    if caller.kind is PrincipalKind.USER and caller.user_id == user_id:
+    if caller.kind is PrincipalKind.USER and caller.user_id == user_id and not even_own:
         return None
-    actor = actor_label(caller)
-    if actor is None:
+    label = actor if actor is not None else actor_label(caller)
+    if label is None:
         return None
     if what is AccessNoticeKind.PASSKEY_ADDED and caller.kind is PrincipalKind.OWNER:
-        actor = "the server's owner"
+        label = "the server's owner"
     return AccessNotice(
         user_id=user_id,
         what=what,
         workspace=workspace,
-        by=actor,
+        by=label,
         at=at if at is not None else utcnow(),
     )
 
@@ -86,10 +91,19 @@ async def record_access_notice(
     workspace: str | None = None,
     by: Principal | None = None,
     at: datetime | None = None,
+    even_own: bool = False,
+    actor: str | None = None,
 ) -> AccessNotice | None:
     """Write a notice for `user` when somebody else made the change (None when they did)."""
     notice = make_access_notice(
-        user=user, user_id=user_id, what=what, workspace=workspace, by=by, at=at
+        user=user,
+        user_id=user_id,
+        what=what,
+        workspace=workspace,
+        by=by,
+        at=at,
+        even_own=even_own,
+        actor=actor,
     )
     if notice is None:
         return None

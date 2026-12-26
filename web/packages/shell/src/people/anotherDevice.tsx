@@ -52,8 +52,8 @@ export function DeviceSignInPanel({
 			setStarted(null);
 			setProblem(null);
 		}
-		const poll = (token: string) => {
-			void deviceSignInStatus(token)
+		const poll = () => {
+			void deviceSignInStatus()
 				.then((state) => {
 					if (cancelled) {
 						return;
@@ -62,12 +62,18 @@ export function DeviceSignInPanel({
 						void onSignedInRef.current();
 						return;
 					}
-					timer = window.setTimeout(() => poll(token), POLL_MS);
+					if (state.state === "refused") {
+						setStarted(null);
+						setProblem(state.message);
+						return;
+					}
+					timer = window.setTimeout(poll, POLL_MS);
 				})
 				.catch((error: unknown) => {
 					if (cancelled) {
 						return;
 					}
+					setStarted(null);
 					setProblem(said(error));
 				});
 		};
@@ -77,7 +83,7 @@ export function DeviceSignInPanel({
 					return;
 				}
 				setStarted(one);
-				poll(one.token);
+				poll();
 			})
 			.catch((error: unknown) => {
 				if (cancelled) {
@@ -111,6 +117,10 @@ export function DeviceSignInPanel({
 						device, or scan this QR code with its camera:
 					</p>
 					<QrCode text={started.url} label="QR code to sign in with another device" />
+					<div className="text-center">
+						<p className="text-xs opacity-70">Number shown on the other device</p>
+						<p className="text-4xl font-mono tracking-wider">{started.number}</p>
+					</div>
 					<div>
 						<p className="text-xs opacity-70">Code</p>
 						<code className="break-all rounded-box bg-base-100 px-2 py-1 text-2xl font-mono tracking-wider">
@@ -140,11 +150,11 @@ export function DeviceSignInPanel({
 	);
 }
 
-type Stage = "enter" | "checking" | "confirm" | "working" | "approved" | "refused";
+type Stage = "enter" | "checking" | "number" | "confirm" | "working" | "approved" | "refused";
 
-type Lookup = { readonly token?: string; readonly code?: string };
+type Lookup = { readonly link?: string; readonly code?: string };
 
-/** The approving half: opened from the QR code's link (a token in the fragment) or by typing the code. */
+/** The approving half: opened from the QR code's link (a link secret in the fragment) or by typing the code. */
 export function AnotherDevicePage() {
 	const navigate = useNavigate();
 	const state = useSession();
@@ -162,7 +172,7 @@ export function AnotherDevicePage() {
 		void inspectDeviceSignIn(given)
 			.then((found) => {
 				setInfo(found);
-				setStage("confirm");
+				setStage(found.numbers === null ? "confirm" : "number");
 			})
 			.catch((error: unknown) => {
 				setProblem(said(error));
@@ -175,30 +185,30 @@ export function AnotherDevicePage() {
 			return;
 		}
 		read.current = true;
-		const token = window.location.hash.replace(/^#/, "");
-		if (token === "") {
+		const link = window.location.hash.replace(/^#/, "");
+		if (link === "") {
 			return;
 		}
-		// (The token is never sent to a server in an address or kept in the history.)
+		// (The link secret is never sent to a server in an address or kept in the history.)
 		window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
 		if (session.getState().state === "signed-in") {
-			inspect({ token });
+			inspect({ link });
 		}
 	}, [inspect]);
 
-	const answer = (allow: boolean) => {
+	const answer = (allow: boolean, number?: string) => {
 		if (lookup === null) {
 			return;
 		}
 		setProblem(null);
 		setStage("working");
-		void answerDeviceSignIn({ ...lookup, allow })
+		void answerDeviceSignIn({ ...lookup, allow, ...(number === undefined ? {} : { number }) })
 			.then((approved) => {
 				setStage(approved ? "approved" : "refused");
 			})
 			.catch((error: unknown) => {
 				setProblem(said(error));
-				setStage("confirm");
+				setStage("enter");
 			});
 	};
 
@@ -265,6 +275,52 @@ export function AnotherDevicePage() {
 		);
 	}
 
+	if (stage === "number" && info !== null && info.numbers !== null) {
+		return (
+			<Frame>
+				<p className="mt-3 text-sm">This browser wants to sign in:</p>
+				<dl className="mt-2 space-y-1 text-sm">
+					<div>
+						<dt className="inline opacity-70">Browser: </dt>
+						<dd className="inline">{info.browser}</dd>
+					</div>
+					<div>
+						<dt className="inline opacity-70">From: </dt>
+						<dd className="inline">{info.address}</dd>
+					</div>
+					<div>
+						<dt className="inline opacity-70">Asked: </dt>
+						<dd className="inline">{new Date(info.asked_at).toLocaleString()}</dd>
+					</div>
+				</dl>
+				<p className="mt-3 text-sm font-medium">
+					Go on only if you are signing in yourself right now. udl never sends you such a link.
+				</p>
+				<p className="mt-3 text-sm font-medium">Which number does the other device show?</p>
+				{problem === null ? null : (
+					<p role="alert" className="mt-2 text-sm text-error">
+						{problem}
+					</p>
+				)}
+				<div className="mt-3 grid grid-cols-3 gap-2">
+					{info.numbers.map((number) => (
+						<button
+							key={number}
+							type="button"
+							className="btn btn-primary font-mono text-2xl"
+							onClick={() => answer(true, number)}
+						>
+							{number}
+						</button>
+					))}
+				</div>
+				<button type="button" className="btn btn-outline mt-2 w-full" onClick={() => answer(false)}>
+					It isn't me
+				</button>
+			</Frame>
+		);
+	}
+
 	if (stage === "confirm" && info !== null) {
 		return (
 			<Frame>
@@ -277,6 +333,10 @@ export function AnotherDevicePage() {
 					<div>
 						<dt className="inline opacity-70">From: </dt>
 						<dd className="inline">{info.address}</dd>
+					</div>
+					<div>
+						<dt className="inline opacity-70">Asked: </dt>
+						<dd className="inline">{new Date(info.asked_at).toLocaleString()}</dd>
 					</div>
 				</dl>
 				<p className="mt-3 text-sm opacity-75">
@@ -293,7 +353,7 @@ export function AnotherDevicePage() {
 						Approve sign-in
 					</button>
 					<button type="button" className="btn btn-outline w-full" onClick={() => answer(false)}>
-						Not me — refuse
+						It isn't me
 					</button>
 				</div>
 			</Frame>

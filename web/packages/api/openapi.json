@@ -296,7 +296,8 @@
           "role_changed",
           "member_removed",
           "hub_admin_given",
-          "hub_admin_taken"
+          "hub_admin_taken",
+          "signed_in_elsewhere"
         ],
         "title": "AccessNoticeKind",
         "type": "string"
@@ -19552,6 +19553,17 @@
               }
             ],
             "title": "Automations"
+          },
+          "changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed"
           },
           "changes": {
             "anyOf": [

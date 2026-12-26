@@ -1052,11 +1052,15 @@ test("the login and account pages fit a phone", async ({ page }) => {
 test("signs in with another device from two browsers at 1280 and 360", async ({
 	browser,
 	page,
-}) => {
-	test.setTimeout(90_000);
+}, testInfo) => {
+	test.setTimeout(120_000);
 	const { url } = hub();
+	const theme = testInfo.project.name;
 	const fits = (one: Page) =>
 		one.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+	const shot = async (one: Page, state: string, width: number) => {
+		await one.screenshot({ path: `/tmp/opencode/57.11-${state}-${theme}-${width}.png` });
+	};
 	const leave = async () => {
 		if (!(await page.getByRole("button", { name: "Sign out" }).isVisible())) {
 			await page.getByRole("button", { name: "Menu" }).click();
@@ -1080,18 +1084,21 @@ test("signs in with another device from two browsers at 1280 and 360", async ({
 			);
 			await waiting.getByRole("button", { name: "Sign in with another device" }).click();
 			const startedBody = (await (await started).json()) as {
-				token: string;
+				link: string;
 				code: string;
+				number: string;
 				url: string;
 			};
 			await expect(waiting.getByText(startedBody.code)).toBeVisible();
+			await expect(waiting.getByText(startedBody.number, { exact: true })).toBeVisible();
 			await expect(
 				waiting.getByRole("img", { name: "QR code to sign in with another device" }),
 			).toBeVisible();
 			expect(await fits(waiting)).toBe(true);
+			await shot(waiting, "waiting", width);
 
 			if (width === 1280) {
-				// (The link's token is taken out of the address bar and kept nowhere.)
+				// (The link secret is taken out of the address bar and kept nowhere.)
 				await unconfirmSessions();
 				await page.goto(
 					startedBody.url.startsWith("http") ? startedBody.url : `${url}${startedBody.url}`,
@@ -1102,8 +1109,15 @@ test("signs in with another device from two browsers at 1280 and 360", async ({
 				await expect(page).not.toHaveURL(/#/);
 				await expect(page.getByText("Chrome on Linux")).toBeVisible();
 				await expect(page.getByText("127.0.0.1")).toBeVisible();
+				await expect(
+					page.getByText(
+						"Go on only if you are signing in yourself right now. udl never sends you such a link.",
+					),
+				).toBeVisible();
+				await expect(page.getByText("Which number does the other device show?")).toBeVisible();
 				expect(await fits(page)).toBe(true);
-				await page.getByRole("button", { name: "Approve sign-in" }).click();
+				await shot(page, "approve", width);
+				await page.getByRole("button", { name: startedBody.number, exact: true }).click();
 				const dialog = page.getByRole("dialog");
 				await expect(dialog).toContainText("Confirm it's you");
 				await dialog.getByRole("button", { name: "Use a passkey" }).click();
@@ -1122,9 +1136,11 @@ test("signs in with another device from two browsers at 1280 and 360", async ({
 				await page.getByRole("button", { name: "Continue" }).click();
 				await expect(page.getByText("Chrome on Linux")).toBeVisible();
 				await expect(page.getByText("127.0.0.1")).toBeVisible();
+				await shot(page, "approve", width);
 				await page.getByRole("button", { name: "Approve sign-in" }).click();
 			}
 			await expect(page.getByText("Chrome on Linux is now signed in.")).toBeVisible();
+			await shot(page, "done", width);
 			await expect(waiting.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible({
 				timeout: 15_000,
 			});
@@ -1133,9 +1149,41 @@ test("signs in with another device from two browsers at 1280 and 360", async ({
 				timeout: 15_000,
 			});
 			await expect(section(waiting, "Sessions").getByText("Chrome on Linux").first()).toBeVisible();
+			await expect(
+				section(waiting, "Sessions").getByText("signed in with another device").first(),
+			).toBeVisible();
 			expect(await fits(waiting)).toBe(true);
 		} finally {
 			await waitingContext.close();
+		}
+		// A refusal ends the waiting browser with a sentence.
+		const refusedContext = await browser.newContext({ viewport: { width, height } });
+		const refusedWaiting = await refusedContext.newPage();
+		try {
+			await gotoWorkspace(refusedWaiting, `${url}/ui/login`);
+			const started = refusedWaiting.waitForResponse(
+				(response) =>
+					response.url().includes("/auth/device/start") && response.request().method() === "POST",
+			);
+			await refusedWaiting.getByRole("button", { name: "Sign in with another device" }).click();
+			const refusedBody = (await (await started).json()) as {
+				link: string;
+				code: string;
+				number: string;
+				url: string;
+			};
+			await gotoWorkspace(page, `${url}/ui/another-device`);
+			await page.getByLabel("Code shown on the other device").fill(refusedBody.code);
+			await page.getByRole("button", { name: "Continue" }).click();
+			await expect(page.getByText("Chrome on Linux")).toBeVisible();
+			await page.getByRole("button", { name: "It isn't me" }).click();
+			await expect(page.getByText("The sign-in was refused. Nothing was signed in.")).toBeVisible();
+			await shot(page, "refused", width);
+			await expect(refusedWaiting.getByRole("alert")).toContainText(
+				"The sign-in was refused on the other device.",
+			);
+		} finally {
+			await refusedContext.close();
 		}
 		await gotoWorkspace(page, `${url}/ui/account`);
 		await leave();
