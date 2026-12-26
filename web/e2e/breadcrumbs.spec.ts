@@ -8,13 +8,58 @@ import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
 test.use({ storageState: SIGNED_IN });
 
-async function call(page: Page, name: string, body: unknown): Promise<void> {
+async function call(page: Page, name: string, body: unknown): Promise<unknown> {
 	const answer = await page.request.post(`/plugins/orch/${name}`, {
 		data: body,
 		headers: { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin },
 	});
 	expect(answer.ok(), `${name}: ${await answer.text()}`).toBe(true);
+	return answer.json();
 }
+
+/** What a test opened: its tasks (cancelled) and questions (answered), also after a failure. */
+interface Opened {
+	readonly tasks: string[];
+	readonly questions: string[];
+}
+const openedByPage = new WeakMap<Page, Opened>();
+function opened(page: Page): Opened {
+	let found = openedByPage.get(page);
+	if (found === undefined) {
+		found = { tasks: [], questions: [] };
+		openedByPage.set(page, found);
+	}
+	return found;
+}
+
+test.afterEach(async ({ page }) => {
+	const mine = openedByPage.get(page);
+	if (mine === undefined) {
+		return;
+	}
+	openedByPage.delete(page);
+	const headers = { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin };
+	for (const key of mine.tasks) {
+		try {
+			await page.request.post("/plugins/orch/move_task", {
+				data: { project: "udl", key, to: "cancelled" },
+				headers,
+			});
+		} catch {
+			// (A page gone after a failure leaves nothing to cancel through it.)
+		}
+	}
+	for (const key of mine.questions) {
+		try {
+			await page.request.post("/plugins/orch/answer", {
+				data: { key, answer: "Yes" },
+				headers,
+			});
+		} catch {
+			// (Same: the test may have answered it already.)
+		}
+	}
+});
 
 async function seed(page: Page, run: string, title = `A breadcrumb task ${run}`): Promise<void> {
 	await gotoWorkspace(page, "/ui/");
@@ -27,6 +72,7 @@ async function seed(page: Page, run: string, title = `A breadcrumb task ${run}`)
 		feature,
 		title,
 	});
+	opened(page).tasks.push(`${feature}.1`);
 }
 
 test("a filtered board's project crumb goes back to what it was filtered to", async ({
@@ -52,14 +98,17 @@ test("from a page that is not on the trail, the page before is the way back", as
 	page,
 }, testInfo) => {
 	await seed(page, `${testInfo.project.name}-arrow`);
-	await call(page, "ask", {
+	const asked = (await call(page, "ask", {
 		project: "udl",
 		task: `e2e-bc-${testInfo.project.name}-arrow.1`,
 		title: `A question for the arrow ${testInfo.project.name}`,
 		text: "",
 		options: [],
 		blocking: false,
-	});
+	})) as { key?: string };
+	if (asked.key !== undefined) {
+		opened(page).questions.push(asked.key);
+	}
 	await gotoWorkspace(page, "/ui/");
 	const bell = page.getByRole("button", { name: /thing(s)? wait(s)? on you|Nothing waits on you/ });
 	await expect
