@@ -725,6 +725,7 @@ class AccessNoticeKind(StrEnum):
     MEMBER_REMOVED = "member_removed"
     HUB_ADMIN_GIVEN = "hub_admin_given"
     HUB_ADMIN_TAKEN = "hub_admin_taken"
+    PASSWORD_ADDED = "password_added"  # noqa: S105 - a kind, not a secret
 
 
 class AccessNotice(Record):

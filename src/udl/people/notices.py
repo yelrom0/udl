@@ -54,14 +54,18 @@ def make_access_notice(
     workspace: str | None = None,
     by: Principal | None = None,
     at: datetime | None = None,
+    even_own: bool = False,
 ) -> AccessNotice | None:
-    """The notice for `user` when somebody else made the change (None when they did)."""
+    """The notice for `user` when somebody else made the change (None when they did).
+
+    `even_own=True` writes the notice also when the person made the change themselves
+    (adding a password to their own account)."""
     from udl.people.principals import current_principal
 
     caller = by if by is not None else current_principal.get()
     if caller is None:
         return None
-    if caller.kind is PrincipalKind.USER and caller.user_id == user_id:
+    if caller.kind is PrincipalKind.USER and caller.user_id == user_id and not even_own:
         return None
     actor = actor_label(caller)
     if actor is None:
@@ -86,10 +90,17 @@ async def record_access_notice(
     workspace: str | None = None,
     by: Principal | None = None,
     at: datetime | None = None,
+    even_own: bool = False,
 ) -> AccessNotice | None:
     """Write a notice for `user` when somebody else made the change (None when they did)."""
     notice = make_access_notice(
-        user=user, user_id=user_id, what=what, workspace=workspace, by=by, at=at
+        user=user,
+        user_id=user_id,
+        what=what,
+        workspace=workspace,
+        by=by,
+        at=at,
+        even_own=even_own,
     )
     if notice is None:
         return None

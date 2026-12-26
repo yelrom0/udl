@@ -12,6 +12,7 @@ passkeys. They are hub-only Starlette routes (the sign-in routes cannot need the
 import asyncio
 import contextlib
 import hashlib
+import logging
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -76,10 +77,12 @@ from udl.people.ai_setup import setup_for
 from udl.people.credentials import consume_recovery_code, consume_totp
 from udl.people.grants import manageable_areas, readable_areas, statements_for
 from udl.people.lockout import Lockout
+from udl.people.notices import record_access_notice
 from udl.people.oauth_server import OAuthServer
 from udl.people.permissions import may_connect
 from udl.people.principals import current_principal
 from udl.people.records import (
+    AccessNoticeKind,
     AccessToken,
     Invite,
     Membership,
@@ -97,6 +100,7 @@ from udl.people.sessions import PersonSessions
 from udl.plugins.secrets.base import SecretRef
 
 _NO_STORE: Final = {"Cache-Control": "no-store"}
+log = logging.getLogger(__name__)
 _DUMMY_HASH: Final = hash_password("not-a-real-password")
 """A valid argon2id hash an unknown name is checked against, so it costs the same work."""
 
@@ -1364,6 +1368,17 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                 clock=clock,
                 who=current_principal.get(),
             )
+            try:
+                await record_access_notice(
+                    hub,
+                    user=user.handle,
+                    user_id=user.id,
+                    what=AccessNoticeKind.PASSWORD_ADDED,
+                    at=clock.now(),
+                    even_own=True,
+                )
+            except Exception:
+                log.exception("Writing an access notice for %r failed", user.handle)
             return answer(request, {"added": True, "recovery_codes": pending.recovery_codes})
 
     async def totp_setup(request: Request) -> Response:

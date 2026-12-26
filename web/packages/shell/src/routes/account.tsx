@@ -44,6 +44,7 @@ import { ask } from "../stores/confirms";
 import { useNav } from "../stores/plugins";
 import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
+import { basePath } from "../workspace";
 
 export const Route = createFileRoute("/account")({
 	component: AccountPage,
@@ -546,6 +547,7 @@ const NOTICE_WORDS: Record<string, string> = {
 	member_removed: "You were removed from a workspace",
 	hub_admin_given: "You were made a hub admin",
 	hub_admin_taken: "Your hub admin rights were taken away",
+	password_added: "A password was added to your account",
 };
 
 function noticeWords(notice: AccessNoticeInfo): string {
@@ -628,6 +630,11 @@ function NoticesSection() {
 									By {one.by} · {whenDate(one.at)}
 									{one.seen ? "" : " · unseen"}
 								</p>
+								{one.what === "password_added" ? (
+									<a className="link text-xs" href={`${basePath()}/account`}>
+										Account
+									</a>
+								) : null}
 							</li>
 						))}
 					</ul>

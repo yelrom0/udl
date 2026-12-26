@@ -2287,6 +2287,49 @@ describe("the account page", () => {
 		expect(screen.queryByRole("button", { name: "Mark as seen" })).toBeNull();
 	});
 
+	it("shows a notice that a password was added to the account and clears it", async () => {
+		let current = [
+			{
+				id: "n-password",
+				what: "password_added",
+				workspace: null,
+				by: "alice",
+				at: "2026-01-02T03:04:05Z",
+				seen: false,
+			},
+		];
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			if (call.path === "/hub/notices" && call.method === "GET") {
+				return answer(200, {
+					notices: current,
+					unseen: current.filter((one) => !one.seen).length,
+				});
+			}
+			if (call.path === "/hub/notices/seen" && call.method === "POST") {
+				current = current.map((one) => ({ ...one, seen: true }));
+				return answer(200, { marked: 1, unseen: 0 });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false, unseenNotices: 1 });
+		draw("/ui/account");
+		const list = await screen.findByRole("list", { name: "Changes by others" });
+		expect(within(list).getByText("A password was added to your account")).toBeTruthy();
+		expect(within(list).getByRole("link", { name: "Account" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Mark as seen" }));
+		expect(await screen.findByText("1 change marked as seen.")).toBeTruthy();
+		expect(usePeople.getState().unseenNotices).toBe(0);
+	});
+
 	it("still shows changes by others after being removed from the last workspace", async () => {
 		serve((call) => {
 			if (call.path === "/auth/methods") {
