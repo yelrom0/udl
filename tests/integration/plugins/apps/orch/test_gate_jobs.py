@@ -55,7 +55,7 @@ from udl.plugins.apps.orch import job_tmp, reaper, workspace
 from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.dispatcher import Dispatcher, Telling
 from udl.plugins.apps.orch.gate_jobs import GateJobs
-from udl.plugins.apps.orch.guard_runs import GuardResult, GuardState
+from udl.plugins.apps.orch.guard_runs import GuardResult, GuardState, StepNotRun
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
@@ -1128,6 +1128,8 @@ async def test_a_job_that_is_stopped_right_after_its_gate_does_not_push(
         image: str | None = None,
         sha: str | None = None,
         network: str = "open",
+        containerfile: str | None = None,
+        services: Mapping[str, object] | None = None,
     ) -> GateRun:
         result = await original(
             task,
@@ -2928,6 +2930,8 @@ async def test_two_guards_in_one_step_run_side_by_side_with_two_units(
         image: str | None = None,
         sha: str | None = None,
         network: str = "open",
+        containerfile: str | None = None,
+        services: Mapping[str, object] | None = None,
     ) -> GateRun:
         assert unit is not None
         units.append(unit)
@@ -3021,6 +3025,8 @@ async def test_a_secret_in_a_guards_output_is_masked_in_the_jobs_guards(
         image: str | None = None,
         sha: str | None = None,
         network: str = "open",
+        containerfile: str | None = None,
+        services: Mapping[str, object] | None = None,
     ) -> GateRun:
         return GateRun(
             exit_code=0,
@@ -3098,6 +3104,8 @@ async def test_a_guard_that_passed_is_used_again_after_a_failure_same_commit(
         image: str | None = None,
         sha: str | None = None,
         network: str = "open",
+        containerfile: str | None = None,
+        services: Mapping[str, object] | None = None,
     ) -> GateRun:
         assert argv is not None
         calls.append(str(argv[0]))
@@ -3157,6 +3165,113 @@ async def test_a_guard_that_passed_is_used_again_after_a_failure_same_commit(
     assert reused.used_again is True
 
 
+async def test_a_reused_guard_runs_again_when_the_projects_default_changes(
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gates = _gates(service)
+    records = AppRecords(service.db)
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert repo is not None
+    repo = await RepoRecords(records).save_repo(
+        repo.model_copy(
+            update={"guards": {"lint": Guard(command=["lint"], title="lint", on="push")}}
+        )
+    )
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    assert task is not None
+    check = await workspace.check_push(
+        task, repo=repo, shell=await service.hosts.shell("local"), records=records
+    )
+    calls: list[dict[str, object]] = []
+
+    async def body(**values: object) -> GateRun:
+        calls.append(values)
+        return GateRun(exit_code=0, output="ok", seconds=0.1, ended_at=datetime.now(UTC))
+
+    _install_fake_gate(monkeypatch, body)
+
+    async def run_once() -> None:
+        job = _job(
+            service,
+            state=GateState.RUNNING,
+            started_at=datetime.now(UTC),
+            sha=check.sha,
+            origin_sha=check.origin_sha,
+            base=check.base,
+        )
+        await GateJobRecords(records).save(job)
+        ran = await gates.run_push_guards(
+            job,
+            task,
+            repo=repo,
+            host=await service.hosts.get("local"),
+            shell=await service.hosts.shell("local"),
+            lane=None,
+            within=timedelta(minutes=1),
+        )
+        assert ran.run.exit_code == 0
+        stored = await GateJobRecords(records).job(job.id)
+        assert stored is not None
+        await GateJobRecords(records).save(
+            stored.model_copy(update={"state": GateState.PASSED, "ended_at": datetime.now(UTC)})
+        )
+
+    projects = ProjectRecords(records)
+    project = await projects.project("udl")
+    assert project is not None
+
+    await run_once()
+    assert len(calls) == 1
+    await projects.save_project(project.model_copy(update={"description": "unrelated"}))
+    await run_once()
+    assert len(calls) == 1
+
+    await projects.save_project(
+        project.model_copy(update={"run_in": "container", "image": "one:latest"})
+    )
+    await run_once()
+    assert len(calls) == 2
+    assert calls[-1]["run_in"] == "container"
+    assert calls[-1]["image"] == "one:latest"
+
+    await projects.save_project(
+        project.model_copy(update={"run_in": "container", "image": "two:latest"})
+    )
+    await run_once()
+    assert len(calls) == 3
+    assert calls[-1]["image"] == "two:latest"
+
+    await projects.save_project(
+        project.model_copy(
+            update={
+                "run_in": "container",
+                "image": None,
+                "containerfile": "containers/other.Containerfile",
+            }
+        )
+    )
+    await run_once()
+    assert len(calls) == 4
+    assert calls[-1]["containerfile"] == "containers/other.Containerfile"
+
+    await projects.save_project(
+        project.model_copy(
+            update={
+                "run_in": "container",
+                "image": None,
+                "containerfile": "containers/other.Containerfile",
+                "title": "A new title",
+            }
+        )
+    )
+    await run_once()
+    assert len(calls) == 4
+
+
 def _argv_of(values: Mapping[str, object]) -> list[str]:
     raw = values.get("argv")
     if not isinstance(raw, Sequence):
@@ -3192,6 +3307,8 @@ def _install_fake_gate(
         image: str | None = None,
         sha: str | None = None,
         network: str = "open",
+        containerfile: str | None = None,
+        services: Mapping[str, object] | None = None,
     ) -> GateRun:
         return await body(
             task=task,
@@ -3200,6 +3317,11 @@ def _install_fake_gate(
             argv=argv,
             job=job,
             job_provider=job_provider,
+            run_in=run_in,
+            image=image,
+            network=network,
+            containerfile=containerfile,
+            services=services,
         )
 
     monkeypatch.setattr(workspace, "run_gate", fake_run_gate)
@@ -3305,9 +3427,12 @@ async def test_two_guards_side_by_side_and_a_changed_worktree_names_both(
         ran.append(argv[0])
         return GateRun(exit_code=0, output="ok", seconds=0.1, ended_at=datetime.now(UTC))
 
+    calls = {"n": 0}
+
     async def problem(task: Task, *, shell: HostShell, sha: str) -> str:
         del task, shell, sha
-        return "dirty"
+        calls["n"] += 1
+        return "" if calls["n"] == 1 else "dirty"
 
     _install_fake_gate(monkeypatch, body)
     monkeypatch.setattr(workspace, "worktree_problem", problem)
@@ -3327,6 +3452,218 @@ async def test_two_guards_side_by_side_and_a_changed_worktree_names_both(
     assert saved is not None
     later = next(one for one in saved.guards if one.name == "c")
     assert later.state is GuardState.NOT_RUN
+
+
+async def test_a_host_guard_in_a_mixed_plan_that_dirties_the_worktree_is_caught(
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gates = _gates(service)
+    records = AppRecords(service.db)
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert repo is not None
+    repo = await RepoRecords(records).save_repo(
+        repo.model_copy(
+            update={
+                "guards": {
+                    "host": Guard(command=["host"], title="host", on="push", step=1),
+                    "box": Guard(
+                        command=["box"],
+                        title="box",
+                        on="push",
+                        step=1,
+                        run_in="container",
+                        image="python:3.12",
+                    ),
+                }
+            }
+        )
+    )
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    assert task is not None
+    check = await workspace.check_push(
+        task, repo=repo, shell=await service.hosts.shell("local"), records=records
+    )
+    job = _job(
+        service,
+        state=GateState.RUNNING,
+        started_at=datetime.now(UTC),
+        sha=check.sha,
+        origin_sha=check.origin_sha,
+        base=check.base,
+    )
+    await GateJobRecords(records).save(job)
+    ran: list[str] = []
+
+    async def body(**values: object) -> GateRun:
+        argv = _argv_of(values)
+        ran.append(argv[0])
+        if argv[0] == "host":
+            (worktree / "made-by-host.txt").write_text("dirty\n")
+        return GateRun(exit_code=0, output="ok", seconds=0.1, ended_at=datetime.now(UTC))
+
+    _install_fake_gate(monkeypatch, body)
+    with pytest.raises(gates_module.GuardChangedWorktree) as caught:
+        await gates.run_push_guards(
+            job,
+            task,
+            repo=repo,
+            host=await service.hosts.get("local"),
+            shell=await service.hosts.shell("local"),
+            lane=None,
+            within=timedelta(minutes=1),
+        )
+    assert "the guard `host` changed the worktree" in str(getattr(caught.value, "message", ""))
+    assert sorted(ran) == ["box", "host"]
+
+
+async def test_a_host_guard_after_a_container_step_checks_the_worktree_before_it(
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gates = _gates(service)
+    records = AppRecords(service.db)
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert repo is not None
+    repo = await RepoRecords(records).save_repo(
+        repo.model_copy(
+            update={
+                "guards": {
+                    "box": Guard(
+                        command=["box"],
+                        title="box",
+                        on="push",
+                        step=1,
+                        run_in="container",
+                        image="python:3.12",
+                    ),
+                    "host": Guard(command=["host"], title="host", on="push", step=2),
+                }
+            }
+        )
+    )
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    assert task is not None
+    check = await workspace.check_push(
+        task, repo=repo, shell=await service.hosts.shell("local"), records=records
+    )
+    job = _job(
+        service,
+        state=GateState.RUNNING,
+        started_at=datetime.now(UTC),
+        sha=check.sha,
+        origin_sha=check.origin_sha,
+        base=check.base,
+    )
+    await GateJobRecords(records).save(job)
+    ran: list[str] = []
+
+    async def body(**values: object) -> GateRun:
+        argv = _argv_of(values)
+        ran.append(argv[0])
+        if argv[0] == "box":
+            (worktree / "moved.txt").write_text("moved\n")
+            git("add", "moved.txt", cwd=worktree)
+            git("commit", "-m", "test: moved", cwd=worktree)
+        return GateRun(exit_code=0, output="ok", seconds=0.1, ended_at=datetime.now(UTC))
+
+    _install_fake_gate(monkeypatch, body)
+    with pytest.raises(StepNotRun) as caught:
+        await gates.run_push_guards(
+            job,
+            task,
+            repo=repo,
+            host=await service.hosts.get("local"),
+            shell=await service.hosts.shell("local"),
+            lane=None,
+            within=timedelta(minutes=1),
+        )
+    assert ran == ["box"]
+    assert "not the job's commit" in caught.value.problem
+    saved = await GateJobRecords(records).job(job.id)
+    assert saved is not None
+    by_name = {one.name: one for one in saved.guards}
+    assert by_name["box"].state is GuardState.PASSED
+    assert by_name["host"].state is GuardState.NOT_RUN
+    assert "not the job's commit" in (by_name["host"].why or "")
+
+
+async def test_a_request_only_or_disabled_container_guard_does_not_skip_host_checks(
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gates = _gates(service)
+    records = AppRecords(service.db)
+    repo = await RepoRecords(records).repo("udl", "udl")
+    assert repo is not None
+    repo = await RepoRecords(records).save_repo(
+        repo.model_copy(
+            update={
+                "guards": {
+                    "asked": Guard(
+                        command=["asked"],
+                        title="asked",
+                        on="request",
+                        run_in="container",
+                        image="python:3.12",
+                    ),
+                    "off": Guard(
+                        command=["off"],
+                        title="off",
+                        on="push",
+                        enabled=False,
+                        run_in="container",
+                        image="python:3.12",
+                    ),
+                    "host": Guard(command=["host"], title="host", on="push"),
+                }
+            }
+        )
+    )
+    task = await TaskRecords(records).task("udl", "F-1.1")
+    assert task is not None
+    check = await workspace.check_push(
+        task, repo=repo, shell=await service.hosts.shell("local"), records=records
+    )
+    job = _job(
+        service,
+        state=GateState.RUNNING,
+        started_at=datetime.now(UTC),
+        sha=check.sha,
+        origin_sha=check.origin_sha,
+        base=check.base,
+    )
+    await GateJobRecords(records).save(job)
+    (worktree / "dirty.txt").write_text("dirty\n")
+    ran: list[str] = []
+
+    async def body(**values: object) -> GateRun:
+        argv = _argv_of(values)
+        ran.append(argv[0])
+        return GateRun(exit_code=0, output="ok", seconds=0.1, ended_at=datetime.now(UTC))
+
+    _install_fake_gate(monkeypatch, body)
+    with pytest.raises(StepNotRun) as caught:
+        await gates.run_push_guards(
+            job,
+            task,
+            repo=repo,
+            host=await service.hosts.get("local"),
+            shell=await service.hosts.shell("local"),
+            lane=None,
+            within=timedelta(minutes=1),
+        )
+    assert ran == []
+    assert "uncommitted" in caught.value.problem
 
 
 async def test_a_required_guard_failing_ends_its_neighbour_unit_before_the_job(
@@ -3738,7 +4075,12 @@ async def test_a_tasks_last_push_answers_its_guards_and_output(
 
 
 async def test_a_guard_that_asks_for_a_container_never_runs_on_the_host(
-    service: UDLService, worktree: Path, home: Path, as_agent: None, serving: None
+    service: UDLService,
+    worktree: Path,
+    home: Path,
+    as_agent: None,
+    serving: None,
+    tmp_path: Path,
 ) -> None:
     marker = home / "ran"
     script = home / "should-not-run.sh"
@@ -3756,8 +4098,16 @@ async def test_a_guard_that_asks_for_a_container_never_runs_on_the_host(
         image="python:3.12",
     )
     await repos.save_repo(repo.model_copy(update={"guards": guards}))
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    for name in ("git", "sh"):
+        real = shutil.which(name)
+        assert real is not None
+        (folder / name).symlink_to(real)
     host = await service.hosts.get("local")
-    await service.db.upsert_record(host.model_copy(update={"container_engine": "podman"}))
+    await service.db.upsert_record(
+        host.model_copy(update={"container_engine": "podman", "env": {"PATH": str(folder)}})
+    )
 
     with pytest.raises(NotAllowed, match="podman"):
         await service.call("orch_run_checks", {"key": "F-1.1", "wait": True})

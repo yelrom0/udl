@@ -50,8 +50,18 @@ test("a person creates a GitHub App and chooses its repos (62.1)", async ({ page
 		body.options = { ...(body.options ?? {}), api_url: url };
 		await route.continue({ postData: JSON.stringify(body) });
 	});
-	await page.route("https://github.com/**", async (route) => {
+	const formUrls: string[] = [];
+	await page.route(`${url}/**`, async (route) => {
 		const request = route.request();
+		const path = new URL(request.url()).pathname;
+		const isForm =
+			path === "/settings/apps/new" ||
+			/^\/organizations\/[A-Za-z0-9-]+\/settings\/apps\/new$/.test(path);
+		if (request.method() !== "POST" || !isForm) {
+			await route.continue();
+			return;
+		}
+		formUrls.push(request.url());
 		const state = new URL(request.url()).searchParams.get("state") ?? "";
 		const form = new URLSearchParams(request.postData() ?? "");
 		const manifest = JSON.parse(form.get("manifest") ?? "{}") as unknown;
@@ -84,6 +94,9 @@ test("a person creates a GitHub App and chooses its repos (62.1)", async ({ page
 	await page.getByRole("button", { name: "Create an app for udl" }).click();
 	await page.getByRole("button", { name: "Continue to GitHub" }).click();
 	await page.waitForURL(/\/ui\/w\/default\/accounts/);
+	expect(formUrls).toHaveLength(1);
+	expect(new URL(formUrls[0]).origin).toBe(url);
+	expect(new URL(formUrls[0]).pathname).toBe("/settings/apps/new");
 
 	const installed = await page.request.post(`${controls}/github/install`, {
 		data: { account: "acme", repos: ["acme/widgets"] },
