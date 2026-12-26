@@ -550,6 +550,7 @@ export interface Powers {
 	readonly answer: boolean;
 	readonly review: boolean;
 	readonly plan: boolean;
+	readonly agents: boolean;
 }
 
 /** An agent, as its own page and its editor read it (27.9). */
@@ -571,6 +572,8 @@ export interface AgentDetail {
 	readonly max_open_tasks: number;
 	readonly enabled: boolean;
 	readonly paused: boolean;
+	/** Who made it: `user:alice`, `agent:boss`, `chat:…` or `automation:name`. */
+	readonly made_by: string;
 }
 
 /** One model an agent cannot use now (44.1): what is out, and when it may be back. */
@@ -638,6 +641,10 @@ export interface AgentInfo {
 	readonly sign_in: string;
 	/** The sign-ins it may use, in order (62.12). */
 	readonly sign_ins: readonly string[];
+	/** Whether the caller may use this agent as `like` (62.14). */
+	readonly can_like: boolean;
+	/** Whether the caller may pause, edit, delete or issue a token for it. */
+	readonly can_control: boolean;
 }
 
 /** What a provider key has left, as its provider says (27.14's `KeyUsage`): never the key. */
@@ -1151,8 +1158,6 @@ export interface ProgressReport {
 	readonly recent: readonly RecentTask[];
 	/** The median of actual ÷ estimated over them. */
 	readonly estimate_ratio: number;
-	/** The day's list, when one was asked for (null otherwise). */
-	readonly day: DayProgress | null;
 }
 
 /** One day's task, as `orch_progress` sends it. */
@@ -1168,15 +1173,13 @@ function dayTaskOf(value: JsonValue): DayTask {
 	};
 }
 
-/** A day's list, or null when none was asked for. */
-function dayProgressOf(value: JsonValue | undefined): DayProgress | null {
-	if (!isObject(value)) {
-		return null;
-	}
+/** A day's list, as `orch_progress_day` sends it (45.5). */
+export function dayProgressOf(value: JsonValue | undefined): DayProgress {
+	const one = asObject(value);
 	return {
-		day: asText(value.day),
-		points: asNumber(value.points),
-		tasks: asArray(value.tasks).map(dayTaskOf),
+		day: asText(one.day),
+		points: asNumber(one.points),
+		tasks: asArray(one.tasks).map(dayTaskOf),
 	};
 }
 
@@ -1194,7 +1197,6 @@ export function progressReportOf(value: JsonValue | undefined): ProgressReport {
 		models: asArray(progress.models).map(modelRowOf),
 		recent: asArray(progress.recent).map(recentTaskOf),
 		estimate_ratio: asNumber(progress.estimate_ratio),
-		day: dayProgressOf(progress.day),
 	};
 }
 
@@ -1245,6 +1247,7 @@ function powersOf(value: JsonValue | undefined): Powers {
 		answer: asFlag(one.answer),
 		review: asFlag(one.review),
 		plan: asFlag(one.plan),
+		agents: asFlag(one.agents),
 	};
 }
 
@@ -1268,6 +1271,7 @@ function agentDetailOf(value: JsonValue | undefined): AgentDetail {
 		max_open_tasks: asNumber(one.max_open_tasks),
 		enabled: one.enabled === undefined ? true : asFlag(one.enabled),
 		paused: asFlag(one.paused),
+		made_by: asText(one.made_by),
 	};
 }
 
@@ -1314,7 +1318,18 @@ export function agentInfoOf(value: JsonValue | undefined): AgentInfo {
 		outages: asArray(info.outages).map(modelOutageOf),
 		sign_in: asText(info.sign_in) === "" ? "Default" : asText(info.sign_in),
 		sign_ins: asArray(info.sign_ins).map((name) => asText(name)),
+		can_like: info.can_like === true,
+		can_control: info.can_control === true,
 	};
+}
+
+/** Who made an agent (62.14), with the kind's prefix taken off for showing. */
+export function madeByOf(value: string): { readonly kind: string; readonly name: string } {
+	const at = value.indexOf(":");
+	if (at < 0) {
+		return { kind: "", name: value };
+	}
+	return { kind: value.slice(0, at), name: value.slice(at + 1) };
 }
 
 /** One agent's usage, as `orch_usage` answers it (27.14). Its key's label is not read: it is
@@ -1361,6 +1376,18 @@ export function usagesOf(value: JsonValue | undefined): AgentUsage[] {
 /** Every agent, as `orch_list_agents` answers them, by name. */
 export function agentsOf(value: JsonValue | undefined): AgentInfo[] {
 	return asArray(asObject(value).items).map(agentInfoOf);
+}
+
+/** Whether the caller may make agents and set their bound fields (62.14). */
+export function agentsCapsOf(value: JsonValue | undefined): {
+	readonly canMake: boolean;
+	readonly canAdmin: boolean;
+} {
+	const one = asObject(value);
+	return {
+		canMake: asFlag(one.can_make),
+		canAdmin: asFlag(one.can_admin),
+	};
 }
 
 /** The pull open on each task, from `orch_merge_list`'s three open lists (a merged or done one

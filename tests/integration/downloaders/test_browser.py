@@ -43,6 +43,58 @@ from udl.plugins.downloaders.browser import (
 )
 
 
+async def test_ending_a_process_without_proc_uses_the_process_it_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeProcess:
+        pid = 12345
+        returncode: int | None = None
+
+        def __init__(self) -> None:
+            self.terminated = False
+            self.killed = False
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = -9
+
+    def no_children(pid: int) -> list[int]:
+        return []
+
+    fake = FakeProcess()
+    monkeypatch.setattr(browser_module, "_descendants", no_children)
+    await browser_module.end_processes(fake)
+
+    assert fake.terminated
+    assert fake.killed
+
+
+def test_alive_without_proc_asks_the_kernel_three_ways(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_proc(self: Path) -> bool:
+        return False
+
+    monkeypatch.setattr("pathlib.Path.exists", no_proc)
+
+    def alive(_pid: int, _signal: int) -> None:
+        return None
+
+    def gone(_pid: int, _signal: int) -> None:
+        raise ProcessLookupError
+
+    def denied(_pid: int, _signal: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr("os.kill", alive)
+    assert browser_module._alive(12345) is True  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr("os.kill", gone)
+    assert browser_module._alive(12345) is False  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr("os.kill", denied)
+    assert browser_module._alive(12345) is True  # pyright: ignore[reportPrivateUsage]
+
+
 @pytest.fixture
 def options() -> BrowserOptions:
     """Chromium with a new profile each time, waiting briefly for media."""

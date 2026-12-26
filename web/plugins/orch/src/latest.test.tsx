@@ -226,9 +226,13 @@ describe("LatestWidget", () => {
 		expect(screen.getByText("Report number 2")).toBeTruthy();
 	});
 
-	it("cuts text over 24 lines and remembers Show all across reports", async () => {
+	it("cuts text over 24 lines and puts Show all back on every change of report", async () => {
 		const long = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join("\n");
-		const { fake } = setup([report(1, { text: long }), report(2, { text: long })]);
+		const { fake } = setup([
+			report(1, { text: long }),
+			report(2, { text: long }),
+			report(3, { text: long }),
+		]);
 		renderLatest(fake.ctx);
 		await waitFor(() => {
 			expect(screen.getByRole("button", { name: "Show all" })).toBeTruthy();
@@ -239,7 +243,18 @@ describe("LatestWidget", () => {
 		expect(screen.getByText(/line 30/)).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Older" }));
-		expect(screen.getByText(/line 30/)).toBeTruthy();
+		expect(screen.queryByText(/line 30/)).toBeNull();
+		expect(screen.getByRole("button", { name: "Show all" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+		const section = screen.getByRole("region", { name: "Latest" });
+		fireEvent.keyDown(section, { key: "ArrowLeft" });
+		expect(screen.queryByText(/line 30/)).toBeNull();
+		expect(screen.getByRole("button", { name: "Show all" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+		fireEvent.touchStart(section, { touches: [{ clientX: 100, clientY: 10 }] });
+		fireEvent.touchEnd(section, { changedTouches: [{ clientX: 10, clientY: 10 }] });
+		expect(screen.queryByText(/line 30/)).toBeNull();
+		expect(screen.getByRole("button", { name: "Show all" })).toBeTruthy();
 	});
 
 	it("draws the text as sanitized markdown with who, when and which project", async () => {

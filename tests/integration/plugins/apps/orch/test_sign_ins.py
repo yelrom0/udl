@@ -393,9 +393,9 @@ async def test_a_session_whose_sign_in_right_was_taken_away_gets_one_note_and_st
     monkeypatch.setattr(orch_reading, "may_use_sign_in", may_use)
     dispatcher = await make_dispatcher(service, clock)
     with pytest.raises(NotAllowed, match="may not use the sign-in"):
-        await dispatcher._check_session_sign_in(agent, session, task)
+        await dispatcher.check_session_sign_in(agent, session, task)
     with pytest.raises(NotAllowed, match="may not use the sign-in"):
-        await dispatcher._check_session_sign_in(agent, session, task)
+        await dispatcher.check_session_sign_in(agent, session, task)
     notes = await NoteRecords(records).for_owner(OwnerKind.TASK, task.id)
     said = [one for one in notes if one.note_kind is NoteKind.SYSTEM and "may not use" in one.text]
     assert len(said) == 1

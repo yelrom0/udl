@@ -66,6 +66,9 @@ class Me(_Frozen):
         default=None, description="A personal token's scopes (None: a session or the owner)."
     )
     hub_admin: bool = Field(default=False, description="Whether the caller is a hub admin.")
+    public_url: str | None = Field(
+        default=None, description="The hub's public address, when it has one."
+    )
 
 
 class ListUsersRequest(_Frozen):

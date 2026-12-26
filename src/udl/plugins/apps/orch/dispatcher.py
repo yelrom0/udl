@@ -742,7 +742,7 @@ class Dispatcher:
             if task is None:
                 await self._end(agent, running)
                 return
-            await self._check_session_sign_in(agent, running, task)
+            await self.check_session_sign_in(agent, running, task)
             await self._work(agent, task, running, resume=True)
             return
         # (A host in trouble holds what would *start* here: a turn the harness is still running
@@ -1441,7 +1441,7 @@ class Dispatcher:
         next usable one when it is, or None and the earliest time one is back (62.12)."""
         return next_sign_in(self._harnesses, self._clock, agent, current)
 
-    async def _check_session_sign_in(
+    async def check_session_sign_in(
         self, agent: stored.Agent, session: stored.AgentSession, task: stored.Task
     ) -> None:
         """Refuse a session whose sign-in the agent may no longer use, with its reason on the
@@ -1484,7 +1484,7 @@ class Dispatcher:
         if model is None and sign_in is None:
             existing = await self._session_on(agent.name, task)
             if existing is not None:
-                await self._check_session_sign_in(agent, existing, task)
+                await self.check_session_sign_in(agent, existing, task)
                 if end_current and current is not None and current.id != existing.id:
                     await self._put_aside(agent, current, beside=task)
                 if existing.state is SessionState.WAITING:

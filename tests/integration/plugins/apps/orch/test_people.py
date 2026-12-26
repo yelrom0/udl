@@ -591,15 +591,41 @@ async def test_an_agent_or_chat_makes_an_agent_for_the_person_behind_it(
     app = await service.apps.get("orch")
     assert isinstance(app, Orch)
     alice_person = Principal(kind=PrincipalKind.USER, name="alice")
+    seed_token = current_principal.set(alice_person)
+    try:
+        await app.set_agent(
+            SetAgentRequest(
+                name="maker",
+                title="Maker",
+                runner="fake",
+                access=["agent-makes-agents"],
+            )
+        )
+    finally:
+        current_principal.reset(seed_token)
     for caller in (
-        Principal(kind=PrincipalKind.AGENT, name="maker", on_behalf_of=alice_person),
+        Principal(
+            kind=PrincipalKind.AGENT,
+            name="maker",
+            roles=("agent-makes-agents",),
+            on_behalf_of=alice_person,
+        ),
         Principal(kind=PrincipalKind.CHAT, name="chat", on_behalf_of=alice_person),
     ):
         token = current_principal.set(caller)
         try:
             made = await app.set_agent(
-                SetAgentRequest(name=f"doer-{caller.kind}", title="Doer", runner="fake")
+                SetAgentRequest(
+                    name=f"doer-{caller.kind}",
+                    title="Doer",
+                    like="maker",
+                    access=["agent-makes-agents"],
+                )
             )
+            with pytest.raises(NotAllowed):
+                await app.set_agent(
+                    SetAgentRequest(name=f"own-{caller.kind}", title="Own", runner="fake")
+                )
         finally:
             current_principal.reset(token)
         assert made.owner == "alice"

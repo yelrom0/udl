@@ -119,7 +119,11 @@ test("accepts a password invitation, signs out and in, replaces the second facto
 
 	await expect(page.getByRole("heading", { name: "You're in" })).toBeVisible();
 	const codes = await readRecoveryCodes(page);
-	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
+	// (The account page reads the account before it draws its heading; under a full parallel
+	// run that read can take longer than the default five seconds.)
+	await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible({
+		timeout: 15_000,
+	});
 	await expect(page.getByText(`@${handle}`)).toBeVisible();
 
 	await signOut(page);

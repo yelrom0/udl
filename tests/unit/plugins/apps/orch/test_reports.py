@@ -18,6 +18,8 @@ import pytest
 from pydantic import ValidationError
 
 # Local Imports
+from support.engine import databases, registry, settings
+from udl.config import Settings
 from udl.db.records import RecordQuery
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.records import (
@@ -31,9 +33,6 @@ from udl.plugins.apps.orch.records import (
 @pytest.fixture
 async def records(tmp_path: Path) -> AppRecords:
     """Orch's records over a fresh in-memory database."""
-    from support.engine import databases, registry, settings
-    from udl.config import Settings
-
     plugins = registry()
     config: Settings = settings(tmp_path)
     db = databases(config, plugins)
@@ -192,6 +191,7 @@ async def test_a_page_asks_the_database_for_only_its_page_and_a_count_without_te
     assert len(queries) == 1
     assert queries[0].limit == 10
     assert queries[0].offset == 0
+    assert queries[0].order_by == "at"
     assert queries[0].among == {"project": frozenset({"udl"})}
     assert len(counted) == 1
     assert counted[0].among == {"project": frozenset({"udl"})}

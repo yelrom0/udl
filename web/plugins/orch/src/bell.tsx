@@ -91,8 +91,7 @@ function Lines({
 								className="line-clamp-2 min-w-0 max-w-full text-sm [overflow-wrap:anywhere]"
 								title={one.title}
 							>
-								{one.kind !== "answer" && <span className="font-mono">{one.key}</span>}{" "}
-								{one.title}
+								<span className="font-mono">{one.key}</span> {one.title}
 							</span>
 							<span className="block min-w-0 max-w-full truncate text-xs opacity-60" title={place}>
 								{place}

@@ -445,6 +445,7 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 			return;
 		}
 		const clamped = Math.max(0, Math.min(count - 1, next));
+		setShowAll(false);
 		setState((was) => ({
 			...was,
 			index: clamped,
@@ -456,7 +457,7 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 		setDay("");
 		setShowAll(false);
 		if (state.until === null && state.reports.length > 0) {
-			setState((was) => ({ ...was, index: 0, newCount: 0 }));
+			go(0);
 			return;
 		}
 		void loadFirst(null);

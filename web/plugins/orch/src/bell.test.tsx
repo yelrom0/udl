@@ -377,37 +377,6 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		expect(screen.getAllByText("99+")).toHaveLength(2);
 	});
 
-	it("counts mention answers and links a task's answer to the task", async () => {
-		const fake = withWorkspaces(["alpha"], () => [
-			{ kind: "question", key: "Q-1", title: "A question", project: "udl" },
-			{
-				kind: "answer",
-				key: "29.1",
-				title: "Opus answered on 29.1",
-				project: "udl",
-				owner_kind: "task",
-			},
-			{
-				kind: "answer",
-				key: "Q-1",
-				title: "Sonnet answered on Q-1",
-				project: "udl",
-				owner_kind: "question",
-			},
-		]);
-		render(<Bell ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByLabelText("3 things wait on you")).toBeTruthy();
-		});
-		fireEvent.click(screen.getByLabelText("3 things wait on you"));
-		const links = screen.getAllByRole("link");
-		expect(links.some((one) => one.textContent?.includes("Opus answered on 29.1"))).toBe(true);
-		expect(links.some((one) => one.getAttribute("href") === "/ui/w/alpha/p/orch/tasks/29.1")).toBe(
-			true,
-		);
-		expect(screen.getByText(/Sonnet answered on Q-1/)).toBeTruthy();
-	});
-
 	it("opens the questions pop-out with only questions, blocking first, and All questions for the chosen project", async () => {
 		localStorage.setItem("udl.orch.project", "p3");
 		const fake = withWorkspaces(["alpha"], () => [
