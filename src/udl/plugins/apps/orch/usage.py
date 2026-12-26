@@ -156,6 +156,9 @@ class AgentUsage(BaseModel):
     """When its harness's quota is back, when its session says (27.7)."""
     state: UsageState = "ok"
     """Where its usage is: ok, low, or out."""
+    problem: str | None = None
+    """Why its provider could not be read, in one line, with where to set it; None when it
+    could be read."""
     all_time: AllTime = Field(default_factory=AllTime)
     """Its turns, tokens and cost over all its sessions (27.15)."""
     source: UsageSource = "none"
@@ -165,6 +168,8 @@ class AgentUsage(BaseModel):
     @property
     def line(self) -> str:
         """It as one line: `$3.36 of $8` or `412 of 1,000 requests left, resets 11:00`."""
+        if self.problem:
+            return self.problem
         if self.paid is not None and self.paid.left is not None:
             of = f" of ${self.paid.limit:,}" if self.paid.limit is not None else ""
             return f"${self.paid.left}{of} left"
@@ -250,10 +255,12 @@ async def usage_of(
     account_today: int | None = None,
     connection: str = "",
     allowance: int | None = None,
+    problem: str | None = None,
 ) -> AgentUsage:
     """`agent`'s usage (27.14): its paid key from `health` (25.3's `ProviderHealth.key`), or
     its free allowance counted from its sessions' `Usage` events today. Never raises: an agent
-    with nothing to measure is `ok` and says so.
+    with nothing to measure is `ok` and says so, unless its provider could not be read (27.17),
+    then `problem` says why and it is `out`.
 
     `account_today` is the account's free requests today across every agent (the allowance is
     one account's); None means this agent's own count, which is right when it is the only
@@ -262,7 +269,17 @@ async def usage_of(
     since = clock.now().astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     counts = await _counts(sessions, agent, since)
     limited = await _limited_until(sessions, agent, clock)
-    return await _row(agent, health, clock, counts, account_today, limited, connection, allowance)
+    return await _row(
+        agent,
+        health,
+        clock,
+        counts,
+        account_today,
+        limited,
+        connection,
+        allowance,
+        problem,
+    )
 
 
 async def usage_of_all(
@@ -272,6 +289,7 @@ async def usage_of_all(
     health: ProviderHealth | None = None,
     health_for: Mapping[str, ProviderHealth | None] | None = None,
     connection_for: Mapping[str, str] | None = None,
+    problem_for: Mapping[str, str] | None = None,
     allowance_for: Mapping[str, int | None] | None = None,
     sessions: SessionRecords | None = None,
     clock: Clock,
@@ -282,7 +300,7 @@ async def usage_of_all(
 
     `health` is the provider's answer for every agent; `health_for` gives a different one per
     provider prefix (an agent on another provider spends another account's key), and wins where
-    it has an entry."""
+    it has an entry; `problem_for` says why a provider could not be read (27.17)."""
     sessions = sessions or SessionRecords(records)
     since = clock.now().astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     sessions_by_agent = [await sessions.sessions(one.name) for one in agents]
@@ -305,6 +323,7 @@ async def usage_of_all(
         connection = (
             "" if connection_for is None else connection_for.get(provider_of(one.model), "")
         )
+        problem = None if problem_for is None else problem_for.get(provider_of(one.model)) or None
         out.append(
             await _row(
                 one,
@@ -315,6 +334,7 @@ async def usage_of_all(
                 limited,
                 connection,
                 None if allowance_for is None else allowance_for.get(one.name),
+                problem,
             )
         )
     return out
@@ -402,9 +422,11 @@ async def _row(
     limited: datetime | None,
     connection: str = "",
     allowance: int | None = None,
+    problem: str | None = None,
 ) -> AgentUsage:
     """One agent's row from its counts: the paid key, or the free allowance (the account's
-    `left`), plus its own turns and its session's limit.
+    `left`), plus its own turns and its session's limit. A provider that could not be read is
+    `out` with `problem` saying why (27.17).
 
     A free agent's `requests_today` is the provider's own count when it gives one (27.15), and
     the transcript's count otherwise; `source` says which."""
@@ -447,7 +469,8 @@ async def _row(
             cost=counts.all_cost,
         ),
         limited_until=limited,
-        state=_state_of(key, free, limited=limited is not None),
+        state="out" if problem is not None else _state_of(key, free, limited=limited is not None),
+        problem=problem,
         source=source,
     )
 

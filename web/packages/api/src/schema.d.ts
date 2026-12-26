@@ -5785,6 +5785,12 @@ export interface components {
             /** @description Its provider key's usage, for a paid model (None: a free one, or no provider). */
             paid?: components["schemas"]["KeyUsage"] | null;
             /**
+             * Problem
+             * @description Why its provider could not be read, in one line, with where to set it; None when it
+             *     could be read.
+             */
+            problem?: string | null;
+            /**
              * Requests Today
              * @description The requests its sessions sent today, whatever it runs.
              * @default 0

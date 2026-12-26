@@ -720,6 +720,8 @@ export interface AgentUsage {
 	readonly limited_until: string | null;
 	/** Where it is: `ok`, `low` (under a tenth left) or `out`. */
 	readonly state: string;
+	/** Why its provider could not be read, with where to set its key (null: it could be). */
+	readonly problem: string | null;
 }
 
 /** A model a harness can run on a host, as `orch_list_runners` sends it (25.11). */
@@ -1420,6 +1422,7 @@ export function usageOf(value: JsonValue | undefined): AgentUsage {
 		cost: asDecimal(row.cost),
 		limited_until: typeof row.limited_until === "string" ? row.limited_until : null,
 		state: asText(row.state),
+		problem: typeof row.problem === "string" && row.problem !== "" ? row.problem : null,
 	};
 }
 

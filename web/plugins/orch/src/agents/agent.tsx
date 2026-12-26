@@ -39,6 +39,7 @@ function saysUsage(usage: AgentUsage | null): usage is AgentUsage {
 	return (
 		usage !== null &&
 		(usageLineOf(usage) !== "" ||
+			(usage.problem !== null && usage.problem !== "") ||
 			usage.paid !== null ||
 			usage.free !== null ||
 			usage.requests_today > 0)

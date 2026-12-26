@@ -464,6 +464,29 @@ def test_the_provider_s_count_is_the_free_agent_s_own_and_a_paid_agent_keeps_its
     assert by["ernie-c"].free.left == ALLOWANCE_DEFAULT - 7
 
 
+def test_a_row_whose_provider_could_not_be_read_says_why_and_is_not_ok() -> None:
+    """(27.17: a problem with reading the provider is in the row's line and `problem`, with
+    where to set it, and the row is `out`, never `ok`.)"""
+    records = _records()
+    problem = "udl has no key for openrouter-ds-b; set it in AI, Add or change an AI provider"
+    rows = asyncio.run(
+        usage_of_all(
+            records,
+            [agent("deepseek-b", model="openrouter-ds-b/deepseek/chat")],
+            problem_for={"openrouter-ds-b": problem},
+            sessions=_sessions(records),
+            clock=clock(),
+        )
+    )
+
+    found = rows[0]
+    assert found.problem == problem
+    assert found.line == problem
+    assert "udl has no key for openrouter-ds-b" in found.line
+    assert "Add or change an AI provider" in found.line
+    assert found.state == "out"
+
+
 def test_the_all_time_totals_are_over_every_session() -> None:
     found = measured(
         usage_event(at=NOW - timedelta(days=1)),

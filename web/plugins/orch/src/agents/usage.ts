@@ -22,6 +22,9 @@ export function momentOf(at: string): string {
  * nothing to measure — a page says nothing rather than "nothing to measure".
  */
 export function usageLineOf(usage: AgentUsage): string {
+	if (usage.problem !== null && usage.problem !== "") {
+		return usage.problem;
+	}
 	if (usage.limited_until !== null) {
 		const until = momentOf(usage.limited_until);
 		if (until !== "") {
@@ -43,7 +46,7 @@ export function usageLineOf(usage: AgentUsage): string {
 /** The colour of what is left: plain when fine, a warning when low, an error when out (udl
  * reports a harness's own limit as `out`, whatever its key or allowance still has). */
 export function usageToneOf(usage: AgentUsage): string {
-	if (usage.state === "out") {
+	if ((usage.problem !== null && usage.problem !== "") || usage.state === "out") {
 		return "text-error";
 	}
 	if (usage.state === "low") {

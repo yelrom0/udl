@@ -1984,6 +1984,9 @@ class Orch(AppPlugin[OrchSettings]):
             OrderedDict()
         )
         """GitHub's answers for references (45.22), kept a few minutes and a bounded number."""
+        self._provider_problems: dict[str, str] = {}
+        """The last problem logged for each provider connection (27.17): the same problem is
+        logged once, and again only after the provider was fine or the problem changed."""
 
     @property
     def harnesses(self) -> Harnesses:
@@ -3091,12 +3094,13 @@ class Orch(AppPlugin[OrchSettings]):
             shapes = [
                 as_shape(Agent, one) for one in await stored.AgentRecords(self.records).agents()
             ]
-            health_for, connection_for = await self._provider_healths(service, shapes)
+            health_for, connection_for, problem_for = await self._provider_healths(service, shapes)
             rows = await usage_of_all(
                 self.records,
                 shapes,
                 health_for=health_for,
                 connection_for=connection_for,
+                problem_for=problem_for,
                 allowance_for={one.name: allowance_of(self.settings, one.model) for one in shapes},
                 clock=self.clock,
             )
@@ -3114,12 +3118,13 @@ class Orch(AppPlugin[OrchSettings]):
         if not agents:
             return UsageList()
         shapes = [as_shape(Agent, one) for one in sorted(agents, key=lambda one: one.name)]
-        health_for, connection_for = await self._provider_healths(service, shapes)
+        health_for, connection_for, problem_for = await self._provider_healths(service, shapes)
         rows = await usage_of_all(
             self.records,
             shapes,
             health_for=health_for,
             connection_for=connection_for,
+            problem_for=problem_for,
             allowance_for={one.name: allowance_of(self.settings, one.model) for one in shapes},
             clock=self.clock,
         )
@@ -3204,26 +3209,33 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def _provider_healths(
         self, service: UDLService, agents: list[Agent]
-    ) -> tuple[dict[str, ProviderHealth | None], dict[str, str]]:
-        """The provider health and the udl connection name for each provider prefix the agents
-        name (27.14/27.15): one read per prefix, and the connection the key is named by."""
+    ) -> tuple[dict[str, ProviderHealth | None], dict[str, str], dict[str, str]]:
+        """The provider health, udl connection name and problem (27.17) for each provider prefix
+        the agents name (27.14/27.15): one read per prefix, and the connection the key is named
+        by."""
         health: dict[str, ProviderHealth | None] = {}
         connection: dict[str, str] = {}
+        problem: dict[str, str] = {}
         for prefix in sorted({provider_of(one.model) for one in agents}):
             found = await self._provider_health(service, model=prefix)
             health[prefix] = found[0] if found is not None else None
             connection[prefix] = found[1] if found is not None else ""
-        return health, connection
+            problem[prefix] = found[2] if found is not None else ""
+        return health, connection, problem
 
     async def _provider_health(
         self, service: UDLService, *, model: str = ""
-    ) -> tuple[ProviderHealth, str] | None:
+    ) -> tuple[ProviderHealth | None, str, str] | None:
         """The enabled AI provider connection's `health()` (27.14): what the account's key has.
         The connection is the one whose name is `model`'s provider prefix (`openrouter-ds-a/…`
         → `openrouter-ds-a`), else the one whose plugin is, else the first enabled one (a model
         with no prefix, or one that names no connection, runs the runner's default). None when
         udl has no provider set up, or it does not answer — a provider that is down is not this
-        call's failure (its own health operation says so)."""
+        call's failure (its own health operation says so).
+
+        When the connection cannot be read at all, its name and why (with where to set its key)
+        are returned so usage says so (27.17); the same problem of one connection is logged
+        once, and again only after it was fine or the problem changed."""
         connections = await service.db.list_records(AIProviderConnection, RecordQuery())
         connection = pick_connection(connections, provider_of(model))
         if connection is None:
@@ -3236,10 +3248,26 @@ class Orch(AppPlugin[OrchSettings]):
             )
             service.require_local_for(provider, options)
             made = provider(options, http=service.http, clock=self.clock)
-            return await made.health(), connection.name
+            health = await made.health()
+            if health.ok:
+                self._provider_problems.pop(connection.name, None)
+            return health, connection.name, ""
         except (UDLError, PluginError, ValidationError, SecretStoreError) as error:
-            log.warning("orch could not read the provider %s: %s", connection.plugin, error)
-            return None
+            problem = self._provider_problem(connection, error)
+            if self._provider_problems.get(connection.name) != problem:
+                log.warning("orch could not read the provider %s: %s", connection.name, problem)
+                self._provider_problems[connection.name] = problem
+            return None, connection.name, problem
+
+    def _provider_problem(self, connection: AIProviderConnection, error: Exception) -> str:
+        """Why `connection` could not be read (27.17), with where to set it: the secret store
+        having lost its key is said plainly; anything else keeps what udl said."""
+        text = str(error)
+        if isinstance(error, SecretStoreError) and "The secret store has no " in text:
+            why = f"udl has no key for {connection.name}"
+        else:
+            why = f"udl cannot read the provider {connection.name}: {text}"
+        return f"{why}; set it in AI, Add or change an AI provider"
 
     async def set_agent(self, request: SetAgentRequest) -> Agent:
         """Create or edit an agent, by its name: what is not given is kept, a new one needs a
@@ -7157,9 +7185,11 @@ class Orch(AppPlugin[OrchSettings]):
         if stored_agents is None:
             stored_agents = await agents.agents()
         shapes = [as_shape(agents_shape.Agent, one) for one in stored_agents]
-        health_for, connection_for = ({}, {})
+        health_for: dict[str, ProviderHealth | None] = {}
+        connection_for: dict[str, str] = {}
+        problem_for: dict[str, str] = {}
         if service is not None:
-            health_for, connection_for = await self._provider_healths(service, shapes)
+            health_for, connection_for, problem_for = await self._provider_healths(service, shapes)
         rows = {
             one.agent: one
             for one in await usage_of_all(
@@ -7167,6 +7197,7 @@ class Orch(AppPlugin[OrchSettings]):
                 shapes,
                 health_for=health_for or None,
                 connection_for=connection_for,
+                problem_for=problem_for,
                 allowance_for={one.name: allowance_of(self.settings, one.model) for one in shapes},
                 clock=self.clock,
             )
