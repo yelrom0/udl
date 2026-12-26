@@ -63,7 +63,7 @@ export function SuggestedPane({
 			{!(arrived?.suggestions ?? true) ? (
 				<output
 					aria-label="Reading the suggestions"
-					className="block min-h-24 rounded-xl bg-base-200/50"
+					className="min-h-24 rounded-xl bg-base-200/50 block"
 				/>
 			) : suggestions.length === 0 ? (
 				<p className="text-xs opacity-60">Nothing is ready to start.</p>
