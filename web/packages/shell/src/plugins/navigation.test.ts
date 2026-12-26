@@ -41,17 +41,17 @@ describe("a plugin's navigation", () => {
 
 	it("moves the router on a same-origin link, also inside a shadow root, and leaves others", () => {
 		const pushed: string[] = [];
-		anchorClicks({ push: (path: string) => pushed.push(path) }, "/ui");
+		anchorClicks({ push: (path: string) => pushed.push(path) }, "/ui/w/team-a");
 		const host = document.createElement("div");
 		const root = host.attachShadow({ mode: "open" });
 		const inside = document.createElement("a");
-		inside.href = "/ui/p/orch/tasks/29.2?x=1";
+		inside.href = "/ui/w/team-a/p/orch/tasks/29.2?x=1";
 		root.append(inside);
 		document.body.append(host);
 		inside.dispatchEvent(
 			new MouseEvent("click", { bubbles: true, composed: true, cancelable: true }),
 		);
-		expect(pushed).toEqual(["/ui/p/orch/tasks/29.2?x=1"]);
+		expect(pushed).toEqual(["/ui/w/team-a/p/orch/tasks/29.2?x=1"]);
 
 		const outside = document.createElement("a");
 		outside.href = "https://example.com/elsewhere";
@@ -65,8 +65,17 @@ describe("a plugin's navigation", () => {
 		document.body.append(blank);
 		blank.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 		expect(pushed).toHaveLength(1);
+		// (A link into another workspace is the browser's: the shell of this one does not take it.)
+		const elsewhere = document.createElement("a");
+		elsewhere.href = "/ui/w/team-b/p/orch/tasks/1.1";
+		document.body.append(elsewhere);
+		const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+		elsewhere.dispatchEvent(click);
+		expect(click.defaultPrevented).toBe(false);
+		expect(pushed).toHaveLength(1);
 		host.remove();
 		outside.remove();
 		blank.remove();
+		elsewhere.remove();
 	});
 });
