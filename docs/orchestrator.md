@@ -90,7 +90,7 @@ An agent or automation given `orch.agents` may create and change agents
 (`udl orch agents set --name trial --like deepseek-a --title "…" --max-open-tasks 1`), within the rights
 it holds itself. Without `orch.admin` it is bound: it may only use `like` on itself, one below it
 or one it made, may hand on only roles, projects and powers it holds, cannot change the machine,
-harness, model connection or limits beyond the example's, and is counted against
+harness, model connection or limits beyond the example's or its own and every maker above it, and is counted against
 `agents_per_maker` together with every agent, chat or automation above it in the `made_by` chain.
 An agent cannot edit, pause, resume or delete itself. `made_by` records `user:HANDLE`,
 `agent:NAME`, `chat:…` or `automation:NAME`; a person's own agents are not counted. Deleting a
