@@ -2,32 +2,137 @@
 operations show it to a person, and udl's read-only operations as model tools."""
 
 # System Imports
+from __future__ import annotations
+
+import asyncio
+import contextlib
 import json
 import logging
-from collections.abc import Awaitable, Callable
-from typing import Any
-
-# Package Imports
-from pydantic import BaseModel
+import shutil
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
+from uuid import uuid4
 
 # Local Imports
+from udl.config import data_dir
 from udl.db.models import JsonObject
+from udl.errors import UDLError
 from udl.people.grants import statements_for
 from udl.people.policy import evaluate
-from udl.people.principals import OWNER, PrincipalKind, current_principal
-from udl.people.principals import Principal as PeoplePrincipal
-from udl.plugins.ai.base import ToolSpec
+from udl.people.principals import OWNER, Principal, PrincipalKind, current_principal
+from udl.plugins.ai.base import ChatMessage, ChatRole, ToolCall, ToolSpec
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch import records as stored
-from udl.plugins.apps.orch.models import OwnerKind
+from udl.plugins.apps.orch.models import NoteKind, OwnerKind
+
+if TYPE_CHECKING:
+    from udl.core.service import UDLService
+    from udl.hosts.shell import HostShell
+    from udl.plugins.apps.base import AppRecords
+
+PeoplePrincipal = Principal
 
 log = logging.getLogger(__name__)
+
+
+class NoteLine(Protocol):
+    """What `item_detail` needs from a note, whichever reading operation returned it."""
+
+    author: str
+    note_kind: NoteKind
+    text: str
+
+
+MAX_TOOL_ROUNDS = 24
+"""How many model/tool rounds one answer may take before it is failed."""
 
 MAX_TOOL_TEXT = 20_000
 """How much of a tool's answer is given back to the model."""
 
+PROMPT_LIMIT = 30_000
+"""How much of an item's text is given to the model as its prompt."""
 
-async def principal_for(service: Any, records: Any, who: str) -> PeoplePrincipal | None:
+
+@dataclass(frozen=True)
+class ToolCallStarted:
+    """A tool call the model asked for, about to run."""
+
+    call: ToolCall
+
+
+@dataclass(frozen=True)
+class ToolCallFinished:
+    """A tool call's answer, as the message to give back to the model."""
+
+    call: ToolCall
+    failed: bool
+    message: ChatMessage
+
+
+async def tool_call_messages(
+    calls: Sequence[ToolCall],
+    call_tool: Callable[[str, JsonObject], Awaitable[tuple[str, bool]]],
+    cancelled: Callable[[], bool],
+) -> AsyncIterator[ToolCallStarted | ToolCallFinished]:
+    """Run the model's tool calls in order, stopping when `cancelled` says so, and give each
+    one's answer as a tool message (bad arguments are an error message, not a crash)."""
+    for call in calls:
+        if cancelled():
+            raise asyncio.CancelledError
+        yield ToolCallStarted(call)
+        if call.arguments_error is not None:
+            failed = True
+            content = json.dumps({"error": call.arguments_error})
+        else:
+            text, failed = await call_tool(call.name, call.arguments)
+            content = text if not failed else json.dumps({"error": text})
+        yield ToolCallFinished(
+            call=call,
+            failed=failed,
+            message=ChatMessage(role=ChatRole.TOOL, content=content, tool_call_id=call.id),
+        )
+
+
+async def temporary_folder(
+    service: UDLService | None, host: str, *, kind: str, prefix: str, what: str
+) -> tuple[str, HostShell | None]:
+    """An empty folder of udl's own on `host`, under udl's temporary folder (`kind` names its
+    use, `prefix` its name): its path and, on another host, the shell to remove it with."""
+    if not host or host == "local":
+        folder = data_dir() / "tmp" / kind / uuid4().hex
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return str(folder), None
+    if service is None:
+        raise UDLError(f"Could not make a folder for the {what} on host {host!r}")
+    shell = await service.hosts.shell(host)
+    made = await shell.run(
+        [
+            "sh",
+            "-lc",
+            f'umask 077; mkdir -p "$HOME/.cache/udl/{kind}"; '
+            f'mktemp -d "$HOME/.cache/udl/{kind}/{prefix}-XXXXXX"',
+        ]
+    )
+    lines = [line.strip() for line in made.stdout.splitlines() if line.strip()]
+    folder = lines[-1] if lines else ""
+    if not folder.startswith("/"):
+        raise UDLError(f"Could not make a folder for the {what} on host {host!r}")
+    return folder, shell
+
+
+async def remove_folder(folder: str, shell: HostShell | None) -> None:
+    """Remove a temporary folder on its own host."""
+    if shell is None:
+        shutil.rmtree(folder, ignore_errors=True)
+        return
+    with contextlib.suppress(Exception):
+        await shell.run(["rm", "-rf", "--", folder], check=False)
+
+
+async def principal_for(
+    service: UDLService, records: AppRecords, who: str
+) -> PeoplePrincipal | None:
     """The principal of `who` (a person or an agent), as mentions and chats run them."""
     if not who:
         return None
@@ -37,12 +142,12 @@ async def principal_for(service: Any, records: Any, who: str) -> PeoplePrincipal
             return OWNER
         from udl.plugins.apps.orch import name_rewrite
 
-        workspace = getattr(service, "workspace", None)
-        hub = getattr(service, "hub_db", None)
+        workspace = service.workspace
+        hub = service.hub_db
         if hub is None:
             return PeoplePrincipal(kind=PrincipalKind.USER, name=handle, workspace=workspace)
         user, role = await name_rewrite.member_of(hub, workspace or "default", handle)
-        if user is None:
+        if user is None or not name_rewrite.may_act(user, role):
             return None
         return PeoplePrincipal(
             kind=PrincipalKind.USER,
@@ -63,25 +168,60 @@ async def principal_for(service: Any, records: Any, who: str) -> PeoplePrincipal
         name=agent.name,
         role=str(agent.role),
         on_behalf_of=owner,
-        workspace=getattr(service, "workspace", None),
+        workspace=service.workspace,
     )
 
 
-async def readable(service: Any, principal: PeoplePrincipal | None, project: str) -> bool:
-    """Whether `principal` may read `project` now."""
+async def principal_may(
+    service: UDLService, principal: PeoplePrincipal | None, permission: str, resource: str
+) -> bool:
+    """Whether `principal` holds `permission` on `resource` now."""
     if principal is None:
         return False
     try:
         statements = await statements_for(
             principal,
-            getattr(service, "workspace", None),
-            hub=getattr(service, "hub_db", None),
-            db=getattr(service, "db", None),
-            registry=getattr(service, "registry", None),
+            service.workspace,
+            hub=service.hub_db,
+            db=service.db,
+            registry=service.registry,
         )
     except Exception:  # noqa: BLE001 - (a person gone is no longer allowed)
         return False
-    return evaluate(statements, "orch.read", f"project:{project}").allowed
+    return evaluate(statements, permission, resource).allowed
+
+
+async def principal_may_mention_harness(
+    service: UDLService, principal: PeoplePrincipal | None
+) -> bool:
+    """Whether `principal` may mention a harness's model: what starting a chat with it needs
+    (`orch.write` on the workspace, and `orch_list_runners` as that operation allows)."""
+    if not await principal_may(service, principal, "orch.write", "workspace"):
+        return False
+    return await principal_may(service, principal, "orch.read", "workspace")
+
+
+async def may_mention_harness(service: UDLService, records: AppRecords, who: str) -> bool:
+    """Whether `who`, looked up fresh now, may mention a harness's model."""
+    principal = await principal_for(service, records, who)
+    return await principal_may_mention_harness(service, principal)
+
+
+async def readable(service: UDLService, principal: PeoplePrincipal | None, project: str) -> bool:
+    """Whether `principal` may read `project` now."""
+    return await principal_may(service, principal, "orch.read", f"project:{project}")
+
+
+async def may(
+    service: UDLService,
+    records: AppRecords,
+    who: str,
+    permission: str,
+    resource: str,
+) -> bool:
+    """Whether `who` (looked up fresh now) holds `permission` on `resource`."""
+    principal = await principal_for(service, records, who)
+    return await principal_may(service, principal, permission, resource)
 
 
 def project_of(item: str) -> str:
@@ -113,7 +253,12 @@ def _fit(spec: str, notes_text: str, budget: int | None) -> tuple[str, str]:
 
 
 async def item_detail(
-    service: Any, records: Any, who: str, item: str, *, budget: int | None = None
+    service: UDLService,
+    records: AppRecords,
+    who: str,
+    item: str,
+    *,
+    budget: int | None = None,
 ) -> str:
     """The item and its thread as udl reads it now for `who`, through its reading operations
     (best effort: an item the person may not read, or one that is gone, is empty)."""
@@ -133,7 +278,7 @@ async def item_detail(
         head = ""
         status = ""
         spec = ""
-        notes: list[Any] = []
+        notes: list[NoteLine] = []
         if kind is OwnerKind.TASK:
             info = await service.call("orch_get_task", {"project": project, "key": key})
             found = getattr(info, "task", None)
@@ -179,10 +324,7 @@ async def item_detail(
         if notes:
             lines: list[str] = []
             for one in notes[-20:]:
-                author = getattr(one, "author", "")
-                note_kind = getattr(one, "note_kind", "")
-                text = getattr(one, "text", "")
-                lines.append(f"- {author} ({note_kind}): {text[:2000]}")
+                lines.append(f"- {one.author} ({one.note_kind}): {one.text[:2000]}")
             notes_text = "Thread:\n" + "\n".join(lines)
         spec, notes_text = _fit(spec, notes_text, budget)
         sections = [head]
@@ -200,7 +342,7 @@ async def item_detail(
 
 
 def reading_tools(
-    service: Any,
+    service: UDLService,
     who: Callable[[], Awaitable[PeoplePrincipal | None]],
     *,
     refused: str = "The person who asked can no longer read this project",
@@ -239,10 +381,7 @@ def reading_tools(
             return str(error) or type(error).__name__, True
         finally:
             current_principal.reset(token)
-        if isinstance(result, BaseModel):
-            text = result.model_dump_json(by_alias=True)
-        else:
-            text = json.dumps(result, default=str)
+        text = result.model_dump_json(by_alias=True)
         if len(text) > MAX_TOOL_TEXT:
             text = text[:MAX_TOOL_TEXT] + "…"
         return text, False
