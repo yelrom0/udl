@@ -106,7 +106,7 @@ export function HeaderPopout({ id, label, panelLabel, badge, icon, children }: H
 				{badge > 0 && (
 					<span
 						aria-hidden="true"
-						className="badge badge-xs badge-error absolute -top-0.5 -right-0.5 px-1 leading-none"
+						className="badge badge-xs badge-error absolute top-0 right-0 px-1 leading-none"
 					>
 						{shown}
 					</span>

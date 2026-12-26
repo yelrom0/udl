@@ -39,7 +39,7 @@ async function mockWaiting(
 			json: { workspaces: ["default", LONG_WORKSPACE, "broken"] },
 		}),
 	);
-	await page.route("**/plugins/orch/orch_waiting*", async (route) => {
+	await page.route("**/plugins/orch/waiting*", async (route) => {
 		const workspace = route.request().headers()["x-udl-workspace"] ?? "default";
 		const got = answer(workspace);
 		if (got === "failed") {
@@ -158,7 +158,7 @@ test("the header's height does not move when the numbers change from zero to 120
 	await page.route("**/session/workspaces", (route) =>
 		route.fulfill({ json: { workspaces: ["default"] } }),
 	);
-	await page.route("**/plugins/orch/orch_waiting*", async (route) => {
+	await page.route("**/plugins/orch/waiting*", async (route) => {
 		const lines =
 			mode === "none"
 				? []
