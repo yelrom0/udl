@@ -748,6 +748,157 @@ async def test_a_stream_closing_after_its_service_closed_still_writes_its_entry(
             await service.close()
 
 
+async def test_ten_streams_closing_at_once_on_a_closed_service_all_write_and_close_after(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import asyncio
+    import logging
+    from collections.abc import AsyncGenerator
+    from types import SimpleNamespace
+    from typing import Any
+
+    from fastapi.sse import ServerSentEvent
+
+    from udl.audit.chain import verify_database
+    from udl.interfaces import streams
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    caplog.set_level(logging.WARNING, logger="udl.audit.writer")
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+
+    async def authenticate(_request: object) -> None:
+        current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+
+    async def require(_service: object, _permission: str, _resource: str) -> None:
+        return None
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+    request: Any = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+
+    def make_stream() -> AsyncGenerator[ServerSentEvent]:
+        async def source() -> AsyncGenerator[ServerSentEvent]:
+            yield ServerSentEvent(event="event", data="one")
+
+        return streams.guarded_stream(request, service, "events.read", source())
+
+    arrived = 0
+    all_here = asyncio.Event()
+    real_append = AuditLog.append
+
+    async def gated_append(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        nonlocal arrived
+        mine = arrived
+        arrived += 1
+        if arrived == 10:
+            all_here.set()
+        await asyncio.wait_for(all_here.wait(), timeout=2)
+        if mine != 0:
+            await asyncio.sleep(0.05)
+        return await real_append(self, entry)
+
+    opened = [make_stream() for _ in range(10)]
+    closed = False
+    try:
+        await asyncio.gather(*(anext(stream) for stream in opened))
+        await service.close()
+        closed = True
+        monkeypatch.setattr(AuditLog, "append", gated_append)
+
+        async def finish(stream: AsyncGenerator[ServerSentEvent]) -> None:
+            with pytest.raises(StopAsyncIteration):
+                await anext(stream)
+
+        await asyncio.gather(*(finish(stream) for stream in opened))
+        assert "Could not write the audit entry for stream.closed" not in caplog.text
+        assert not service.db.is_connected(service.db.primary)
+        await service.db.connect()
+        try:
+            entries = await AuditLog(service.db, "hub").entries()
+            report = await verify_database(service.db, "hub")
+        finally:
+            await service.db.close()
+        stream_entries = [one for one in entries if one.action.startswith("stream.")]
+        assert [one.action for one in stream_entries].count("stream.opened") == 10
+        assert [one.action for one in stream_entries].count("stream.closed") == 10
+        assert report.ok
+    finally:
+        for stream in opened:
+            await stream.aclose()
+        if not closed:
+            await service.close()
+
+
+async def test_a_closing_stream_leaves_the_database_open_when_the_service_reconnected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from collections.abc import AsyncGenerator
+    from types import SimpleNamespace
+    from typing import Any
+
+    from fastapi.sse import ServerSentEvent
+
+    from udl.interfaces import streams
+    from udl.people.principals import Principal, PrincipalKind, current_principal
+
+    harness = Harness(tmp_path, audit={"enabled": True})
+    service = harness.service()
+    await service.start()
+
+    async def authenticate(_request: object) -> None:
+        current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+
+    async def require(_service: object, _permission: str, _resource: str) -> None:
+        return None
+
+    monkeypatch.setattr(streams, "_authenticate_stream", authenticate)
+    monkeypatch.setattr(streams, "require_permission", require)
+    request: Any = SimpleNamespace(url=SimpleNamespace(path="/events/stream"))
+
+    async def source() -> AsyncGenerator[ServerSentEvent]:
+        yield ServerSentEvent(event="event", data="one")
+
+    stream = streams.guarded_stream(request, service, "events.read", source())
+    await anext(stream)
+    await service.close()
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    real_append = AuditLog.append
+
+    async def gated_append(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+        entered.set()
+        await asyncio.wait_for(release.wait(), timeout=2)
+        return await real_append(self, entry)
+
+    monkeypatch.setattr(AuditLog, "append", gated_append)
+    closing = asyncio.create_task(anext(stream))
+    reconnected = False
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await service.start()
+        reconnected = True
+        release.set()
+        with pytest.raises(StopAsyncIteration):
+            await closing
+        assert service.db.is_connected(service.db.primary)
+    finally:
+        release.set()
+        if not closing.done():
+            closing.cancel()
+            with pytest.raises((StopAsyncIteration, asyncio.CancelledError)):
+                await closing
+        await stream.aclose()
+        if reconnected:
+            await service.close()
+
+
 async def test_a_real_stream_with_ai_contents_off_writes_no_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
