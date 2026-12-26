@@ -38,9 +38,9 @@ def test_orch_offers_the_notes_operation() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert "add_note" in offered
-    assert offered["add_note"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        narrow="orch.work", resource=project_resource
-    )
+    assert offered["add_note"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
+    ) == OperationHints(narrow="orch.work", resource=project_resource)
     assert offered["add_note"].request is AddNoteRequest
     assert offered["add_note"].response is NoteInfo
     # (Its command is the one the card gives: `udl orch note <key> <text>`.)
