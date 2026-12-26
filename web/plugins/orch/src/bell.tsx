@@ -55,7 +55,7 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 				🔔{total > 0 && <span className="badge badge-sm badge-error">{total}</span>}
 			</button>
 			{open && (
-				<ul className="menu dropdown-content bg-base-200 rounded-box z-10 mt-2 max-h-[70vh] w-80 overflow-y-auto p-2 shadow">
+				<ul className="menu dropdown-content bg-base-200 rounded-box z-30 mt-2 max-h-[70vh] w-80 overflow-y-auto p-2 shadow max-sm:fixed max-sm:inset-x-2 max-sm:top-14 max-sm:mt-0 max-sm:w-auto">
 					{waiting.loaded && total === 0 && (
 						<li className="px-2 py-1 text-sm opacity-70">Nothing waits on you</li>
 					)}

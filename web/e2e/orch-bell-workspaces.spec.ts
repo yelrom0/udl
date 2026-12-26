@@ -45,7 +45,9 @@ async function seedIn(url: string, workspace: string, project: string): Promise<
 			blocking: true,
 		}),
 	});
-	expect(question.ok, await question.text()).toBe(true);
+	if (!question.ok) {
+		throw new Error(`ask answered ${question.status()}: ${await question.text()}`);
+	}
 	const answer = (await question.json()) as { key?: string };
 	expect(answer.key).toBeTruthy();
 	return answer.key ?? "";
@@ -79,7 +81,9 @@ test("a bell line from another workspace opens its question there with its proje
 		.poll(async () => await bell.getAttribute("aria-label"), { timeout: 15_000 })
 		.toMatch(/^[1-9]/);
 	await bell.click();
-	const link = page.getByRole("link", { name: new RegExp(`^${key}.*Across workspaces`) });
+	const link = page.getByRole("link", {
+		name: new RegExp(`^${key}.*Across workspaces ${workspace} › ${project}`),
+	});
 	await expect(link).toBeVisible();
 	await expect(link).toBeInViewport({ ratio: 1 });
 	await link.click();
