@@ -97,8 +97,8 @@ test("the Q&A page shows a question asked while it is open, answers it, and the 
 		.locator("li")
 		.filter({ has: page.getByRole("link", { name: open.key ?? "" }) });
 	await freeRow.getByRole("link", { name: "Which colour should a blocking card be?" }).click();
-	await page.getByLabel("Answer").fill("the blue one");
-	await page.getByRole("button", { name: "Answer" }).click();
+	await page.getByRole("textbox", { name: "Answer" }).fill("the blue one");
+	await page.getByRole("button", { name: "Answer", exact: true }).click();
 	await expect(page.getByText("the blue one")).toBeVisible();
 
 	// (And the decision is on the task, where an agent that comes back to it will read it: both

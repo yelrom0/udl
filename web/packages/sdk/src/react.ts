@@ -9,10 +9,10 @@
  */
 
 import type { ReactNode } from "react";
-import { createElement } from "react";
+import { createElement, useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import type { Mount, UIContext } from "./index";
+import type { Crumb, Mount, UIContext } from "./index";
 
 export type { FieldWidgetProps, FormValue, SchemaFormProps } from "./SchemaForm";
 export { SchemaForm } from "./SchemaForm";
@@ -42,4 +42,166 @@ export function react<P extends object>(Component: Component<P>): Mount<P> {
 			},
 		};
 	};
+}
+
+/** Whether the page is at a phone's width (below Tailwind's `sm` breakpoint). */
+function useNarrow(): boolean {
+	const [narrow, setNarrow] = useState(() =>
+		typeof window !== "undefined" && typeof window.matchMedia === "function"
+			? window.matchMedia("(max-width: 639px)").matches
+			: false,
+	);
+	useEffect(() => {
+		if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+			return;
+		}
+		const query = window.matchMedia("(max-width: 639px)");
+		const onChange = (): void => {
+			setNarrow(query.matches);
+		};
+		onChange();
+		query.addEventListener("change", onChange);
+		return () => {
+			query.removeEventListener("change", onChange);
+		};
+	}, []);
+	return narrow;
+}
+
+/**
+ * A page's breadcrumb (45.14): where the reader is, from the top down, and optionally the way
+ * back to the page before when it is not on the trail. On a phone it stays on one line: the
+ * middle crumbs shorten to `…` (each still opens on a tap), and long titles are cut with the
+ * full text in `title`. Never wider than the page.
+ */
+export function Breadcrumbs({
+	crumbs,
+	back,
+}: {
+	readonly crumbs: readonly Crumb[];
+	readonly back?: { readonly label: string; readonly href: string } | undefined;
+}) {
+	const narrow = useNarrow();
+	if (crumbs.length === 0 && back === undefined) {
+		return null;
+	}
+	const cut = (width: string): Record<string, string> => ({
+		display: "inline-block",
+		maxWidth: width,
+		overflow: "hidden",
+		textOverflow: "ellipsis",
+		whiteSpace: "nowrap",
+	});
+	const linkStyle = (width: string): Record<string, string> => ({
+		...cut(width),
+		color: "inherit",
+		textDecorationLine: "underline",
+		textUnderlineOffset: "2px",
+	});
+	const itemStyle: Record<string, string> = {
+		display: "flex",
+		alignItems: "center",
+		minWidth: "0",
+		flex: "0 1 auto",
+		maxWidth: "100%",
+	};
+	const entries: { key: string; content: ReactNode }[] = [];
+	if (back !== undefined) {
+		entries.push({
+			key: "back",
+			content: createElement(
+				"a",
+				{
+					href: back.href,
+					title: back.label,
+					style: linkStyle(narrow ? "100%" : "12rem"),
+				},
+				`← ${back.label}`,
+			),
+		});
+	}
+	for (const [index, crumb] of crumbs.entries()) {
+		const last = index === crumbs.length - 1;
+		const middle = !last && index > 0;
+		const text = crumb.label;
+		entries.push({
+			key: `${crumb.label} ${String(index)}`,
+			content:
+				crumb.href === undefined
+					? createElement(
+							"span",
+							{
+								"aria-current": "page",
+								title: text,
+								style: cut(narrow ? "100%" : "20rem"),
+							},
+							text,
+						)
+					: createElement(
+							"a",
+							{
+								href: crumb.href,
+								title: text,
+								"aria-label": text,
+								style: linkStyle(narrow ? "100%" : "16rem"),
+							},
+							middle && narrow ? "…" : text,
+						),
+		});
+	}
+	const items: ReactNode[] = entries.map((entry, index) =>
+		createElement(
+			"li",
+			{ key: entry.key, style: itemStyle },
+			...(index > 0
+				? [
+						createElement(
+							"span",
+							{
+								key: "separator",
+								"aria-hidden": "true",
+								style: {
+									flex: "none",
+									marginLeft: "0.35rem",
+									marginRight: "0.35rem",
+									opacity: 0.6,
+								},
+							},
+							"›",
+						),
+						entry.content,
+					]
+				: [entry.content]),
+		),
+	);
+	return createElement(
+		"nav",
+		{
+			"aria-label": "Breadcrumb",
+			style: {
+				minWidth: 0,
+				maxWidth: "100%",
+				overflow: "hidden",
+				fontSize: "0.875rem",
+				lineHeight: "1.25rem",
+				paddingBlock: "0.5rem",
+			},
+		},
+		createElement(
+			"ul",
+			{
+				style: {
+					display: "flex",
+					flexWrap: "nowrap",
+					alignItems: "center",
+					minWidth: 0,
+					maxWidth: "100%",
+					listStyle: "none",
+					margin: 0,
+					padding: 0,
+				},
+			},
+			items,
+		),
+	);
 }

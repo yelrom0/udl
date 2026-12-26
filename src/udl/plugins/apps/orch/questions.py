@@ -36,8 +36,10 @@ from udl.plugins.apps.orch import transitions
 from udl.plugins.apps.orch.events import (
     QUESTION_ANSWERED,
     QUESTION_ASKED,
+    QUESTION_CLOSED,
     QuestionAnswered,
     QuestionAsked,
+    QuestionClosed,
 )
 from udl.plugins.apps.orch.models import (
     BLOCKED,
@@ -324,7 +326,14 @@ async def escalate(
     return next(one for one in saved if isinstance(one, Question))
 
 
-async def close(questions: QuestionRecords, *, project: str, key: str, outcome: str) -> Question:
+async def close(
+    questions: QuestionRecords,
+    *,
+    project: str,
+    key: str,
+    outcome: str,
+    by: Principal | None = None,
+) -> Question:
     """Close the question called `key` with what was done about it instead. A task a blocking
     question left blocked stays blocked: closing is not answering.
 
@@ -335,9 +344,17 @@ async def close(questions: QuestionRecords, *, project: str, key: str, outcome: 
             f"{key!r} is already {found.state.value}",
             hint="Only an open question is closed.",
         )
-    return await questions.save_question(
+    who = (by.who if by is not None else "") or "human"
+    saved = await questions.save_question(
         found.model_copy(update={"state": QuestionState.CLOSED, "outcome": outcome})
     )
+    await _told(
+        questions,
+        QUESTION_CLOSED.name,
+        QuestionClosed(project=saved.project, question=saved.key, by=who),
+        key=f"question.closed:{saved.id}",
+    )
+    return saved
 
 
 async def named(questions: QuestionRecords, question: Question) -> list[_Named]:

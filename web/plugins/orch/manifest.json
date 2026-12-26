@@ -1,7 +1,7 @@
 {
 	"name": "orch",
 	"version": "0.1.0",
-	"sdk": "^1.1",
+	"sdk": "^1.2",
 	"entry": "index.js",
 	"styles": ["index.css"],
 	"isolation": "shadow",

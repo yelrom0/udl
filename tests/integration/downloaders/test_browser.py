@@ -10,6 +10,7 @@ persistent profile that keeps logins
 
 # System Imports
 import asyncio
+import threading
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -47,13 +48,18 @@ def browser(options: BrowserOptions) -> BrowserDownloader:
     return BrowserDownloader(options)
 
 
+_ASKED = threading.Event()
+
+
 @pytest.fixture
 def slow_server() -> Iterator[HTTPServer]:
     """A server whose /slow.html takes 10 seconds (on a thread of its own, so other requests
-    are not held up)."""
+    are not held up), and says when it was asked for it."""
+    _ASKED.clear()
     server = HTTPServer(threaded=True)
 
     def slow(_: Request) -> Response:
+        _ASKED.set()
         time.sleep(10)
         return Response("<p>at last</p>", mimetype="text/html")
 
@@ -232,7 +238,7 @@ async def test_cancelling_stops_a_page_that_is_loading(
     task = asyncio.create_task(
         browser.probe(ProbeContext(url=slow_server.url_for("/slow.html"), cancel=token))
     )
-    await asyncio.sleep(1)  # Chromium is up and waiting for the page
+    await asyncio.to_thread(_ASKED.wait, 20)  # Chromium asked for the page
 
     token.cancel()
     start = time.monotonic()

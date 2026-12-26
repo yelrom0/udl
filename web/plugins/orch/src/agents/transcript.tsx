@@ -57,7 +57,7 @@ export function Transcript({ said }: TranscriptProps) {
 		<ol aria-label="Transcript" className="flex flex-col gap-2 text-sm">
 			{runsOf(said).map((one, at) => (
 				<li className="flex flex-col gap-1" key={`${one.turn}-${at}`}>
-					{isRun(one) ? <Markdown text={one.text} /> : <SaidLine said={one} />}
+					{isRun(one) ? <Markdown compact text={one.text} /> : <SaidLine said={one} />}
 				</li>
 			))}
 		</ol>

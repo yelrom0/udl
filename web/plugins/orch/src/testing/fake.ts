@@ -12,7 +12,7 @@ interface Listener {
 /** A fake `UIContext`: its calls recorded, and its events publishable, for a store's tests. */
 export interface Fake {
 	ctx: UIContext;
-	readonly calls: { name: string; request: JsonObject }[];
+	readonly calls: { name: string; request: JsonObject; workspace?: string }[];
 	/** Where a page navigated to, in order (a filter written into the URL). */
 	navigations: string[];
 	/** What a page said in a toast, in order (a refusal, and why). */
@@ -25,6 +25,8 @@ export interface Fake {
 	yes: boolean;
 	emit(type: string, data?: JsonObject): void;
 	listeners(): number;
+	/** Where the page's live connection is now (`live`, `connecting`, `offline`). */
+	setConnection(connection: string): void;
 }
 
 /** The field `path` names in `event`, following its dots (`data.agent`). */
@@ -58,8 +60,10 @@ export function matches(filter: string | JsonObject, event: JsonObject): boolean
 
 /** A fake context whose `call` answers through `answer`, and whose events a test publishes. */
 export function fakeCtx(answer: Answer): Fake {
-	const calls: { name: string; request: JsonObject }[] = [];
+	const calls: { name: string; request: JsonObject; workspace?: string }[] = [];
 	const kept = new Set<Listener>();
+	let liveState: { connection: string } = { connection: "live" };
+	const liveListeners = new Set<(state: { connection: string }) => void>();
 	const fake: Fake = {
 		// (Filled in below, so the context's own callbacks can push onto these.)
 		ctx: undefined as unknown as UIContext,
@@ -78,6 +82,12 @@ export function fakeCtx(answer: Answer): Fake {
 			}
 		},
 		listeners: () => kept.size,
+		setConnection(connection) {
+			liveState = { connection };
+			for (const listener of [...liveListeners]) {
+				listener(liveState);
+			}
+		},
 	};
 	fake.ctx = {
 		api: null,
@@ -99,6 +109,11 @@ export function fakeCtx(answer: Answer): Fake {
 			}
 			return value;
 		},
+		callIn: async (workspace, name, request) => {
+			const body = request ?? {};
+			calls.push({ name, request: body, workspace });
+			return answer(name, body);
+		},
 		events: {
 			subscribe(filter, callback) {
 				const listener: Listener = { filter, heard: callback };
@@ -109,10 +124,24 @@ export function fakeCtx(answer: Answer): Fake {
 			},
 		},
 		theme: { mode: "light", name: "light", tokens: {}, onChange: () => () => {} },
-		stores: {},
+		stores: {
+			live: {
+				getState: () => liveState,
+				subscribe: (listener) => {
+					const one = listener as (state: { connection: string }) => void;
+					liveListeners.add(one);
+					return () => {
+						liveListeners.delete(one);
+					};
+				},
+			},
+		},
 		navigate: (to) => {
 			fake.navigations.push(to);
 		},
+		lastAddress: () => null,
+		cameFrom: () => null,
+		remember: () => {},
 		setNavCount: (route, count) => {
 			fake.navCounts.push({ route, count });
 		},

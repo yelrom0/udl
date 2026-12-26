@@ -7,7 +7,7 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useSyncExternalStore } from "react";
 import { asArray, asObject, asText, messageOf } from "../json";
-import { scopedKey } from "../workspace";
+import { openWorkspace, scopedKey } from "../workspace";
 
 /** Where the chosen project is kept, per workspace. */
 const KEY = "udl.orch.project";
@@ -32,9 +32,14 @@ export function selectedProject(): string {
 	}
 }
 
-/** Choose a project for this workspace (an empty name forgets the choice). */
-export function chooseProject(name: string): void {
-	const key = scopedKey(KEY);
+/** The key a workspace's chosen project is kept under (`default` keeps the plain key). */
+function projectKey(workspace: string | null): string {
+	return workspace === null || workspace === "default" ? KEY : `${KEY}:${workspace}`;
+}
+
+/** Choose a project for a named workspace (the one a link is about to open, 45.17). */
+export function chooseProjectIn(workspace: string, name: string): void {
+	const key = projectKey(workspace);
 	try {
 		if (name === "") {
 			localStorage.removeItem(key);
@@ -49,6 +54,11 @@ export function chooseProject(name: string): void {
 	for (const listener of listeners) {
 		listener();
 	}
+}
+
+/** Choose a project for this workspace (an empty name forgets the choice). */
+export function chooseProject(name: string): void {
+	chooseProjectIn(openWorkspace(), name);
 }
 
 /** Be told when the chosen project changes; the answer stops it. */

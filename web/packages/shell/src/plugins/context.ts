@@ -13,6 +13,7 @@ import type { UIPluginInfo } from "../stores/plugins";
 import { plugins, setNavCount } from "../stores/plugins";
 import { shownTheme, theme } from "../stores/theme";
 import { toast as say, toasts } from "../stores/toasts";
+import { cameFrom, lastAddress, recordNavigation, rememberTitle } from "../stores/visited";
 import { callOperation } from "./call";
 import { eventsOf } from "./events";
 
@@ -99,6 +100,8 @@ export function contextOf({ info, navigate }: ContextOptions): UIContext {
 		api,
 		call: (name: string, request?: JsonObject): Promise<JsonValue> =>
 			callOperation(name, request ?? {}),
+		callIn: (workspace: string, name: string, request?: JsonObject): Promise<JsonValue> =>
+			callOperation(name, request ?? {}, undefined, workspace),
 		events: eventsOf(),
 		get theme() {
 			return themeOf();
@@ -110,7 +113,13 @@ export function contextOf({ info, navigate }: ContextOptions): UIContext {
 			theme: storeOf(theme),
 			person: storeOf(person),
 		},
-		navigate,
+		navigate: (to) => {
+			recordNavigation(to);
+			navigate(to);
+		},
+		lastAddress,
+		cameFrom,
+		remember: rememberTitle,
 		setNavCount: (route, count) => {
 			setNavCount(info.name, route, count);
 		},
