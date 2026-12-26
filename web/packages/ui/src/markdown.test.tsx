@@ -475,12 +475,12 @@ describe("markdown edge cases", () => {
 		expect(headingsOf("<h3>No id</h3>")).toEqual([]);
 	});
 
-	it("skips inline code inside a link and leaves empty inline code alone", () => {
+	it("keeps inline code inside a link and leaves empty inline code alone", () => {
 		const { container } = render(
 			<Markdown inline text={"[`code`](https://example.com) and ` `"} />,
 		);
 		expect(container.querySelector("a code")?.className).toBe("udl-inline-code");
-		expect(container.querySelector("code:not(a code)")?.className).toContain("udl-inline-code");
+		expect(container.querySelector("code:not(a code)")?.className).toBe("udl-inline-code");
 	});
 
 	it("does nothing when copying without clipboard or with empty code", () => {

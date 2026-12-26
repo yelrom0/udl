@@ -68,7 +68,12 @@ describe("the Q&A page (29.7)", () => {
 		expect(within(asked).getByText("Which key?")).toBeTruthy();
 		const answered = screen.getByRole("region", { name: "Answered" });
 		expect(within(answered).getByText("Which colour?")).toBeTruthy();
-		expect(within(answered).getByText(/user:claude: The first one/)).toBeTruthy();
+		expect(
+			within(answered).getByText(
+				(_, element) =>
+					element?.tagName === "P" && element.textContent === "user:claude: The first one",
+			),
+		).toBeTruthy();
 		// (And the count says what there is, so a page left open is not read as nothing new.)
 		expect(screen.getByText("2 open")).toBeTruthy();
 	});

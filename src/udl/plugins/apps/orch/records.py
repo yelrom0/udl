@@ -109,6 +109,8 @@ from udl.plugins.apps.orch.models import (
     Key,
     LinkKind,
     ManagerVerdict,
+    Markdown,
+    MarkdownSpec,
     Mention,
     MentionState,
     MergePolicy,
@@ -120,8 +122,6 @@ from udl.plugins.apps.orch.models import (
     PullState,
     QuestionState,
     Size,
-    Markdown,
-    MarkdownSpec,
     Spec,
     State,
     Tag,
@@ -1014,7 +1014,7 @@ class GateJob(Record):
     """Where it is."""
     title: str = ""
     """The pull's title (empty for a check)."""
-    body: str = ""
+    body: Markdown = ""
     """The pull's body (empty for a check)."""
     queued_at: AwareDatetime
     """When it was queued."""

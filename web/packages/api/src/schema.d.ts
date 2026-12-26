@@ -5220,6 +5220,7 @@ export interface components {
             task?: string | null;
             /**
              * Text
+             * Format: markdown
              * @description What it says, as markdown (what to do, and why).
              * @default
              */
@@ -5418,6 +5419,7 @@ export interface components {
             reply_to?: string | null;
             /**
              * Text
+             * Format: markdown
              * @description The note, as markdown.
              */
             text: string;
@@ -5884,6 +5886,7 @@ export interface components {
         AnswerRequest: {
             /**
              * Answer
+             * Format: markdown
              * @description The answer.
              */
             answer: string;
@@ -6008,6 +6011,7 @@ export interface components {
             tasks?: string[];
             /**
              * Text
+             * Format: markdown
              * @description What it says, as markdown (what it needs to know, and why it cannot go on).
              * @default
              */
@@ -7063,6 +7067,7 @@ export interface components {
             key: string;
             /**
              * Outcome
+             * Format: markdown
              * @description What was done about it instead.
              */
             outcome: string;
@@ -8164,6 +8169,7 @@ export interface components {
             project: components["schemas"]["Name"];
             /**
              * Spec
+             * Format: markdown
              * @description Its spec, as markdown.
              * @default
              */
@@ -8758,6 +8764,7 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
             /**
              * Result
+             * Format: markdown
              * @description What came of it (written as a note on the task it is about).
              */
             result: string;
@@ -11896,6 +11903,7 @@ export interface components {
             author: string;
             /**
              * Text
+             * Format: markdown
              * @description What it says, as markdown.
              */
             text: string;
@@ -12179,6 +12187,7 @@ export interface components {
             note_kind: components["schemas"]["NoteKind"];
             /**
              * Text
+             * Format: markdown
              * @description What it says, as markdown.
              */
             text: string;
@@ -12207,6 +12216,7 @@ export interface components {
         MyTaskResponse: {
             /**
              * Feature Spec
+             * Format: markdown
              * @description The spec of the feature the task is part of (empty when there is no task).
              * @default
              */
@@ -12218,12 +12228,14 @@ export interface components {
             notes?: components["schemas"]["MyTaskNote"][];
             /**
              * Rules
+             * Format: markdown
              * @description The project's rules: the ground rules every agent on it is given.
              * @default
              */
             rules: string;
             /**
              * Spec
+             * Format: markdown
              * @description The task's own spec.
              * @default
              */
@@ -12306,6 +12318,7 @@ export interface components {
             runs?: components["schemas"]["MentionRunInfo"][];
             /**
              * Text
+             * Format: markdown
              * @description What it says, as markdown.
              */
             text: string;
@@ -13033,6 +13046,7 @@ export interface components {
             containerfile?: string | null;
             /**
              * Description
+             * Format: markdown
              * @description What it is, in a line or two.
              * @default
              */
@@ -13078,6 +13092,7 @@ export interface components {
             review_bot?: string | null;
             /**
              * Rules
+             * Format: markdown
              * @description The ground rules, as markdown, given to every agent on this project.
              * @default
              */
@@ -13625,6 +13640,7 @@ export interface components {
             task?: string | null;
             /**
              * Text
+             * Format: markdown
              * @description What it says, as markdown.
              * @default
              */
@@ -14049,6 +14065,7 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
             /**
              * Text
+             * Format: markdown
              * @description What it says, as markdown.
              */
             text: string;
@@ -14363,6 +14380,7 @@ export interface components {
             status: components["schemas"]["ReviewStatus"];
             /**
              * Text
+             * Format: markdown
              * @description What the item is, as the bot wrote it (its status word left out).
              */
             text: string;
@@ -14386,6 +14404,7 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
             /**
              * Reasons
+             * Format: markdown
              * @description Why, as markdown: what it checked, or the changes it wants.
              * @default
              */
@@ -14426,6 +14445,7 @@ export interface components {
             project: components["schemas"]["Name"];
             /**
              * Reasons
+             * Format: markdown
              * @description Why.
              * @default
              */
@@ -15892,6 +15912,7 @@ export interface components {
             task?: string | null;
             /**
              * Text
+             * Format: markdown
              * @description What it says, as markdown.
              * @default
              */
@@ -16867,6 +16888,7 @@ export interface components {
         Split: {
             /**
              * Spec
+             * Format: markdown
              * @description Its spec, as markdown.
              * @default
              */
@@ -17590,6 +17612,7 @@ export interface components {
             size?: ("S" | "M" | "L" | "XL") | null;
             /**
              * Spec
+             * Format: markdown
              * @description Its spec, as markdown (its card, when it was imported).
              * @default
              */

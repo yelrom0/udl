@@ -1952,11 +1952,11 @@ class MyTaskResponse(_Model):
 
     task: QueueEntry | None = None
     """The task it is in progress on, or the first on its queue; None when there is none."""
-    feature_spec: Spec = ""
+    feature_spec: MarkdownSpec = ""
     """The spec of the feature the task is part of (empty when there is no task)."""
-    spec: Spec = ""
+    spec: MarkdownSpec = ""
     """The task's own spec."""
-    rules: Spec = ""
+    rules: MarkdownSpec = ""
     """The project's rules: the ground rules every agent on it is given."""
     notes: list[MyTaskNote] = Field(default_factory=list[MyTaskNote])
     """The task's notes, oldest first."""
@@ -2029,7 +2029,7 @@ class ReviewItem(_Model):
 
     number: str = ""
     """Its number in the comment (`1`, or empty for a row without one)."""
-    text: str
+    text: Markdown
     """What the item is, as the bot wrote it (its status word left out)."""
     status: ReviewStatus = ReviewStatus.OPEN
     """Where it is; anything but `fixed` keeps the pull from being ready."""
@@ -2112,7 +2112,7 @@ class Reviewed(_Model):
     """The commit it is about."""
     verdict: ManagerVerdict
     """What the manager says."""
-    reasons: str = ""
+    reasons: Markdown = ""
     """Why."""
     state: State | None = None
     """Where the task is after it: `in_progress` when a merger asked changes of a ready pull
@@ -2634,7 +2634,7 @@ class SetProjectRequest(_Model):
     """The project's name (what it is found, and set, by)."""
     title: Title | None = None
     """How it is shown (needed when it is a new project)."""
-    description: str | None = None
+    description: Markdown | None = None
     """What it is, in a line or two."""
     merge: MergePolicy | None = None
     """Who merges a ready PR (O-D3)."""

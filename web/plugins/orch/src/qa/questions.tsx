@@ -1,6 +1,7 @@
 import { Card } from "../inbox/cards";
 import { Pinned, type QuestionProps, QuestionRow, threadOf } from "../inbox/questions";
 import { KeyLink } from "../keyLink";
+import { Markdown } from "../markdown";
 import type { Question } from "../model";
 
 /**
@@ -26,7 +27,7 @@ export function AnsweredRow({ question }: { readonly question: Question }) {
 					{question.answered_by !== null && question.answered_by !== ""
 						? `${question.answered_by}: `
 						: ""}
-					{outcome}
+					<Markdown inline text={outcome} />
 				</p>
 			)}
 		</li>

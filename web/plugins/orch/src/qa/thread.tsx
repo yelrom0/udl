@@ -102,7 +102,9 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 			)}
 
 			{question.outcome !== null && question.outcome !== "" && (
-				<p className="text-sm opacity-80">{`Closed: ${question.outcome}`}</p>
+				<p className="text-sm opacity-80">
+					Closed: <Markdown ctx={ctx} inline project={project} text={question.outcome} />
+				</p>
 			)}
 
 			{open &&

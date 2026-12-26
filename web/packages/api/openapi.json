@@ -805,6 +805,7 @@
           "result": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -836,7 +837,7 @@
           "text": {
             "default": "",
             "description": "What it says, as markdown (what to do, and why).",
-            "maxLength": 2000,
+            "format": "markdown",
             "title": "Text",
             "type": "string"
           },
@@ -1152,6 +1153,7 @@
           },
           "text": {
             "description": "The note, as markdown.",
+            "format": "markdown",
             "maxLength": 100000,
             "title": "Text",
             "type": "string"
@@ -1880,6 +1882,7 @@
         "properties": {
           "answer": {
             "description": "The answer.",
+            "format": "markdown",
             "title": "Answer",
             "type": "string"
           },
@@ -2097,7 +2100,7 @@
           "text": {
             "default": "",
             "description": "What it says, as markdown (what it needs to know, and why it cannot go on).",
-            "maxLength": 2000,
+            "format": "markdown",
             "title": "Text",
             "type": "string"
           },
@@ -4154,6 +4157,7 @@
           },
           "outcome": {
             "description": "What was done about it instead.",
+            "format": "markdown",
             "title": "Outcome",
             "type": "string"
           },
@@ -6227,6 +6231,7 @@
           "spec": {
             "default": "",
             "description": "Its spec, as markdown.",
+            "format": "markdown",
             "maxLength": 100000,
             "title": "Spec",
             "type": "string"
@@ -7383,6 +7388,7 @@
           },
           "result": {
             "description": "What came of it (written as a note on the task it is about).",
+            "format": "markdown",
             "title": "Result",
             "type": "string"
           }
@@ -12871,6 +12877,7 @@
           },
           "text": {
             "description": "What it says, as markdown.",
+            "format": "markdown",
             "title": "Text",
             "type": "string"
           }
@@ -13311,6 +13318,7 @@
           },
           "text": {
             "description": "What it says, as markdown.",
+            "format": "markdown",
             "title": "Text",
             "type": "string"
           }
@@ -13358,6 +13366,7 @@
           "feature_spec": {
             "default": "",
             "description": "The spec of the feature the task is part of (empty when there is no task).",
+            "format": "markdown",
             "maxLength": 100000,
             "title": "Feature Spec",
             "type": "string"
@@ -13373,6 +13382,7 @@
           "rules": {
             "default": "",
             "description": "The project's rules: the ground rules every agent on it is given.",
+            "format": "markdown",
             "maxLength": 100000,
             "title": "Rules",
             "type": "string"
@@ -13380,6 +13390,7 @@
           "spec": {
             "default": "",
             "description": "The task's own spec.",
+            "format": "markdown",
             "maxLength": 100000,
             "title": "Spec",
             "type": "string"
@@ -13524,6 +13535,7 @@
           },
           "text": {
             "description": "What it says, as markdown.",
+            "format": "markdown",
             "maxLength": 100000,
             "title": "Text",
             "type": "string"
@@ -14782,6 +14794,7 @@
           "description": {
             "default": "",
             "description": "What it is, in a line or two.",
+            "format": "markdown",
             "title": "Description",
             "type": "string"
           },
@@ -14862,6 +14875,7 @@
           "rules": {
             "default": "",
             "description": "The ground rules, as markdown, given to every agent on this project.",
+            "format": "markdown",
             "title": "Rules",
             "type": "string"
           },
@@ -15521,7 +15535,7 @@
           "body": {
             "anyOf": [
               {
-                "maxLength": 2000,
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -15672,6 +15686,7 @@
           "answer": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -15729,6 +15744,7 @@
           "outcome": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -15764,7 +15780,7 @@
           "text": {
             "default": "",
             "description": "What it says, as markdown.",
-            "maxLength": 2000,
+            "format": "markdown",
             "title": "Text",
             "type": "string"
           },
@@ -16547,6 +16563,7 @@
           },
           "text": {
             "description": "What it says, as markdown.",
+            "format": "markdown",
             "title": "Text",
             "type": "string"
           }
@@ -17111,6 +17128,7 @@
           },
           "text": {
             "description": "What the item is, as the bot wrote it (its status word left out).",
+            "format": "markdown",
             "title": "Text",
             "type": "string"
           }
@@ -17158,6 +17176,7 @@
           "reasons": {
             "default": "",
             "description": "Why, as markdown: what it checked, or the changes it wants.",
+            "format": "markdown",
             "title": "Reasons",
             "type": "string"
           },
@@ -17213,6 +17232,7 @@
           "reasons": {
             "default": "",
             "description": "Why.",
+            "format": "markdown",
             "title": "Reasons",
             "type": "string"
           },
@@ -19758,7 +19778,7 @@
           "text": {
             "default": "",
             "description": "What it says, as markdown.",
-            "maxLength": 2000,
+            "format": "markdown",
             "title": "Text",
             "type": "string"
           },
@@ -20426,6 +20446,7 @@
           "spec": {
             "anyOf": [
               {
+                "format": "markdown",
                 "maxLength": 100000,
                 "type": "string"
               },
@@ -20681,6 +20702,7 @@
           "description": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -20754,6 +20776,7 @@
           "rules": {
             "anyOf": [
               {
+                "format": "markdown",
                 "type": "string"
               },
               {
@@ -21334,6 +21357,7 @@
           "spec": {
             "anyOf": [
               {
+                "format": "markdown",
                 "maxLength": 100000,
                 "type": "string"
               },
@@ -21982,6 +22006,7 @@
           "spec": {
             "default": "",
             "description": "Its spec, as markdown.",
+            "format": "markdown",
             "maxLength": 100000,
             "title": "Spec",
             "type": "string"
@@ -23289,6 +23314,7 @@
           "spec": {
             "default": "",
             "description": "Its spec, as markdown (its card, when it was imported).",
+            "format": "markdown",
             "maxLength": 100000,
             "title": "Spec",
             "type": "string"
