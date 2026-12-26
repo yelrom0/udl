@@ -148,7 +148,7 @@ person's or a reviewer's mark, never an agent's own.
 
 A supervisor may write a **report** — a markdown summary of what is going on (up to 16 KiB) — for
 the project's dashboard: `udl orch report --text "..."` (MCP `orch_report`, with an optional
-`period_from`/`period_to`). `udl orch reports` lists them newest first, one project or every project
+`period_from`/`period_to`). `udl orch reports` lists them newest first by `at`, one project or every project
 the caller may read whole (`--project`, `--limit` up to 100, `--offset`, `--until`; the answer also
 has `newer` and `oldest_at` for the dashboard's date field); `udl orch reports rm <id>` deletes
 one, by its author or somebody who may write to its project. Reports are immutable; a new report
@@ -163,7 +163,7 @@ works on. Its **token** is what it calls udl with, and its role decides what it 
 | Role | What it may call |
 | --- | --- |
 | `implementer` | Its own work: read its task, note, link, ask, block, push, follow its pull, say it is ready, merge its own pull where the project allows it. Nothing that changes udl's setup |
-| `manager` | An implementer's work, plus what it does for its reports: the powers it is given — `assign`, `answer`, `review`, `plan` — each within its own subtree |
+| `manager` | An implementer's work, plus what it does for its reports: the powers it is given — `assign`, `answer`, `review`, `plan`, `agents` — each within its own subtree |
 | `reviewer` | Every `orch_*` operation that is not admin, and nothing outside `orch` |
 
 Anything else is refused, whatever a prompt, a bot's comment or a CI log says. What an agent is
@@ -172,6 +172,18 @@ given in its worktree is a token and udl's MCP endpoint: it never gets `git push
 An agent's tasks are its **queue**: `udl orch queue add 12.1 --agent claude`. A paused agent is
 dispatched nothing (`udl orch agents pause`), a stopped session stays stopped, and `udl orch agents
 send` types into a session that is running.
+
+### Agents that make agents
+
+An agent or automation given `orch.agents` may create and change agents
+(`udl orch agents set trial --like deepseek-a --title "…" --max-open-tasks 1`), within the rights
+it holds itself. Without `orch.admin` it is bound: it may only use `like` on itself, one below it
+or one it made, may hand on only roles, projects and powers it holds, cannot change the machine,
+harness, model connection or limits beyond the example's, and is counted against
+`agents_per_maker` together with every agent, chat or automation above it in the `made_by` chain.
+An agent cannot edit, pause, resume or delete itself. `made_by` records `user:HANDLE`,
+`agent:NAME`, `chat:…` or `automation:NAME`; a person's own agents are not counted. Deleting a
+maker passes what it made to its own maker. A hub admin or the server's owner is not bound.
 
 ### Sessions and the dispatcher
 

@@ -34,6 +34,7 @@ from udl.plugins.apps.orch.models import Principal as Actor
 from udl.plugins.apps.orch.records import (
     Agent,
     AgentRecords,
+    AgentReport,
     AgentSession,
     Feature,
     FeatureRecords,
@@ -90,6 +91,8 @@ async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, UUID]]:
         await projects.save_project(
             Project(name="other", title="OtherProject", merge=MergePolicy.HUMAN, rules="Rules.")
         )
+        await records.save(AgentReport(project="udl", author="user:owner", text="MineReport"))
+        await records.save(AgentReport(project="other", author="user:owner", text="HiddenReport"))
         features = FeatureRecords(records)
         await features.save_feature(Feature(project="udl", key="26", title="MineFeature"))
         await features.save_feature(Feature(project="udl", key="27", title="HiddenFeature"))
@@ -160,6 +163,8 @@ async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, UUID]]:
                 statements=[
                     Statement(effect="allow", permissions=("*",), resources=("feature:udl/26",)),
                     Statement(effect="allow", permissions=("*",), resources=("agent:*",)),
+                    Statement(effect="allow", permissions=("*",), resources=("project:udl",)),
+                    Statement(effect="deny", permissions=("*",), resources=("feature:udl/27",)),
                 ],
             )
         )
@@ -227,7 +232,7 @@ async def test_every_filtering_operation_hides_what_the_caller_cannot_read(
             for word in FORBIDDEN:
                 if word in shown:
                     leaks.append(f"{op.name} showed {word!r}")
-            if "Mine" not in shown and op.name != "orch_reports":
+            if "Mine" not in shown:
                 leaks.append(f"{op.name} showed nothing of feature 26")
         assert not leaks, "\n".join(leaks)
     finally:

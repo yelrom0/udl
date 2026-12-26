@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { RouteProps } from "@udl/ui-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Forecast, SeriesPoint } from "../model";
+import { chooseProject, setProjectCount } from "../stores/project";
 import { fakeCtx, settle } from "../testing/fake";
 import { plot } from "./burnUp";
 import { ProgressPage } from "./progress";
@@ -14,6 +15,9 @@ const NOW = new Date("2026-11-27T12:00:00Z");
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	vi.setSystemTime(NOW);
+	localStorage.clear();
+	chooseProject("udl");
+	setProjectCount(0);
 });
 
 afterEach(() => {
@@ -133,10 +137,11 @@ function drawn(search: Record<string, string> = {}) {
 	return fake;
 }
 
-/** The page, read once. */
+/** The page, read once (the project first, then its progress). */
 async function read(): Promise<void> {
-	await settle();
-	await settle();
+	for (let turn = 0; turn < 4; turn += 1) {
+		await settle();
+	}
 }
 
 describe("the progress page (29.11)", () => {
@@ -287,16 +292,7 @@ describe("the progress page (29.11)", () => {
 		);
 		// (The shell navigates by drawing the page again with the new URL, which is what the
 		// second change is made from.)
-		const { rerender } = render(view({}));
-		await read();
-
-		fireEvent.change(screen.getByLabelText("Project"), { target: { value: "other" } });
-		await read();
-		expect(fake.navigations.at(-1)).toBe(
-			"/p/orch/progress?project=other&range=6w&series=merged,scope,forecast",
-		);
-
-		rerender(view({ project: "other" }));
+		const { rerender } = render(view({ project: "other" }));
 		await read();
 		fireEvent.change(screen.getByLabelText("Range"), { target: { value: "2w" } });
 		await read();
@@ -329,12 +325,12 @@ describe("the progress page (29.11)", () => {
 		expect(fake.calls.at(-1)?.request).toEqual({ project: "other", all: true });
 	});
 
-	it("reads the project and range the URL names", async () => {
+	it("reads the project and range the URL names, with no project menu of its own", async () => {
 		const fake = drawn({ project: "other", range: "all" });
 		await read();
 
 		expect(fake.calls.at(-1)?.request).toEqual({ project: "other", all: true });
-		expect((screen.getByLabelText("Project") as HTMLSelectElement).value).toBe("other");
+		expect(screen.queryByLabelText("Project")).toBeNull();
 		expect((screen.getByLabelText("Range") as HTMLSelectElement).value).toBe("all");
 	});
 
@@ -362,17 +358,9 @@ describe("the progress page (29.11)", () => {
 
 	it("opens a day's list of what was merged, with links, and says when a day is empty", async () => {
 		const fake = fakeCtx((name, request) => {
-			if (name !== "orch_progress") {
-				return ANSWERS[name] as never;
-			}
-			const base = { ...(ANSWERS.orch_progress as object), project: request.project };
-			if (typeof request.day !== "string") {
-				return base as never;
-			}
-			if (request.day === "2026-11-14") {
-				return {
-					...base,
-					day: {
+			if (name === "orch_progress_day") {
+				if (request.day === "2026-11-14") {
+					return {
 						day: "2026-11-14",
 						points: 5,
 						tasks: [
@@ -393,10 +381,14 @@ describe("the progress page (29.11)", () => {
 								merged_at: "2026-11-14T13:00:00Z",
 							},
 						],
-					},
-				} as never;
+					} as never;
+				}
+				return { day: request.day, points: 0, tasks: [] } as never;
 			}
-			return { ...base, day: { day: request.day, points: 0, tasks: [] } } as never;
+			if (name !== "orch_progress") {
+				return ANSWERS[name] as never;
+			}
+			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
 		});
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
 		await read();
@@ -427,23 +419,35 @@ describe("the progress page (29.11)", () => {
 		expect(within(empty).getByText("Nothing was merged on this day.")).toBeTruthy();
 	});
 
-	it("says it is reading, and then says what a read failed with", async () => {
+	it("says it is reading when nothing is there after a moment", async () => {
+		const fake = fakeCtx(() => new Promise(() => {}));
+		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
+		expect(screen.queryByText("Reading the progress…")).toBeNull();
+		expect(await screen.findByText("Reading the progress…")).toBeTruthy();
+	});
+
+	it("says what a read failed with", async () => {
 		const fake = fakeCtx(() => {
 			throw new Error("udl is not answering");
 		});
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
-		expect(screen.getByText("Reading the progress…")).toBeTruthy();
 		await read();
-
 		expect(screen.getByText("udl is not answering")).toBeTruthy();
 	});
 
 	it("says there is nothing to show when udl has no project", async () => {
-		const fake = fakeCtx(() => ({ projects: [] }) as never);
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [] } as never;
+			}
+			throw new Error(`should not be asked: ${name}`);
+		});
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
 		await read();
 
 		expect(screen.getByText("No project yet, so there is nothing to measure.")).toBeTruthy();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByText("There is no project to work in yet.")).toBeNull();
 	});
 
 	it("takes the last six weeks when the URL names a range it does not know", async () => {
@@ -459,11 +463,11 @@ describe("the progress page (29.11)", () => {
 
 	it("shows the error when a day's list could not be read, with the day named", async () => {
 		const fake = fakeCtx((name, request) => {
+			if (name === "orch_progress_day") {
+				throw new Error("udl is not answering");
+			}
 			if (name !== "orch_progress") {
 				return ANSWERS[name] as never;
-			}
-			if (typeof request.day === "string") {
-				throw new Error("udl is not answering");
 			}
 			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
 		});
@@ -494,21 +498,23 @@ describe("the progress page (29.11)", () => {
 		let answerDay14: ((value: never) => void) | undefined;
 		let answerDay13: ((value: never) => void) | undefined;
 		const fake = fakeCtx((name, request) => {
+			if (name === "orch_progress_day") {
+				if (request.day === "2026-11-14") {
+					return new Promise<never>((done) => {
+						answerDay14 = done;
+					});
+				}
+				if (request.day === "2026-11-13") {
+					return new Promise<never>((done) => {
+						answerDay13 = done;
+					});
+				}
+				return { day: request.day, points: 0, tasks: [] } as never;
+			}
 			if (name !== "orch_progress") {
 				return ANSWERS[name] as never;
 			}
-			const base = { ...(ANSWERS.orch_progress as object), project: request.project };
-			if (request.day === "2026-11-14") {
-				return new Promise<never>((done) => {
-					answerDay14 = done;
-				});
-			}
-			if (request.day === "2026-11-13") {
-				return new Promise<never>((done) => {
-					answerDay13 = done;
-				});
-			}
-			return base as never;
+			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
 		});
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
 		await read();
@@ -526,15 +532,9 @@ describe("the progress page (29.11)", () => {
 		});
 		fireEvent.click(svg, { clientX: xOf("2026-11-14") });
 		fireEvent.click(svg, { clientX: 40 });
-		answerDay13?.({
-			project: "udl",
-			day: { day: "2026-11-13", points: 0, tasks: [] },
-		} as never);
+		answerDay13?.({ day: "2026-11-13", points: 0, tasks: [] } as never);
 		await read();
-		answerDay14?.({
-			project: "udl",
-			day: { day: "2026-11-14", points: 0, tasks: [] },
-		} as never);
+		answerDay14?.({ day: "2026-11-14", points: 0, tasks: [] } as never);
 		await read();
 
 		expect(screen.getByLabelText("Merged on 13 Nov")).toBeTruthy();
@@ -543,14 +543,9 @@ describe("the progress page (29.11)", () => {
 
 	it("drops a day's list when the range changes", async () => {
 		const fake = fakeCtx((name, request) => {
-			if (name !== "orch_progress") {
-				return ANSWERS[name] as never;
-			}
-			const base = { ...(ANSWERS.orch_progress as object), project: request.project };
-			if (request.day === "2026-11-14") {
-				return {
-					...base,
-					day: {
+			if (name === "orch_progress_day") {
+				if (request.day === "2026-11-14") {
+					return {
 						day: "2026-11-14",
 						points: 5,
 						tasks: [
@@ -563,10 +558,14 @@ describe("the progress page (29.11)", () => {
 								merged_at: "2026-11-14T12:00:00Z",
 							},
 						],
-					},
-				} as never;
+					} as never;
+				}
+				return { day: request.day, points: 0, tasks: [] } as never;
 			}
-			return base as never;
+			if (name !== "orch_progress") {
+				return ANSWERS[name] as never;
+			}
+			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
 		});
 		const view = (search: Record<string, string>) => (
 			<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={search} />
@@ -597,20 +596,23 @@ describe("the progress page (29.11)", () => {
 	it("drops a day's list when the project changes, even if its answer arrives later", async () => {
 		let answerDay: ((value: never) => void) | undefined;
 		const fake = fakeCtx((name, request) => {
+			if (name === "orch_progress_day") {
+				if (request.day === "2026-11-14") {
+					return new Promise<never>((done) => {
+						answerDay = done;
+					});
+				}
+				return { day: request.day, points: 0, tasks: [] } as never;
+			}
 			if (name !== "orch_progress") {
 				return ANSWERS[name] as never;
-			}
-			if (request.day === "2026-11-14") {
-				return new Promise<never>((done) => {
-					answerDay = done;
-				});
 			}
 			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
 		});
 		const view = (search: Record<string, string>) => (
 			<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={search} />
 		);
-		const { rerender } = render(view({}));
+		const { rerender } = render(view({ range: "2w" }));
 		await read();
 		const svg = screen.getByLabelText("The burn-up's lines");
 		vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
@@ -627,13 +629,11 @@ describe("the progress page (29.11)", () => {
 		fireEvent.click(svg, { clientX: xOf("2026-11-14") });
 		rerender(view({ project: "other" }));
 		await read();
-		answerDay?.({
-			project: "udl",
-			day: { day: "2026-11-14", points: 0, tasks: [] },
-		} as never);
+		answerDay?.({ day: "2026-11-14", points: 0, tasks: [] } as never);
 		await read();
 
 		expect(screen.queryByLabelText("Merged on 14 Nov")).toBeNull();
+		expect((screen.getByLabelText("Range") as HTMLSelectElement).value).toBe("6w");
 	});
 
 	it("keeps the last series ticked and disabled so the address never has none", async () => {

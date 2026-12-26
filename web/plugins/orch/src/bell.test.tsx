@@ -293,6 +293,36 @@ describe("the bell across workspaces", () => {
 			screen.getAllByRole("link").filter((one) => one.textContent?.includes("Action ")),
 		).toHaveLength(30);
 	});
+
+	it("counts mention answers and links a task's answer to the task", async () => {
+		const fake = withWorkspaces(["alpha"], () => [
+			{
+				kind: "answer",
+				key: "29.1",
+				title: "Opus answered",
+				project: "udl",
+				owner_kind: "task",
+				since: "2026-11-30T00:00:00Z",
+			},
+			{
+				kind: "answer",
+				key: "Q-1",
+				title: "Sonnet answered on Q-1",
+				project: "udl",
+				owner_kind: "question",
+				since: "2026-11-30T00:00:00Z",
+			},
+		]);
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByLabelText("2 things wait on you")).toBeTruthy();
+		});
+		fireEvent.click(screen.getByLabelText("2 things wait on you"));
+		const taskLink = screen.getByRole("link", { name: /29\.1/ });
+		expect(taskLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/tasks/29.1");
+		const questionLink = screen.getByRole("link", { name: /Sonnet answered on Q-1/ });
+		expect(questionLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-1");
+	});
 });
 
 describe("45.28 the bell and questions icons, and the pop-out that lets long text out", () => {
@@ -345,37 +375,6 @@ describe("45.28 the bell and questions icons, and the pop-out that lets long tex
 		});
 		expect(screen.getByLabelText("120 things wait on you")).toBeTruthy();
 		expect(screen.getAllByText("99+")).toHaveLength(2);
-	});
-
-	it("counts mention answers and links a task's answer to the task", async () => {
-		const fake = withWorkspaces(["alpha"], () => [
-			{ kind: "question", key: "Q-1", title: "A question", project: "udl" },
-			{
-				kind: "answer",
-				key: "29.1",
-				title: "Opus answered on 29.1",
-				project: "udl",
-				owner_kind: "task",
-			},
-			{
-				kind: "answer",
-				key: "Q-1",
-				title: "Sonnet answered on Q-1",
-				project: "udl",
-				owner_kind: "question",
-			},
-		]);
-		render(<Bell ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.getByLabelText("3 things wait on you")).toBeTruthy();
-		});
-		fireEvent.click(screen.getByLabelText("3 things wait on you"));
-		const links = screen.getAllByRole("link");
-		expect(links.some((one) => one.textContent?.includes("Opus answered on 29.1"))).toBe(true);
-		expect(links.some((one) => one.getAttribute("href") === "/ui/w/alpha/p/orch/tasks/29.1")).toBe(
-			true,
-		);
-		expect(screen.getByText(/Sonnet answered on Q-1/)).toBeTruthy();
 	});
 
 	it("opens the questions pop-out with only questions, blocking first, and All questions for the chosen project", async () => {

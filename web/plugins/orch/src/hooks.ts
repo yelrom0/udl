@@ -60,7 +60,15 @@ export function useReading(nothing: boolean, delay = 150): boolean {
 const NO_QUESTIONS: QuestionsState = { project: "", questions: null, error: null };
 
 /** The agents' page before it is read. */
-const NO_AGENTS: AgentsState = { items: [], usage: [], loaded: false, error: null, refused: false };
+const NO_AGENTS: AgentsState = {
+	items: [],
+	usage: [],
+	loaded: false,
+	error: null,
+	refused: false,
+	canMake: true,
+	canAdmin: true,
+};
 
 /** An agent's page before it is read. */
 const NO_AGENT: AgentState = {
@@ -153,8 +161,8 @@ export function boardKeptKey(project: string): string {
 }
 
 /** The kept key of the progress page. */
-export function progressKeptKey(project: string, since: string): string {
-	return `progress:${project}:${since}`;
+export function progressKeptKey(project: string, range: string): string {
+	return `progress:${project}:${range}`;
 }
 
 /** The kept key of the agents page. */
@@ -257,24 +265,35 @@ export function useBoard(ctx: UIContext, project = "", ready = true): Refreshabl
 
 /** The progress page before it is read. */
 const NO_PROGRESS: ProgressState = {
-	projects: [],
 	project: "",
 	report: null,
 	loaded: false,
 	error: null,
+	refused: false,
 };
+
+/** An idle progress store, before the page knows its project. */
+function idleProgress(project: string): Loaded<ProgressState> {
+	return {
+		store: createStore<ProgressState>(() => ({ ...NO_PROGRESS, project })),
+		refresh: async () => {},
+		stop: () => {},
+	};
+}
 
 /** A project's progress (29.11): its burn-up, forecast, features and learned hours. */
 export function useProgress(
 	ctx: UIContext,
 	project: string,
 	range: string,
+	ready = true,
 ): Refreshable<ProgressState> {
 	const make = useCallback(
-		(one: UIContext) => progressStore(one, project, range),
-		[project, range],
+		(one: UIContext, start?: ProgressState) =>
+			ready ? progressStore(one, project, range, start) : idleProgress(project),
+		[project, range, ready],
 	);
-	return useLoaded(ctx, make, NO_PROGRESS);
+	return useLoaded(ctx, make, NO_PROGRESS, ready ? progressKeptKey(project, range) : "");
 }
 
 /** What a page that works in a project has: the project, the visible ones, and any refusal. */
@@ -554,8 +573,8 @@ export function warmPage(ctx: UIContext, to: string, project: string): void {
 	if (path.endsWith("/board")) {
 		warmKept(ctx, boardKeptKey(project), NO_BOARD, (start) => boardStore(ctx, project, start));
 	} else if (path.endsWith("/progress")) {
-		warmKept(ctx, progressKeptKey(project, ""), NO_PROGRESS, () =>
-			progressStore(ctx, project, "6w"),
+		warmKept(ctx, progressKeptKey(project, "6w"), NO_PROGRESS, (start) =>
+			progressStore(ctx, project, "6w", start),
 		);
 	} else if (path.endsWith("/inbox") || path.endsWith("/merge") || path.endsWith("/actions")) {
 		warmKept(ctx, inboxKeptKey(undefined, project), NO_INBOX, (start) =>

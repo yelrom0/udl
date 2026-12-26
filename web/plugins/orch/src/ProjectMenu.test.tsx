@@ -152,8 +152,8 @@ describe("the project menu (45.12)", () => {
 		],
 		[
 			"progress",
-			"/ui/w/acme/p/orch/progress?since=2026-11-13&project=alpha",
-			"/p/orch/progress?since=2026-11-13&project=zebra",
+			"/ui/w/acme/p/orch/progress?range=2w&series=merged,forecast&project=alpha",
+			"/p/orch/progress?range=2w&series=merged%2Cforecast&project=zebra",
 		],
 	])("keeps the %s page's own filters when choosing another project", async (_name, at, to) => {
 		window.history.replaceState(null, "", at);
@@ -167,7 +167,7 @@ describe("the project menu (45.12)", () => {
 		window.history.replaceState(
 			null,
 			"",
-			"/ui/w/acme/p/orch/progress?feature=F-1&day=2026-11-13&session=s-1&project=alpha",
+			"/ui/w/acme/p/orch/progress?feature=F-1&day=2026-11-13&session=s-1&since=2026-11-13&project=alpha",
 		);
 		const fake = drawn();
 		fireEvent.click(await screen.findByRole("button", { name: "alpha" }));

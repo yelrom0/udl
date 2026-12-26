@@ -18,6 +18,7 @@ import type { Registry } from "../plugins/registry";
 import { contributed, shellRegistry } from "../plugins/shell";
 import { PluginSlot } from "../plugins/slot";
 import { ask } from "../stores/confirms";
+import { currentWorkspace, workspacePath } from "../workspace";
 import { jsonObject, saidBy } from "./run";
 import { SchemaForm } from "./SchemaForm";
 import { SigningKey } from "./SigningKey";
@@ -307,6 +308,7 @@ function ConnectForm({
 				integration: plugin.name,
 				name,
 				reconnect: false,
+				return_to: workspacePath(currentWorkspace(), "/accounts"),
 				...(access.length > 0 ? { access } : {}),
 				...(accounts.connect.length > 1 && isConnectMethod(method) ? { method } : {}),
 				...(tokensWanted && Object.keys(tokens).length > 0 ? { tokens: strings(tokens) } : {}),

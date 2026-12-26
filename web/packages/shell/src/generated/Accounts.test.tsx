@@ -8,7 +8,7 @@
  * and the ways an integration offers when it offers more than one.
  */
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { components } from "@udl/api";
 import { FakeUdl } from "@udl/api/testing";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -201,10 +201,43 @@ describe("an integration's accounts", () => {
 				integration: "gmail",
 				name: "work",
 				reconnect: false,
+				return_to: "/ui/w/default/accounts",
 				access: ["read", "send"],
 				tokens: { refresh_token: "s3cret" },
 			}),
 		);
+	});
+
+	it("sends the browser back to the accounts page of the workspace it is in", async () => {
+		try {
+			for (const workspace of ["b", "a"]) {
+				window.history.replaceState({}, "", `/ui/w/${workspace}/p/github/`);
+				const fake = draw(
+					plugin({
+						name: "github",
+						accounts: { connect: ["tokens"], access_levels: [], options_schema: {} },
+					}),
+				);
+				fake.handle("list_accounts", () => ({ accounts: [] }));
+				fake.handle("connect_account", () => ({
+					account: account("github", "work"),
+					authorization_url: null,
+				}));
+
+				await screen.findByText("No accounts yet.");
+				fireEvent.change(screen.getByLabelText("Name"), { target: { value: "work" } });
+				fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+				await waitFor(() =>
+					expect(fake.calls.find((call) => call.id === "connect_account")?.body).toMatchObject({
+						return_to: `/ui/w/${workspace}/accounts`,
+					}),
+				);
+				cleanup();
+			}
+		} finally {
+			window.history.replaceState({}, "", "/");
+		}
 	});
 
 	it("draws the tokens udl says an account takes, with how each is shown (29.9)", async () => {
@@ -253,6 +286,7 @@ describe("an integration's accounts", () => {
 				integration: "gmail",
 				name: "work",
 				reconnect: false,
+				return_to: "/ui/w/default/accounts",
 				access: ["read"],
 				tokens: { token: "ghp_x" },
 			}),
@@ -281,6 +315,7 @@ describe("an integration's accounts", () => {
 				integration: "gmail",
 				name: "work",
 				reconnect: false,
+				return_to: "/ui/w/default/accounts",
 			}),
 		);
 	});
@@ -440,6 +475,7 @@ describe("an integration's accounts", () => {
 				integration: "gmail",
 				name: "work",
 				reconnect: false,
+				return_to: "/ui/w/default/accounts",
 				access: ["read"],
 				method: "tokens",
 			}),
@@ -507,6 +543,7 @@ describe("an integration's accounts", () => {
 				integration: "github",
 				name: "work",
 				reconnect: false,
+				return_to: "/ui/w/default/accounts",
 				method: "tokens",
 			}),
 		);
@@ -541,6 +578,7 @@ describe("an integration's accounts", () => {
 				integration: "gmail",
 				name: "work",
 				reconnect: false,
+				return_to: "/ui/w/default/accounts",
 				access: ["read"],
 				options: { label: "inbox" },
 			}),

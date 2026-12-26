@@ -81,35 +81,35 @@ async def test_every_operation_that_changes_something_writes_one_audit_entry(
         await service.close()
 
 
-async def test_a_browser_only_operation_refused_outside_a_browser_is_recorded(
+async def test_a_browser_only_operation_called_with_a_token_leaves_a_refused_entry(
     tmp_path: Path,
 ) -> None:
-    from dataclasses import replace
-
     from udl.people.principals import Principal, PrincipalKind, current_principal
+    from udl.plugins.integrations.github.plugin import GitHubIntegration
+    from udl.plugins.registry import INTEGRATIONS
 
     harness = Harness(tmp_path, audit={"enabled": True})
+    harness.registry.register(INTEGRATIONS, GitHubIntegration)
     service = harness.service()
     await service.start()
-    original = service.operations.get("get_config")
-    browser_op = replace(
-        original,
-        name="browser_thing",
-        hints=original.hints.model_copy(update={"browser_only": True}),
-    )
-    service.operations.add(browser_op)
-    who = Principal(kind=PrincipalKind.AGENT, name="bot")
-    token = current_principal.set(who)
     try:
-        before = len(await _entries(service))
-        with pytest.raises(NotAllowed, match="browser"):
-            await service.call("browser_thing", browser_op.request.model_construct())
-        after = await _entries(service)
-        assert len(after) == before + 1
-        assert after[-1].action == "browser_thing"
-        assert after[-1].outcome is AuditOutcome.REFUSED
+        who = Principal(
+            kind=PrincipalKind.USER,
+            name="alice",
+            scopes=frozenset({"read", "write", "admin"}),
+        )
+        token = current_principal.set(who)
+        try:
+            with pytest.raises(NotAllowed, match="is done in a browser"):
+                await service.call("github_make_signing_key", {})
+        finally:
+            current_principal.reset(token)
+        entries = [
+            entry for entry in await _entries(service) if entry.action == "github_make_signing_key"
+        ]
+        assert len(entries) == 1
+        assert entries[0].outcome is AuditOutcome.REFUSED
     finally:
-        current_principal.reset(token)
         await service.close()
 
 
