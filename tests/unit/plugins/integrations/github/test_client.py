@@ -322,6 +322,20 @@ async def test_the_pulls_are_read_a_page_at_a_time(client: GitHubClient, gh: Fak
     assert last is None
 
 
+async def test_branch_and_ref_are_quoted_in_github_paths(
+    client: GitHubClient, gh: FakeGitHub
+) -> None:
+    gh.set_branch(REPO, "feat/a b", "abc1234", ["a.py"])
+
+    branch = await client.get_branch(REPO, "feat/a b")
+    paths = await client.list_paths(REPO, "feat/a b")
+
+    assert branch.name == "feat/a b"
+    assert [entry.path for entry in paths.tree] == ["a.py"]
+    assert f"GET /repos/{REPO}/branches/feat/a%20b" in gh.calls
+    assert f"GET /repos/{REPO}/git/trees/feat/a%20b?recursive=1" in gh.calls
+
+
 async def test_a_pull_s_base_is_changed(client: GitHubClient, gh: FakeGitHub) -> None:
     found = await client.update_pull(REPO, 7, base="develop")
 

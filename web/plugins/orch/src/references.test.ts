@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { findReferences, ownHref, referencesOf, wholeCandidate } from "./references";
+import { describe, expect, it, vi } from "vitest";
+import {
+	findReferences,
+	laterOf,
+	linkReferences,
+	ownHref,
+	referencesOf,
+	requestReferences,
+	wholeCandidate,
+} from "./references";
+import { fakeCtx } from "./testing/fake";
 import { setProjectCount } from "./stores/project";
 
 function refsOf(text: string): readonly string[] {
@@ -102,6 +111,134 @@ describe("references in a text (45.22)", () => {
 				review: "approve",
 			},
 		]);
+	});
+
+	it("reads which refs were left for later", () => {
+		expect([...laterOf({ refs: [], later: ["https://github.com/a/b/pull/1", ""] })]).toEqual([
+			"https://github.com/a/b/pull/1",
+		]);
+	});
+
+	it("asks udl and GitHub in separate calls, in pieces of 200", async () => {
+		vi.useFakeTimers();
+		try {
+			const fake = fakeCtx((name, request) => {
+				if (name !== "orch_references") {
+					return {};
+				}
+				const refs = Array.isArray(request.refs) ? request.refs : [];
+				return {
+					project: "udl",
+					refs: refs.map((ref) => ({
+						ref,
+						kind: "task",
+						key: String(ref),
+						title: "",
+						state: "open",
+						url: `udl:task/udl/${String(ref)}`,
+						project: "udl",
+					})),
+				};
+			});
+			const udlRefs = Array.from({ length: 201 }, (_, index) => `45.${String(index + 1)}`);
+			const githubRef = "https://github.com/acme/widgets/pull/7";
+			const pending = requestReferences(fake.ctx, "udl", "", [...udlRefs, githubRef]);
+			await vi.advanceTimersByTimeAsync(100);
+			const found = await pending;
+			expect(found.size).toBe(202);
+			const asked = fake.calls.filter((call) => call.name === "orch_references");
+			expect(asked).toHaveLength(3);
+			expect(asked.map((call) => (call.request.refs as string[]).length).sort()).toEqual([
+				1, 1, 200,
+			]);
+			const github = asked.find(
+				(call) => (call.request.refs as string[]).includes(githubRef) === true,
+			);
+			expect(github?.request.refs).toEqual([githubRef]);
+			const askedUdl = asked
+				.filter((call) => call !== github)
+				.flatMap((call) => call.request.refs as string[])
+				.sort();
+			expect(askedUdl).toEqual([...udlRefs].sort());
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("asks a later ref again after a minute, not as not there", async () => {
+		vi.useFakeTimers();
+		try {
+			const url = "https://github.com/acme/widgets/pull/7";
+			let calls = 0;
+			const fake = fakeCtx((name, request) => {
+				if (name !== "orch_references") {
+					return {};
+				}
+				calls += 1;
+				const refs = Array.isArray(request.refs) ? request.refs : [];
+				if (calls === 1) {
+					return { project: "udl", refs: [], later: [url] };
+				}
+				return {
+					project: "udl",
+					refs: refs.map((ref) => ({
+						ref,
+						kind: "pull",
+						key: "7",
+						title: "Add a widget",
+						state: "open",
+						url,
+						project: "udl",
+					})),
+				};
+			});
+			const first = requestReferences(fake.ctx, "udl", "", [url]);
+			await vi.advanceTimersByTimeAsync(100);
+			expect((await first).size).toBe(0);
+			const second = requestReferences(fake.ctx, "udl", "", [url]);
+			await vi.advanceTimersByTimeAsync(100);
+			expect((await second).size).toBe(0);
+			expect(calls).toBe(1);
+			vi.advanceTimersByTime(60_000);
+			const third = requestReferences(fake.ctx, "udl", "", [url]);
+			await vi.advanceTimersByTimeAsync(100);
+			expect((await third).size).toBe(1);
+			expect(calls).toBe(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("turns inline code that becomes a link into only a link", () => {
+		const root = document.createElement("div");
+		root.innerHTML =
+			'<code class="udl-inline-code udl-inline-copy" role="button" tabindex="0">45.19</code>';
+		const map = new Map([
+			[
+				"45.19",
+				{
+					ref: "45.19",
+					kind: "task",
+					key: "45.19",
+					title: "",
+					state: "open",
+					url: "udl:task/udl/45.19",
+					project: "udl",
+					summary: null,
+					assignee: null,
+					size: null,
+					updatedAt: null,
+					checks: null,
+					review: null,
+				},
+			],
+		]);
+		linkReferences(root, map, "udl");
+		const code = root.querySelector("a code");
+		expect(code).not.toBeNull();
+		expect(code?.className).not.toContain("udl-inline-copy");
+		expect(code?.getAttribute("role")).toBeNull();
+		expect(code?.getAttribute("tabindex")).toBeNull();
 	});
 
 	it("builds a udl link with its project in the address, as KeyLink", () => {

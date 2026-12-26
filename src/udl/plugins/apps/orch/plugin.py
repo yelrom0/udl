@@ -20,13 +20,14 @@ import logging
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatch
 from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
+from urllib.parse import quote
 from uuid import UUID, uuid4
 from weakref import WeakKeyDictionary
 
@@ -633,6 +634,17 @@ class _ProjectReferences:
 
 
 @dataclass
+class _WantedReferences:
+    """What the texts of one project name, read in one query each."""
+
+    tasks: set[str] = field(default_factory=set[str])
+    features: set[str] = field(default_factory=set[str])
+    questions: set[str] = field(default_factory=set[str])
+    actions: set[str] = field(default_factory=set[str])
+    links: set[str] = field(default_factory=set[str])
+
+
+@dataclass
 class _ReferenceState:
     """What one references call keeps while it resolves the refs it was asked for."""
 
@@ -640,6 +652,8 @@ class _ReferenceState:
     repo: stored.Repo | None
     read: ResourceFilter
     service: UDLService | None
+    workspace: str
+    wanted: dict[str, _WantedReferences]
     projects: dict[str, _ProjectReferences]
     links: dict[str, list[stored.Link]]
     resources: dict[tuple[str, str], str]
@@ -648,6 +662,7 @@ class _ReferenceState:
     github_deadline: float
     agents_all: dict[str, stored.Agent] | None
     agent_refs: dict[str, Reference]
+    deferred: set[str] = field(default_factory=set[str])
 
 
 class _Key(BaseModel):
@@ -1957,7 +1972,7 @@ class Orch(AppPlugin[OrchSettings]):
         """The gate jobs worker (63.1), while this app is served."""
         self._mentions: mentions.Mentions | None = None
         """The mention answer worker (66.2), while this app is served."""
-        self._reference_cache: OrderedDict[tuple[int, str, str], tuple[float, BaseModel | None]] = (
+        self._reference_cache: OrderedDict[tuple[str, str, str], tuple[float, BaseModel | None]] = (
             OrderedDict()
         )
         """GitHub's answers for references (45.22), kept a few minutes and a bounded number."""
@@ -4768,6 +4783,8 @@ class Orch(AppPlugin[OrchSettings]):
             repo=repo,
             read=read,
             service=service,
+            workspace=str(service.workspace or "") if service is not None else "",
+            wanted={},
             projects={},
             links={},
             resources={},
@@ -4777,13 +4794,104 @@ class Orch(AppPlugin[OrchSettings]):
             agents_all=None,
             agent_refs={},
         )
+        self._collect_wanted(state, request.refs)
         await self._project_data(state, request.project)
         found: list[Reference] = []
+        later: list[str] = []
         for text in request.refs:
             one = await self._resolve_reference(text, state)
             if one is not None:
                 found.append(one)
-        return References(project=request.project, refs=found)
+            elif text.strip() in state.deferred:
+                later.append(text.strip())
+        return References(project=request.project, refs=found, later=later)
+
+    def _collect_wanted(self, state: _ReferenceState, refs: Sequence[str]) -> None:
+        """Note what each reference asks for, so each project's records are read by key."""
+        for text in refs:
+            ref = text.strip()
+            if not ref:
+                continue
+            udl = canonical_udl(ref)
+            if udl is not None:
+                kind, named, key = udl
+                where = named or state.project
+                if not where:
+                    continue
+                wanted = state.wanted.setdefault(where, _WantedReferences())
+                self._want_udl(wanted, kind, key)
+                continue
+            address = github_address(ref)
+            if address is not None:
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                if address.kind == "pull" and address.number is not None:
+                    wanted.links.add(
+                        canonical(f"https://github.com/{address.slug}/pull/{address.number}")
+                    )
+                elif address.kind == "issue" and address.number is not None:
+                    wanted.links.add(
+                        canonical(f"https://github.com/{address.slug}/issues/{address.number}")
+                    )
+                elif address.kind == "commit":
+                    wanted.links.add(
+                        canonical(f"https://github.com/{address.slug}/commit/{address.sha}")
+                    )
+                elif address.kind == "branch":
+                    branch = quote(address.rest, safe="/")
+                    wanted.links.add(canonical(f"https://github.com/{address.slug}/tree/{branch}"))
+                elif address.kind == "file":
+                    wanted.links.add(canonical(ref))
+                continue
+            number = parse_number(ref)
+            if number is not None and state.repo is not None:
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                wanted.links.add(canonical(f"https://github.com/{state.repo.github}/pull/{number}"))
+                wanted.links.add(
+                    canonical(f"https://github.com/{state.repo.github}/issues/{number}")
+                )
+                continue
+            key = parse_key(ref)
+            if key is not None:
+                kind, name = key
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                self._want_udl(wanted, kind, name)
+                continue
+            branch = parse_branch(ref)
+            if branch is not None and state.repo is not None:
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                wanted.links.add(
+                    canonical(
+                        f"https://github.com/{state.repo.github}/tree/{quote(branch, safe='/')}"
+                    )
+                )
+                continue
+            commit = parse_commit(ref)
+            if commit is not None and state.repo is not None:
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                wanted.links.add(
+                    canonical(f"https://github.com/{state.repo.github}/commit/{commit}")
+                )
+                continue
+            parsed = parse_file(ref)
+            if parsed is not None and state.repo is not None:
+                wanted = state.wanted.setdefault(state.project, _WantedReferences())
+                wanted.links.add(
+                    canonical(
+                        f"https://github.com/{state.repo.github}/blob/"
+                        f"{quote(state.repo.base_branch, safe='/')}/{quote(parsed.path, safe='/')}"
+                    )
+                )
+
+    @staticmethod
+    def _want_udl(wanted: _WantedReferences, kind: str, key: str) -> None:
+        if kind == "task":
+            wanted.tasks.add(key)
+        elif kind == "feature":
+            wanted.features.add(key)
+        elif kind == "question":
+            wanted.questions.add(key)
+        elif kind == "action":
+            wanted.actions.add(key)
 
     async def _reference_repo(self, project: str, name: str | None) -> stored.Repo | None:
         """The repo a text is in: `name` (its own name or GitHub slug), or the project's only
@@ -4801,33 +4909,65 @@ class Orch(AppPlugin[OrchSettings]):
         return every[0] if len(every) == 1 else None
 
     async def _project_data(self, state: _ReferenceState, project: str) -> _ProjectReferences:
-        """Everything of `project` a reference can point at, read once for the whole call."""
+        """What the texts name in `project`, read once for the whole call: only the records
+        asked for, and in one more query the tasks a found link or question hangs on."""
         known = state.projects.get(project)
         if known is not None:
             return known
+        wanted = state.wanted.get(project, _WantedReferences())
         features = {
             one.key: one
             for one in await self.records.list(
-                stored.Feature, RecordQuery(where={"project": project})
+                stored.Feature,
+                RecordQuery(where={"project": project}, among={"key": frozenset(wanted.features)}),
             )
         }
         tasks = {
             one.key: one
-            for one in await self.records.list(stored.Task, RecordQuery(where={"project": project}))
+            for one in await self.records.list(
+                stored.Task,
+                RecordQuery(where={"project": project}, among={"key": frozenset(wanted.tasks)}),
+            )
         }
         questions = {
             one.key: one
             for one in await self.records.list(
-                stored.Question, RecordQuery(where={"project": project})
+                stored.Question,
+                RecordQuery(where={"project": project}, among={"key": frozenset(wanted.questions)}),
             )
         }
         actions = {
             one.key: one
             for one in await self.records.list(
-                stored.HumanAction, RecordQuery(where={"project": project})
+                stored.HumanAction,
+                RecordQuery(where={"project": project}, among={"key": frozenset(wanted.actions)}),
             )
         }
-        links = await LinkRecords(self.records).for_project(project)
+        links = list(
+            await self.records.list(
+                stored.Link,
+                RecordQuery(where={"project": project}, among={"url": frozenset(wanted.links)}),
+            )
+        )
+        links.sort(key=lambda link: link.url)
+        extra: set[str] = set()
+        for link in links:
+            if link.owner_kind == OwnerKind.TASK:
+                extra.add(link.owner)
+        for question in questions.values():
+            if question.task:
+                extra.add(question.task)
+        for action in actions.values():
+            if action.task:
+                extra.add(action.task)
+            if action.after:
+                extra.add(action.after)
+        extra -= set(tasks)
+        for one in await self.records.list(
+            stored.Task,
+            RecordQuery(where={"project": project}, among={"key": frozenset(extra)}),
+        ):
+            tasks[one.key] = one
         data = _ProjectReferences(
             features=features, tasks=tasks, questions=questions, actions=actions, links=links
         )
@@ -4848,7 +4988,7 @@ class Orch(AppPlugin[OrchSettings]):
         return state.accounts[key]
 
     def _remember_github(
-        self, key: tuple[int, str, str], now: float, value: BaseModel | None
+        self, key: tuple[str, str, str], now: float, value: BaseModel | None
     ) -> None:
         """Keep one GitHub answer for a few minutes, bounded to the newest answers."""
         cache = self._reference_cache
@@ -4862,17 +5002,22 @@ class Orch(AppPlugin[OrchSettings]):
         state: _ReferenceState,
         name: str,
         request: dict[str, object],
+        *,
+        ref: str = "",
     ) -> BaseModel | None:
         """One GitHub answer, or None when the thing is missing, GitHub is slow, or the call
         has spent its few requests. A successful answer (or a missing one) is cached for a few
-        minutes; a timeout or failure is not, so the next call may try again."""
+        minutes; a timeout or failure is not, so the next call may try again, and the ref is
+        named in `later`."""
         service = state.service
         if service is None:
             return None
         now = time.monotonic()
         if now >= state.github_deadline:
+            if ref:
+                state.deferred.add(ref)
             return None
-        key = (id(service), name, repr(sorted(request.items())))
+        key = (state.workspace, name, repr(sorted(request.items())))
         cached = self._reference_cache.get(key)
         if cached is not None:
             expires, value = cached
@@ -4882,9 +5027,13 @@ class Orch(AppPlugin[OrchSettings]):
             del self._reference_cache[key]
         cost = 8 if name == "github_get_pull" else 1
         if state.github_budget < cost:
+            if ref:
+                state.deferred.add(ref)
             return None
         remaining = state.github_deadline - now
         if remaining <= 0:
+            if ref:
+                state.deferred.add(ref)
             return None
         state.github_budget -= cost
         # (udl reads GitHub on its own behalf once the caller's rights to the reference are
@@ -4898,11 +5047,15 @@ class Orch(AppPlugin[OrchSettings]):
                 timeout=min(_REF_GITHUB_TIMEOUT, remaining),
             )
         except TimeoutError:
+            if ref:
+                state.deferred.add(ref)
             return None
         except DoesNotExist:
             self._remember_github(key, now, None)
             return None
         except PluginError, UDLError:
+            if ref:
+                state.deferred.add(ref)
             return None
         finally:
             current_principal.reset(calling)
@@ -4993,30 +5146,50 @@ class Orch(AppPlugin[OrchSettings]):
         if branch is not None:
             if state.repo is None:
                 return None
-            if not self._may_read_github(
-                state, f"https://github.com/{state.repo.github}/tree/{branch}"
-            ):
+            url = f"https://github.com/{state.repo.github}/tree/{quote(branch, safe='/')}"
+            stored, had = self._stored_reference_for(ref, [url], state, ("branch",))
+            if stored is not None:
+                return stored
+            if had or not self._may_read_github(state, url):
                 return None
-            return await self._github_branch_reference(ref, state.repo.github, branch, state=state)
+            account = await self._reference_account(state, state.project, state.repo.github)
+            if account is None:
+                return None
+            return await self._github_branch_reference(
+                ref, state.repo.github, branch, account=account, state=state
+            )
         commit = parse_commit(ref)
         if commit is not None:
             if state.repo is None:
                 return None
-            if not self._may_read_github(
-                state, f"https://github.com/{state.repo.github}/commit/{commit}"
-            ):
+            url = f"https://github.com/{state.repo.github}/commit/{commit}"
+            stored, had = self._stored_reference_for(ref, [url], state, ("commit",))
+            if stored is not None:
+                return stored
+            if had or not self._may_read_github(state, url):
                 return None
-            return await self._github_commit_reference(ref, state.repo.github, commit, state=state)
+            account = await self._reference_account(state, state.project, state.repo.github)
+            if account is None:
+                return None
+            return await self._github_commit_reference(
+                ref, state.repo.github, commit, account=account, state=state
+            )
         parsed = parse_file(ref)
         if parsed is not None:
             if state.repo is None:
                 return None
-            if not self._may_read_github(
-                state,
-                f"https://github.com/{state.repo.github}/blob/{state.repo.base_branch}/{parsed.path}",
-            ):
+            url = (
+                f"https://github.com/{state.repo.github}/blob/"
+                f"{quote(state.repo.base_branch, safe='/')}/{quote(parsed.path, safe='/')}"
+            )
+            stored, had = self._stored_reference_for(ref, [url], state, ("file",))
+            if stored is not None:
+                return stored
+            if had or not self._may_read_github(state, url):
                 return None
             account = await self._reference_account(state, state.project, state.repo.github)
+            if account is None:
+                return None
             return await self._github_file_at(
                 ref,
                 state.repo.github,
@@ -5146,47 +5319,61 @@ class Orch(AppPlugin[OrchSettings]):
         self, ref: str, address: GitHubAddress, state: _ReferenceState
     ) -> Reference | None:
         """A GitHub URL, resolved by what part of GitHub it names."""
-        account = await self._reference_account(state, state.project, address.slug)
+        url: str | None = None
+        kinds: tuple[str, ...] = ()
+        number: int | None = None
         if address.kind == "pull":
-            if address.number is None:
+            number = address.number
+            if number is None:
                 return None
-            url = canonical(f"https://github.com/{address.slug}/pull/{address.number}")
-            stored, had = self._stored_reference_for(ref, [url], state, ("pull",))
-            if stored is not None:
-                return stored
-            if had or not self._may_read_github(state, url):
+            url = canonical(f"https://github.com/{address.slug}/pull/{number}")
+            kinds = ("pull",)
+        elif address.kind == "issue":
+            number = address.number
+            if number is None:
+                return None
+            url = canonical(f"https://github.com/{address.slug}/issues/{number}")
+            kinds = ("issue",)
+        elif address.kind == "commit":
+            url = canonical(f"https://github.com/{address.slug}/commit/{address.sha}")
+            kinds = ("commit",)
+        elif address.kind == "branch":
+            branch = quote(address.rest, safe="/")
+            url = canonical(f"https://github.com/{address.slug}/tree/{branch}")
+            kinds = ("branch",)
+        elif address.kind == "file":
+            url = canonical(ref)
+            kinds = ("file",)
+        if url is None:
+            return None
+        stored, had = self._stored_reference_for(ref, [url], state, kinds)
+        if stored is not None:
+            return stored
+        if had or not self._may_read_github(state, url):
+            return None
+        account = await self._reference_account(state, state.project, address.slug)
+        if account is None:
+            return None
+        if address.kind == "pull":
+            if number is None:
                 return None
             return await self._github_pull_reference(
-                ref, address.slug, address.number, account=account, state=state
+                ref, address.slug, number, account=account, state=state
             )
         if address.kind == "issue":
-            if address.number is None:
-                return None
-            url = canonical(f"https://github.com/{address.slug}/issues/{address.number}")
-            stored, had = self._stored_reference_for(ref, [url], state, ("issue",))
-            if stored is not None:
-                return stored
-            if had or not self._may_read_github(state, url):
+            if number is None:
                 return None
             return await self._github_issue_reference(
-                ref, address.slug, address.number, account=account, state=state
+                ref, address.slug, number, account=account, state=state
             )
         if address.kind == "commit":
-            url = canonical(f"https://github.com/{address.slug}/commit/{address.sha}")
-            if not self._may_read_github(state, url):
-                return None
             return await self._github_commit_reference(
                 ref, address.slug, address.sha, account=account, state=state
             )
         if address.kind == "branch":
-            url = canonical(f"https://github.com/{address.slug}/tree/{address.rest}")
-            if not self._may_read_github(state, url):
-                return None
             return await self._github_branch_reference(
                 ref, address.slug, address.rest, account=account, state=state
             )
-        if not self._may_read_github(state, canonical(ref)):
-            return None
         pieces = [piece for piece in address.rest.split("/") if piece]
         for index in range(len(pieces) - 1, 0, -1):
             branch = "/".join(pieces[:index])
@@ -5194,6 +5381,7 @@ class Orch(AppPlugin[OrchSettings]):
                 state,
                 "github_get_branch",
                 self._with_account({"repo": address.slug, "branch": branch}, account),
+                ref=ref,
             )
             if found is None:
                 continue
@@ -5229,6 +5417,7 @@ class Orch(AppPlugin[OrchSettings]):
             state,
             "github_get_pull",
             self._with_account({"repo": slug, "number": number}, account),
+            ref=ref,
         )
         if detail is None:
             return None
@@ -5261,6 +5450,7 @@ class Orch(AppPlugin[OrchSettings]):
             state,
             "github_get_issue",
             self._with_account({"repo": slug, "number": number}, account),
+            ref=ref,
         )
         if detail is None:
             return None
@@ -5299,6 +5489,8 @@ class Orch(AppPlugin[OrchSettings]):
         ):
             return None
         account = await self._reference_account(state, repo.project, repo.github)
+        if account is None:
+            return None
         found = await self._github_pull_reference(
             ref, repo.github, number, account=account, state=state
         )
@@ -5322,6 +5514,7 @@ class Orch(AppPlugin[OrchSettings]):
             state,
             "github_get_commit",
             self._with_account({"repo": slug, "sha": sha}, account),
+            ref=ref,
         )
         if detail is None:
             return None
@@ -5350,6 +5543,7 @@ class Orch(AppPlugin[OrchSettings]):
             state,
             "github_get_branch",
             self._with_account({"repo": slug, "branch": branch}, account),
+            ref=ref,
         )
         if detail is None:
             return None
@@ -5360,7 +5554,7 @@ class Orch(AppPlugin[OrchSettings]):
             kind="branch",
             key=name,
             title=name,
-            url=f"https://github.com/{slug}/tree/{name}",
+            url=f"https://github.com/{slug}/tree/{quote(name, safe='/')}",
         )
 
     async def _github_file_at(
@@ -5379,13 +5573,14 @@ class Orch(AppPlugin[OrchSettings]):
             state,
             "github_list_paths",
             self._with_account({"repo": slug, "ref": branch}, account),
+            ref=ref,
         )
         if detail is None:
             return None
         answer = PathsAnswer.model_validate(detail)
         if answer.truncated or path not in answer.paths:
             return None
-        url = f"https://github.com/{slug}/blob/{branch}/{path}"
+        url = f"https://github.com/{slug}/blob/{quote(branch, safe='/')}/{quote(path, safe='/')}"
         if fragment:
             url = f"{url}#{fragment}"
         return Reference(

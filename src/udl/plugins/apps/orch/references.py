@@ -19,9 +19,6 @@ from urllib.parse import urlsplit
 # Package Imports
 from pydantic import AwareDatetime, BaseModel, ConfigDict
 
-# Package Imports
-from udl.plugins.apps.orch.models import Totals
-
 __all__ = [
     "BRANCH_PREFIXES",
     "BranchAnswer",
@@ -40,7 +37,7 @@ __all__ = [
     "parse_number",
     "parse_task_key",
     "plain_summary",
-    "progress_words",
+    "safe_reference",
 ]
 
 _LINK: Final = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
@@ -70,7 +67,7 @@ def plain_summary(text: str | None, limit: int = 200) -> str | None:
     """The first `limit` characters of `text` as plain text (None when it has nothing to say)."""
     if text is None:
         return None
-    value = _FENCE.sub("", text)
+    value = _FENCE.sub("", text[:4000])
     value = _LINK.sub(lambda found: found.group(1), value)
     value = _SCRIPT.sub(" ", value)
     value = _TAG.sub(" ", value)
@@ -90,19 +87,6 @@ def plain_summary(text: str | None, limit: int = 200) -> str | None:
     if not value:
         return None
     return value[:limit]
-
-
-def progress_words(totals: Totals) -> str:
-    """A feature's progress in 45.19's words: points when every task has a size, tasks when
-    any has none (and how many when some do), `No tasks yet` when it has none."""
-    if totals.tasks == 0:
-        return "No tasks yet"
-    if totals.unsized == 0:
-        return f"{totals.points_merged} of {totals.points} points"
-    tasks = f"{totals.tasks_merged} of {totals.tasks} task{'' if totals.tasks == 1 else 's'}"
-    if totals.unsized == totals.tasks:
-        return tasks
-    return f"{tasks} · {totals.unsized} without a size"
 
 
 @dataclass(frozen=True)
@@ -145,6 +129,8 @@ def github_address(text: str) -> GitHubAddress | None:
     parts = urlsplit(value)
     if parts.hostname not in ("github.com", "www.github.com"):
         return None
+    if parts.query:
+        return None
     pieces = [piece for piece in parts.path.split("/") if piece]
     if len(pieces) < 4:
         return None
@@ -156,11 +142,21 @@ def github_address(text: str) -> GitHubAddress | None:
     if kind == "issues" and rest and rest[0].isdigit():
         return GitHubAddress("issue", slug, number=int(rest[0]), fragment=parts.fragment)
     if kind == "commit" and rest and rest[0]:
+        if parse_commit(rest[0]) is None:
+            return None
         return GitHubAddress("commit", slug, sha=rest[0], fragment=parts.fragment)
     if kind == "tree" and rest:
-        return GitHubAddress("branch", slug, rest="/".join(rest), fragment=parts.fragment)
+        branch = "/".join(rest)
+        if parts.fragment or not safe_reference(branch):
+            return None
+        return GitHubAddress("branch", slug, rest=branch)
     if kind == "blob" and len(rest) >= 2:
-        return GitHubAddress("file", slug, rest="/".join(rest), fragment=parts.fragment)
+        file_rest = "/".join(rest)
+        if not safe_reference(file_rest):
+            return None
+        if parts.fragment and _LINES.match(parts.fragment) is None:
+            return None
+        return GitHubAddress("file", slug, rest=file_rest, fragment=parts.fragment)
     return None
 
 
@@ -264,6 +260,14 @@ class ParsedFile:
     """The part after `#` (a line number or range), when it has one."""
 
 
+def safe_reference(value: str) -> bool:
+    """Whether a branch, path or fragment is safe to put in a GitHub address: no `..`, `?`,
+    `#` or control character."""
+    if any(character in value for character in ("..", "?", "#")):
+        return False
+    return not any(ord(character) < 32 or ord(character) == 127 for character in value)
+
+
 def parse_commit(text: str) -> str | None:
     """`text` as a commit sha (7 to 40 hex digits with at least one letter and one digit), or
     None."""
@@ -287,6 +291,8 @@ def parse_branch(text: str) -> str | None:
     if not value.startswith(BRANCH_PREFIXES):
         return None
     if value.endswith("/") or value.split("/", 1)[1] == "":
+        return None
+    if not safe_reference(value):
         return None
     return value
 
@@ -331,5 +337,7 @@ def parse_file(text: str) -> ParsedFile | None:
             fragment = made
             path = path[: found.start()]
     if ":" in path or path.endswith("/") or _FILE.match(path) is None:
+        return None
+    if not safe_reference(path):
         return None
     return ParsedFile(path=path, fragment=fragment)

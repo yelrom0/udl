@@ -1111,7 +1111,8 @@ class FakeGitHub:
     def _record(self, request: Request) -> None:
         """Keep what a call asked, and what it sent."""
         query = request.url.query
-        self.calls.append(f"{request.method} {request.url.path}" + (f"?{query}" if query else ""))
+        path = request.scope["raw_path"].decode("latin-1")
+        self.calls.append(f"{request.method} {path}" + (f"?{query}" if query else ""))
         self.sent.append({name.lower(): value for name, value in request.headers.items()})
 
     def _name(self, request: Request) -> str:

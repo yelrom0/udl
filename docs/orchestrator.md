@@ -193,6 +193,26 @@ forecast is only given when sized work is left and an enabled agent has worked h
 The moves a state may make are a table, so a task cannot be merged from `open`, and `done` is a
 person's or a reviewer's mark, never an agent's own.
 
+### Links and references
+
+A task, feature, question or action keeps its **links**: a pull, an issue, a commit, a branch, a
+CI run, a file or a URL, each with what is known of it (for a pull, its state, checks and review).
+Saving a spec or note scans it for GitHub addresses and task keys in backticks, and a link that
+is already stored is answered from the store before GitHub is asked.
+
+A text drawn in the web UI also **references** udl's own things by key (`45.22`, `F-12`, `Q-3`,
+`A-1`, `udl:task/udl/45.22`) and GitHub by address, `#254`, branch, commit or file path. The page
+resolves them through `orch_references` and turns each one it knows into a link; a missing one
+stays text. Only a project's own repositories are asked about, and a caller sees only references
+that hang on a task they may read. The same answer is available on the command line:
+
+```sh
+udl orch references --project udl --refs 45.22 --refs '#254' --refs feat/45.22-text-links
+```
+
+The answer lists what was found in the order asked, and `later` names the references that were
+not looked up this time (the request budget, the time or a failure), which may be asked again.
+
 ### Agents
 
 An agent is a named worker: a **runner** (which harness starts its sessions), a model, a **host**, a

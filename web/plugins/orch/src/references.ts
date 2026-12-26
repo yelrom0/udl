@@ -142,6 +142,18 @@ export function wholeCandidate(text: string): string | null {
 	return null;
 }
 
+/** The refs `answer` says were not looked up this time (the budget, the time or a failure). */
+export function laterOf(answer: JsonValue): ReadonlySet<string> {
+	const later = new Set<string>();
+	for (const item of asArray(asObject(answer).later)) {
+		const ref = asText(item);
+		if (ref !== "") {
+			later.add(ref);
+		}
+	}
+	return later;
+}
+
 /** The references `answer` carries, as objects a page reads. */
 export function referencesOf(answer: JsonValue): readonly Reference[] {
 	const found: Reference[] = [];
@@ -179,19 +191,30 @@ interface Waiter {
 	readonly resolve: (found: ReadonlyMap<string, Reference>) => void;
 }
 
+type Group = "udl" | "github";
+
+interface KnownEntry {
+	readonly value: Reference | null;
+	/** When a `later` ref may be asked again (it is not kept as "not there"). */
+	readonly retryAfter?: number;
+}
+
 interface Batch {
 	readonly project: string;
 	readonly repo: string;
+	readonly group: Group;
 	readonly refs: Set<string>;
 	readonly waiters: Waiter[];
 	timer: number | null;
 }
 
 const BATCH_MS = 50;
+const MAX_BATCH = 200;
+const DEFERRED_RETRY_MS = 60_000;
 const batches = new WeakMap<UIContext, Map<string, Batch>>();
-const known = new WeakMap<UIContext, Map<string, Reference | null>>();
+const known = new WeakMap<UIContext, Map<string, KnownEntry>>();
 
-function knownFor(ctx: UIContext): Map<string, Reference | null> {
+function knownFor(ctx: UIContext): Map<string, KnownEntry> {
 	let cache = known.get(ctx);
 	if (cache === undefined) {
 		cache = new Map();
@@ -204,29 +227,58 @@ function keyOf(project: string, repo: string, ref: string): string {
 	return `${project}\u0000${repo}\u0000${ref}`;
 }
 
+function groupOf(ref: string): Group {
+	if (
+		ref.startsWith("udl:") ||
+		/^\d+$/u.test(ref) ||
+		/^(?:[A-Z][A-Z0-9_]*-\d+(?:\.\d+)+|\d{2,}\.[1-9]\d*)$/u.test(ref) ||
+		/^[QAF]-[1-9]\d*$/u.test(ref)
+	) {
+		return "udl";
+	}
+	return "github";
+}
+
 async function flush(ctx: UIContext, batch: Batch): Promise<void> {
-	const request: JsonObject = {
-		project: batch.project,
-		refs: [...batch.refs],
-	};
-	if (batch.repo !== "") {
-		request.repo = batch.repo;
-	}
 	const found = new Map<string, Reference>();
-	let answered = false;
-	try {
-		const answer = await ctx.call("orch_references", request);
-		for (const one of referencesOf(answer)) {
-			found.set(one.ref, one);
+	const later = new Set<string>();
+	const answered = new Set<string>();
+	const all = [...batch.refs];
+	for (let start = 0; start < all.length; start += MAX_BATCH) {
+		const chunk = all.slice(start, start + MAX_BATCH);
+		const request: JsonObject = { project: batch.project, refs: chunk };
+		if (batch.repo !== "") {
+			request.repo = batch.repo;
 		}
-		answered = true;
-	} catch {
-		// (GitHub or udl down: the text stays text; the next draw may ask again.)
+		try {
+			const answer = await ctx.call("orch_references", request);
+			for (const one of referencesOf(answer)) {
+				found.set(one.ref, one);
+			}
+			for (const ref of laterOf(answer)) {
+				later.add(ref);
+			}
+			for (const ref of chunk) {
+				answered.add(ref);
+			}
+		} catch {
+			// (GitHub or udl down: the text stays text; the next draw may ask again.)
+		}
 	}
-	if (answered) {
-		const cache = knownFor(ctx);
-		for (const ref of batch.refs) {
-			cache.set(keyOf(batch.project, batch.repo, ref), found.get(ref) ?? null);
+	const cache = knownFor(ctx);
+	const retryAfter = Date.now() + DEFERRED_RETRY_MS;
+	for (const ref of batch.refs) {
+		if (!answered.has(ref)) {
+			continue;
+		}
+		const key = keyOf(batch.project, batch.repo, ref);
+		const one = found.get(ref);
+		if (one !== undefined) {
+			cache.set(key, { value: one });
+		} else if (later.has(ref)) {
+			cache.set(key, { value: null, retryAfter });
+		} else {
+			cache.set(key, { value: null });
 		}
 	}
 	for (const waiter of batch.waiters) {
@@ -243,7 +295,9 @@ async function flush(ctx: UIContext, batch: Batch): Promise<void> {
 
 /**
  * The references udl knows among `refs`, asked in one call per page (a short queue joins every
- * text drawn together), and never asked again once known. A failed call answers nothing.
+ * text drawn together), and never asked again once known. udl's own refs and GitHub's go in
+ * separate calls, in pieces of 200, so a slow GitHub does not hold up udl's links; a failed
+ * call answers nothing, and what was known before stays known.
  */
 export function requestReferences(
 	ctx: UIContext,
@@ -254,42 +308,62 @@ export function requestReferences(
 	const wanted = [...new Set(refs.filter((ref) => ref !== ""))];
 	const result = new Map<string, Reference>();
 	const cache = knownFor(ctx);
-	const missing: string[] = [];
+	const now = Date.now();
+	const missing: Record<Group, string[]> = { udl: [], github: [] };
 	for (const ref of wanted) {
 		const cached = cache.get(keyOf(project, repo, ref));
 		if (cached === undefined) {
-			missing.push(ref);
-		} else if (cached !== null) {
-			result.set(ref, cached);
+			missing[groupOf(ref)].push(ref);
+		} else if (cached.value !== null) {
+			result.set(ref, cached.value);
+		} else if (cached.retryAfter !== undefined && cached.retryAfter <= now) {
+			missing[groupOf(ref)].push(ref);
 		}
-	}
-	if (missing.length === 0) {
-		return Promise.resolve(result);
 	}
 	let byKey = batches.get(ctx);
 	if (byKey === undefined) {
 		byKey = new Map();
 		batches.set(ctx, byKey);
 	}
-	const batchKey = `${project}\u0000${repo}`;
-	let batch = byKey.get(batchKey);
-	if (batch === undefined) {
-		batch = { project, repo, refs: new Set(), waiters: [], timer: null };
-		byKey.set(batchKey, batch);
-	}
-	for (const ref of missing) {
-		batch.refs.add(ref);
-	}
-	const current = batch;
-	return new Promise((resolve) => {
-		current.waiters.push({ refs: wanted, resolve });
-		if (current.timer === null) {
-			current.timer = window.setTimeout(() => {
-				current.timer = null;
-				byKey.delete(batchKey);
-				void flush(ctx, current);
-			}, BATCH_MS);
+	const waiting: Promise<ReadonlyMap<string, Reference>>[] = [];
+	for (const group of ["udl", "github"] as const) {
+		const groupRefs = missing[group];
+		if (groupRefs.length === 0) {
+			continue;
 		}
+		const batchKey = `${project}\u0000${repo}\u0000${group}`;
+		let batch = byKey.get(batchKey);
+		if (batch === undefined) {
+			batch = { project, repo, group, refs: new Set(), waiters: [], timer: null };
+			byKey.set(batchKey, batch);
+		}
+		for (const ref of groupRefs) {
+			batch.refs.add(ref);
+		}
+		const current = batch;
+		waiting.push(
+			new Promise((resolve) => {
+				current.waiters.push({ refs: groupRefs, resolve });
+				if (current.timer === null) {
+					current.timer = window.setTimeout(() => {
+						current.timer = null;
+						byKey.delete(batchKey);
+						void flush(ctx, current);
+					}, BATCH_MS);
+				}
+			}),
+		);
+	}
+	if (waiting.length === 0) {
+		return Promise.resolve(result);
+	}
+	return Promise.all(waiting).then((maps) => {
+		for (const map of maps) {
+			for (const [ref, one] of map) {
+				result.set(ref, one);
+			}
+		}
+		return result;
 	});
 }
 
@@ -424,6 +498,9 @@ export function linkReferences(
 			continue;
 		}
 		const anchor = anchorFor(reference, project);
+		code.classList.remove("udl-inline-copy", "udl-inline-copied");
+		code.removeAttribute("role");
+		code.removeAttribute("tabindex");
 		code.replaceWith(anchor);
 		anchor.appendChild(code);
 	}
