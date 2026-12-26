@@ -35,7 +35,14 @@ from udl.automations.events import EventType
 from udl.clock import Clock
 from udl.core.contracts import PermissionService
 from udl.core.models import Deleted
-from udl.core.operations import CLISpec, Operation, OperationHints, Touches, UISpec
+from udl.core.operations import (
+    CLISpec,
+    Operation,
+    OperationHints,
+    Touches,
+    UISpec,
+    project_resource,
+)
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import Name, Record, RecordQuery
@@ -1290,13 +1297,14 @@ async def _gate_resource(service: PermissionService, request: BaseModel) -> str:
 
 
 async def _report_resource(service: PermissionService, request: BaseModel) -> str:
-    """A report's own project, or the workspace when it has none (or is missing)."""
+    """A report's own project; anywhere when it is missing (the operation then answers
+    DoesNotExist)."""
     report_id = getattr(request, "id", None)
     if isinstance(report_id, UUID):
         found = await AppRecords(service.db).get(stored.AgentReport, report_id)
         if found is not None and found.project:
             return f"project:{found.project}"
-    return WORKSPACE
+    return ANYWHERE
 
 
 async def _found_test_resource(service: PermissionService, request: BaseModel) -> str:
@@ -2110,7 +2118,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "delete_report",
                 title="Delete a supervisor report",
-                hints=OperationHints(destructive=True, idempotent=True),
+                hints=OperationHints(destructive=True, idempotent=True, resource=project_resource),
                 cli=CLISpec(path=("orch", "reports", "rm"), arguments=("id",)),
             ),
             cls.operation(
@@ -4356,7 +4364,10 @@ class Orch(AppPlugin[OrchSettings]):
         reports = stored.ReportRecords(self.records)
         found = await reports.get(request.id)
         if found is None:
-            return Deleted(deleted=False)
+            raise DoesNotExist(
+                f"There is no report with id {request.id}",
+                hint="List the reports you may read to see their ids.",
+            )
         author = _by(_caller()).who
         may_write = False
         if self.service is not None:
