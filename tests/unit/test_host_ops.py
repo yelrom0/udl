@@ -12,6 +12,7 @@ need: git, gh, claude, opencode)
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 
 # Package Imports
 import pytest
@@ -49,6 +50,17 @@ async def service(tmp_path: Path) -> AsyncIterator[UDLService]:
 
 def ssh_host(name: str = "thevault") -> Host:
     return Host(name=name, transport=HostTransport.SSH, ssh=name, work_dir="/srv/udl/work")
+
+
+class _RefusingShell:
+    """A shell whose every command fails as ssh does when the host refuses the key."""
+
+    async def run(self, *args: object, **kwargs: object) -> None:
+        raise PluginFailed("Could not reach the host over SSH: Permission denied (publickey).")
+
+
+def _refusing_shell(*args: object, **kwargs: object) -> _RefusingShell:
+    return _RefusingShell()
 
 
 # ---------------------------------------------------------------------------------------------
@@ -188,21 +200,79 @@ async def test_checking_an_ssh_host_without_its_name_in_the_config_says_so(
 async def test_checking_an_ssh_host_whose_key_is_refused_says_so(
     service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from udl.errors import PluginFailed
-
     await service.set_host(SetHostRequest(host=ssh_host()))
     config = tmp_path / "config"
     config.write_text("Host thevault\n  HostName 127.0.0.1\n")
     monkeypatch.setenv("UDL_SSH_CONFIG", str(config))
 
-    class Refusing:
-        async def run(self, *args: object, **kwargs: object) -> None:
-            raise PluginFailed("Could not reach the host over SSH: Permission denied (publickey).")
-
-    monkeypatch.setattr("udl.hosts.manager.shell_for", lambda *args, **kwargs: Refusing())
+    monkeypatch.setattr("udl.hosts.manager.shell_for", _refusing_shell)
 
     report = await service.check_host(HostRequest(host="thevault"))
 
     assert report.ok is False
     assert "key" in (report.problem or "").lower()
     assert "refused" in (report.problem or "").lower()
+
+
+async def test_checking_an_ssh_host_without_a_config_file_says_its_name_is_not_in_it(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.set_host(SetHostRequest(host=ssh_host()))
+    config = tmp_path / "missing-config"
+    monkeypatch.setenv("UDL_SSH_CONFIG", str(config))
+
+    report = await service.check_host(HostRequest(host="thevault"))
+
+    assert report.ok is False
+    assert "not in" in (report.problem or "")
+    assert str(config) in (report.problem or "")
+
+
+async def test_a_wildcard_alone_does_not_name_an_ssh_host(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.set_host(SetHostRequest(host=ssh_host()))
+    config = tmp_path / "config"
+    config.write_text("# a comment\nHost *\n  User someone\n")
+    monkeypatch.setenv("UDL_SSH_CONFIG", str(config))
+
+    report = await service.check_host(HostRequest(host="thevault"))
+
+    assert report.ok is False
+    assert "not in" in (report.problem or "")
+
+
+async def test_a_wildcard_config_entry_names_the_hosts_it_matches(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.set_host(SetHostRequest(host=ssh_host()))
+    config = tmp_path / "config"
+    config.write_text("Host the*\n  HostName 127.0.0.1\n")
+    monkeypatch.setenv("UDL_SSH_CONFIG", str(config))
+
+    monkeypatch.setattr("udl.hosts.manager.shell_for", _refusing_shell)
+
+    report = await service.check_host(HostRequest(host="thevault"))
+
+    assert report.ok is False
+    assert "refused" in (report.problem or "").lower()
+
+
+async def test_the_ssh_config_is_the_users_when_none_is_named(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await service.set_host(SetHostRequest(host=ssh_host()))
+    monkeypatch.delenv("UDL_SSH_CONFIG", raising=False)
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "config").write_text("Host another\n  HostName 127.0.0.1\n")
+
+    def fake_getpwuid(uid: int) -> SimpleNamespace:
+        return SimpleNamespace(pw_dir=str(home))
+
+    monkeypatch.setattr("udl.hosts.manager.pwd.getpwuid", fake_getpwuid)
+
+    report = await service.check_host(HostRequest(host="thevault"))
+
+    assert report.ok is False
+    assert str(home / ".ssh" / "config") in (report.problem or "")

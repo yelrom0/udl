@@ -19,6 +19,7 @@ import asyncio
 import fnmatch
 import logging
 import os
+import pwd
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -222,9 +223,12 @@ class Hosts:
 
 
 def _ssh_config_path() -> Path:
-    """The ssh config udl's ssh reads: UDL_SSH_CONFIG when set, else ~/.ssh/config."""
+    """The ssh config udl's ssh reads: UDL_SSH_CONFIG when set, else ~/.ssh/config (from the
+    passwd entry, as ssh reads it, not $HOME)."""
     named = os.environ.get(SSH_CONFIG)
-    return Path(named) if named else Path.home() / ".ssh" / "config"
+    if named:
+        return Path(named)
+    return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".ssh" / "config"
 
 
 def _ssh_config_names(name: str, config: Path) -> bool:

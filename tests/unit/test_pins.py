@@ -285,6 +285,19 @@ def test_an_unpinned_apt_line_still_fails(line: str, bad: bool) -> None:
     assert any("not pinned by version" in problem for problem in problems) is bad
 
 
+def test_an_apt_line_not_from_a_snapshot_fails() -> None:
+    text = (
+        "RUN echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] "
+        "http://deb.debian.org/debian trixie main' > /etc/apt/sources.list \\\n"
+        " && apt-get install -y openssh-client=1:10.0p1-7+deb13u4 \\\n"
+        " && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*\n"
+    )
+
+    problems = _apt_problems(text)
+
+    assert any("fixed Debian snapshot" in problem for problem in problems)
+
+
 def test_the_containerfile_installs_nothing_outside_the_lock_files() -> None:
     text = CONTAINERFILE.read_text()
 
