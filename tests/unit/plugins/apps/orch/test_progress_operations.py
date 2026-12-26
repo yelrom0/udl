@@ -16,6 +16,8 @@ make that the model's own rate, and the estimate of the queued task is six hours
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TypeVar
+from uuid import UUID
 
 # Package Imports
 import pytest
@@ -25,6 +27,7 @@ from support.engine import settings
 from support.orch import orch_registry
 from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
+from udl.db.records import Record, RecordQuery
 from udl.errors import DoesNotExist
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import (
@@ -32,6 +35,7 @@ from udl.plugins.apps.orch.models import (
     IN_PROGRESS,
     MERGED,
     OPEN,
+    DayProgress,
     Estimate,
     EstimateRequest,
     Progress,
@@ -50,7 +54,7 @@ from udl.plugins.apps.orch.records import (
     TaskRecords,
 )
 
-PROGRESS_OPERATIONS: list[str] = ["progress", "estimate"]
+PROGRESS_OPERATIONS: list[str] = ["progress", "progress_day", "estimate"]
 
 NOW = datetime.now(UTC)
 """When the fixture's history ends: its merges are placed relative to now, so the seven-day pace
@@ -436,3 +440,244 @@ async def test_an_imported_merge_is_not_a_recent_task(service: UDLService) -> No
     assert isinstance(found, Progress)
     assert all(one.key != "27.1" for one in found.recent)
     assert found.estimate_ratio == 1.0, "the five worked tasks, not an imported one at zero"
+
+
+async def test_a_day_lists_the_tasks_merged_that_day(service: UDLService) -> None:
+    found = await service.call(
+        "orch_progress_day", {"project": "udl", "day": TODAY.date().isoformat()}
+    )
+
+    assert isinstance(found, DayProgress)
+    assert found.day == TODAY.date()
+    assert found.points == 1
+    assert [one.key for one in found.tasks] == ["26.5"]
+    task = found.tasks[0]
+    assert (task.title, task.feature, task.size, task.points) == ("Merged 4", "26", "S", 1)
+    assert task.merged_at == merged_at(0)
+
+
+async def test_a_day_with_no_merges_has_an_empty_list(service: UDLService) -> None:
+    empty = TODAY - timedelta(days=4)
+    found = await service.call(
+        "orch_progress_day", {"project": "udl", "day": empty.date().isoformat()}
+    )
+
+    assert isinstance(found, DayProgress)
+    assert (found.day, found.points, found.tasks) == (empty.date(), 0, [])
+
+
+async def test_a_day_reads_only_that_day(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records = AppRecords(service.db)
+    earlier = TODAY - timedelta(days=20)
+
+    async def add_earlier_moves(count: int) -> None:
+        await records.save_all(
+            [
+                StateChange(
+                    task=UUID(int=100_000 + index),
+                    from_state=IN_PROGRESS,
+                    to_state=MERGED,
+                    at=earlier + timedelta(seconds=index),
+                    by="deepseek-a",
+                )
+                for index in range(count)
+            ]
+        )
+
+    R = TypeVar("R", bound=Record)
+
+    async def read_count() -> int:
+        original = service.db.list_records
+        read = 0
+
+        async def counting(kind: type[R], query: RecordQuery) -> list[R]:
+            nonlocal read
+            found = await original(kind, query)
+            if kind is StateChange:
+                read += len(found)
+            return found
+
+        monkeypatch.setattr(service.db, "list_records", counting)
+        try:
+            found = await service.call(
+                "orch_progress_day", {"project": "udl", "day": TODAY.date().isoformat()}
+            )
+        finally:
+            monkeypatch.setattr(service.db, "list_records", original)
+        assert isinstance(found, DayProgress)
+        assert [one.key for one in found.tasks] == ["26.5"]
+        return read
+
+    await add_earlier_moves(200)
+    with_200 = await read_count()
+    await add_earlier_moves(1_800)
+    with_2_000 = await read_count()
+    assert with_2_000 == with_200
+
+
+async def test_a_day_reads_only_the_candidate_tasks(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+
+    async def read_task_count() -> int:
+        original_list = service.db.list_records
+        original_get = service.db.get_record
+        read = 0
+        R = TypeVar("R", bound=Record)
+
+        async def counting(kind: type[R], query: RecordQuery) -> list[R]:
+            nonlocal read
+            found = await original_list(kind, query)
+            if kind is Task:
+                read += len(found)
+            return found
+
+        async def getting(kind: type[R], record_id: UUID) -> R | None:
+            nonlocal read
+            found = await original_get(kind, record_id)
+            if kind is Task and found is not None:
+                read += 1
+            return found
+
+        monkeypatch.setattr(service.db, "list_records", counting)
+        monkeypatch.setattr(service.db, "get_record", getting)
+        try:
+            found = await service.call(
+                "orch_progress_day", {"project": "udl", "day": TODAY.date().isoformat()}
+            )
+        finally:
+            monkeypatch.setattr(service.db, "list_records", original_list)
+            monkeypatch.setattr(service.db, "get_record", original_get)
+        assert isinstance(found, DayProgress)
+        assert [one.key for one in found.tasks] == ["26.5"]
+        return read
+
+    assert await read_task_count() == 1
+    for number in range(30):
+        await tasks.save_task(
+            Task(project="udl", feature="26", key=f"26.{100 + number}", title=f"Other {number}")
+        )
+    assert await read_task_count() == 1
+
+
+async def test_a_day_uses_the_last_merge_and_agrees_with_the_series(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    day_one = TODAY - timedelta(days=8)
+    day_three = TODAY - timedelta(days=6)
+    task = await tasks.save_task(
+        Task(project="udl", feature="26", key="26.50", title="Merged twice", size="S")
+    )
+    await tasks.import_task(task.model_copy(update={"state": MERGED}))
+    await records.save_all(
+        [
+            StateChange(
+                task=task.id,
+                from_state=OPEN,
+                to_state=MERGED,
+                at=day_one + timedelta(hours=12),
+                by="deepseek-a",
+            ),
+            StateChange(
+                task=task.id,
+                from_state=MERGED,
+                to_state=OPEN,
+                at=day_one + timedelta(days=1, hours=12),
+                by="deepseek-a",
+            ),
+            StateChange(
+                task=task.id,
+                from_state=OPEN,
+                to_state=MERGED,
+                at=day_three + timedelta(hours=12),
+                by="deepseek-a",
+            ),
+        ]
+    )
+    one = await service.call(
+        "orch_progress_day", {"project": "udl", "day": day_one.date().isoformat()}
+    )
+    three = await service.call(
+        "orch_progress_day", {"project": "udl", "day": day_three.date().isoformat()}
+    )
+    assert isinstance(one, DayProgress)
+    assert isinstance(three, DayProgress)
+    assert one.tasks == []
+    assert [item.key for item in three.tasks] == ["26.50"]
+    series = await service.call("orch_progress", {"project": "udl", "all": True})
+    assert isinstance(series, Progress)
+    points = {point.day: point.merged for point in series.series}
+    assert points.get(day_one.date(), 0) == 0
+    assert points.get(day_three.date(), 0) == 1
+
+
+async def test_an_unsized_task_merged_that_day_is_listed_with_no_size_and_no_points(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    unsized = await tasks.save_task(
+        Task(project="udl", feature="26", key="26.30", title="Unsized", size=None)
+    )
+    await tasks.import_task(unsized.model_copy(update={"state": MERGED}))
+    await records.save_all(
+        [
+            StateChange(
+                task=unsized.id,
+                from_state=OPEN,
+                to_state=MERGED,
+                at=merged_at(0),
+                by="deepseek-a",
+            )
+        ]
+    )
+
+    found = await service.call(
+        "orch_progress_day", {"project": "udl", "day": TODAY.date().isoformat()}
+    )
+
+    assert isinstance(found, DayProgress)
+    assert [one.key for one in found.tasks] == ["26.30", "26.5"]
+    by_key = {one.key: one for one in found.tasks}
+    assert (by_key["26.30"].size, by_key["26.30"].points) == (None, 0)
+    assert found.points == 1
+
+
+async def test_all_starts_the_series_at_the_earliest_task_day(service: UDLService) -> None:
+    found = await service.call("orch_progress", {"project": "udl", "all": True})
+
+    assert isinstance(found, Progress)
+    assert found.series[0].day == (TODAY - timedelta(days=10)).date()
+    assert found.series[-1].day == TODAY.date()
+    assert sum(one.merged for one in found.series) == 5
+
+
+async def test_all_with_no_sized_tasks_starts_today(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    await ProjectRecords(records).save_project(Project(name="bare", title="Bare"))
+    await FeatureRecords(records).save_feature(
+        Feature(project="bare", key="1", title="Bare", order=1)
+    )
+    await TaskRecords(records).save_task(
+        Task(project="bare", feature="1", key="1.1", title="Unsized", size=None)
+    )
+
+    found = await service.call("orch_progress", {"project": "bare", "all": True})
+
+    assert isinstance(found, Progress)
+    assert [one.day for one in found.series] == [TODAY.date()]
+    assert (found.points, found.merged) == (0, 0)
+
+
+async def test_all_ignores_a_since(service: UDLService) -> None:
+    found = await service.call(
+        "orch_progress",
+        {"project": "udl", "all": True, "since": (TODAY - timedelta(days=2)).isoformat()},
+    )
+
+    assert isinstance(found, Progress)
+    assert found.series[0].day == (TODAY - timedelta(days=10)).date()

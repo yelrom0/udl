@@ -246,6 +246,10 @@ class AgentChanged(_Model):
     """The agent it is (the one that was deleted, too: its row is what went)."""
     project: str = ""
     """A project it works, when the change named one."""
+    by: str = ""
+    """The agent or person that made the change (62.14)."""
+    person: str = ""
+    """The person behind the maker, when an agent made it (62.14)."""
 
 
 class GateStarted(_Model):

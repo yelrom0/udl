@@ -138,4 +138,28 @@ describe("calling an operation by name", () => {
 
 		await expect(callOperation("get_status", {}, fetch)).rejects.toThrow("udl answered 502");
 	});
+
+	it("keeps udl's code and status on the error it throws", async () => {
+		const { fetch } = answering(
+			{
+				code: "does_not_exist",
+				message: "There is no question called 'Q-1' in 'two'",
+				hint: null,
+			},
+			404,
+		);
+
+		const caught = await callOperation(
+			"orch_get_question",
+			{ key: "Q-1", project: "two" },
+			fetch,
+		).catch((error: unknown) => error);
+
+		expect(caught).toBeInstanceOf(Error);
+		expect(caught).toMatchObject({
+			code: "does_not_exist",
+			status: 404,
+			message: "There is no question called 'Q-1' in 'two'",
+		});
+	});
 });

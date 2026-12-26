@@ -1195,6 +1195,17 @@
             "title": "Host",
             "type": "string"
           },
+          "made_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent or person that made it (None: made before 62.14, or by udl itself)."
+          },
           "manager": {
             "anyOf": [
               {
@@ -1295,6 +1306,18 @@
           "agent": {
             "$ref": "#/components/schemas/Agent",
             "description": "The agent."
+          },
+          "can_control": {
+            "default": false,
+            "description": "Whether the caller may pause, edit, delete or issue a token for this agent.",
+            "title": "Can Control",
+            "type": "boolean"
+          },
+          "can_like": {
+            "default": false,
+            "description": "Whether the caller may use this agent as `like` (62.14).",
+            "title": "Can Like",
+            "type": "boolean"
           },
           "current_model": {
             "default": "",
@@ -1838,6 +1861,18 @@
         "additionalProperties": false,
         "description": "Every agent, each as `AgentInfo` answers one.",
         "properties": {
+          "can_admin": {
+            "default": false,
+            "description": "Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited).",
+            "title": "Can Admin",
+            "type": "boolean"
+          },
+          "can_make": {
+            "default": false,
+            "description": "Whether the caller may make or change agents (`orch.agents` on the workspace).",
+            "title": "Can Make",
+            "type": "boolean"
+          },
           "items": {
             "description": "The agents, by name.",
             "items": {
@@ -4722,6 +4757,103 @@
           "databases"
         ],
         "title": "DatabaseList",
+        "type": "object"
+      },
+      "DayProgress": {
+        "additionalProperties": false,
+        "description": "The tasks merged on the day asked for (45.5): the day's list behind the burn-up's jump.",
+        "properties": {
+          "day": {
+            "description": "The day.",
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "points": {
+            "default": 0,
+            "description": "The points merged that day.",
+            "minimum": 0.0,
+            "title": "Points",
+            "type": "integer"
+          },
+          "tasks": {
+            "description": "The tasks merged that day, by key (unsized ones have size None and 0 points).",
+            "items": {
+              "$ref": "#/components/schemas/DayTask"
+            },
+            "title": "Tasks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "day"
+        ],
+        "title": "DayProgress",
+        "type": "object"
+      },
+      "DayTask": {
+        "additionalProperties": false,
+        "description": "One task merged on a day: what the day's list says it was.",
+        "properties": {
+          "feature": {
+            "description": "The feature it is part of.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Feature",
+            "type": "string"
+          },
+          "key": {
+            "description": "Its key.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "merged_at": {
+            "description": "When it merged that day.",
+            "format": "date-time",
+            "title": "Merged At",
+            "type": "string"
+          },
+          "points": {
+            "default": 0,
+            "description": "What its size is worth.",
+            "minimum": 0.0,
+            "title": "Points",
+            "type": "integer"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "enum": [
+                  "S",
+                  "M",
+                  "L",
+                  "XL"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How big it was (None: not sized).",
+            "title": "Size"
+          },
+          "title": {
+            "description": "What it is called.",
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "feature",
+          "merged_at"
+        ],
+        "title": "DayTask",
         "type": "object"
       },
       "DecidedBy": {
@@ -10695,6 +10827,11 @@
         "additionalProperties": false,
         "description": "What a manager may do for its reports (O-D10): each power is off until it is given, and\neach switches on operations in its role's list, always within its own subtree (27.8).",
         "properties": {
+          "agents": {
+            "default": false,
+            "title": "Agents",
+            "type": "boolean"
+          },
           "answer": {
             "default": false,
             "title": "Answer",
@@ -10744,6 +10881,18 @@
             "description": "The caller's handle, or owner.",
             "title": "Name",
             "type": "string"
+          },
+          "public_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The hub's public address, when it has one.",
+            "title": "Public Url"
           },
           "role": {
             "anyOf": [
@@ -12786,10 +12935,38 @@
         "title": "Progress",
         "type": "object"
       },
+      "ProgressDayRequest": {
+        "additionalProperties": false,
+        "description": "Asking for the tasks merged on one day of a project (45.5).",
+        "properties": {
+          "day": {
+            "description": "The day whose merged tasks to list.",
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project."
+          }
+        },
+        "required": [
+          "project",
+          "day"
+        ],
+        "title": "ProgressDayRequest",
+        "type": "object"
+      },
       "ProgressRequest": {
         "additionalProperties": false,
         "description": "Asking for a project's progress.",
         "properties": {
+          "all": {
+            "default": false,
+            "description": "Start the series at the earliest task day, not thirty days before now (ignores `since`).",
+            "title": "All",
+            "type": "boolean"
+          },
           "project": {
             "$ref": "#/components/schemas/Name",
             "description": "The project."
@@ -12804,7 +12981,7 @@
                 "type": "null"
               }
             ],
-            "description": "The day the series starts (None: thirty days before now).",
+            "description": "The day the series starts (None: thirty days before now; ignored when `all` is true).",
             "title": "Since"
           }
         },
@@ -17509,6 +17686,17 @@
             ],
             "description": "The host it runs on.",
             "title": "Host"
+          },
+          "like": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Take how it runs (machine, harness, options, model, fallbacks and limits) from this\nagent; a new agent also takes its brief and projects unless given. A maker without\n`orch.admin` may only use itself, one below it, or one of its own."
           },
           "manager": {
             "anyOf": [
@@ -37422,6 +37610,103 @@
         ]
       }
     },
+    "/plugins/orch/progress_day": {
+      "post": {
+        "description": "The tasks merged on one day of a project (45.5), reading only that day.",
+        "operationId": "orch_progress_day",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProgressDayRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DayProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The tasks merged on one day of a project (45.5), reading only that day.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/promote": {
       "post": {
         "description": "Mark the tasks a promotion carried done (28.3), after its pull merged: `note` is written\non each as a `progress` note. A task that is not `merged` is refused.",
@@ -39655,7 +39940,7 @@
     },
     "/plugins/orch/set_agent": {
       "post": {
-        "description": "Create or edit an agent, by its name: what is not given is kept, a new one needs a\ntitle and a runner, and `manager: \"\"` makes it report to the humans (admin).\n\nA new agent belongs to whoever makes it (the person behind an agent or a chat caller).\nOnly a hub admin or the server's owner may give an agent to somebody else; only the\nserver's owner may give it to the server's owner (`owner: \"\"` is None). When the owner\nchanges, the agent's tokens are deleted, since it then acts with the new owner's rights.\nA manager must be another agent whose role is manager, and no chain of managers may\nreach itself (what storing one checks).",
+        "description": "Create or edit an agent, by its name: what is not given is kept, a new one needs a\ntitle and a runner, and `manager: \"\"` makes it report to the humans (62.14).\n\nAnyone with `orch.agents` may do this, within what it holds itself: a maker without\n`orch.admin` can only use `like` on itself, one below it or one of its own; it cannot\nhand on a role or a project it does not hold, cannot change the machine, harness,\noptions, model connection or limits, cannot edit itself or one above it, and is\ncounted against `agents_per_maker`. A hub admin or the server's owner is not bound\nby those limits.",
         "operationId": "orch_set_agent",
         "requestBody": {
           "content": {
