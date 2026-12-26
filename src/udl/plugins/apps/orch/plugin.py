@@ -1696,7 +1696,6 @@ def _orch_exists(name: str) -> ResourceExists | None:
     if rule is _filtered_project_resource:
         return _request_project_exists
     if rule in (
-        _guard_image_resource,
         _project_and_agent_resource,
         _project_and_account_resource,
         _promote_resource,
