@@ -11,6 +11,7 @@ tests/fixtures/site.
 """
 
 # System Imports
+import ipaddress
 import mimetypes
 import socket
 import sys
@@ -85,11 +86,15 @@ _FILES: Final[dict[Page, tuple[str, bool]]] = {
 class FixtureSite:
     """The fixture site, served by a running local HTTP server. Unknown paths are 404."""
 
-    def __init__(self, server: HTTPServer) -> None:
-        self._server = server
+    def __init__(self) -> None:
+        self._servers: list[HTTPServer] = []
         self.login_seen = threading.Event()
 
-    def _signed_in(self, request: Request) -> Response:
+    @property
+    def _server(self) -> HTTPServer:
+        return self._servers[0]
+
+    def signed_in(self, request: Request) -> Response:
         if request.cookies.get(COOKIE_NAME) != COOKIE_VALUE:
             return Response("Sign in required", status=401, mimetype="text/plain")
         self.login_seen.set()
@@ -104,28 +109,25 @@ class FixtureSite:
     @classmethod
     @contextmanager
     def serve(cls) -> Generator[Self]:
-        # (Listen on both loopback families: `localhost` resolves to ::1 first on some machines,
-        # and another process can hold the same port on ::1 while this one holds it on 127.0.0.1.)
-        server = HTTPServer(host="::" if socket.has_ipv6 else "localhost", threaded=True)
-        server.no_handler_status_code = 404
-        site = cls(server)
-        for page, (name, private) in _FILES.items():
-            handler = _serve_file(SITE_DIR / name, private=private)
-            server.expect_request(page).respond_with_handler(handler)
-        server.expect_request(Page.SLOW_FILE).respond_with_handler(_serve_slow)
-        server.expect_request(Page.LOGIN).respond_with_handler(_login)
-        server.expect_request(Page.SIGNED_IN).respond_with_handler(site._signed_in)
-        server.start()
-        server.host = "localhost"  # (the URLs stay http://localhost:<port>/…)
+        # (Listen on loopback only, on both loopback addresses of one port: `localhost` may
+        # resolve to ::1 first, and another process can hold the same port on the other address.)
+        site = cls()
+        servers = _loopback_servers(site)
+        site._servers = servers
         try:
             yield site
         finally:
-            stopper = threading.Thread(target=server.stop, daemon=True)
+
+            def stop_all() -> None:
+                for server in servers:
+                    server.stop()
+
+            stopper = threading.Thread(target=stop_all, daemon=True)
             stopper.start()
-            stopper.join(timeout=STOP_TIMEOUT)
+            stopper.join(timeout=STOP_TIMEOUT * len(servers))
             if stopper.is_alive():
                 print(  # noqa: T201
-                    f"fixture site did not stop in {STOP_TIMEOUT:g}s",
+                    f"fixture site did not stop in {STOP_TIMEOUT * len(servers):g}s",
                     file=sys.stderr,
                     flush=True,
                 )
@@ -134,12 +136,55 @@ class FixtureSite:
         """The absolute URL of a page (or of any path, e.g. one that is not found)."""
         return self._server.url_for(path)
 
+    def addresses(self) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        """The loopback addresses the site listens on."""
+        found: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+        for server in self._servers:
+            assert server.server is not None
+            found.append(ipaddress.ip_address(server.server.socket.getsockname()[0]))
+        return found
+
     @staticmethod
     def content(page: Page) -> bytes:
         """The exact bytes served for a page."""
         if page is Page.SLOW_FILE:
             return _slow_content()
         return (SITE_DIR / _FILES[page][0]).read_bytes()
+
+
+def _loopback_servers(site: FixtureSite) -> list[HTTPServer]:
+    """Two HTTP servers, on 127.0.0.1 and ::1, sharing one free port and site."""
+    for _ in range(20):
+        primary = HTTPServer(host="127.0.0.1", threaded=True)
+        _register(primary, site)
+        primary.start()
+        port = primary.port
+        probe = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        try:
+            probe.bind(("::1", port))
+        except OSError:  # (taken on ::1: another port)
+            probe.close()
+            primary.stop()
+            continue
+        probe.close()
+        secondary = HTTPServer(host="::1", port=port, threaded=True)
+        _register(secondary, site)
+        secondary.start()
+        for server in (primary, secondary):
+            server.host = "localhost"  # (the URLs stay http://localhost:<port>/…)
+        return [primary, secondary]
+    raise RuntimeError("No port is free on both 127.0.0.1 and ::1")
+
+
+def _register(server: HTTPServer, site: FixtureSite) -> None:
+    server.no_handler_status_code = 404
+    for page, (name, private) in _FILES.items():
+        handler = _serve_file(SITE_DIR / name, private=private)
+        server.expect_request(page).respond_with_handler(handler)
+    server.expect_request(Page.SLOW_FILE).respond_with_handler(_serve_slow)
+    server.expect_request(Page.LOGIN).respond_with_handler(_login)
+    server.expect_request(Page.SIGNED_IN).respond_with_handler(site.signed_in)
 
 
 def _serve_file(path: Path, *, private: bool) -> Callable[[Request], Response]:
