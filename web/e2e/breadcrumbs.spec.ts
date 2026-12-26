@@ -75,6 +75,27 @@ async function seed(page: Page, run: string, title = `A breadcrumb task ${run}`)
 	opened(page).tasks.push(`${feature}.1`);
 }
 
+test("an orchestrator page's breadcrumb has its separators", async ({ page }, testInfo) => {
+	await seed(page, `${testInfo.project.name}-sep`);
+	await gotoWorkspace(page, `/ui/p/orch/tasks/e2e-bc-${testInfo.project.name}-sep.1?project=udl`);
+	const nav = page.getByRole("navigation", { name: "Breadcrumb" });
+	await expect(nav).toBeVisible();
+	const items = nav.locator("li");
+	expect(await items.count()).toBeGreaterThanOrEqual(2);
+	const separator = await items.nth(1).evaluate((element) => {
+		const style = getComputedStyle(element, "::before");
+		return {
+			content: style.content,
+			width: style.width,
+			borderTop: style.borderTopStyle,
+		};
+	});
+	expect(separator.content).not.toBe("none");
+	expect(separator.content).not.toBe("normal");
+	expect(separator.width).not.toBe("auto");
+	expect(separator.borderTop).toBe("solid");
+});
+
 test("a filtered board's project crumb goes back to what it was filtered to", async ({
 	page,
 }, testInfo) => {
