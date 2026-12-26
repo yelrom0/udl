@@ -3039,10 +3039,43 @@ class Orch(AppPlugin[OrchSettings]):
         session_switched_offset = 0
         chat_offset = 0
         chat_provider_offset = 0
+        mention_offset = 0
         exhausted_model = request.kind not in (None, "task")
         exhausted_switched = request.kind not in (None, "task")
         exhausted_chats = request.kind not in (None, "chat") or request.project is not None
         exhausted_provider_chats = exhausted_chats or ref.provider == ""
+        exhausted_mentions = request.kind not in (None, "comment")
+        item_cache: dict[tuple[OwnerKind, str, str], tuple[str, bool] | None] = {}
+
+        async def shown_item(run: stored.MentionRun) -> tuple[str, bool] | None:
+            cache_key = (run.owner_kind, run.project, run.owner_key)
+            if cache_key not in item_cache:
+                found: tuple[str, bool] | None = None
+                if run.owner_kind is OwnerKind.TASK:
+                    task = await stored.TaskRecords(self.records).task(run.project, run.owner_key)
+                    if task is not None:
+                        found = (task.title, visibility.reads_task(task))
+                elif run.owner_kind is OwnerKind.FEATURE:
+                    feature = await stored.FeatureRecords(self.records).feature(
+                        run.project, run.owner_key
+                    )
+                    if feature is not None:
+                        found = (feature.title, True)
+                elif run.owner_kind is OwnerKind.QUESTION:
+                    question = await stored.QuestionRecords(self.records).question(
+                        run.project, run.owner_key
+                    )
+                    if question is not None:
+                        found = (question.title, True)
+                elif run.owner_kind is OwnerKind.ACTION:
+                    action = await acted.ActionRecords(self.records).action(
+                        run.project, run.owner_key
+                    )
+                    if action is not None:
+                        found = (action.title, True)
+                item_cache[cache_key] = found
+            return item_cache[cache_key]
+
         by_task: dict[tuple[str, str], stored.Task] = {}
         known_keys: set[str] = set()
         candidates: list[ModelActivityRow] = []
@@ -3097,6 +3130,22 @@ class Orch(AppPlugin[OrchSettings]):
                     exhausted_provider_chats = True
                 chat_provider_offset += len(page)
                 new_chats.extend(page)
+            new_mentions: list[stored.MentionRun] = []
+            if not exhausted_mentions:
+                mention_query = (
+                    RecordQuery(
+                        where={"project": request.project},
+                        limit=page_size,
+                        offset=mention_offset,
+                    )
+                    if request.project is not None
+                    else RecordQuery(limit=page_size, offset=mention_offset)
+                )
+                page = await self.records.list(stored.MentionRun, mention_query)
+                if len(page) < page_size:
+                    exhausted_mentions = True
+                mention_offset += len(page)
+                new_mentions.extend(page)
             new_keys = {one.task for one, _, _ in new_sessions if one.task} - known_keys
             if new_keys:
                 named = await self.records.list(
@@ -3170,6 +3219,36 @@ class Orch(AppPlugin[OrchSettings]):
                     if when is None or when < request.since:
                         continue
                 candidates.append(row)
+            for run in new_mentions:
+                if (
+                    not run.model.model
+                    or models_seen.model_ref(run.model.model, run.model.provider or None) != ref
+                    or not visibility.reads(run.project)
+                    or (request.project is not None and run.project != request.project)
+                ):
+                    continue
+                shown = await shown_item(run)
+                if shown is None or not shown[1]:
+                    continue
+                title, _ = shown
+                row = ModelActivityRow(
+                    kind="comment",
+                    title=title,
+                    project=run.project,
+                    key=run.owner_key,
+                    agent=run.asked_by,
+                    state=run.state.value,
+                    start=run.started_at,
+                    end=run.ended_at,
+                    turns=1,
+                    tokens=(run.tokens_in or 0) + (run.tokens_out or 0),
+                    cost=run.cost_usd,
+                )
+                if request.since is not None:
+                    when = row.end or row.start
+                    if when is None or when < request.since:
+                        continue
+                candidates.append(row)
             if len(candidates) >= needed:
                 break
             if (
@@ -3177,6 +3256,7 @@ class Orch(AppPlugin[OrchSettings]):
                 and exhausted_switched
                 and exhausted_chats
                 and exhausted_provider_chats
+                and exhausted_mentions
             ):
                 break
 
@@ -3197,6 +3277,7 @@ class Orch(AppPlugin[OrchSettings]):
             and visibility.full
             and request.project is None
             and request.since is None
+            and request.kind in ("task", "chat")
             and (request.kind == "task" or all_chats)
         ):
             total = 0
@@ -3222,6 +3303,7 @@ class Orch(AppPlugin[OrchSettings]):
                 and exhausted_switched
                 and exhausted_chats
                 and exhausted_provider_chats
+                and exhausted_mentions
             )
             total = (
                 request.offset

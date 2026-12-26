@@ -210,6 +210,7 @@ export const ModelActivity: Component<AIModelProps> = ({
 						<option value="">All kinds</option>
 						<option value="task">Tasks</option>
 						<option value="chat">Chats</option>
+						<option value="comment">Comments</option>
 					</select>
 				</label>
 				<label className="flex flex-col text-xs">

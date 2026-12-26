@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Awaitable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from uuid import UUID
 
 # Package Imports
 import pytest
@@ -32,9 +33,12 @@ from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.model_activity import ModelRef, model_ref
 from udl.plugins.apps.orch.models import (
     OPEN,
+    Mention,
+    MentionState,
     ModelActivity,
     ModelInUse,
     ModelsInUse,
+    OwnerKind,
 )
 from udl.plugins.apps.orch.models import (
     Principal as OrchPrincipal,
@@ -46,6 +50,7 @@ from udl.plugins.apps.orch.records import (
     Chat,
     Feature,
     FeatureRecords,
+    MentionRun,
     Project,
     ProjectMember,
     ProjectRecords,
@@ -351,6 +356,57 @@ async def test_filters_limit_and_offset(service: UDLService, clock: FakeClock) -
     assert only_chats.recent == []
 
 
+async def test_a_comment_answer_is_a_recent_row_with_its_item_title(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "26.1")
+    assert task is not None
+    run = await records.save(
+        MentionRun(
+            project="udl",
+            note=UUID(int=1),
+            owner_kind=OwnerKind.TASK,
+            owner=task.id,
+            owner_key="26.1",
+            model=Mention(provider="openrouter", model="deepseek/x", name="deepseek"),
+            name="deepseek",
+            asked_by="user:owner",
+            state=MentionState.ANSWERED,
+            started_at=NOW,
+            ended_at=NOW + timedelta(minutes=4),
+            tokens_in=80,
+            tokens_out=20,
+            cost_usd=Decimal("0.02"),
+        )
+    )
+
+    found = await service.call(
+        "orch_model_activity", {"model": "deepseek/x", "provider": "openrouter"}
+    )
+    assert isinstance(found, ModelActivity)
+    assert [(row.kind, row.key, row.title) for row in found.recent] == [
+        ("comment", "26.1", "Projects and repos")
+    ]
+    row = found.recent[0]
+    assert (row.project, row.agent, row.state, row.start, row.end) == (
+        "udl",
+        "user:owner",
+        "answered",
+        NOW,
+        NOW + timedelta(minutes=4),
+    )
+    assert (row.tokens, row.cost) == (100, Decimal("0.02"))
+    assert run.id not in row.model_dump().values()
+
+    only = await service.call(
+        "orch_model_activity",
+        {"model": "deepseek/x", "provider": "openrouter", "kind": "comment"},
+    )
+    assert isinstance(only, ModelActivity)
+    assert [row.kind for row in only.recent] == ["comment"]
+
+
 async def test_models_in_use_lists_models_with_a_row_or_an_agent_on_them(
     service: UDLService,
 ) -> None:
@@ -563,6 +619,23 @@ async def test_a_guest_sees_only_their_project_s_activity(
             )
         await add_session(running, project="mine", task="1.1", agent="mine-agent")
         await add_session(running, project="other", task="1.1", agent="other-agent")
+        for number, project in ((1, "mine"), (2, "other")):
+            task = await TaskRecords(records).task(project, "1.1")
+            assert task is not None
+            await records.save(
+                MentionRun(
+                    project=project,
+                    note=UUID(int=number),
+                    owner_kind=OwnerKind.TASK,
+                    owner=task.id,
+                    owner_key="1.1",
+                    model=Mention(provider="openrouter", model="deepseek/x"),
+                    asked_by="user:owner",
+                    state=MentionState.ANSWERED,
+                    started_at=NOW,
+                    ended_at=NOW + timedelta(minutes=number),
+                )
+            )
         await AppRecords(running.db).save(
             Chat(
                 owner="user:gina",
@@ -610,6 +683,7 @@ async def test_a_guest_sees_only_their_project_s_activity(
         assert {(row.kind, row.title) for row in found.recent} == {
             ("task", "mine task"),
             ("chat", "Gina's chat"),
+            ("comment", "mine task"),
         }
 
 
