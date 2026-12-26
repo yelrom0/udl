@@ -176,6 +176,22 @@ class Record(SQLModel):
         return found
 
     @classmethod
+    def among(cls, values: Mapping[str, frozenset[Any]]) -> dict[str, frozenset[Any]]:
+        """`values` (a RecordQuery's among) as the indexed fields' types, each a set of values.
+        Raises ValueError for a field that is not indexed, or a value it cannot have."""
+        found: dict[str, frozenset[Any]] = {}
+        for name, options in values.items():
+            if name not in cls.indexed:
+                raise ValueError(
+                    f"{cls.kind} records are not looked up by {name!r} "
+                    f"(only by {', '.join(cls.indexed) or 'their id'})"
+                )
+            annotation = cls.model_fields[name].rebuild_annotation()
+            adapter = TypeAdapter[Any](annotation)
+            found[name] = frozenset(adapter.validate_python(one) for one in options)
+        return found
+
+    @classmethod
     def before(cls, values: Mapping[str, AwareDatetime]) -> dict[str, datetime]:
         """`values` (a RecordQuery's before) as indexed datetime fields. Raises ValueError for a
         field that is not indexed or not a datetime."""
@@ -280,6 +296,8 @@ class RecordQuery(BaseModel):
 
     where: dict[str, Any] = pydantic.Field(default_factory=dict[str, Any])
     """Only those whose indexed fields have these values (None: those without one)."""
+    among: dict[str, frozenset[Any]] = pydantic.Field(default_factory=dict[str, frozenset[Any]])
+    """Only those whose indexed fields have one of these values (an empty set finds nothing)."""
     before: dict[str, AwareDatetime] = pydantic.Field(default_factory=dict[str, AwareDatetime])
     """Only those whose indexed time fields are before these times."""
     since: AwareDatetime | None = None

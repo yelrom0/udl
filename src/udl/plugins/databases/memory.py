@@ -155,11 +155,15 @@ class MemoryDatabase(DatabasePlugin):
 
     async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
         where = kind.where(query.where)
+        among = kind.among(query.among)
+        if any(not options for options in among.values()):
+            return []
         before = kind.before(query.before)
         found = [
             record
             for record in self._of(kind).values()
             if all(getattr(record, name) == value for name, value in where.items())
+            and all(getattr(record, name) in options for name, options in among.items())
             and all(
                 getattr(record, name) is not None and getattr(record, name) < value
                 for name, value in before.items()
