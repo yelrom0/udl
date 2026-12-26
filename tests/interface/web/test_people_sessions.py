@@ -182,6 +182,15 @@ def session_cookie(answer: httpx.Response) -> str:
     raise AssertionError(f"no {SESSION_COOKIE} cookie in {answer.headers.get_list('set-cookie')}")
 
 
+def named_session_cookie(answer: httpx.Response) -> tuple[str, str]:
+    """The session cookie's name and value: `__Host-` prefixed when the hub is on HTTPS."""
+    for header in answer.headers.get_list("set-cookie"):
+        name, _, rest = header.partition("=")
+        if name in (SESSION_COOKIE, f"__Host-{SESSION_COOKIE}"):
+            return name, rest.split(";", 1)[0]
+    raise AssertionError(f"no session cookie in {answer.headers.get_list('set-cookie')}")
+
+
 async def sign_in(
     client: httpx.AsyncClient,
     clock: FakeClock,
@@ -3096,18 +3105,40 @@ async def test_a_password_addition_that_cannot_be_stored_can_be_tried_again(
 FIREFOX_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0"
 
 
-def waiting_cookie(answer: httpx.Response) -> str:
-    for header in answer.headers.get_list("set-cookie"):
-        if header.startswith(f"{DEVICE_WAITING_COOKIE}="):
-            value = header.split(";", 1)[0].split("=", 1)[1]
-            assert "HttpOnly" in header
-            assert "Secure" in header
-            assert "SameSite=strict" in header or "samesite=strict" in header
-            assert "Path=/auth/device" in header
-            return value
+def waiting_cookie_headers(answer: httpx.Response) -> list[str]:
+    return [
+        header
+        for header in answer.headers.get_list("set-cookie")
+        if header.startswith(f"{DEVICE_WAITING_COOKIE}=")
+    ]
+
+
+def waiting_cookie(answer: httpx.Response, *, secure: bool = False) -> str:
+    for header in waiting_cookie_headers(answer):
+        value = header.split(";", 1)[0].split("=", 1)[1]
+        assert "HttpOnly" in header
+        assert ("Secure" in header) is secure
+        assert "SameSite=strict" in header or "samesite=strict" in header
+        assert "Path=/auth/device" in header
+        return value
     raise AssertionError(
         f"no {DEVICE_WAITING_COOKIE} cookie in {answer.headers.get_list('set-cookie')}"
     )
+
+
+def cleared_waiting_cookie(answer: httpx.Response, *, secure: bool = False) -> None:
+    headers = waiting_cookie_headers(answer)
+    assert headers, (
+        f"no cleared {DEVICE_WAITING_COOKIE} cookie in {answer.headers.get_list('set-cookie')}"
+    )
+    header = headers[0]
+    assert header.split(";", 1)[0] in (
+        f"{DEVICE_WAITING_COOKIE}=",
+        f'{DEVICE_WAITING_COOKIE}=""',
+    )
+    assert "Max-Age=0" in header or "max-age=0" in header
+    assert ("Secure" in header) is secure
+    assert "Path=/auth/device" in header
 
 
 async def start_device_sign_in(
@@ -3133,12 +3164,60 @@ async def start_device_sign_in(
     }
 
 
-async def device_status(client: httpx.AsyncClient, waiting: str) -> httpx.Response:
+async def device_status(
+    client: httpx.AsyncClient, waiting: str, *, origin: str = ORIGIN
+) -> httpx.Response:
     return await client.post(
         "/auth/device/status",
         json={},
-        headers={"Origin": ORIGIN, "Cookie": f"{DEVICE_WAITING_COOKIE}={waiting}"},
+        headers={
+            "Origin": origin,
+            "Cookie": f"{DEVICE_WAITING_COOKIE}={waiting}",
+            "User-Agent": FIREFOX_UA,
+        },
     )
+
+
+async def test_the_waiting_cookie_is_secure_only_over_https(tmp_path: Path) -> None:
+    for public_url, origin, secure, folder in (
+        (ORIGIN, ORIGIN, False, "http"),
+        ("https://hub.example", "https://hub.example", True, "https"),
+    ):
+        home = tmp_path / folder
+        home.mkdir()
+        async with hub_client(home, public_url=public_url) as (
+            client,
+            _hub,
+            _harness,
+            clock,
+            _app,
+        ):
+            signed = await sign_in(client, clock)
+            assert signed.status_code == 200, signed.text
+            session_name, cookie = named_session_cookie(signed)
+            client.cookies.clear()
+            started = await client.post(
+                "/auth/device/start",
+                json={},
+                headers={"Origin": origin, "User-Agent": FIREFOX_UA},
+            )
+            assert started.status_code == 200, started.text
+            waiting = waiting_cookie(started, secure=secure)
+            assert started.json()["url"].startswith(f"{origin}/ui/another-device#")
+            denied = await client.post(
+                "/auth/device/approve",
+                json={"link": started.json()["link"], "allow": False},
+                headers={
+                    "Cookie": f"{session_name}={cookie}",
+                    CSRF_HEADER: CSRF_VALUE,
+                    "Origin": origin,
+                },
+            )
+            assert denied.status_code == 200, denied.text
+            refused = await device_status(client, waiting, origin=origin)
+            assert refused.status_code == 200, refused.text
+            assert refused.json()["state"] == "refused"
+            cleared_waiting_cookie(refused, secure=secure)
 
 
 async def test_sign_in_with_another_device_from_start_to_finish(tmp_path: Path) -> None:
@@ -3261,14 +3340,16 @@ async def test_a_device_sign_in_code_expires_after_five_minutes(tmp_path: Path) 
             started["number"],
         )
         await clock.advance(timedelta(minutes=5, seconds=1))
-        for path, body in (
-            ("/auth/device/inspect", {"link": link}),
-            ("/auth/device/approve", {"link": link, "number": number}),
-            ("/auth/device/inspect", {"code": code}),
-            ("/auth/device/approve", {"code": code}),
+        for path, body, status in (
+            ("/auth/device/inspect", {"link": link}, 404),
+            ("/auth/device/approve", {"link": link, "number": number}, 404),
+            ("/auth/device/inspect", {"code": code}, 401),
+            ("/auth/device/approve", {"code": code}, 401),
         ):
             refused = await client.post(path, json=body, headers=write_headers(cookie))
-            assert refused.status_code == 404, (path, refused.text)
+            assert refused.status_code == status, (path, refused.text)
+            if status == 401:
+                assert refused.json()["message"] == "That code is not right"
         assert (await device_status(client, waiting)).status_code == 404
 
 
@@ -3318,6 +3399,58 @@ async def test_a_refused_device_sign_in_creates_no_session(tmp_path: Path) -> No
         assert (
             len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 1
         )
+
+
+async def test_wrong_device_code_answers_alike_with_or_without_a_waiting_request(
+    tmp_path: Path,
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path, max_failures=100) as (client, hub, _harness, _clock, _app):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        empty = await client.post(
+            "/auth/device/inspect", json={"code": "AAAA-AAAA"}, headers=write_headers(cookie)
+        )
+        empty_approve = await client.post(
+            "/auth/device/approve", json={"code": "AAAA-AAAA"}, headers=write_headers(cookie)
+        )
+        started = await start_device_sign_in(client)
+        wrong = "AAAA-AAAA" if started["code"] != "AAAA-AAAA" else "BBBB-BBBB"
+        waiting = await client.post(
+            "/auth/device/inspect", json={"code": wrong}, headers=write_headers(cookie)
+        )
+        waiting_approve = await client.post(
+            "/auth/device/approve", json={"code": wrong}, headers=write_headers(cookie)
+        )
+        assert (
+            empty.status_code
+            == waiting.status_code
+            == empty_approve.status_code
+            == waiting_approve.status_code
+            == 401
+        )
+        assert empty.json() == waiting.json() == empty_approve.json() == waiting_approve.json()
+        assert empty.json()["code"] == "unauthorized"
+        assert empty.json()["message"] == "That code is not right"
+
+
+async def test_wrong_device_codes_are_counted_when_no_request_waits(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path, max_failures=3) as (client, hub, _harness, _clock, _app):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        for _ in range(3):
+            refused = await client.post(
+                "/auth/device/inspect", json={"code": "AAAA-AAAA"}, headers=write_headers(cookie)
+            )
+            assert refused.status_code == 401, refused.text
+        locked = await client.post(
+            "/auth/device/inspect", json={"code": "AAAA-AAAA"}, headers=write_headers(cookie)
+        )
+        assert locked.status_code == 429, locked.text
+        started = await start_device_sign_in(client)
+        locked_good = await client.post(
+            "/auth/device/inspect", json={"code": started["code"]}, headers=write_headers(cookie)
+        )
+        assert locked_good.status_code == 429, locked_good.text
 
 
 async def test_wrong_device_sign_in_codes_are_limited_like_passwords(tmp_path: Path) -> None:
@@ -3387,9 +3520,24 @@ async def test_a_person_disabled_after_approval_cannot_be_signed_in(tmp_path: Pa
         await hub.upsert_record(bob.model_copy(update={"status": UserStatus.DISABLED}))
         refused = await device_status(client, waiting)
         assert refused.status_code == 401, refused.text
+        cleared_waiting_cookie(refused)
         assert (
             len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 1
         )
+
+
+async def test_the_waiting_cookie_goes_when_the_request_is_gone(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        _bob, _cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        await clock.advance(timedelta(minutes=6))
+        expired = await device_status(client, started["waiting"])
+        assert expired.status_code == 404, expired.text
+        cleared_waiting_cookie(expired)
+        bogus = await device_status(client, "not-a-real-waiting")
+        assert bogus.status_code == 404, bogus.text
+        cleared_waiting_cookie(bogus)
 
 
 async def test_two_device_sign_in_polls_at_once_create_one_session(tmp_path: Path) -> None:
@@ -3557,6 +3705,9 @@ async def test_starting_device_sign_ins_is_limited_in_all(tmp_path: Path) -> Non
                         headers={"Origin": ORIGIN, "User-Agent": FIREFOX_UA},
                     )
                     assert started.status_code == 200, (address, started.text)
+                    # (Each request is another browser: without clearing the cookie, the same
+                    # browser's next request would replace its own waiting request.)
+                    one.cookies.clear()
         transport = httpx.ASGITransport(app=app, client=("10.0.1.1", 1234))
         async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as one:
             refused = await one.post(
@@ -3615,6 +3766,7 @@ async def test_an_approval_is_not_good_after_the_approving_session_ends(tmp_path
         assert ended.status_code == 200, ended.text
         refused = await device_status(client, waiting)
         assert refused.status_code == 401, refused.text
+        cleared_waiting_cookie(refused)
         assert (
             len(await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))) == 0
         )
@@ -3682,6 +3834,12 @@ async def test_the_audit_log_names_the_person_for_a_device_sign_in_and_never_the
             headers=write_headers(cookie),
         )
         assert approved.status_code == 200, approved.text
+        before = await AuditLog(hub, "hub").entries()
+        assert not [one for one in before if one.action == "account.signed_in_with_device"]
+        claimed = await device_status(client, waiting)
+        assert claimed.status_code == 200, claimed.text
+        assert claimed.json()["state"] == "signed_in"
+        cleared_waiting_cookie(claimed)
         entries = await AuditLog(hub, "hub").entries()
     signed_in = [one for one in entries if one.action == "account.signed_in_with_device"]
     assert len(signed_in) == 1
@@ -3691,6 +3849,7 @@ async def test_the_audit_log_names_the_person_for_a_device_sign_in_and_never_the
     assert entry.target.kind == "user"
     assert entry.target.key == "bob"
     assert entry.request == {}
+    assert entry.origin.user_agent == FIREFOX_UA
     text = entry.model_dump_json()
     for value in (link, waiting, code, code.replace("-", "")):
         assert value not in text
@@ -3715,6 +3874,9 @@ async def test_the_audit_log_leaves_out_device_sign_in_when_sign_ins_are_off(
             headers=write_headers(cookie),
         )
         assert approved.status_code == 200, approved.text
+        claimed = await device_status(client, started["waiting"])
+        assert claimed.status_code == 200, claimed.text
+        assert claimed.json()["state"] == "signed_in"
         entries = await AuditLog(hub, "hub").entries()
     assert not [one for one in entries if one.action == "account.signed_in_with_device"]
 
@@ -3767,14 +3929,75 @@ async def test_two_people_approving_at_once_approve_once_and_audit_once(tmp_path
             first.text,
             second.text,
         )
-        entries = await AuditLog(hub, "hub").entries()
-        signed = [one for one in entries if one.action == "account.signed_in_with_device"]
-        assert len(signed) == 1
         claimed = await device_status(client, started["waiting"])
         assert claimed.status_code == 200, claimed.text
         assert claimed.json()["state"] == "signed_in"
+        entries = await AuditLog(hub, "hub").entries()
+        signed = [one for one in entries if one.action == "account.signed_in_with_device"]
+        assert len(signed) == 1
         records = await hub.list_records(PersonSession, RecordQuery())
         assert len([one for one in records if one.signed_in_with == "another_device"]) == 1
+
+
+async def test_the_audit_log_records_a_device_sign_in_only_when_the_waiting_browser_signs_in(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.log import AuditLog
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        turned_on = await client.post("/hub/audit", json={"enabled": True}, headers=HEADERS)
+        assert turned_on.status_code == 200, turned_on.text
+        bob, cookie = await passkey_person(client, hub, auth)
+        sessions = await hub.list_records(PersonSession, RecordQuery(where={"user_id": bob.id}))
+        assert len(sessions) == 1
+        approver_session = sessions[0]
+        # Approved, then the approver signed out before the waiting browser asked again.
+        ended_start = await start_device_sign_in(client)
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": ended_start["link"], "number": ended_start["number"]},
+            headers=write_headers(cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        ended = await client.delete(
+            f"/auth/account/sessions/{approver_session.id}", headers=write_headers(cookie)
+        )
+        assert ended.status_code == 200, ended.text
+        refused = await device_status(client, ended_start["waiting"])
+        assert refused.status_code == 401, refused.text
+        entries = await AuditLog(hub, "hub").entries()
+        assert not [one for one in entries if one.action == "account.signed_in_with_device"]
+        # Approved, and the waiting browser never asks again.
+        signed = await sign_in(client, clock)
+        assert signed.status_code == 200, signed.text
+        alice_cookie = session_cookie(signed)
+        client.cookies.clear()
+        never_start = await start_device_sign_in(client)
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": never_start["link"], "number": never_start["number"]},
+            headers=write_headers(alice_cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        entries = await AuditLog(hub, "hub").entries()
+        assert not [one for one in entries if one.action == "account.signed_in_with_device"]
+        # The good way: the waiting browser asks again and signs in.
+        good = await start_device_sign_in(client)
+        approved = await client.post(
+            "/auth/device/approve",
+            json={"link": good["link"], "number": good["number"]},
+            headers=write_headers(alice_cookie),
+        )
+        assert approved.status_code == 200, approved.text
+        claimed = await device_status(client, good["waiting"])
+        assert claimed.status_code == 200, claimed.text
+        assert claimed.json()["state"] == "signed_in"
+        entries = await AuditLog(hub, "hub").entries()
+        signed_in = [one for one in entries if one.action == "account.signed_in_with_device"]
+        assert len(signed_in) == 1
+        assert signed_in[0].actor == "user:alice"
+        assert signed_in[0].origin.user_agent == FIREFOX_UA
 
 
 async def test_starting_again_from_the_same_browser_replaces_its_waiting_request(
