@@ -30,7 +30,7 @@ from udl.automations.bus import BusNotice, NoticeKind
 from udl.automations.models import EventInfo, RunInfo
 from udl.core.contracts import PermissionService
 from udl.core.operations import Touches
-from udl.db.changes import ChangeNotice, drawn_kinds
+from udl.db.changes import ANNOUNCED, HUB_WORKSPACE, ChangeNotice, drawn_kinds
 from udl.errors import DoesNotExist
 from udl.interfaces.api.deps import ServiceDep
 from udl.interfaces.streams import guarded_stream, stream_permission
@@ -126,6 +126,9 @@ async def events_stream(
     async def changes() -> AsyncGenerator[ServerSentEvent]:
         async with aclosing(service.db.changes.notices()) as found:
             async for notice in found:
+                if notice.workspace == "*" and notice.kind == "*" and notice.resource == "*":
+                    yield ServerSentEvent(event="lagged", data={"lagged": True})
+                    continue
                 if await _may_hear(request, service, notice, cache):
                     yield ServerSentEvent(event="udl.changed", data=notice)
 
@@ -206,14 +209,12 @@ async def _may_hear(
     cache: dict[tuple[str, str], tuple[float, ResourceFilter]] | None = None,
 ) -> bool:
     """Whether the stream's caller may read the resource a change notice names."""
-    kind = drawn_kinds(service.registry).get(notice.kind)
+    kind = drawn_kinds(service.registry).get(notice.kind) or ANNOUNCED.get(notice.kind)
     if kind is None:
         return False
     who = current_principal.get()
-    if who is None:
-        return False
     if kind.own:
-        if who.is_hub_admin:
+        if who is None or who.is_hub_admin:
             return True
         if who.user_id is None:
             return False
@@ -225,7 +226,7 @@ async def _may_hear(
         if hit is not None and hit[0] > now:
             return hit[1].allows(notice.resource)
     current = service.workspace or "default"
-    if notice.workspace == "hub":
+    if notice.workspace == HUB_WORKSPACE:
         hub = service.hub_db
         if hub is None:
             return False

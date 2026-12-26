@@ -22,6 +22,8 @@ from starlette.types import Message
 from support.interfaces import Harness
 from support.tasks import held
 from udl.config import APISettings, AutomationsSettings
+from udl.db.changes import ChangeNotice
+from udl.db.models import DownloadRecord, Site
 from udl.interfaces.api.app import create_app
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import Counter, Project, Task
@@ -132,3 +134,42 @@ async def test_an_undrawn_record_sends_nothing(app: FastAPI) -> None:
             "data": {"workspace": "default", "kind": "orch_project", "resource": "project:P"},
         }
     ]
+
+
+async def test_a_saved_site_and_a_download_send_their_notices(app: FastAPI) -> None:
+    service = app.state.service
+
+    async def happen() -> None:
+        await service.db.upsert_site(Site.model_validate({"key": "example.com"}))
+        await service.db.add_download(
+            DownloadRecord.model_validate(
+                {"url": "https://example.com/v/1", "site_key": "example.com"}
+            )
+        )
+
+    heard = await stream(app, 2, happen)
+
+    assert [found["data"] for found in heard] == [
+        {"workspace": "default", "kind": "site", "resource": "workspace"},
+        {"workspace": "default", "kind": "download", "resource": "workspace"},
+    ]
+
+
+async def test_a_lagged_reader_gets_the_lagged_marker(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = app.state.service
+
+    async def lagging() -> AsyncIterator[ChangeNotice]:
+        yield ChangeNotice(workspace="*", kind="*", resource="*")
+        await asyncio.Event().wait()
+        yield ChangeNotice(workspace="*", kind="*", resource="*")
+
+    monkeypatch.setattr(service.db.changes, "notices", lagging)
+
+    async def happen() -> None:
+        await asyncio.sleep(0)
+
+    heard = await stream(app, 1, happen)
+
+    assert heard == [{"event": "lagged", "data": {"lagged": True}}]

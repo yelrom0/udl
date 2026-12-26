@@ -72,6 +72,7 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 	// back as the mask udl gave it.)
 	const seed = useRef<JsonObject>({});
 	const [busy, setBusy] = useState(false);
+	const [elsewhere, setElsewhere] = useState(false);
 	const [reloadTick, setReloadTick] = useState(0);
 	const live = useRef(true);
 	// (Every render, before any return: a hook after one would change the count.)
@@ -84,7 +85,14 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 		};
 	}, []);
 
+	const unsaved = (): boolean =>
+		Object.keys({ ...seed.current, ...values }).some((key) => values[key] !== seed.current[key]);
+
 	useChanges(["plugin_settings"], () => {
+		if (unsaved()) {
+			setElsewhere(true);
+			return;
+		}
 		setReloadTick((was) => was + 1);
 	});
 
@@ -135,6 +143,7 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 				// (What is saved is not drawn back: a secret's value is never the page's to keep.)
 				seed.current = jsonObject(answered.values);
 				setValues(seed.current);
+				setElsewhere(false);
 				setRound((times) => times + 1);
 				setSaved(true);
 			}
@@ -200,6 +209,21 @@ export function SettingsTab({ plugin, api, registry = shellRegistry }: SettingsT
 					disabled={busy}
 					widgets={widgets}
 				/>
+			)}
+			{elsewhere && (
+				<div role="status" className="alert alert-warning">
+					<span>Changed elsewhere</span>
+					<button
+						type="button"
+						className="btn btn-xs"
+						onClick={() => {
+							setElsewhere(false);
+							setReloadTick((was) => was + 1);
+						}}
+					>
+						Load it
+					</button>
+				</div>
 			)}
 			<div className="card-actions items-center">
 				<button

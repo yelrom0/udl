@@ -17,6 +17,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 # Package Imports
 from pydantic import BaseModel, ConfigDict
@@ -34,6 +35,7 @@ __all__ = [
     "ANNOUNCED",
     "COALESCE_SECONDS",
     "DRAWN",
+    "HUB_WORKSPACE",
     "UNDRAWN",
     "ChangeFeed",
     "ChangeKind",
@@ -49,6 +51,10 @@ COALESCE_SECONDS: Final = 0.15
 
 LISTENER_LIMIT: Final = 1024
 """How many notices one live listener may have waiting before it is told to read again."""
+
+HUB_WORKSPACE: Final = "hub:"
+"""The notice workspace for the hub's own records: not a workspace name (those are lowercase
+letters, digits and hyphens), so a workspace called `hub` keeps its own notices."""
 
 
 class ChangeNotice(BaseModel):
@@ -221,9 +227,22 @@ def _declared(registry: PluginRegistry | None) -> dict[str, ChangeKind]:
     return found
 
 
+_DRAWN_CACHE: WeakKeyDictionary[PluginRegistry, tuple[int, dict[str, ChangeKind]]] = (
+    WeakKeyDictionary()
+)
+
+
 def drawn_kinds(registry: PluginRegistry | None = None) -> dict[str, ChangeKind]:
     """Every record kind a page draws: udl's own and every registered plugin's."""
-    return {**DRAWN, **_declared(registry)}
+    if registry is None:
+        return dict(DRAWN)
+    version = getattr(registry, "version", 0)
+    cached = _DRAWN_CACHE.get(registry)
+    if cached is not None and cached[0] == version:
+        return dict(cached[1])
+    found = {**DRAWN, **_declared(registry)}
+    _DRAWN_CACHE[registry] = (version, found)
+    return dict(found)
 
 
 async def change_resource(db: DBManager, record: Record) -> str | None:
@@ -249,8 +268,9 @@ def drawn_kinds_for(plugin: str, registry: PluginRegistry | None = None) -> list
 class _Listener:
     """One live reader's bounded queue and the notices already waiting in it."""
 
-    queue: asyncio.Queue[tuple[float, ChangeNotice] | None]
-    waiting: set[ChangeNotice]
+    queue: asyncio.Queue[ChangeNotice | None]
+    waiting: dict[ChangeNotice, float]
+    started: float
     lagged: bool = False
 
 
@@ -285,12 +305,14 @@ class ChangeFeed:
         if self._closed:
             return
         key = (workspace, record.kind, record.id)
-        if key in self._pending:
+        moment = asyncio.get_running_loop().time() if at is None else at
+        existing = self._pending.get(key)
+        if existing is not None:
+            existing.record = record
+            existing.db = db
+            existing.at = moment
             return
-        loop = asyncio.get_running_loop()
-        self._pending[key] = _Pending(
-            workspace, record.kind, record, db, None, loop.time() if at is None else at
-        )
+        self._pending[key] = _Pending(workspace, record.kind, record, db, None, moment)
         self._schedule()
 
     def remember_deleted(
@@ -304,12 +326,12 @@ class ChangeFeed:
         if self._closed:
             return
         key = (workspace, kind, "workspace")
-        if key in self._pending:
+        moment = asyncio.get_running_loop().time() if at is None else at
+        existing = self._pending.get(key)
+        if existing is not None:
+            existing.at = moment
             return
-        loop = asyncio.get_running_loop()
-        self._pending[key] = _Pending(
-            workspace, kind, None, None, "workspace", loop.time() if at is None else at
-        )
+        self._pending[key] = _Pending(workspace, kind, None, None, "workspace", moment)
         self._schedule()
 
     def publish(self, notice: ChangeNotice, *, at: float | None = None) -> None:
@@ -317,16 +339,13 @@ class ChangeFeed:
         if self._closed:
             return
         key = (notice.workspace, notice.kind, notice.resource)
-        if key in self._pending:
+        moment = asyncio.get_running_loop().time() if at is None else at
+        existing = self._pending.get(key)
+        if existing is not None:
+            existing.at = moment
             return
-        loop = asyncio.get_running_loop()
         self._pending[key] = _Pending(
-            notice.workspace,
-            notice.kind,
-            None,
-            None,
-            notice.resource,
-            loop.time() if at is None else at,
+            notice.workspace, notice.kind, None, None, notice.resource, moment
         )
         self._schedule()
 
@@ -367,27 +386,31 @@ class ChangeFeed:
             if notice is None:
                 continue
             key = (notice.workspace, notice.kind, notice.resource)
-            if key not in seen or item.at < seen[key]:
+            if key not in seen or item.at > seen[key]:
                 seen[key] = item.at
         for (workspace, kind, resource), at in seen.items():
             self._enqueue(at, ChangeNotice(workspace=workspace, kind=kind, resource=resource))
 
     def _enqueue(self, at: float, notice: ChangeNotice) -> None:
         for listener in list(self._queues):
+            if at < listener.started:
+                continue
             if notice in listener.waiting:
+                listener.waiting[notice] = max(listener.waiting[notice], at)
                 continue
             if listener.queue.full():
                 listener.lagged = True
                 continue
-            listener.waiting.add(notice)
-            listener.queue.put_nowait((at, notice))
+            listener.waiting[notice] = at
+            listener.queue.put_nowait(notice)
 
     async def notices(self) -> AsyncGenerator[ChangeNotice]:
         """Every notice published after this listener started."""
         started = asyncio.get_running_loop().time()
         listener = _Listener(
             asyncio.Queue(maxsize=LISTENER_LIMIT),
-            set(),
+            {},
+            started,
         )
         self._queues.add(listener)
         try:
@@ -399,10 +422,9 @@ class ChangeFeed:
                 item = await listener.queue.get()
                 if item is None:
                     break
-                at, notice = item
-                listener.waiting.discard(notice)
-                if at >= started:
-                    yield notice
+                at = listener.waiting.pop(item, None)
+                if at is not None and at >= started:
+                    yield item
         finally:
             self._queues.discard(listener)
 

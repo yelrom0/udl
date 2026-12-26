@@ -42,7 +42,7 @@ from udl.automations.subscriptions import Subscription
 from udl.clock import Clock, SystemClock, pause
 from udl.config import DBSettings, OnePasswordSettings, Settings
 from udl.core.service import ServiceFactory, UDLService
-from udl.db.changes import ChangeFeed
+from udl.db.changes import HUB_WORKSPACE, ChangeFeed
 from udl.db.manager import DBManager, DBRole
 from udl.db.records import Lease, PluginSettings, RecordQuery
 from udl.errors import ConfigError, NotAllowed, UDLError
@@ -143,7 +143,7 @@ class WorkspaceServices:
         self._services: dict[str, UDLService] = {}
         self.changes = ChangeFeed()
         """The shared change notices of every workspace this hub serves."""
-        self._hub.share_changes(self.changes, "hub")
+        self._hub.share_changes(self.changes, HUB_WORKSPACE)
         self._workspace_ids: dict[str, UUID] = {}
         """The Workspace record id each cached service was built for (a delete and create of
         the same name by another process makes a cached service stale)."""

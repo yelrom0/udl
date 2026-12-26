@@ -5,7 +5,7 @@
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import { OperationsTab } from "../../generated/Operations";
 import type { GeneratedOperation, GeneratedPlugin } from "../../generated/spec";
@@ -80,6 +80,7 @@ function AIPage() {
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
 	const [reloadTick, setReloadTick] = useState(0);
+	const firstLoad = useRef(true);
 	const viewer = usePeople((people) => people.viewer);
 	const hubAdmin = usePeople((people) => people.hubAdmin);
 	const reads = usePeople((people) => people.reads);
@@ -103,7 +104,9 @@ function AIPage() {
 	useEffect(() => {
 		void reloadTick;
 		let live = true;
-		setLoading(true);
+		if (firstLoad.current) {
+			setLoading(true);
+		}
 		setError(null);
 		void (async () => {
 			try {
@@ -119,6 +122,7 @@ function AIPage() {
 				}
 			} finally {
 				if (live) {
+					firstLoad.current = false;
 					setLoading(false);
 				}
 			}

@@ -14,6 +14,7 @@ import { FakeUdl } from "@udl/api/testing";
 import type { JsonObject } from "@udl/ui-sdk";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { publishChange } from "../plugins/changes";
 import { Registry } from "../plugins/registry";
 import { startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import { SettingsTab } from "./Settings";
@@ -327,5 +328,24 @@ describe("a plugin's settings", () => {
 		await waitFor(() =>
 			expect((screen.getByLabelText("token") as HTMLInputElement).value).toBe(""),
 		);
+	});
+
+	it("keeps what is being typed when another save is announced, and can load it", async () => {
+		let label = "old";
+		const fake = new FakeUdl().handle("get_plugin_settings", () => ({
+			...info(),
+			values: { label },
+		}));
+		render(<SettingsTab plugin={plugin()} api={fake.api()} />);
+		const field = await screen.findByLabelText("label");
+		fireEvent.change(field, { target: { value: "mine" } });
+		label = "theirs";
+		act(() => {
+			publishChange({ workspace: "default", kind: "plugin_settings", resource: "workspace" });
+		});
+		await screen.findByText("Changed elsewhere");
+		expect(field).toHaveProperty("value", "mine");
+		fireEvent.click(screen.getByRole("button", { name: "Load it" }));
+		await waitFor(() => expect(field).toHaveProperty("value", "theirs"));
 	});
 });

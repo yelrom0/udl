@@ -139,7 +139,9 @@ export function OperationCard({
 	const run = useCallback(async () => {
 		const mine = ++sequence.current;
 		setBusy(true);
-		setAnswer(null);
+		if (!isList) {
+			setAnswer(null);
+		}
 		try {
 			const value = await call(values);
 			if (live.current && mine === sequence.current) {
@@ -157,7 +159,7 @@ export function OperationCard({
 				setBusy(false);
 			}
 		}
-	}, [call, values]);
+	}, [call, values, isList]);
 
 	// (A list is what its page opens with: the operation runs itself, and its button runs it
 	// again. A ref, so a field's value changing does not run it a second time.)

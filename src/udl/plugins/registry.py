@@ -126,6 +126,7 @@ class PluginRegistry:
         self._kinds = list(kinds)
         self._plugins: dict[str, dict[str, _Entry]] = {kind.group: {} for kind in self._kinds}
         self._problems: list[PluginProblem] = []
+        self._version = 0
 
     @classmethod
     def discover(
@@ -142,6 +143,11 @@ class PluginRegistry:
         for directory in plugin_dirs:
             registry.load_dir(directory)
         return registry
+
+    @property
+    def version(self) -> int:
+        """A number that changes whenever a plugin is registered."""
+        return self._version
 
     @property
     def problems(self) -> list[PluginProblem]:
@@ -209,6 +215,7 @@ class PluginRegistry:
                 old.info.origin,
             )
         plugins[name] = _Entry(cls, info)
+        self._version += 1
 
     def load_entry_points(self, *, builtin_only: bool = False) -> None:
         """Register the plugins every installed package publishes, udl's own first — udl's own

@@ -22,7 +22,7 @@ from udl.clock import Clock, SystemClock
 
 # Local Imports
 from udl.config import DBConnectionConfig, DBSettings, ReadPolicy, WritePolicy
-from udl.db.changes import ANNOUNCED, ChangeFeed, ChangeKind, drawn_kinds
+from udl.db.changes import ANNOUNCED, HUB_WORKSPACE, ChangeFeed, ChangeKind, drawn_kinds
 from udl.db.models import (
     DownloadQuery,
     DownloadRecord,
@@ -113,7 +113,7 @@ class DBManager:
         # The primary first, then in priority order.
         self._writers = sorted(writers, key=lambda name: (name != self._primary, names.index(name)))
         self._live: set[str] = set()
-        self.workspace: str = "hub" if role is DBRole.HUB else "default"
+        self.workspace: str = HUB_WORKSPACE if role is DBRole.HUB else "default"
         """The workspace whose pages hear of this manager's changes."""
         self.changes = ChangeFeed()
         """The change notices of this manager's writes, for live pages."""
@@ -607,7 +607,7 @@ class DBManager:
     def _record_workspace(self, scope: RecordScope, _record: Record | None) -> str:
         """The workspace whose pages hear of a change: the hub's own for hub records."""
         if scope is RecordScope.HUB:
-            return "hub"
+            return HUB_WORKSPACE
         return self.workspace
 
     def _notice_workspace(self, record: Record) -> str:

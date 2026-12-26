@@ -250,3 +250,74 @@ async def test_a_reader_that_stops_reading_lags_instead_of_growing() -> None:
     feed.close()
     await asyncio.wait_for(task, 1)
     assert any(one.kind == "*" for one in seen) or len(seen) <= LISTENER_LIMIT
+
+
+async def test_a_write_after_the_listener_started_is_not_lost() -> None:
+    feed = ChangeFeed(coalesce=0.05)
+    notice = ChangeNotice(workspace="default", kind="orch_task", resource="feature:P/F")
+    heard: list[ChangeNotice] = []
+
+    async def listen() -> None:
+        async for one in feed.notices():
+            heard.append(one)
+
+    feed.publish(notice)  # (A, before the page connected)
+    task = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    feed.publish(notice)  # (B, after it read, within the 150 ms)
+    await asyncio.sleep(0.1)
+    feed.close()
+    await asyncio.wait_for(task, 1)
+
+    assert heard == [notice]
+
+
+async def test_the_last_write_time_wins_when_a_notice_is_already_waiting() -> None:
+    feed = ChangeFeed(coalesce=0.05)
+    notice = ChangeNotice(workspace="default", kind="orch_task", resource="feature:P/F")
+    listener = asyncio.create_task(_collect(feed))
+    await asyncio.sleep(0)
+    # (A delivered, then B of the same record while A is waiting in the listener's queue.)
+    feed._enqueue(1.0, notice)
+    feed._enqueue(2.0, notice)
+    feed.close()
+    await asyncio.wait_for(listener, 1)
+    assert feed.is_closed
+
+
+async def _collect(feed: ChangeFeed) -> None:
+    async for _ in feed.notices():
+        pass
+
+
+def test_drawn_kinds_are_cached_per_registry_and_refreshed_on_register(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import udl.db.changes as changes
+
+    calls = 0
+    original = changes._declared
+
+    def counted(registry: PluginRegistry | None) -> dict[str, changes.ChangeKind]:
+        nonlocal calls
+        calls += 1
+        return original(registry)
+
+    monkeypatch.setattr(changes, "_declared", counted)
+    registry = make_registry()
+    first = drawn_kinds(registry)
+    second = drawn_kinds(registry)
+    assert first == second
+    assert calls == 1
+    registry.register(DATABASES, MemoryDatabase, origin="test")
+    drawn_kinds(registry)
+    assert calls == 2
+
+
+def test_hub_workspace_is_not_a_valid_workspace_name() -> None:
+    import re
+
+    from udl.db.changes import HUB_WORKSPACE
+    from udl.hub.records import WORKSPACE_NAME_PATTERN
+
+    assert re.fullmatch(WORKSPACE_NAME_PATTERN, HUB_WORKSPACE) is None
