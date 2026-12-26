@@ -36,7 +36,7 @@ from udl.config import DBConnectionConfig
 from udl.db.records import RECORD_KINDS, Record, RecordQuery, record_kinds
 from udl.errors import DatabaseError, DuplicateKey
 from udl.plugins.apps.orch.models import AgentRole
-from udl.plugins.apps.orch.records import Agent, NameRewrite, Task
+from udl.plugins.apps.orch.records import Agent, MentionRun, NameRewrite, Task
 from udl.plugins.databases.postgres import PostgresPlugin
 from udl.plugins.databases.sqlalchemy import SQLAlchemyDatabase, record_table
 from udl.plugins.databases.sqlite import SQLitePlugin
@@ -300,6 +300,22 @@ async def test_an_old_task_table_gets_state_filled_and_ready_tasks_are_found(
 # ---------------------------------------------------------------------------------------------
 # Every kind, for ever: each indexed column taken out in turn comes back
 # ---------------------------------------------------------------------------------------------
+
+
+async def test_an_old_mention_run_table_gets_model_key_filled_and_runs_are_found(
+    database: Database,
+) -> None:
+    run = MentionRun.example()
+    async with database.open() as db:
+        await db.upsert_record(run)
+        await make_old(db, MentionRun, "model_key", [run], forget=True)
+
+    async with database.open() as db:
+        found = await db.list_records(
+            MentionRun, RecordQuery(where={"model_key": "openrouter/sonnet"})
+        )
+        assert [one.id for one in found] == [run.id]
+        assert await db.get_record(MentionRun, run.id) == run
 
 
 async def test_every_kind_gets_back_each_missing_indexed_column(database: Database) -> None:

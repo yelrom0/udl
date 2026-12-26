@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Awaitable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from uuid import UUID
 
 # Package Imports
 import pytest
@@ -25,16 +26,28 @@ from udl.db.records import Record, RecordQuery
 from udl.errors import DoesNotExist
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
+from udl.people.policy import Statement
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import Membership, ProjectRole, Role, User, UserStatus
+from udl.people.records import (
+    CustomRole,
+    Membership,
+    ProjectRole,
+    Role,
+    RoleBinding,
+    User,
+    UserStatus,
+)
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.model_activity import ModelRef, model_ref
 from udl.plugins.apps.orch.models import (
     OPEN,
+    Mention,
+    MentionState,
     ModelActivity,
     ModelInUse,
     ModelsInUse,
+    OwnerKind,
 )
 from udl.plugins.apps.orch.models import (
     Principal as OrchPrincipal,
@@ -46,9 +59,12 @@ from udl.plugins.apps.orch.records import (
     Chat,
     Feature,
     FeatureRecords,
+    HumanAction,
+    MentionRun,
     Project,
     ProjectMember,
     ProjectRecords,
+    Question,
     SessionRecords,
     Task,
     TaskRecords,
@@ -279,6 +295,34 @@ async def test_a_chat_is_a_row_only_for_its_own_person(service: UDLService) -> N
     assert "last_text" not in row.model_dump()
 
 
+async def test_a_provider_chat_is_the_provider_s_model_in_activity_and_in_use(
+    service: UDLService,
+) -> None:
+    chat = await AppRecords(service.db).save(
+        Chat(
+            owner="user:owner",
+            runner="ai",
+            provider="openrouter",
+            model="deepseek/x",
+            title="Provider chat",
+            state=SessionState.ENDED,
+            created_at=NOW,
+            updated_at=NOW + timedelta(minutes=3),
+        )
+    )
+
+    found = await service.call(
+        "orch_model_activity", {"model": "deepseek/x", "provider": "openrouter"}
+    )
+    assert isinstance(found, ModelActivity)
+    assert [(row.kind, row.key) for row in found.recent] == [("chat", str(chat.id))]
+
+    models = await service.call("orch_models_in_use", {})
+    assert isinstance(models, ModelsInUse)
+    assert {(one.provider, one.name) for one in models.models} == {("openrouter", "deepseek/x")}
+    assert models.models[0].last_used == chat.updated_at
+
+
 async def test_filters_limit_and_offset(service: UDLService, clock: FakeClock) -> None:
     for index in range(3):
         await clock.advance(timedelta(days=1))
@@ -321,6 +365,126 @@ async def test_filters_limit_and_offset(service: UDLService, clock: FakeClock) -
     )
     assert isinstance(only_chats, ModelActivity)
     assert only_chats.recent == []
+
+
+async def test_a_comment_answer_is_a_recent_row_with_its_item_title(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "26.1")
+    assert task is not None
+    run = await records.save(
+        MentionRun(
+            project="udl",
+            note=UUID(int=1),
+            owner_kind=OwnerKind.TASK,
+            owner=task.id,
+            owner_key="26.1",
+            model=Mention(provider="openrouter", model="deepseek/x", name="deepseek"),
+            name="deepseek",
+            asked_by="user:owner",
+            state=MentionState.ANSWERED,
+            started_at=NOW,
+            ended_at=NOW + timedelta(minutes=4),
+            tokens_in=80,
+            tokens_out=20,
+            cost_usd=Decimal("0.02"),
+        )
+    )
+
+    found = await service.call(
+        "orch_model_activity", {"model": "deepseek/x", "provider": "openrouter"}
+    )
+    assert isinstance(found, ModelActivity)
+    assert [(row.kind, row.key, row.title) for row in found.recent] == [
+        ("comment", "26.1", "Projects and repos")
+    ]
+    row = found.recent[0]
+    assert (row.project, row.agent, row.state, row.start, row.end) == (
+        "udl",
+        "user:owner",
+        "answered",
+        NOW,
+        NOW + timedelta(minutes=4),
+    )
+    assert (row.tokens, row.cost) == (100, Decimal("0.02"))
+    assert run.id not in row.model_dump().values()
+
+    only = await service.call(
+        "orch_model_activity",
+        {"model": "deepseek/x", "provider": "openrouter", "kind": "comment"},
+    )
+    assert isinstance(only, ModelActivity)
+    assert [row.kind for row in only.recent] == ["comment"]
+
+
+async def test_model_activity_asks_mention_runs_for_that_model_only(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records = AppRecords(service.db)
+    task = await TaskRecords(records).task("udl", "26.1")
+    assert task is not None
+    for index, model in enumerate(("deepseek/x", "other/y"), 1):
+        await records.save(
+            MentionRun(
+                project="udl",
+                note=UUID(int=index),
+                owner_kind=OwnerKind.TASK,
+                owner=task.id,
+                owner_key="26.1",
+                model=Mention(provider="openrouter", model=model),
+                asked_by="user:owner",
+                state=MentionState.ANSWERED,
+                started_at=NOW,
+                ended_at=NOW + timedelta(minutes=1),
+                reply_to=None,
+            )
+        )
+    queries: list[RecordQuery] = []
+    original = service.db.list_records
+
+    async def counting(kind: type[Record], query: RecordQuery) -> list[Record]:
+        if kind is MentionRun:
+            queries.append(query)
+        return list(await original(kind, query))
+
+    monkeypatch.setattr(service.db, "list_records", counting)
+    found = await service.call(
+        "orch_model_activity", {"model": "openrouter/deepseek/x", "kind": "comment"}
+    )
+    assert isinstance(found, ModelActivity)
+    assert len(found.recent) == 1
+    assert queries
+    assert all(query.where.get("model_key") == "openrouter/deepseek/x" for query in queries)
+
+
+async def test_model_activity_reads_the_sessions_of_open_tasks_in_one_query(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agents = AgentRecords(AppRecords(service.db))
+    agent = await agents.agent("deepseek-a")
+    assert agent is not None
+    await agents.save_agent(agent.model_copy(update={"model": "openrouter/deepseek/x"}))
+    for key in ("26.1", "26.2", "26.3"):
+        await add_task(service, key, f"Task {key}")
+        await add_session(service, task=key, state=SessionState.RUNNING)
+
+    calls = 0
+    original = service.db.list_records
+
+    async def counting(kind: type[Record], query: RecordQuery) -> list[Record]:
+        nonlocal calls
+        if kind is AgentSession and (
+            "task" in query.where or "agent" in query.where or "task" in query.among
+        ):
+            calls += 1
+        return list(await original(kind, query))
+
+    monkeypatch.setattr(service.db, "list_records", counting)
+    found = await service.call("orch_model_activity", {"model": "openrouter/deepseek/x"})
+    assert isinstance(found, ModelActivity)
+    assert len(found.now) == 3
+    assert calls == 1
 
 
 async def test_models_in_use_lists_models_with_a_row_or_an_agent_on_them(
@@ -506,6 +670,92 @@ async def test_models_in_use_finds_last_used_of_an_agent_model_outside_the_newes
     assert by_model[("anthropic", "claude-sonnet")].last_used == old.updated_at
 
 
+async def test_models_in_use_last_used_checks_visibility_like_the_rows(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        UDLService(
+            settings(tmp_path), registry=registry, workspace="acme", hub_db=hub, clock=clock
+        ) as running,
+    ):
+        records = AppRecords(running.db)
+        projects = ProjectRecords(records)
+        await projects.save_project(Project(name="mine", title="Mine"))
+        await projects.save_project(Project(name="other", title="Other"))
+        features = FeatureRecords(records)
+        for project in ("mine", "other"):
+            await features.save_feature(Feature(project=project, key="1", title=project))
+            await TaskRecords(records).save_task(
+                Task(project=project, feature="1", key="1.1", title=f"{project} task", state=OPEN)
+            )
+        await AgentRecords(records).save_agent(
+            Agent(
+                name="old-model-agent",
+                title="old-model-agent",
+                runner="fake",
+                model="anthropic/claude-sonnet",
+            )
+        )
+        visible = await add_session(
+            running,
+            project="mine",
+            task="1.1",
+            agent="old-model-agent",
+            model="anthropic/claude-sonnet",
+        )
+        await clock.advance(timedelta(minutes=1))
+        await add_session(
+            running,
+            project="other",
+            task="1.1",
+            agent="hidden-agent",
+            model="anthropic/claude-sonnet",
+        )
+        await clock.advance(timedelta(minutes=1))
+        await records.save(
+            Chat(
+                owner="user:owner",
+                runner="fake",
+                model="anthropic/claude-sonnet",
+                state=SessionState.ENDED,
+            )
+        )
+        await clock.advance(timedelta(minutes=1))
+        for index in range(60):
+            await add_session(
+                running,
+                project="mine",
+                task="1.1",
+                agent=f"busy-{index}",
+                model="openrouter/deepseek/x",
+            )
+        user = await hub.upsert_record(
+            User(handle="gina", display_name="Gina", status=UserStatus.ACTIVE)
+        )
+        await hub.upsert_record(Membership(user="gina", workspace="acme", role=Role.GUEST))
+        await running.db.upsert_record(
+            ProjectMember(project="mine", user="gina", role=ProjectRole.VIEWER)
+        )
+        token = current_principal.set(
+            Principal(
+                kind=PrincipalKind.USER,
+                name=user.handle,
+                user_id=user.id,
+                workspace="acme",
+                role="guest",
+            )
+        )
+        try:
+            found = await running.call("orch_models_in_use", {})
+        finally:
+            current_principal.reset(token)
+        assert isinstance(found, ModelsInUse)
+        by_model = {(one.provider, one.name): one for one in found.models}
+        assert by_model[("anthropic", "claude-sonnet")].last_used == visible.updated_at
+
+
 def hub_settings() -> HubSettings:
     return HubSettings.model_validate(
         {
@@ -513,6 +763,108 @@ def hub_settings() -> HubSettings:
             "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
         }
     )
+
+
+async def test_comment_rows_follow_the_item_s_own_reading_rule(tmp_path: Path) -> None:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        UDLService(settings(tmp_path), registry=registry, workspace="acme", hub_db=hub) as running,
+    ):
+        records = AppRecords(running.db)
+        await ProjectRecords(records).save_project(Project(name="mine", title="Mine"))
+        await FeatureRecords(records).save_feature(Feature(project="mine", key="1", title="One"))
+        await TaskRecords(records).save_task(
+            Task(project="mine", feature="1", key="1.1", title="Task 1.1", state=OPEN)
+        )
+        question = await records.save(
+            Question(project="mine", key="Q-1", title="Ask 1.1", task="1.1")
+        )
+        action = await records.save(
+            HumanAction(project="mine", key="A-1", title="Do 1.1", task="1.1")
+        )
+        feature = await FeatureRecords(records).feature("mine", "1")
+        assert feature is not None
+        for index, (owner_kind, owner, owner_key) in enumerate(
+            (
+                (OwnerKind.QUESTION, question.id, "Q-1"),
+                (OwnerKind.ACTION, action.id, "A-1"),
+                (OwnerKind.FEATURE, feature.id, "1"),
+            ),
+            1,
+        ):
+            await records.save(
+                MentionRun(
+                    project="mine",
+                    note=UUID(int=index),
+                    owner_kind=owner_kind,
+                    owner=owner,
+                    owner_key=owner_key,
+                    model=Mention(provider="openrouter", model="deepseek/x"),
+                    asked_by="user:owner",
+                    state=MentionState.ANSWERED,
+                    started_at=NOW,
+                    ended_at=NOW + timedelta(minutes=1),
+                )
+            )
+        users: dict[str, User] = {}
+        for handle, statements in (
+            (
+                "project-only",
+                (
+                    Statement(
+                        effect="allow", permissions=("orch.read",), resources=("project:mine",)
+                    ),
+                    Statement(
+                        effect="deny",
+                        permissions=("orch.read",),
+                        resources=("feature:mine/1/1.1",),
+                    ),
+                ),
+            ),
+            (
+                "with-rights",
+                (
+                    Statement(
+                        effect="allow", permissions=("orch.read",), resources=("project:mine",)
+                    ),
+                ),
+            ),
+        ):
+            user = await hub.upsert_record(
+                User(handle=handle, display_name=handle, status=UserStatus.ACTIVE)
+            )
+            users[handle] = user
+            await hub.upsert_record(Membership(user=handle, workspace="acme", role=Role.GUEST))
+            await hub.upsert_record(
+                CustomRole(workspace="acme", name=handle, statements=list(statements))
+            )
+            await hub.upsert_record(
+                RoleBinding(workspace="acme", subject=f"user:{handle}", role=handle)
+            )
+
+        async def seen(handle: str) -> list[str]:
+            token = current_principal.set(
+                Principal(
+                    kind=PrincipalKind.USER,
+                    name=handle,
+                    user_id=users[handle].id,
+                    workspace="acme",
+                    role="guest",
+                )
+            )
+            try:
+                found = await running.call(
+                    "orch_model_activity",
+                    {"model": "openrouter/deepseek/x", "kind": "comment"},
+                )
+            finally:
+                current_principal.reset(token)
+            assert isinstance(found, ModelActivity)
+            return [row.title for row in found.recent]
+
+        assert await seen("project-only") == ["One"]
+        assert sorted(await seen("with-rights")) == ["Ask 1.1", "Do 1.1", "One"]
 
 
 async def test_a_guest_sees_only_their_project_s_activity(
@@ -535,6 +887,23 @@ async def test_a_guest_sees_only_their_project_s_activity(
             )
         await add_session(running, project="mine", task="1.1", agent="mine-agent")
         await add_session(running, project="other", task="1.1", agent="other-agent")
+        for number, project in ((1, "mine"), (2, "other")):
+            task = await TaskRecords(records).task(project, "1.1")
+            assert task is not None
+            await records.save(
+                MentionRun(
+                    project=project,
+                    note=UUID(int=number),
+                    owner_kind=OwnerKind.TASK,
+                    owner=task.id,
+                    owner_key="1.1",
+                    model=Mention(provider="openrouter", model="deepseek/x"),
+                    asked_by="user:owner",
+                    state=MentionState.ANSWERED,
+                    started_at=NOW,
+                    ended_at=NOW + timedelta(minutes=number),
+                )
+            )
         await AppRecords(running.db).save(
             Chat(
                 owner="user:gina",
@@ -582,7 +951,71 @@ async def test_a_guest_sees_only_their_project_s_activity(
         assert {(row.kind, row.title) for row in found.recent} == {
             ("task", "mine task"),
             ("chat", "Gina's chat"),
+            ("comment", "mine task"),
         }
+
+
+async def test_paging_reads_each_source_until_it_has_a_full_page_of_visible_rows(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        UDLService(
+            settings(tmp_path), registry=registry, workspace="acme", hub_db=hub, clock=clock
+        ) as running,
+    ):
+        records = AppRecords(running.db)
+        projects = ProjectRecords(records)
+        await projects.save_project(Project(name="mine", title="Mine"))
+        await projects.save_project(Project(name="other", title="Other"))
+        features = FeatureRecords(records)
+        for project in ("mine", "other"):
+            await features.save_feature(Feature(project=project, key="1", title=project))
+            await TaskRecords(records).save_task(
+                Task(project=project, feature="1", key="1.1", title=f"{project} task", state=OPEN)
+            )
+        for index in range(2):
+            await records.save(
+                Chat(
+                    owner="user:gina",
+                    runner="fake",
+                    model="openrouter/deepseek/x",
+                    title=f"Chat {index}",
+                    state=SessionState.ENDED,
+                )
+            )
+        await clock.advance(timedelta(days=1))
+        await add_session(running, project="mine", task="1.1", agent="mine-agent")
+        await clock.advance(timedelta(days=1))
+        for index in range(50):
+            await add_session(running, project="other", task="1.1", agent=f"hidden-{index}")
+        user = await hub.upsert_record(
+            User(handle="gina", display_name="Gina", status=UserStatus.ACTIVE)
+        )
+        await hub.upsert_record(Membership(user="gina", workspace="acme", role=Role.GUEST))
+        await running.db.upsert_record(
+            ProjectMember(project="mine", user="gina", role=ProjectRole.VIEWER)
+        )
+        token = current_principal.set(
+            Principal(
+                kind=PrincipalKind.USER,
+                name=user.handle,
+                user_id=user.id,
+                workspace="acme",
+                role="guest",
+            )
+        )
+        try:
+            found = await running.call(
+                "orch_model_activity",
+                {"model": "openrouter/deepseek/x", "limit": 2},
+            )
+        finally:
+            current_principal.reset(token)
+        assert isinstance(found, ModelActivity)
+        assert next((row.kind, row.title) for row in found.recent) == ("task", "mine task")
+        assert [row.kind for row in found.recent] == ["task", "chat"]
 
 
 async def test_a_session_without_a_project_shows_only_a_task_the_reader_may_read(

@@ -1224,7 +1224,16 @@ class MentionRun(Record):
     failed or stopped. Its token is its own, read-only on the project."""
 
     kind = "orch_mention_run"
-    indexed = ("note", "asked_by", "owner", "state", "project", "owner_kind", "ended_at")
+    indexed = (
+        "note",
+        "asked_by",
+        "owner",
+        "state",
+        "project",
+        "owner_kind",
+        "ended_at",
+        "model_key",
+    )
     scope = RecordScope.RUNTIME
     sync = SyncRule.NEVER
 
@@ -1240,6 +1249,8 @@ class MentionRun(Record):
     """The key of the item the note is on."""
     model: Mention
     """The model asked."""
+    model_key: str = ""
+    """The model as `provider/name` for finding its runs, filled from `model`."""
     name: str = ""
     """The short name `@` used."""
     state: MentionState = MentionState.WAITING
@@ -1268,6 +1279,13 @@ class MentionRun(Record):
     """The note this answer replies to (the asking note, or its thread's root)."""
     workspace: str | None = None
     """The workspace it runs in, for its token's principal."""
+
+    @model_validator(mode="after")
+    def _model_key_from_model(self) -> Self:
+        self.model_key = (
+            f"{self.model.provider}/{self.model.model}" if self.model.provider else self.model.model
+        )
+        return self
 
     @classmethod
     def example(cls) -> Self:
@@ -1319,7 +1337,7 @@ class Chat(Record):
     harness that can ask stop and ask udl."""
 
     kind = "orch_chat"
-    indexed = ("owner", "state", "model")
+    indexed = ("owner", "state", "model", "provider")
     scope = RecordScope.RUNTIME
     sync = SyncRule.NEVER
 

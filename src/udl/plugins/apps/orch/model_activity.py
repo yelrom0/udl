@@ -19,6 +19,12 @@ class ModelRef:
     name: str
 
 
+def chat_ref(model: str, provider: str = "") -> ModelRef:
+    """The model a chat uses: a provider's own model name with its provider, or a harness's
+    model id without one."""
+    return model_ref(model, provider or None)
+
+
 def model_ref(model: str, provider: str | None = None) -> ModelRef:
     """The provider and name of `model`: with `provider` given the model is that provider's own
     name (a leading `provider/` is dropped); without it a model id's first part is its provider,

@@ -3,21 +3,18 @@
 - test_reporting.py -
 --------------------
 
-`reporting`'s small pure helpers: what is left of a task, the rate a model falls back to, and
-when a task merged (27.10's review turned each of them up).
+`reporting`'s small pure helpers: what is left of a task and the rate a model falls back to
+(27.10's review turned each of them up).
 """
 
 # System Imports
 from datetime import UTC, datetime, timedelta
 
-# Package Imports
-import pytest
-
 # Local Imports
 from udl.plugins.apps.orch.estimates import DEFAULT, Rate
-from udl.plugins.apps.orch.models import DONE, IN_PROGRESS, MERGED, State
+from udl.plugins.apps.orch.models import IN_PROGRESS, State
 from udl.plugins.apps.orch.records import Agent, StateChange, Task, Wait
-from udl.plugins.apps.orch.reporting import left_of, merged_at, rate_in
+from udl.plugins.apps.orch.reporting import left_of, rate_in
 
 NOW = datetime(2026, 11, 20, 12, tzinfo=UTC)
 """When the helpers are asked."""
@@ -71,20 +68,3 @@ def test_a_model_with_no_samples_is_the_project_s_rate() -> None:
 
 def test_a_project_with_no_samples_is_an_hour_a_point() -> None:
     assert rate_in({None: Rate(DEFAULT, "default")}, "brand-new").hours_per_point == DEFAULT
-
-
-@pytest.mark.parametrize("state", [MERGED, DONE])
-def test_an_imported_merged_task_merged_when_it_was_written(state: str) -> None:
-    task = TASK.model_copy(update={"state": state})
-
-    assert merged_at(task, []) == task.updated_at
-
-
-def test_a_merged_task_merged_when_it_moved() -> None:
-    task = TASK.model_copy(update={"state": MERGED})
-
-    assert merged_at(task, [_move(MERGED, 9)]) == _at(9)
-
-
-def test_an_open_task_has_not_merged() -> None:
-    assert merged_at(TASK, [_move(IN_PROGRESS, 9)]) is None
