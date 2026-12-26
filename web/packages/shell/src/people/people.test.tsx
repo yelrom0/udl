@@ -5039,6 +5039,37 @@ describe("connected programs on the account page", () => {
 		);
 	});
 
+	it("names the step that could not be copied, not the prompt", async () => {
+		Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+		serve((call) => {
+			if (call.path === "/auth/methods") {
+				return answer(200, { people: true, oauth: true });
+			}
+			if (call.path === "/auth/account" && call.method === "GET") {
+				return answer(200, account());
+			}
+			if (call.path === "/auth/account/oauth/grants") {
+				return answer(200, { grants: [] });
+			}
+			return answer(200, EMPTY);
+		});
+		usePeople.setState({ available: true, viewer: "person", hubAdmin: false });
+		draw("/ui/account");
+
+		expect(await screen.findByRole("heading", { name: "Set up with your AI" })).toBeTruthy();
+		const steps = screen.getByLabelText("Claude Code steps");
+		fireEvent.click(within(steps).getByRole("button", { name: "Copy Claude Code step 2" }));
+		expect(within(steps).getByRole("alert").textContent).toContain(
+			"Could not copy step 2. Select the command and copy it by hand.",
+		);
+		expect(within(steps).queryByText(/Select the prompt/)).toBeNull();
+		expect(within(steps).getByRole("button", { name: "Copy Claude Code step 2" }).textContent).toBe(
+			"Copy",
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+		expect(screen.getByText("Could not copy. Select the prompt and copy it by hand.")).toBeTruthy();
+	});
+
 	it("shows one sentence and no steps when setup is not available", async () => {
 		const unavailable = account();
 		const noAddress = {

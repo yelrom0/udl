@@ -34,7 +34,6 @@ const BASE: ProgressReport = {
 	models: [],
 	recent: [],
 	estimate_ratio: 1,
-	day: null,
 };
 
 describe("the burn-up's empty and forecast edges (45.5)", () => {
@@ -262,12 +261,12 @@ describe("the progress page's empty edges (45.5)", () => {
 	});
 
 	it("says a failed day read as it is when it is not an Error", async () => {
-		const fake = fakeCtx((name, request) => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_progress_day") {
+				return Promise.reject("udl refused the day");
+			}
 			if (name !== "orch_progress") {
 				return { projects: [{ name: "udl", title: "udl" }] } as never;
-			}
-			if (typeof request.day === "string") {
-				return Promise.reject("udl refused the day");
 			}
 			return { ...BASE } as never;
 		});
@@ -296,13 +295,16 @@ describe("the progress page's empty edges (45.5)", () => {
 	it("ignores a late day error after another day was asked", async () => {
 		let fail14: ((reason: unknown) => void) | undefined;
 		const fake = fakeCtx((name, request) => {
+			if (name === "orch_progress_day") {
+				if (request.day === "2026-11-14") {
+					return new Promise<never>((_, reject) => {
+						fail14 = reject;
+					});
+				}
+				return { day: request.day, points: 0, tasks: [] } as never;
+			}
 			if (name !== "orch_progress") {
 				return { projects: [{ name: "udl", title: "udl" }] } as never;
-			}
-			if (request.day === "2026-11-14") {
-				return new Promise<never>((_, reject) => {
-					fail14 = reject;
-				});
 			}
 			return { ...BASE } as never;
 		});

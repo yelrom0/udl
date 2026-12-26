@@ -43,6 +43,7 @@ from udl.interfaces.cli.commands.remote import (
 )
 from udl.interfaces.remote import RemoteHub, find_hub, token_ref
 from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
+from udl.people.ai_setup import NO_PUBLIC_ADDRESS
 from udl.people.records import Invite, Membership, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens
@@ -61,27 +62,28 @@ def hub_served(
     revoked: bool = False,
     extra_members: tuple[tuple[str, str], ...] = (),
     invites: tuple[tuple[str, str], ...] = (),
+    public_url: str | None = None,
 ) -> Generator[tuple[str, str, FakeClock, str]]:
     """A real hub with OAuth enabled, one user and a session cookie, and one personal token."""
     clock = FakeClock()
     port = free_port()
     url = f"http://127.0.0.1:{port}"
-    settings = HubSettings.model_validate(
-        {
-            "enabled": True,
-            "db": [
-                {
-                    "name": "hub",
-                    "plugin": "sqlite",
-                    "url": f"sqlite:///{tmp_path / 'hub.db'}",
-                    "primary": True,
-                }
-            ],
-            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
-            "public_url": url,
-            "oauth": {"enabled": oauth_enabled, "registration": "open"},
-        }
-    )
+    raw: dict[str, object] = {
+        "enabled": True,
+        "db": [
+            {
+                "name": "hub",
+                "plugin": "sqlite",
+                "url": f"sqlite:///{tmp_path / 'hub.db'}",
+                "primary": True,
+            }
+        ],
+        "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+        "oauth": {"enabled": oauth_enabled, "registration": "open"},
+    }
+    if public_url != "":
+        raw["public_url"] = public_url or url
+    settings = HubSettings.model_validate(raw)
     hub = Harness(
         tmp_path / "hub",
         clock=clock,
@@ -995,6 +997,43 @@ def test_same_origin_refuses_another_origin(candidate: str) -> None:
         _same_origin(candidate, "https://hub.example.com", "hub", "browser sign-in")
     assert "unexpected browser sign-in address" in caught.value.message
     assert "log in with that address" in (caught.value.hint or "").lower()
+
+
+def test_setup_on_a_hub_prints_the_hubs_public_address_not_the_login_one(
+    tmp_path: Path,
+) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path, public_url="https://hub.example.com") as (
+        url,
+        _cookie,
+        _clock,
+        _token,
+    ):
+        login = cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n")
+        assert login.exit_code == 0, login.output
+        result = cli("--hub", "prod", "setup", "--json")
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.stdout)
+    assert body["available"] is True
+    assert body["address"] == "https://hub.example.com/w/default/mcp"
+    assert "https://hub.example.com/w/default/mcp" in body["text"]
+    assert url not in body["text"]
+
+
+def test_setup_on_a_hub_without_a_public_address_says_so(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(tmp_path, public_url="") as (url, _cookie, _clock, _token):
+        login = cli("login", url, "--name", "prod", "--token", stdin=f"{KEY}\n")
+        assert login.exit_code == 0, login.output
+        # (The hub's answer has no public_url: the login address is not one programs may use.)
+        result = cli("--hub", "prod", "setup", "--json")
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.stdout)
+    assert body["available"] is False
+    assert body["text"] == NO_PUBLIC_ADDRESS
+    assert body["programs"] == []
 
 
 def test_setup_on_a_real_hub_prints_its_workspace_address_and_programs(tmp_path: Path) -> None:
