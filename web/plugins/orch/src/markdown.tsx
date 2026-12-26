@@ -226,13 +226,7 @@ function colourDiff(code: Element): void {
  */
 function enhanced(html: string, canCopy: boolean): string {
 	const page = new DOMParser().parseFromString(html, "text/html");
-	for (const claimed of page.body.querySelectorAll("[data-copy-code]")) {
-		claimed.removeAttribute("data-copy-code");
-	}
 	for (const table of Array.from(page.body.querySelectorAll("table"))) {
-		if (table.parentElement?.classList.contains("udl-table-wrap") === true) {
-			continue;
-		}
 		const wrapper = page.createElement("div");
 		wrapper.className = "udl-table-wrap";
 		wrapper.tabIndex = 0;

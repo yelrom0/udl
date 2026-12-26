@@ -54,7 +54,7 @@ export function Transcript({ chat }: { readonly chat: Chat }) {
 					);
 				}
 				if (block.kind === "text") {
-<Markdown compact key={key} text={block.text} />;
+					<Markdown compact key={key} text={block.text} />;
 				}
 				if (block.kind === "tool") {
 					return <Tool key={key} name={block.name} summary={block.summary} ok={block.ok} />;

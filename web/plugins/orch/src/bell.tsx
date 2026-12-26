@@ -168,7 +168,7 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 				icon={<BellIcon />}
 			>
 				{waiting.loaded && total === 0 && (
-					<li className="px-2 py-1 text-sm opacity-70">Nothing waits on you</li>
+					<p className="px-2 py-1 text-sm opacity-70">Nothing waits on you</p>
 				)}
 				<Lines lines={shown} workspaces={waiting.workspaces} />
 				<Failed failed={waiting.failed} />
@@ -205,7 +205,7 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 				icon={<QuestionsIcon />}
 			>
 				{waiting.loaded && questions.length === 0 && (
-					<li className="px-2 py-1 text-sm opacity-70">No questions wait for an answer</li>
+					<p className="px-2 py-1 text-sm opacity-70">No questions wait for an answer</p>
 				)}
 				<Lines lines={shownQuestions} workspaces={waiting.workspaces} />
 				<Failed failed={waiting.failed} />
