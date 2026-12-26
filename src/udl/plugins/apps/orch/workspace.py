@@ -198,16 +198,21 @@ async def prepare(
     return await _saved(found, task=task, tasks=tasks)
 
 
-async def _signs(service: UDLService | None, repo: RepoLike) -> bool:
-    """Whether udl signs this repo's commits: a service, signing not off, and a key."""
+async def _signing_key(service: UDLService | None, repo: RepoLike) -> bytes | None:
+    """The key udl signs this repo's commits with: a service, signing not off, and a key."""
     if service is None or repo.sign_commits is False:
-        return False
+        return None
     try:
         account = await service.accounts.get(repo.account)
     except DoesNotExist:
-        return False
+        return None
     handle = await service.accounts.handle(account)
-    return await signing.private_half(handle) is not None
+    return await signing.private_half(handle)
+
+
+async def _signs(service: UDLService | None, repo: RepoLike) -> bool:
+    """Whether udl signs this repo's commits: a service, signing not off, and a key."""
+    return await _signing_key(service, repo) is not None
 
 
 async def _configure_signing(shell: HostShell, checkout: str, path: str, *, signs: bool) -> None:
@@ -481,11 +486,7 @@ async def _sign(
     base: str,
 ) -> None:
     """Sign the branch's commits with its account's key, when it has one and signing is on."""
-    if service is None or not await _signs(service, repo):
-        return
-    account = await service.accounts.get(repo.account)
-    handle = await service.accounts.handle(account)
-    key = await signing.private_half(handle)
+    key = await _signing_key(service, repo)
     if key is None:
         return
     head = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
@@ -574,9 +575,10 @@ async def check_checks(
         )
     if service is not None and await appgit.is_app_repo(service, repo):
         await appgit.fetch_to_host(service, repo, shell, path, within=GIT)
+        origin_sha = await appgit.remote_branch_sha(service, repo, branch, within=GIT) or ""
     else:
         await _git(shell, ["-C", path, "fetch", "origin"])
-    origin_sha = await _sha_of(shell, path, f"origin/{branch}")
+        origin_sha = await _sha_of(shell, path, f"origin/{branch}")
     onto = await _built_on(task, repo=repo, records=records)
     base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
     sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
