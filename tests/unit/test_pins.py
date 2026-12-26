@@ -239,10 +239,78 @@ def test_pnpm_is_the_same_locked_version_everywhere() -> None:
     assert _image_version("ghcr.io/pnpm/pnpm") == manager[1]
 
 
+def _apt_problems(text: str) -> list[str]:
+    """What is wrong with the Containerfile's use of apt: none from a Debian snapshot, or a
+    package not named with its exact version, or package lists left behind."""
+    problems: list[str] = []
+    if "apt-get" not in text:
+        return problems
+    if not re.search(r"https://snapshot\.debian\.org/archive/debian/\d{8}T\d{6}Z/", text):
+        problems.append("apt-get without a fixed Debian snapshot archive")
+    if not re.search(r"\[signed-by=/usr/share/keyrings/debian-archive-keyring\.gpg\]", text):
+        problems.append("the snapshot source is not checked by Debian's archive keyring")
+    for line in text.splitlines():
+        match = re.search(r"apt-get\s+install\b(.*)", line)
+        if not match:
+            continue
+        rest = match.group(1).split("&&")[0].split("\\")[0]
+        packages = [token for token in rest.split() if not token.startswith("-")]
+        if not packages or any("=" not in package for package in packages):
+            problems.append(f"an apt-get install is not pinned by version: {line.strip()}")
+    if not re.search(r"rm\s+-rf?\s+[^\n]*/var/lib/apt/lists", text):
+        problems.append("package lists are left in the image")
+    if not re.search(r"rm\s+-rf?\s+[^\n]*/var/cache/apt/archives", text):
+        problems.append("package archives are left in the image")
+    return problems
+
+
+@pytest.mark.parametrize(
+    ("line", "bad"),
+    [
+        ("RUN apt-get install -y openssh-client", True),
+        ("RUN apt-get install -y openssh-client=1:10.0p1-7+deb13u4", False),
+    ],
+)
+def test_an_unpinned_apt_line_still_fails(line: str, bad: bool) -> None:
+    text = (
+        "RUN echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] "
+        "https://snapshot.debian.org/archive/debian/20261201T000000Z/ trixie main' "
+        "> /etc/apt/sources.list \\\n"
+        f" && {line} \\\n"
+        " && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*\n"
+    )
+
+    problems = _apt_problems(text)
+
+    assert any("not pinned by version" in problem for problem in problems) is bad
+
+
+def test_an_apt_line_not_from_a_snapshot_fails() -> None:
+    text = (
+        "RUN echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] "
+        "http://deb.debian.org/debian trixie main' > /etc/apt/sources.list \\\n"
+        " && apt-get install -y openssh-client=1:10.0p1-7+deb13u4 \\\n"
+        " && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*\n"
+    )
+
+    problems = _apt_problems(text)
+
+    assert any("fixed Debian snapshot" in problem for problem in problems)
+
+
 def test_the_containerfile_installs_nothing_outside_the_lock_files() -> None:
     text = CONTAINERFILE.read_text()
 
-    assert re.findall(r"npm install --global.*|pip install.*|apt-get.*|curl .*", text) == []
+    assert re.findall(r"npm install --global.*|pip install.*|curl .*", text) == []
+    assert _apt_problems(text) == []
+
+
+def test_the_runtime_installs_the_ssh_client_from_a_pinned_snapshot() -> None:
+    text = CONTAINERFILE.read_text()
+
+    assert "https://snapshot.debian.org/archive/debian/" in text
+    assert "openssh-client=1:10.0p1-7+deb13u4" in text
+    assert "ssh -V" in text
 
 
 def test_uv_builds_udl_itself() -> None:
