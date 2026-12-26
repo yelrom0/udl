@@ -113,6 +113,7 @@ from udl.plugins.apps.orch.models import (
     PullReader,
     PullState,
     QuestionState,
+    ReportText,
     Size,
     Spec,
     State,
@@ -393,6 +394,54 @@ class Note(Record):
             note_kind=NoteKind.SYSTEM,
             text="Moved to deepseek-b's queue: ernie-c must stop working on it.",
             author="udl",
+        )
+
+
+class AgentReport(Record):
+    """A supervisor's summary of what is going on (45.33): immutable once written; its author
+    or somebody who may write to its project can delete it."""
+
+    kind = "orch_report"
+    indexed = ("project", "at")
+
+    project: Name
+    """The project it is about."""
+    author: str = ""
+    """Who wrote it: an agent's name, or `user:<handle>`."""
+    agent: Name | None = None
+    """The agent that wrote it, when an agent did."""
+    session: UUID | None = None
+    """The session the agent wrote it in, when it has one."""
+    text: ReportText
+    """What it says, as markdown (1 to 16 KiB)."""
+    period_from: AwareDatetime | None = None
+    """The start of the period it covers."""
+    period_to: AwareDatetime | None = None
+    """The end of the period it covers."""
+    at: AwareDatetime = Field(default_factory=utcnow)
+    """When it was written."""
+
+    @model_validator(mode="after")
+    def _check_period(self) -> Self:
+        if (
+            self.period_from is not None
+            and self.period_to is not None
+            and self.period_from > self.period_to
+        ):
+            raise ValueError("period_from is after period_to")
+        return self
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            project="udl",
+            author="claude",
+            agent="claude",
+            session=UUID("7f3a1c2e-9d4a-4a37-8c1e-0d2b7a5c9e11"),
+            text="## What is going on\n\nAll quiet on the build.",
+            period_from=datetime(2026, 12, 26, 12, 0, tzinfo=UTC),
+            period_to=datetime(2026, 12, 26, 12, 30, tzinfo=UTC),
+            at=datetime(2026, 12, 26, 12, 30, tzinfo=UTC),
         )
 
 
@@ -2519,6 +2568,50 @@ class NoteRecords:
                 author="udl",
             )
         )
+
+
+class ReportRecords:
+    """Where orch keeps the supervisor's reports (45.33): newest first, paged, one project or
+    all of them."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    @property
+    def records(self) -> AppRecords:
+        """The records the reports are kept in."""
+        return self._records
+
+    async def add(self, report: AgentReport) -> AgentReport:
+        """Store `report`."""
+        return await self._records.save(report)
+
+    async def get(self, report_id: UUID) -> AgentReport | None:
+        """The report with that id, or None when there is none."""
+        return await self._records.get(AgentReport, report_id)
+
+    async def reports(
+        self,
+        *,
+        project: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[AgentReport]:
+        """Reports newest first (then by when stored, newest first), for `project` or all."""
+        where = {"project": project} if project is not None else None
+        found = await self._records.list(AgentReport, RecordQuery(where=where or {}))
+        ordered = sorted(
+            found,
+            key=lambda one: (one.at, one.created_at, str(one.id)),
+            reverse=True,
+        )
+        if limit is None:
+            return ordered[offset:]
+        return ordered[offset : offset + limit]
+
+    async def delete(self, report_id: UUID) -> bool:
+        """Delete the report with that id. Returns whether there was one."""
+        return await self._records.delete(AgentReport, report_id)
 
 
 class QuestionRecords:
