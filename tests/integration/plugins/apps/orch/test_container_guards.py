@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
+import shutil
+import subprocess
 import sys
 import time
 from datetime import timedelta
@@ -32,9 +35,10 @@ from test_gate_jobs import _gates, as_agent, home, service, serving, worktree  #
 from udl.core.service import UDLService
 from udl.errors import NotAllowed
 from udl.hosts.container import udl_id, remember_container_host
+from udl.hosts.images import resolve_image
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.models import GateRun, GateState
-from udl.plugins.apps.orch.records import RepoRecords, TaskRecords
+from udl.plugins.apps.orch.models import GateRun, GateState, Guard
+from udl.plugins.apps.orch.records import GateJob, RepoRecords, TaskRecords
 from udl.plugins.apps.orch.workspace import run_gate
 from udl.plugins.requirements import Requirement
 
@@ -292,3 +296,75 @@ async def test_two_container_guards_of_one_step_each_have_their_own_copy(
     for one in ours(udl_id()):
         docker("rm", "-f", one.split()[0])
     assert docker("inspect", "--format", "{{.State.Running}}", foreign) == "true"
+
+
+async def test_j_a_containerfile_build_takes_the_guards_network_and_memory(
+    service: UDLService,
+    worktree: Path,
+    as_agent: None,
+    serving: None,
+    foreign: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    done = await asyncio.to_thread(
+        subprocess.run, ["docker", "info"], capture_output=True, check=False
+    )
+    if done.returncode != 0:
+        pytest.skip("docker daemon is not reachable")
+    real = shutil.which("docker")
+    assert real is not None
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    log = tmp_path / "docker.log"
+    script = folder / "docker"
+    script.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexec {real} "$@"\n')
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    host = await service.hosts.get("local")
+    await service.db.upsert_record(host.model_copy(update={"container_engine": "docker"}))
+    shell = await service.hosts.shell("local")
+    base = await resolve_image(shell, engine="docker", image=IMAGE)
+    (worktree / "Containerfile").write_text(
+        f"FROM {base}\nCOPY work.txt /work.txt\nLABEL test={uuid4().hex}\n"
+    )
+    git("add", "Containerfile", cwd=worktree)
+    git("commit", "-m", "test: containerfile guard", cwd=worktree)
+    repos = RepoRecords(AppRecords(service.db))
+    repo = await repos.repo("udl", "udl")
+    assert repo is not None
+    guard = Guard.model_validate(
+        {
+            "command": ["cat", "/work.txt"],
+            "title": "gate",
+            "on": "push",
+            "run_in": "container",
+            "containerfile": "Containerfile",
+            "network": "none",
+            "memory": 256 * 1024**2,
+        }
+    )
+    await repos.save_repo(repo.model_copy(update={"guards": {"gate": guard}}))
+    owner = udl_id()
+    before = set(docker("images", "-q", "--filter", f"label=udl-owner={owner}").split())
+    job: GateJob | None = None
+    try:
+        await service.call("orch_run_checks", {"key": "F-1.1"})
+        job = await last(service, ENDED)
+        assert job.state is GateState.PASSED, (job.why, job.output)
+        assert "the work" in job.output
+        lines = log.read_text().splitlines()
+        builds = [line for line in lines if line.startswith("build ") and "--help" not in line]
+        assert any("--network=none" in line for line in builds), builds
+        if "--resource" in docker("build", "--help"):
+            assert any("--resource memory=268435456" in line for line in builds), builds
+        else:
+            assert "cannot limit the build's memory" in job.output
+    finally:
+        if job is not None:
+            await clean(foreign, job)
+        else:
+            await clean(foreign)
+        after = set(docker("images", "-q", "--filter", f"label=udl-owner={owner}").split())
+        for image_id in after - before:
+            docker("rmi", "-f", image_id)

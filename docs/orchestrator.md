@@ -92,6 +92,12 @@ uses `0:0`; Podman keeps the caller's id), and only the guard's environment (pas
 `create --env-file /dev/stdin`, never in argv or the engine's own environment). `CI=1` is set.
 The host's home, SSH keys, udl's data, other tasks' worktrees, the engine socket, `/sys`, devices
 and the host's process list are not inside. Network is open unless the guard sets `network: "none"`.
+Without a network, a guard that builds its own image from a `containerfile` is built without one
+too (`--network=none`), and a build takes the guard's memory cap where the builder can limit it
+(Docker's buildx `--resource memory=…`, or Podman's `--memory`; where it cannot, the build's
+output says so). A guard without a network therefore needs an `image` that already has everything
+it runs, or a `containerfile` that needs no download: its bases and packages already there or
+copied from the repo.
 
 Caches: a container guard gets a cache volume at `/cache`, with `XDG_CACHE_HOME=/cache`,
 `UV_CACHE_DIR=/cache/uv`, `PIP_CACHE_DIR=/cache/pip`, `npm_config_store_dir=/cache/pnpm` and

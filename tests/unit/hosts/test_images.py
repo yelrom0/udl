@@ -140,6 +140,268 @@ async def test_built_once_and_again_only_after_a_change(tmp_path: Path) -> None:
     assert len(builds) == 1
 
 
+async def test_a_build_without_a_network_has_no_network_and_hashes_apart(tmp_path: Path) -> None:
+    repo, sha = _repo(tmp_path)
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    log = tmp_path / "docker.log"
+    built = tmp_path / "built"
+    script = folder / "docker"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> {log}\n'
+        'case "$1" in\n'
+        '  image) if [ "$2" = "inspect" ]; then\n'
+        '    if [ "$3" = "--format" ]; then exit 0; fi\n'
+        f'    grep -qx "$3" {built} 2>/dev/null && exit 0 || exit 1\n'
+        "  fi;;\n"
+        '  build) tag=""; prev=""\n'
+        '    for a in "$@"; do\n'
+        '      if [ "$prev" = "--tag" ]; then tag="$a"; fi\n'
+        '      prev="$a"\n'
+        "    done\n"
+        f'    echo "$tag" >> {built}\n'
+        "    echo built; exit 0;;\n"
+        "esac\n"
+        "exit 0\n"
+    )
+    script.chmod(0o755)
+    host = Host.local(str(tmp_path)).model_copy(
+        update={"env": {"PATH": f"{folder}:{os.environ['PATH']}"}}
+    )
+    shell = LocalShell(host)
+    dest = tmp_path / "copy"
+    from udl.hosts.container import make_copy
+
+    await make_copy(shell, source=str(repo), sha=sha, dest=str(dest))
+    tmp = tmp_path / "job"
+    tmp.mkdir()
+    open_tag, _ = await ensure_built_image(
+        shell,
+        engine="docker",
+        copy=str(dest),
+        sha=sha,
+        containerfile="Containerfile",
+        tmp_dir=str(tmp),
+    )
+    none_tag, _ = await ensure_built_image(
+        shell,
+        engine="docker",
+        copy=str(dest),
+        sha=sha,
+        containerfile="Containerfile",
+        tmp_dir=str(tmp),
+        network="none",
+    )
+    again_tag, _ = await ensure_built_image(
+        shell,
+        engine="docker",
+        copy=str(dest),
+        sha=sha,
+        containerfile="Containerfile",
+        tmp_dir=str(tmp),
+        network="none",
+    )
+    assert none_tag != open_tag
+    assert again_tag == none_tag
+    builds = [line for line in log.read_text().splitlines() if line.startswith("build ")]
+    assert len(builds) == 2
+    assert "--network=none" not in builds[0]
+    assert "--network=none" in builds[1]
+
+
+async def test_a_docker_build_has_the_guards_memory_when_the_builder_knows_it(
+    tmp_path: Path,
+) -> None:
+    repo, sha = _repo(tmp_path)
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    log = tmp_path / "docker.log"
+    script = folder / "docker"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> {log}\n'
+        'case "$1" in\n'
+        '  image) if [ "$2" = "inspect" ]; then exit 1; fi; exit 0;;\n'
+        '  build) if [ "$2" = "--help" ]; then\n'
+        '    echo "      --resource stringArray          Resource limits for build"\n'
+        "    exit 0; fi\n"
+        "    echo built; exit 0;;\n"
+        "esac\n"
+        "exit 0\n"
+    )
+    script.chmod(0o755)
+    host = Host.local(str(tmp_path)).model_copy(
+        update={"env": {"PATH": f"{folder}:{os.environ['PATH']}"}}
+    )
+    shell = LocalShell(host)
+    dest = tmp_path / "copy"
+    from udl.hosts.container import make_copy
+
+    await make_copy(shell, source=str(repo), sha=sha, dest=str(dest))
+    tmp = tmp_path / "job"
+    tmp.mkdir()
+    _, said = await ensure_built_image(
+        shell,
+        engine=str(script),
+        copy=str(dest),
+        sha=sha,
+        containerfile="Containerfile",
+        tmp_dir=str(tmp),
+        network="none",
+        memory=256 * 1024**2,
+    )
+    builds = [
+        line
+        for line in log.read_text().splitlines()
+        if line.startswith("build ") and "--help" not in line
+    ]
+    assert len(builds) == 1
+    assert "--network=none" in builds[0]
+    assert "--resource memory=268435456" in builds[0]
+    assert "cannot limit" not in said
+
+
+async def test_a_docker_build_without_a_memory_limit_says_so_once(tmp_path: Path) -> None:
+    repo, sha = _repo(tmp_path)
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    log = tmp_path / "docker.log"
+    script = folder / "docker"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> {log}\n'
+        'case "$1" in\n'
+        '  image) if [ "$2" = "inspect" ]; then exit 1; fi; exit 0;;\n'
+        "  build) echo built; exit 0;;\n"
+        "esac\n"
+        "exit 0\n"
+    )
+    script.chmod(0o755)
+    host = Host.local(str(tmp_path)).model_copy(
+        update={"env": {"PATH": f"{folder}:{os.environ['PATH']}"}}
+    )
+    shell = LocalShell(host)
+    dest = tmp_path / "copy"
+    from udl.hosts.container import make_copy
+
+    await make_copy(shell, source=str(repo), sha=sha, dest=str(dest))
+    tmp = tmp_path / "job"
+    tmp.mkdir()
+    first, said_first = await ensure_built_image(
+        shell,
+        engine=str(script),
+        copy=str(dest),
+        sha=sha,
+        containerfile="Containerfile",
+        tmp_dir=str(tmp),
+        memory=128 * 1024**2,
+    )
+    second, said_second = await ensure_built_image(
+        shell,
+        engine=str(script),
+        copy=str(dest),
+        sha=sha,
+        containerfile="Containerfile",
+        tmp_dir=str(tmp),
+        network="none",
+        memory=128 * 1024**2,
+    )
+    assert first != second
+    assert "cannot limit the build's memory" in said_first
+    assert "cannot limit the build's memory" in said_second
+    lines = log.read_text().splitlines()
+    builds = [line for line in lines if line.startswith("build ") and "--help" not in line]
+    assert len(builds) == 2
+    assert all("--resource" not in line and "--memory" not in line for line in builds)
+    assert len([line for line in lines if line.startswith("build --help")]) == 1
+
+
+async def test_a_podman_build_has_the_guards_memory_and_network(tmp_path: Path) -> None:
+    repo, sha = _repo(tmp_path)
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    log = tmp_path / "podman.log"
+    script = folder / "podman"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> {log}\n'
+        'case "$1" in\n'
+        '  image) if [ "$2" = "inspect" ]; then exit 1; fi; exit 0;;\n'
+        "  build) echo built; exit 0;;\n"
+        "esac\n"
+        "exit 0\n"
+    )
+    script.chmod(0o755)
+    host = Host.local(str(tmp_path)).model_copy(
+        update={"env": {"PATH": f"{folder}:{os.environ['PATH']}"}}
+    )
+    shell = LocalShell(host)
+    dest = tmp_path / "copy"
+    from udl.hosts.container import make_copy
+
+    await make_copy(shell, source=str(repo), sha=sha, dest=str(dest))
+    tmp = tmp_path / "job"
+    tmp.mkdir()
+    _, said = await ensure_built_image(
+        shell,
+        engine=str(script),
+        copy=str(dest),
+        sha=sha,
+        containerfile="Containerfile",
+        tmp_dir=str(tmp),
+        network="none",
+        memory=128 * 1024**2,
+    )
+    lines = log.read_text().splitlines()
+    builds = [line for line in lines if line.startswith("build ")]
+    assert len(builds) == 1
+    assert "--network=none" in builds[0]
+    assert "--memory 134217728" in builds[0]
+    assert "cannot limit" not in said
+    assert not any("build --help" in line for line in lines)
+
+
+async def test_a_failed_build_without_a_network_says_the_guard_has_none(tmp_path: Path) -> None:
+    repo, sha = _repo(tmp_path)
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    script = folder / "docker"
+    script.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  image) exit 1;;\n"
+        '  build) echo "could not download" >&2; exit 1;;\n'
+        "esac\n"
+        "exit 0\n"
+    )
+    script.chmod(0o755)
+    host = Host.local(str(tmp_path)).model_copy(
+        update={"env": {"PATH": f"{folder}:{os.environ['PATH']}"}}
+    )
+    shell = LocalShell(host)
+    dest = tmp_path / "copy"
+    from udl.hosts.container import make_copy
+
+    await make_copy(shell, source=str(repo), sha=sha, dest=str(dest))
+    tmp = tmp_path / "job"
+    tmp.mkdir()
+    with pytest.raises(NotAllowed) as raised:
+        await ensure_built_image(
+            shell,
+            engine="docker",
+            copy=str(dest),
+            sha=sha,
+            containerfile="Containerfile",
+            tmp_dir=str(tmp),
+            network="none",
+        )
+    hint = raised.value.hint or ""
+    assert "could not download" in hint
+    assert "no network" in hint
+    assert "without one" in hint
+
+
 async def test_two_builds_at_once_build_once(tmp_path: Path) -> None:
     repo, sha = _repo(tmp_path)
     folder, log = _fake_docker(tmp_path)

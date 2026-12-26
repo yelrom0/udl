@@ -336,18 +336,25 @@ async def _check_source(base: HostShell, copy: str, sha: str, source: str) -> li
     return names
 
 
-def build_hash(parsed: Containerfile, bases: tuple[str, ...], blobs: dict[str, str]) -> str:
+def build_hash(
+    parsed: Containerfile,
+    bases: tuple[str, ...],
+    blobs: dict[str, str],
+    network: str = "open",
+) -> str:
     text = (
         parsed.text
         + "\n"
         + "\n".join(bases)
         + "\n"
         + "\n".join(f"{path}:{blobs.get(path, '')}" for path in parsed.sources)
+        + f"\nnetwork:{network}"
     )
     return hashlib.sha256(text.encode()).hexdigest()
 
 
 _BUILD_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+_BUILD_MEMORY_FLAGS: dict[tuple[str, str], str | None] = {}
 
 
 def _build_lock(host: str, key: str) -> asyncio.Lock:
@@ -356,6 +363,21 @@ def _build_lock(host: str, key: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _BUILD_LOCKS[(host, key)] = lock
     return lock
+
+
+async def _build_memory_flag(base: HostShell, engine: str) -> str | None:
+    """How this host's builder takes a memory limit for a build, or None when it cannot."""
+    key = (base.host.name, engine)
+    if key in _BUILD_MEMORY_FLAGS:
+        return _BUILD_MEMORY_FLAGS[key]
+    if engine.endswith("podman"):
+        flag: str | None = "--memory"
+    else:
+        helped = await base.run([engine, "build", "--help"], check=False)
+        text = (helped.stdout or "") + (helped.stderr or "")
+        flag = "--resource" if helped.returncode == 0 and "--resource" in text else None
+    _BUILD_MEMORY_FLAGS[key] = flag
+    return flag
 
 
 async def ensure_built_image(
@@ -367,6 +389,8 @@ async def ensure_built_image(
     containerfile: str,
     tmp_dir: str,
     labels: Sequence[str] = (),
+    network: str = "open",
+    memory: int | None = None,
     cancel: CancelToken | None = None,
 ) -> tuple[str, str]:
     """Build `containerfile` from the job's commit when its hash is new; answer image and log."""
@@ -387,7 +411,8 @@ async def ensure_built_image(
             ["git", "-C", copy, "rev-parse", f"{sha}:{source}"], check=False, cancel=cancel
         )
         blobs[source] = blob.stdout.strip()
-    key = build_hash(parsed, parsed.bases, blobs)
+    closed = network == "none"
+    key = build_hash(parsed, parsed.bases, blobs, "none" if closed else "open")
     owner = udl_id()
     tag = f"udl-built-{owner[:10]}-{key[:20]}"
     async with _build_lock(base.host.name, key):
@@ -417,6 +442,15 @@ async def ensure_built_image(
             raise NotAllowed("Could not write the Containerfile for the image build")
         all_labels = [*labels, f"udl-owner={owner}", f"{IMAGE_LABEL}={key}"]
         argv = [engine, "build", "--tag", tag, "--file", f"{build_dir}/Containerfile"]
+        if closed:
+            argv.append("--network=none")
+        memory_flag: str | None = None
+        if memory is not None:
+            memory_flag = await _build_memory_flag(base, engine)
+            if memory_flag == "--resource":
+                argv += ["--resource", f"memory={memory}"]
+            elif memory_flag == "--memory":
+                argv += ["--memory", str(memory)]
         for label in all_labels:
             argv += ["--label", label]
         argv.append(build_dir)
@@ -429,10 +463,19 @@ async def ensure_built_image(
         )
         await base.run(["sh", "-c", 'rm -rf -- "$1"', "sh", build_dir], check=False)
         log_text = (built.stdout or "") + (built.stderr or "")
+        if memory is not None and memory_flag is None:
+            note = (
+                "this builder cannot limit the build's memory; the build ran without a memory limit"
+            )
+            log_text = f"{log_text.rstrip()}\n{note}\n" if log_text.strip() else f"{note}\n"
         if built.returncode != 0:
+            hint_text = log_text.strip()
+            if closed:
+                note = "This guard has no network, so its image is built without one too."
+                hint_text = f"{hint_text}\n{note}" if hint_text else note
             raise NotAllowed(
                 "the Containerfile build failed",
-                hint=log_text.strip() or None,
+                hint=hint_text or None,
             )
         return tag, log_text
 
