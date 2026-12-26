@@ -147,6 +147,17 @@ async def service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, UUID]]:
                 task="27.1",
                 ref=SessionRef(runner="fake", id="h1", cwd="/", host="local"),
                 state=SessionState.RUNNING,
+                model="fake-model",
+            )
+        )
+        await records.save(
+            AgentSession(
+                agent="mine",
+                project="udl",
+                task="26.1",
+                ref=SessionRef(runner="fake", id="m1", cwd="/", host="local"),
+                state=SessionState.RUNNING,
+                model="fake-model",
             )
         )
         await hub_db.upsert_record(
@@ -218,6 +229,8 @@ async def test_every_filtering_operation_hides_what_the_caller_cannot_read(
             request: dict[str, object] = {}
             if op.name == "orch_search":
                 request = {"query": "Task"}
+            elif op.name == "orch_model_activity":
+                request = {"model": "fake-model"}
             try:
                 answer = await one.call(op.name, request)
             except Exception as failure:  # noqa: BLE001 - a refusal is not a leak
