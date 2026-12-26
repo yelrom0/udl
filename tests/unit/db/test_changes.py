@@ -9,6 +9,7 @@ The change feed: coalesced notices, closed listeners and what a written record m
 # System Imports
 import asyncio
 from datetime import UTC, datetime
+from uuid import UUID
 
 # Package Imports
 import pytest
@@ -176,3 +177,76 @@ async def test_change_resource_for_a_task_is_its_feature() -> None:
 @pytest.mark.parametrize("kind", sorted(drawn_kinds(make_registry())))
 def test_every_drawn_kind_has_a_resource_mapper(kind: str) -> None:
     assert drawn_kinds(make_registry())[kind].resource is not None
+
+
+async def test_a_hundred_writes_in_one_burst_send_one_notice() -> None:
+    manager = make_manager()
+    await manager.connect()
+    heard: list[ChangeNotice] = []
+
+    async def listen() -> None:
+        async for notice in manager.changes.notices():
+            heard.append(notice)
+
+    task = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    for index in range(100):
+        await manager.upsert_record(Task(project="P", feature="F", key=f"T{index}", title="Task"))
+    await asyncio.sleep(0.3)
+    manager.changes.close()
+    await asyncio.wait_for(task, 1)
+    await manager.close()
+
+    assert len(heard) == 1
+    assert heard[0] == ChangeNotice(workspace="default", kind="orch_task", resource="feature:P/F")
+
+
+async def test_a_refused_or_rolled_back_write_announces_nothing() -> None:
+    manager = make_manager()
+    await manager.connect()
+    heard: list[ChangeNotice] = []
+
+    async def listen() -> None:
+        async for notice in manager.changes.notices():
+            heard.append(notice)
+
+    task = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    task_record = await manager.upsert_record(Task(project="P", feature="F", key="T", title="Task"))
+    await asyncio.sleep(0.25)
+    heard.clear()
+    missing = task_record.model_copy(update={"id": UUID(int=0)})
+    assert await manager.update_record(missing) is False
+    assert await manager.delete_record(Task, missing.id) is False
+    await asyncio.sleep(0.25)
+    manager.changes.close()
+    await asyncio.wait_for(task, 1)
+    await manager.close()
+
+    assert heard == []
+
+
+async def test_a_reader_that_stops_reading_lags_instead_of_growing() -> None:
+    from udl.db.changes import LISTENER_LIMIT
+
+    feed = ChangeFeed(coalesce=0.01)
+    seen: list[ChangeNotice] = []
+
+    async def listen() -> None:
+        async for notice in feed.notices():
+            seen.append(notice)
+
+    task = asyncio.create_task(listen())
+    await asyncio.sleep(0)
+    # (The listener is not awaited between notices: it falls behind and hears lagged.)
+    for index in range(10_000):
+        feed.publish(
+            ChangeNotice(workspace="default", kind="orch_task", resource=f"feature:P/F{index}")
+        )
+    await asyncio.sleep(0.05)
+    # (At most the bounded queue is kept; the rest are coalesced into lagged.)
+    queues = list(feed._queues)
+    assert all(listener.queue.qsize() <= LISTENER_LIMIT for listener in queues)
+    feed.close()
+    await asyncio.wait_for(task, 1)
+    assert any(one.kind == "*" for one in seen) or len(seen) <= LISTENER_LIMIT
