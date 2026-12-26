@@ -5309,8 +5309,8 @@ async def test_a_restart_with_one_running_and_two_waiting_starts_the_running_one
     assert left is not None
     assert left.state is not SessionState.ENDED
     every = await tasks_of(service)
-    assert every["F-1.2"].state == IN_PROGRESS
-    assert every["F-1.3"].state == IN_PROGRESS
+    assert every["F-1.2"].state is IN_PROGRESS
+    assert every["F-1.3"].state is IN_PROGRESS
 
 
 async def test_github_is_asked_once_per_waiting_task_in_one_step(service: UDLService) -> None:
