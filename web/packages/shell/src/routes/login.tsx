@@ -6,6 +6,7 @@
 
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { Logo } from "../components/Logo";
 import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
 import { goOnAfter, goOnDestination } from "../people/goOn";
 import { usePeople } from "../people/store";
@@ -97,7 +98,9 @@ function StandaloneLogin({ next }: { next: string | undefined }) {
 	return (
 		<div className="flex min-h-screen items-center justify-center p-4">
 			<div className="card w-full max-w-sm bg-base-200 p-6 shadow">
-				<h1 className="card-title text-2xl">udl</h1>
+				<h1 className="card-title text-2xl">
+					<Logo />
+				</h1>
 				<p className="opacity-70">This browser isn't paired with udl yet.</p>
 				<PairingHelp />
 				{showKey ? (
@@ -177,7 +180,9 @@ function HubLogin({ next, notice }: { next: string | undefined; notice: string |
 		return (
 			<div className="flex min-h-screen items-center justify-center p-4">
 				<div className="card w-full max-w-sm bg-base-200 p-6 shadow">
-					<h1 className="card-title text-2xl">udl</h1>
+					<h1 className="card-title text-2xl">
+						<Logo />
+					</h1>
 					<p className="opacity-70">Sign in as the hub's owner.</p>
 					<PairingHelp />
 					<ApiKeyForm onDone={() => goOnAfter(navigate, next)} />
@@ -196,7 +201,9 @@ function HubLogin({ next, notice }: { next: string | undefined; notice: string |
 	return (
 		<div className="flex min-h-screen items-center justify-center p-4">
 			<div className="card w-full max-w-sm bg-base-200 p-6 shadow">
-				<h1 className="card-title text-2xl">udl</h1>
+				<h1 className="card-title text-2xl">
+					<Logo />
+				</h1>
 				<p className="opacity-70">Sign in to this hub.</p>
 				{notice === "passkey-removed" ? (
 					<output className="mt-2 block text-sm">
@@ -299,7 +306,9 @@ function LoginPage() {
 	return (
 		<div className="flex min-h-screen items-center justify-center p-4">
 			<div className="card w-full max-w-sm bg-base-200 p-6 shadow">
-				<h1 className="card-title text-2xl">udl</h1>
+				<h1 className="card-title text-2xl">
+					<Logo />
+				</h1>
 				{methodsError === null ? (
 					<output className="mt-3">Checking how to sign in…</output>
 				) : (

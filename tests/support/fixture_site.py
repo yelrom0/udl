@@ -48,7 +48,8 @@ class Page(StrEnum):
     JS = "/js.html"  # builds its <video> in JavaScript; the static HTML has no media URL
     PRIVATE = "/private/video.html"  # 401 without the session cookie, else a <video> page
     PRIVATE_FILE = "/private/sample.mp4"  # 401 without the session cookie
-    LOGIN = "/login"  # sets the session cookie
+    LOGIN = "/login"  # sets the session cookie and loads SIGNED_IN
+    SIGNED_IN = "/signed-in"  # 200 with a small image only when the session cookie is sent
     NO_MEDIA = "/text.html"  # a page with nothing to download
     SLOW_FILE = "/media/slow.mp4"  # an MP4 that takes many seconds to download
     SLOW = "/slow.html"  # <video><source> pointing at SLOW_FILE
@@ -85,20 +86,35 @@ class FixtureSite:
 
     def __init__(self, server: HTTPServer) -> None:
         self._server = server
+        self.login_seen = threading.Event()
+
+    def _signed_in(self, request: Request) -> Response:
+        if request.cookies.get(COOKIE_NAME) != COOKIE_VALUE:
+            return Response("Sign in required", status=401, mimetype="text/plain")
+        self.login_seen.set()
+        return Response((SITE_DIR / "media" / "pixel.png").read_bytes(), mimetype="image/png")
+
+    def wait_for_login(self, timeout: float = 10.0) -> None:
+        """Wait until the browser has the session cookie: the login page's signed-in image
+        was requested with it."""
+        if not self.login_seen.wait(timeout):
+            raise TimeoutError("the fixture site never received a signed-in request")
 
     @classmethod
     @contextmanager
     def serve(cls) -> Generator[Self]:
         server = HTTPServer(threaded=True)
         server.no_handler_status_code = 404
+        site = cls(server)
         for page, (name, private) in _FILES.items():
             handler = _serve_file(SITE_DIR / name, private=private)
             server.expect_request(page).respond_with_handler(handler)
         server.expect_request(Page.SLOW_FILE).respond_with_handler(_serve_slow)
         server.expect_request(Page.LOGIN).respond_with_handler(_login)
+        server.expect_request(Page.SIGNED_IN).respond_with_handler(site._signed_in)
         server.start()
         try:
-            yield cls(server)
+            yield site
         finally:
             stopper = threading.Thread(target=server.stop, daemon=True)
             stopper.start()
@@ -155,6 +171,10 @@ def _serve_slow(_: Request) -> Response:
 
 
 def _login(request: Request) -> Response:
-    response = Response("<p>Signed in</p>", mimetype="text/html")
+    response = Response(
+        '<p>Signed in</p><script>window.addEventListener("load", () => {'
+        'setTimeout(() => { new Image().src = "/signed-in"; }, 50); });</script>',
+        mimetype="text/html",
+    )
     response.set_cookie(COOKIE_NAME, COOKIE_VALUE, httponly=True, max_age=3600)
     return response

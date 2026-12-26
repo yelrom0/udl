@@ -70,6 +70,9 @@ describe("the inbox store", () => {
 		["orch.question.asked", { question: "Q-8" }],
 		["orch.question.answered", { question: "Q-8" }],
 		["orch.action.needed", { action: "A-2" }],
+		["orch.action.finished", { action: "A-2" }],
+		["orch.action.dropped", { action: "A-3" }],
+		["orch.question.closed", { question: "Q-8" }],
 		["orch.agent.idle", { agent: "claude" }],
 	])("reads it again when %s arrives (28.5)", async (event, payload) => {
 		// (A blocking question an agent asks, and a to-action a person must do, reach the inbox
@@ -79,6 +82,19 @@ describe("the inbox store", () => {
 		await settle();
 
 		fake.emit(event, payload);
+		await settle();
+
+		expect(fake.calls.map((one) => one.name)).toEqual(["orch_inbox", "orch_inbox"]);
+		stop();
+	});
+
+	it("reads again once when the live connection comes back after a break", async () => {
+		const fake = fakeCtx(() => INBOX);
+		const { stop } = inboxStore(fake.ctx);
+		await settle();
+
+		fake.setConnection("connecting");
+		fake.setConnection("live");
 		await settle();
 
 		expect(fake.calls.map((one) => one.name)).toEqual(["orch_inbox", "orch_inbox"]);

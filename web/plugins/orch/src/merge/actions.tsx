@@ -9,9 +9,11 @@
  */
 
 import type { UIContext } from "@udl/ui-sdk";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Markdown } from "../markdown";
 import type { Action } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
+import { findInRoot } from "../root";
 import { workspaceHref } from "../workspace";
 
 /** What the page is given: the actions, the project, and what it does with a finish. */
@@ -48,12 +50,13 @@ function Row({
 		<li
 			aria-invalid={failed || undefined}
 			className="flex flex-col gap-2 border-base-content/10 border-b py-2 text-sm last:border-b-0"
+			id={action.key}
 		>
 			<span className="flex flex-wrap items-baseline gap-2">
 				<span className="badge badge-ghost badge-sm">{action.key}</span>
 				<span className="min-w-0 flex-1">{action.title}</span>
-				{action.text !== "" && <span className="text-xs opacity-70">{action.text}</span>}
 			</span>
+			{action.text !== "" && <Markdown text={action.text} />}
 			{action.task !== null && (
 				<a className="link text-xs" href={workspaceHref(`/ui/p/orch/tasks/${action.task}`)}>
 					{action.task}
@@ -124,6 +127,39 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 	const [finishing, setFinishing] = useState<string | null>(null);
 	const [failed, setFailed] = useState<string | null>(null);
 	const [said, setSaid] = useState<string | null>(null);
+	// (Coming in at `#A-1`, from the inbox or the bell: the to-do is scrolled into view, also
+	// when the list only arrives after the page opened — once per address, so a later read of
+	// the list does not pull the page back while somebody reads or types elsewhere.)
+	const scrolled = useRef<string | null>(null);
+	const root = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		const follow = (): void => {
+			const hash = window.location.hash;
+			if (actions.length === 0 || !hash.startsWith("#") || scrolled.current === hash) {
+				return;
+			}
+			let id: string;
+			try {
+				id = decodeURIComponent(hash.slice(1));
+			} catch {
+				return;
+			}
+			if (!actions.some((one) => one.key === id)) {
+				return;
+			}
+			const found = findInRoot(root.current, id);
+			if (found === null) {
+				return;
+			}
+			scrolled.current = hash;
+			found.scrollIntoView({ block: "center" });
+		};
+		follow();
+		window.addEventListener("hashchange", follow);
+		return () => {
+			window.removeEventListener("hashchange", follow);
+		};
+	}, [actions]);
 
 	const finish = async (key: string, result: string): Promise<void> => {
 		setFinishing(key);
@@ -141,7 +177,7 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 	};
 
 	return (
-		<div className="flex flex-col gap-3">
+		<div className="flex flex-col gap-3" ref={root}>
 			{failed !== null && said !== null && said !== "" && (
 				<p className="alert alert-error alert-soft text-sm" role="alert">
 					{failed}: {said}

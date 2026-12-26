@@ -103,7 +103,8 @@ export type UIContext = {
 	call(name: string, request?: JsonObject): Promise<JsonValue>;
 	/** Calls any operation in another workspace the person may open: the request carries that
 	 * workspace's `X-UDL-Workspace`, never the one the page is showing. Only for a workspace
-	 * `/session/workspaces` names; the server checks the person may open it all the same. */
+	 * `/session/workspaces` names. The server decides whether the person may open it; the shell
+	 * does not check it. */
 	callIn(workspace: string, name: string, request?: JsonObject): Promise<JsonValue>;
 	/** The shared live connection. */
 	events: EventSource;
@@ -117,7 +118,7 @@ export type UIContext = {
 	/** The page this tab came from, when there is one before this one. */
 	cameFrom(): VisitedPage | null;
 	/** Remember the title of the page being drawn, for the way back to it. */
-	remember?(title: string): void;
+	remember(title: string): void;
 	/** Put a live count on one of this plugin's own nav entries, or take it off with `null`
 	 * (29.7's question count). `route` is the route as its manifest declares it. */
 	setNavCount(route: string, count: number | null): void;

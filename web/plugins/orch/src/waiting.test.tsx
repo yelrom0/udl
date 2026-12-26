@@ -97,10 +97,15 @@ describe("waiting lines and links", () => {
 			"/ui/w/beta/p/orch/merge#merge-1.1",
 		);
 		expect(waitingHref({ ...base, kind: "merge", task: null })).toBe("/ui/w/beta/p/orch/merge");
-		expect(waitingHref({ ...base, kind: "action", task: "1.1" })).toBe(
-			"/ui/w/beta/p/orch/tasks/1.1",
+		expect(waitingHref({ ...base, kind: "action", key: "A-1", task: "1.1" })).toBe(
+			"/ui/w/beta/p/orch/actions#A-1",
 		);
-		expect(waitingHref({ ...base, kind: "action", task: null })).toBe("/ui/w/beta/p/orch/actions");
+		expect(waitingHref({ ...base, kind: "action", key: "A-1", task: null })).toBe(
+			"/ui/w/beta/p/orch/actions#A-1",
+		);
+		expect(
+			waitingHref({ ...base, kind: "answer", key: "A-1", owner_kind: "action", task: null }),
+		).toBe("/ui/w/beta/p/orch/actions#A-1");
 	});
 });
 
@@ -302,6 +307,36 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		document.dispatchEvent(new Event("visibilitychange"));
 		await waitFor(() => {
 			expect(screen.getByTestId("lines").textContent).toBe("alpha:Q-alpha");
+		});
+	});
+
+	it("reads again on the three 45.17 events and when the live connection comes back", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 })),
+		);
+		const fake = fakeCtx(async () => ({ lines: [] }));
+		render(<Lines ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_waiting")).toBe(true);
+		});
+		for (const event of ["orch.action.finished", "orch.action.dropped", "orch.question.closed"]) {
+			const before = fake.calls.filter((one) => one.name === "orch_waiting").length;
+			fake.emit(event, { project: "udl" });
+			await waitFor(() => {
+				expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBeGreaterThan(
+					before,
+				);
+			});
+		}
+		const before = fake.calls.filter((one) => one.name === "orch_waiting").length;
+		fake.setConnection("connecting");
+		fake.setConnection("live");
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBeGreaterThan(
+				before,
+			);
 		});
 	});
 
