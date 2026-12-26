@@ -932,3 +932,79 @@ async def test_sign_ins_are_listed_by_how_few_agents_use_them(
         ListSignInsRequest(host="local", runner="claude-code")
     )
     assert [one.name for one in listed.items] == ["Default", "Free", "Used"]
+
+
+async def test_a_folder_through_a_link_is_refused_and_left_alone(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import secrets as secrets_module
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    target = tmp_path / "target"
+    target.mkdir()
+    base = tmp_path / ".local" / "share" / "udl" / "sign-ins" / "claude-code"
+    base.mkdir(parents=True)
+    link = base / "s-12345678"
+    link.symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(secrets_module, "token_hex", lambda _n: "12345678")
+    with pytest.raises(NotAllowed, match="link"):
+        await hosts.harnesses._make_folder(host("local"), hosts.shell("local"), str(link))
+    assert list(await asyncio.to_thread(lambda: list(target.iterdir()))) == []
+
+
+async def test_rename_follows_sessions_and_remove_refuses_a_running_one(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import records as orch_records
+    from udl.plugins.apps.orch.agents import SessionState
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    await hosts.service.db.upsert_record(
+        orch_records.Agent(name="a1", title="A1", runner="claude-code", sign_ins=["Work"])
+    )
+    from udl.plugins.runners.base import SessionRef
+
+    session = await hosts.service.db.upsert_record(
+        orch_records.AgentSession(
+            agent="a1",
+            project="udl",
+            ref=SessionRef(runner="claude-code", id="s1", cwd="/w", host="local"),
+            sign_in="Work",
+            state=SessionState.RUNNING,
+        )
+    )
+    await hosts.harnesses.rename_sign_in(
+        RenameSignInRequest(host="local", runner="claude-code", name="Work", new_name="Office")
+    )
+    from udl.db.records import RecordQuery
+
+    found = await hosts.service.db.list_records(
+        orch_records.AgentSession, RecordQuery(where={"agent": "a1"})
+    )
+    assert [one.sign_in for one in found if one.id == session.id] == ["Office"]
+    with pytest.raises(NotAllowed, match="in use"):
+        await hosts.harnesses.remove_sign_in(
+            RemoveSignInRequest(host="local", runner="claude-code", name="Office", force=True)
+        )
+
+
+async def test_a_second_console_sign_in_without_a_key_is_refused(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_home(monkeypatch, tmp_path)
+    shell = hosts.shell("local")
+    shell.answer(["claude", "--version"], "2.0.1 (Claude Code)")
+    shell.answer(
+        ["claude", "auth", "status"],
+        '{"loggedIn": true, "authMethod": "console", "email": "me@example.com"}',
+    )
+    shell.answer(["claude", "doctor"], "All good\n")
+    with pytest.raises(NotAllowed, match="Console"):
+        await hosts.harnesses.add_sign_in(
+            AddSignInRequest(host="local", runner="claude-code", name="Work")
+        )
