@@ -1688,6 +1688,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/integrations/github/installations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The repositories the GitHub App may use (after choosing them on GitHub).
+         * @description The repositories the GitHub App may use (after choosing them on GitHub).
+         */
+        post: operations["github_installations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/integrations/github/list_pulls": {
         parameters: {
             query?: never;
@@ -1703,6 +1723,26 @@ export interface paths {
          *     recently updated first.
          */
         post: operations["github_list_pulls"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/make_signing_key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make a signing key for the account, or replace the one it has.
+         * @description Make a signing key for the account, or replace the one it has.
+         */
+        post: operations["github_make_signing_key"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1751,6 +1791,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/integrations/github/remove_signing_key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove the account's signing key from udl.
+         * @description Remove the account's signing key from udl.
+         */
+        post: operations["github_remove_signing_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/integrations/github/rerun_checks": {
         parameters: {
             query?: never;
@@ -1766,6 +1826,26 @@ export interface paths {
          *     failed (nothing when they all passed).
          */
         post: operations["github_rerun_checks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/signing_key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The public half of the account's signing key, if it has one.
+         * @description The public half of the account's signing key, if it has one.
+         */
+        post: operations["github_signing_key"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6856,6 +6936,12 @@ export interface components {
              */
             name: string;
             /**
+             * Output
+             * @description What the check printed (its output's title and summary) and its annotations.
+             * @default
+             */
+            output: string;
+            /**
              * Started At
              * @description When it started (None: GitHub did not say). The earliest of a head's checks is when its
              *     push was: what a review bot's comment without a sha is compared against (27.6).
@@ -7029,7 +7115,7 @@ export interface components {
          * @description How an account is connected.
          * @enum {string}
          */
-        ConnectMethod: "oauth" | "tokens" | "none";
+        ConnectMethod: "oauth" | "tokens" | "app" | "none";
         /**
          * Connection
          * @description An account being connected (or connected).
@@ -7043,6 +7129,8 @@ export interface components {
              *     10 minutes. None: it is connected.
              */
             authorization_url?: string | null;
+            /** @description For a GitHub App account: the manifest the browser posts to authorization_url. */
+            manifest?: components["schemas"]["JsonObject"] | null;
         };
         /**
          * Cookie
@@ -7381,6 +7469,11 @@ export interface components {
              * @description False when there was nothing to delete.
              */
             deleted: boolean;
+            /**
+             * Notice
+             * @description What to tell the person about what stays at the service (e.g. where to delete an app).
+             */
+            notice?: string | null;
             /**
              * Revoked
              * @description Whether its credentials were given back to the service: None when there was nothing to
@@ -9069,6 +9162,44 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
         };
         /**
+         * GitHubInstallation
+         * @description One installation of a GitHub App, with the repositories it may use.
+         */
+        GitHubInstallation: {
+            /**
+             * Account
+             * @description The GitHub account (user or organisation) it is installed on.
+             */
+            account: string;
+            /**
+             * Id
+             * @description The installation's id.
+             */
+            id: number;
+            /**
+             * Repos
+             * @description The repositories (owner/name) it may use.
+             */
+            repos?: string[];
+            /**
+             * Suspended
+             * @description Whether GitHub has suspended it.
+             * @default false
+             */
+            suspended: boolean;
+        };
+        /**
+         * GitHubInstallations
+         * @description The installations of a GitHub App account.
+         */
+        GitHubInstallations: {
+            /**
+             * Installations
+             * @description The installations, own account and organisations.
+             */
+            installations?: components["schemas"]["GitHubInstallation"][];
+        };
+        /**
          * GithubCommentRequest
          * @description Comment on a pull request.
          */
@@ -9116,6 +9247,17 @@ export interface components {
             repo: string;
         };
         /**
+         * GithubInstallationsRequest
+         * @description A request with no fields.
+         */
+        GithubInstallationsRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+        };
+        /**
          * GithubListPullsRequest
          * @description List a repository's pull requests.
          */
@@ -9151,6 +9293,20 @@ export interface components {
              * @default open
              */
             state: components["schemas"]["PullStateFilter"];
+        };
+        /** GithubMakeSigningKeyRequest */
+        GithubMakeSigningKeyRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+            /**
+             * Replace
+             * @description Whether to replace the key the account has.
+             * @default false
+             */
+            replace: boolean;
         };
         /**
          * GithubMergePullRequest
@@ -9233,6 +9389,17 @@ export interface components {
             title?: string | null;
         };
         /**
+         * GithubRemoveSigningKeyRequest
+         * @description A request with no fields.
+         */
+        GithubRemoveSigningKeyRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+        };
+        /**
          * GithubRerunChecksRequest
          * @description Run a pull request's failed checks again.
          */
@@ -9252,6 +9419,17 @@ export interface components {
              * @description The repository (owner/name), one of the account's.
              */
             repo: string;
+        };
+        /**
+         * GithubSigningKeyRequest
+         * @description A request with no fields.
+         */
+        GithubSigningKeyRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
         };
         Glob: string;
         /**
@@ -12351,6 +12529,12 @@ export interface components {
              */
             head_sha: string;
             /**
+             * Head Unverified
+             * @description Why GitHub does not show the commit at its head as verified (None: verified, not said,
+             *     or unsigned).
+             */
+            head_unverified?: string | null;
+            /**
              * Html Url
              * @description Its page on GitHub.
              */
@@ -12505,6 +12689,12 @@ export interface components {
              * @enum {string}
              */
             state: "open" | "closed" | "merged";
+            /**
+             * Unverified
+             * @description Why GitHub does not show its head as verified (empty: verified, not said, or unsigned).
+             * @default
+             */
+            unverified: string;
         };
         /** @enum {string} */
         PullStateFilter: "open" | "closed" | "all";
@@ -13004,6 +13194,11 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
+            /**
+             * Sign Commits
+             * @description Whether udl signs the commits it pushes (None: as soon as its account has a signing key).
+             */
+            sign_commits?: boolean | null;
             /**
              * Tests
              * @description Named test commands an agent may run (63.7): name → command.
@@ -15529,6 +15724,18 @@ export interface components {
             link: string;
             /** @description The user whose sign-in will be reset. */
             user: components["schemas"]["UserHandle"];
+        };
+        /**
+         * SigningKey
+         * @description The public half of an account's signing key, and the steps to put it on GitHub.
+         */
+        SigningKey: {
+            /** Made At */
+            made_at?: string | null;
+            /** Public Key */
+            public_key?: string | null;
+            /** Steps */
+            steps: string[];
         };
         /**
          * Site
@@ -24374,6 +24581,84 @@ export interface operations {
             };
         };
     };
+    github_installations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubInstallationsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubInstallations"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     github_list_pulls: {
         parameters: {
             query?: never;
@@ -24394,6 +24679,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FanOutResult_PullInfo_"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    github_make_signing_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubMakeSigningKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SigningKey"];
                 };
             };
             /** @description Bad Request */
@@ -24608,6 +24971,84 @@ export interface operations {
             };
         };
     };
+    github_remove_signing_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubRemoveSigningKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SigningKey"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     github_rerun_checks: {
         parameters: {
             query?: never;
@@ -24628,6 +25069,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Rerun"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    github_signing_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubSigningKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SigningKey"];
                 };
             };
             /** @description Bad Request */

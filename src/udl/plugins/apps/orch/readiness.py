@@ -128,6 +128,7 @@ class Check(BaseModel):
     status: str = ""
     conclusion: str | None = None
     started_at: AwareDatetime | None = None
+    output: str = ""
 
 
 class Comment(BaseModel):
@@ -153,6 +154,7 @@ class Pull(BaseModel):
     head_committed_at: AwareDatetime | None = None
     checks: list[Check] = Field(default_factory=list[Check])
     comments: list[Comment] = Field(default_factory=list[Comment])
+    author: str = ""
 
 
 def parse_review(body: str) -> ReviewVerdict:
@@ -213,6 +215,7 @@ def readiness(
     tasks: Mapping[str, str],
     manager: str | None = None,
     approval: ManagerVerdict | None = None,
+    app_slug: str | None = None,
 ) -> Readiness:
     """Whether `pull` may be merged for `task`, and why not.
 
@@ -227,6 +230,7 @@ def readiness(
         tasks=tasks,
         manager=manager,
         approval=approval,
+        app_slug=app_slug,
     )
     held = task.hold is not None and not blockers
     if task.hold is not None:
@@ -249,6 +253,7 @@ def _blockers(
     tasks: Mapping[str, str],
     manager: str | None = None,
     approval: ManagerVerdict | None = None,
+    app_slug: str | None = None,
 ) -> tuple[list[str], list[str], list[PendingKind]]:
     """Why `pull` may not be merged, in the order a person would look at them (before the
     hold, which is udl's own decision and not GitHub's), and which of them are only a matter of
@@ -277,7 +282,23 @@ def _blockers(
         waiting.append(found[-1])
         kinds.append("checks")
     if failed:
-        found.append(f"its checks failed: {', '.join(failed)}")
+        line = f"its checks failed: {', '.join(failed)}"
+        bots = [
+            check.name
+            for check in pull.checks
+            if check.name in failed
+            and (
+                "allowed_bots" in check.output.lower()
+                or "not allowed to create pull requests" in check.output.lower()
+            )
+        ]
+        if bots:
+            who = pull.author or (f"{app_slug}[bot]" if app_slug else "the app's bot user")
+            line += (
+                f" ({who} is not named in allowed_bots in {', '.join(bots)}:"
+                f" add {who} to allowed_bots in the workflow)"
+            )
+        found.append(line)
     if bot is not None:
         theirs, later = _bot_blockers(pull, bot=bot)
         found += theirs

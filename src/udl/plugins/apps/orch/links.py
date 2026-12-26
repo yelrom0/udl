@@ -20,7 +20,7 @@ A pull's state is refreshed through udl's own `github_get_pull` operation (26.4'
 
 # System Imports
 import re
-from typing import Final
+from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit, urlunsplit
 
 # Package Imports
@@ -41,7 +41,11 @@ from udl.plugins.apps.orch.models import (
 # (The store is orch.records': one copy, so a save and the service use one rule. It is imported
 # here too for a caller that works with links — `from orch.links import LinkRecords`.)
 from udl.plugins.apps.orch.records import Link as StoredLink
-from udl.plugins.apps.orch.records import LinkRecords
+from udl.plugins.apps.orch.records import LinkRecords, RepoRecords
+
+if TYPE_CHECKING:
+    from udl.core.service import UDLService
+    from udl.plugins.apps.base import AppRecords
 
 __all__ = [
     "GITHUB_PR_PATH",
@@ -247,6 +251,7 @@ class _PullDetail(BaseModel):
     state: str = "open"
     head_sha: str = ""
     checks: list[_Check] = Field(default_factory=list[_Check])
+    head_unverified: str | None = None
 
 
 def _check_word(checks: list[_Check]) -> PullChecksWord:
@@ -273,6 +278,7 @@ def _pull_state(detail: object) -> PullState:
         head_sha=raw.head_sha,
         checks=_check_word(raw.checks),
         review="none",
+        unverified=raw.head_unverified or "",
     )
 
 
@@ -283,7 +289,13 @@ def _state_word(state: str) -> PullStateWord:
     return "closed" if word == "closed" else "merged" if word == "merged" else "open"
 
 
-async def refresh_pull(link: StoredLink, *, github: PullReader) -> StoredLink:
+async def refresh_pull(
+    link: StoredLink,
+    *,
+    github: PullReader,
+    records: AppRecords | None = None,
+    service: UDLService | None = None,
+) -> StoredLink:
     """`link` with its state refreshed, or itself when it is not a pull link.
 
     The state is read through udl's own `github_get_pull` (so a merged pull is `merged`, and its
@@ -294,12 +306,22 @@ async def refresh_pull(link: StoredLink, *, github: PullReader) -> StoredLink:
     if ref is None:
         return link
     repo, number = ref
-    detail = await github.call("github_get_pull", {"repo": repo, "number": number})
+    request: dict[str, object] = {"repo": repo, "number": number}
+    if records is not None and service is not None:
+        account = await RepoRecords(records).account_for(link.project, repo, service=service)
+        if account is not None:
+            request["account"] = account
+    detail = await github.call("github_get_pull", request)
     return link.model_copy(update={"state": _pull_state(detail)})
 
 
 async def on_github_pr(
-    links: list[StoredLink], *, event: object, github: PullReader
+    links: list[StoredLink],
+    *,
+    event: object,
+    github: PullReader,
+    records: AppRecords | None = None,
+    service: UDLService | None = None,
 ) -> list[StoredLink]:
     """The links a `github.pr.*` event refreshes: every `pull` link whose URL is the event's
     pull, with its state read again (the others are left as they are).
@@ -313,7 +335,9 @@ async def on_github_pr(
     changed: list[StoredLink] = []
     for link in links:
         if link.link_kind == "pull" and canonical(link.url) == url:
-            changed.append(await refresh_pull(link, github=github))
+            changed.append(
+                await refresh_pull(link, github=github, records=records, service=service)
+            )
     return changed
 
 
