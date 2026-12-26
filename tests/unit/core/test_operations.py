@@ -702,6 +702,7 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "orch_remove_link": False,
         "orch_find_links": False,
         "orch_add_note": False,
+        "orch_mark_answers_seen": False,
         "orch_list_mentionable": False,
         "orch_stop_mention": False,
         "orch_retry_mention": False,
