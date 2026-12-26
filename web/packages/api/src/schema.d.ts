@@ -2241,6 +2241,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/check_guard_image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask the engine whether the guard's tag points at a newer image than it kept.
+         * @description Ask the engine whether the guard's tag points at a newer image than it kept.
+         *
+         *     Needs `orch.admin` on the project, like setting a guard. The machine asked must be one
+         *     the project's repositories have a checkout on: that is where udl's container guards run.
+         *     An unexpected error is logged and the answer says only that the machine could not be
+         *     asked.
+         */
+        post: operations["orch_check_guard_image"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/clear_outage": {
         parameters: {
             query?: never;
@@ -2821,6 +2846,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/list_guards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * List a project's own guards, or a repo's guards (name -> Guard, or off).
+         * @description List a project's own guards, or a repo's guards (name -> Guard, or off).
+         */
+        post: operations["orch_list_guards"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/list_mentionable": {
         parameters: {
             query?: never;
@@ -3257,6 +3302,26 @@ export interface paths {
          *     (it is built now and merged later, 28.3).
          */
         post: operations["orch_ready"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/remove_guard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove one guard of a project or a repo; removing one that is not there is no error.
+         * @description Remove one guard of a project or a repo; removing one that is not there is no error.
+         */
+        post: operations["orch_remove_guard"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3744,6 +3809,26 @@ export interface paths {
          *     a title). Its spec is scanned for links as it is saved (26.4).
          */
         post: operations["orch_set_feature"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/set_guard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set one guard of a project or a repo, leaving all the other guards as they are.
+         * @description Set one guard of a project or a repo, leaving all the other guards as they are.
+         */
+        post: operations["orch_set_guard"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6921,6 +7006,24 @@ export interface components {
          */
         ChatPermissionState: "pending" | "allowed" | "denied";
         /**
+         * CheckGuardImageRequest
+         * @description Ask whether a newer image is out for one container guard (62.6).
+         */
+        CheckGuardImageRequest: {
+            /**
+             * Host
+             * @description The host whose engine looks the image up.
+             * @default local
+             */
+            host: string;
+            /** @description The guard's name. */
+            name: components["schemas"]["Name"];
+            /** @description Its project's name (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The repo whose guard to check (None: the project's own guard). */
+            repo?: components["schemas"]["Name"] | null;
+        };
+        /**
          * CheckInfo
          * @description One of a commit's checks.
          */
@@ -7131,6 +7234,33 @@ export interface components {
             authorization_url?: string | null;
             /** @description For a GitHub App account: the manifest the browser posts to authorization_url. */
             manifest?: components["schemas"]["JsonObject"] | null;
+        };
+        /**
+         * ContainerEngineInfo
+         * @description A container engine on a host.
+         */
+        ContainerEngineInfo: {
+            /**
+             * Found
+             * @description Whether the engine answers there.
+             */
+            found: boolean;
+            /**
+             * Name
+             * @description podman or docker.
+             */
+            name: string;
+            /**
+             * Rootless
+             * @description Whether it is rootless.
+             * @default false
+             */
+            rootless: boolean;
+            /**
+             * Socket
+             * @description The socket it uses (Docker's rootful socket is /var/run/docker.sock).
+             */
+            socket?: string | null;
         };
         /**
          * Cookie
@@ -7668,7 +7798,7 @@ export interface components {
          * @description A stable, machine-readable code for each error type.
          * @enum {string}
          */
-        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "audit_answer_withheld" | "duplicate_key" | "conflict" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "owner_may_not" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy" | "confirmation_required";
+        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "audit_answer_withheld" | "duplicate_key" | "conflict" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "owner_may_not" | "unauthorized" | "secret_store_error" | "template_failed" | "gate_capped" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy" | "confirmation_required";
         /**
          * ErrorInfo
          * @description A UDLError as data, for API / MCP responses and --json output.
@@ -8917,6 +9047,11 @@ export interface components {
              */
             exit_code: number;
             /**
+             * Image
+             * @description The image the guard ran in, by digest (None: ran on the host).
+             */
+            image?: string | null;
+            /**
              * Output
              * @description The last of its output (the end, which is where a failure says why).
              */
@@ -9534,6 +9669,206 @@ export interface components {
             /** @description The workspace it belongs to. */
             workspace: components["schemas"]["WorkspaceName"];
         };
+        /**
+         * Guard
+         * @description One guard: a command that checks a push or runs on request (62.4).
+         */
+        Guard: {
+            /**
+             * Command
+             * @description Its argv, as udl runs it.
+             */
+            command: string[];
+            /**
+             * Containerfile
+             * @description A Containerfile path in the repo, for a guard that runs in a container.
+             */
+            containerfile?: string | null;
+            /**
+             * Enabled
+             * @description Whether it is switched on.
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Env
+             * @description Plain environment values for it; a name or value that looks like a secret is refused.
+             */
+            env?: {
+                [key: string]: string;
+            };
+            /**
+             * Image
+             * @description The container image, for a guard that runs in a container.
+             */
+            image?: string | null;
+            /**
+             * Image Tag
+             * @description The tag an image digest came from (for asking whether a newer one is out).
+             */
+            image_tag?: string | null;
+            /**
+             * Memory
+             * @description Its memory limit in bytes (None: the host's gate limit).
+             */
+            memory?: number | null;
+            /**
+             * Network
+             * @description A container guard's network: open, or none.
+             * @default open
+             * @enum {string}
+             */
+            network: "open" | "none";
+            /**
+             * On
+             * @description When it runs: before each push, or only when asked for.
+             * @default push
+             * @enum {string}
+             */
+            on: "push" | "request";
+            /**
+             * Paths
+             * @description Globs of files it runs for; empty: always.
+             */
+            paths?: string[];
+            /**
+             * Required
+             * @description Whether a failure stops the push.
+             * @default true
+             */
+            required: boolean;
+            /**
+             * Run In
+             * @description Where it runs: the host, or a container (None: the project's or repo's default).
+             */
+            run_in?: ("host" | "container") | null;
+            /**
+             * Services
+             * @description Helper services started on the job's own network for this guard (62.6).
+             */
+            services?: {
+                [key: string]: components["schemas"]["Service"];
+            };
+            /**
+             * Step
+             * @description Its step: starts when the step before has passed; guards of one step run side by side.
+             * @default 1
+             */
+            step: number;
+            /**
+             * Title
+             * @description A short title for the guard.
+             * @default
+             */
+            title: string;
+            /**
+             * Within
+             * @description Its time limit in minutes, 1 to 1440 (None: the host's gate limit).
+             */
+            within?: number | null;
+        };
+        /**
+         * GuardImageCheck
+         * @description Whether a newer image is out for a guard (62.6): only when somebody asks.
+         */
+        GuardImageCheck: {
+            /**
+             * Digest
+             * @description The digest the tag points at now, when asked.
+             */
+            digest?: string | null;
+            /**
+             * Image
+             * @description The image stored on the guard (by digest).
+             */
+            image?: string | null;
+            /** @description The guard's name. */
+            name: components["schemas"]["Name"];
+            /**
+             * Newer
+             * @description Whether the tag points at another digest than the guard's.
+             * @default false
+             */
+            newer: boolean;
+            /**
+             * Problem
+             * @description Why the newer image could not be looked up, in one line.
+             */
+            problem?: string | null;
+            /**
+             * Tag
+             * @description The tag it came from, if any.
+             */
+            tag?: string | null;
+        };
+        /**
+         * GuardLast
+         * @description The last result of a guard, read once for the list.
+         */
+        GuardLast: {
+            /**
+             * Seconds
+             * @description How long it took.
+             */
+            seconds?: number | null;
+            /**
+             * State
+             * @description Its state: passed, failed, stopped, left out or not run.
+             */
+            state: string;
+            /**
+             * Task
+             * @description The task whose push ran it.
+             */
+            task?: string | null;
+            /**
+             * When
+             * @description When it last ran or ended.
+             */
+            when?: string | null;
+        };
+        /**
+         * Guards
+         * @description A project's or a repo's guards (62.4): name -> Guard, or off on a repo.
+         */
+        Guards: {
+            /**
+             * Defaults
+             * @description The default guards that fit the repo's checkout (when `list_guards` was asked for them).
+             */
+            defaults?: {
+                [key: string]: components["schemas"]["Guard"];
+            };
+            /**
+             * Defaults Problem
+             * @description Why the defaults could not be read, in one line; None when they could.
+             */
+            defaults_problem?: string | null;
+            /**
+             * Guards
+             * @description The guards by name.
+             */
+            guards?: {
+                [key: string]: components["schemas"]["Guard"] | "off";
+            };
+            /**
+             * Last
+             * @description Each guard's last result, read in one query (no entry: never ran).
+             */
+            last?: {
+                [key: string]: components["schemas"]["GuardLast"];
+            };
+            /**
+             * May Change
+             * @description Whether the caller may change guards (the page hides controls when false).
+             * @default true
+             */
+            may_change: boolean;
+            /** @description The project they belong to. */
+            project: components["schemas"]["Name"];
+            /** @description The repo, when they are its guards; None for the project's own. */
+            repo?: components["schemas"]["Name"] | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -9607,6 +9942,12 @@ export interface components {
          */
         Host: {
             /**
+             * Container Engine
+             * @default auto
+             * @enum {string}
+             */
+            container_engine: "auto" | "podman" | "docker";
+            /**
              * Created At
              * Format: date-time
              */
@@ -9642,6 +9983,16 @@ export interface components {
          * @description What checking a host found: it answered, and what it has.
          */
         HostCheck: {
+            /**
+             * Container Engine
+             * @description The engine udl would choose there.
+             */
+            container_engine?: string | null;
+            /**
+             * Containers
+             * @description The container engines found there.
+             */
+            containers?: components["schemas"]["ContainerEngineInfo"][];
             /**
              * Host
              * @description The host that was checked.
@@ -9754,6 +10105,12 @@ export interface components {
          * @description A host, as it is kept.
          */
         HostInfo: {
+            /**
+             * Container Engine
+             * @description The container engine for guards: auto, podman or docker.
+             * @default auto
+             */
+            container_engine: string;
             /**
              * Enabled
              * @description Whether udl uses it.
@@ -10453,6 +10810,30 @@ export interface components {
              */
             spent_today?: string | null;
         };
+        /**
+         * LastPush
+         * @description The task's newest push job and its guards (62.4).
+         */
+        LastPush: {
+            /**
+             * Guard Files
+             * @description Guard files this push changed.
+             */
+            guard_files?: string[];
+            /**
+             * Guards
+             * @description Its guards, in plan order.
+             */
+            guards?: components["schemas"]["PushGuard"][];
+            /**
+             * Job
+             * Format: uuid
+             * @description The gate job's id.
+             */
+            job: string;
+            /** @description How the push ended, or where it is. */
+            state: components["schemas"]["GateState"];
+        };
         Length: components["schemas"]["Duration-Input"];
         /**
          * Link
@@ -10561,6 +10942,22 @@ export interface components {
             brief: boolean;
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+        };
+        /**
+         * ListGuardsRequest
+         * @description List a project's or a repo's guards (62.4).
+         */
+        ListGuardsRequest: {
+            /**
+             * Defaults
+             * @description Also answer the default guards that fit the repo's checkout (`Guards.defaults`).
+             * @default false
+             */
+            defaults: boolean;
+            /** @description Its project's name (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The repo whose guards to list (None: the project's own guards). */
+            repo?: components["schemas"]["Name"] | null;
         };
         /**
          * ListMentionableRequest
@@ -11241,6 +11638,11 @@ export interface components {
              * @description The tasks that needed it (what followed a merge: they rebase and push again).
              */
             followed?: string[];
+            /**
+             * Guard Files
+             * @description The guard files this task's push changed (it changes its own checks).
+             */
+            guard_files?: string[];
             /**
              * Hold
              * @description Whether it is held: built now, merged later.
@@ -12319,11 +12721,33 @@ export interface components {
              */
             auto_merge: boolean;
             /**
+             * Containerfile
+             * @description A Containerfile path in the repo, for its guards that run in a container.
+             */
+            containerfile?: string | null;
+            /**
              * Description
              * @description What it is, in a line or two.
              * @default
              */
             description: string;
+            /**
+             * Guard Files
+             * @description Files whose change means a branch changes its own guards.
+             */
+            guard_files?: string[];
+            /**
+             * Guards
+             * @description Guards for all its repos; a repo's guard of the same name replaces it.
+             */
+            guards?: {
+                [key: string]: components["schemas"]["Guard"];
+            };
+            /**
+             * Image
+             * @description The container image for its guards that run in a container.
+             */
+            image?: string | null;
             /**
              * @description Who merges a ready PR (O-D3).
              * @default human
@@ -12352,6 +12776,11 @@ export interface components {
              * @default
              */
             rules: string;
+            /**
+             * Run In
+             * @description Where its guards run by default: the host or a container (None: the host).
+             */
+            run_in?: ("host" | "container") | null;
             /**
              * Stack
              * @description Whether a task may start on top of one that is not merged yet (63.4).
@@ -12698,6 +13127,59 @@ export interface components {
         };
         /** @enum {string} */
         PullStateFilter: "open" | "closed" | "all";
+        /**
+         * PushGuard
+         * @description One guard of a task's last push, as its page shows it.
+         */
+        PushGuard: {
+            /**
+             * Exit Code
+             * @description Its exit code, when it ran to one.
+             */
+            exit_code?: number | null;
+            /** @description Its name. */
+            name: components["schemas"]["Name"];
+            /**
+             * Output
+             * @description The end of what it printed, for a guard that failed or was stopped.
+             * @default
+             */
+            output: string;
+            /**
+             * Required
+             * @description Whether its failure stopped the push.
+             * @default true
+             */
+            required: boolean;
+            /**
+             * Seconds
+             * @description How long it took.
+             */
+            seconds?: number | null;
+            /**
+             * State
+             * @description What became of it: passed, failed, stopped, left_out or not_run.
+             * @default
+             */
+            state: string;
+            /**
+             * Title
+             * @description What it is called.
+             * @default
+             */
+            title: string;
+            /**
+             * Used Again
+             * @description Whether a result from an earlier push was used again.
+             * @default false
+             */
+            used_again: boolean;
+            /**
+             * Why
+             * @description Why it ended as it did.
+             */
+            why?: string | null;
+        };
         /**
          * PushRequest
          * @description Push a task's work (27.5): its branch to origin, then its pull request.
@@ -13076,6 +13558,18 @@ export interface components {
             regex: string;
         };
         /**
+         * RemoveGuardRequest
+         * @description Remove one guard of a project or a repo (62.4).
+         */
+        RemoveGuardRequest: {
+            /** @description The guard's name. */
+            name: components["schemas"]["Name"];
+            /** @description Its project's name (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The repo whose guard to remove (None: the project's own guard). */
+            repo?: components["schemas"]["Name"] | null;
+        };
+        /**
          * RemoveLinkRequest
          * @description Unlinking something from what it hangs on.
          */
@@ -13167,18 +13661,10 @@ export interface components {
                 [key: string]: string;
             };
             /**
-             * Checks
-             * @description Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
-             *     `gate` is refused: it is the repo's own gate.
+             * Containerfile
+             * @description A Containerfile path in the repo, for its guards that run in a container.
              */
-            checks?: {
-                [key: string]: string[];
-            };
-            /**
-             * Gate
-             * @description The argv that is its gate (e.g. ["make", "check"]), run before a push.
-             */
-            gate?: string[];
+            containerfile?: string | null;
             /**
              * Gate Cleanup
              * @description An argv run in the worktree after a gate that was stopped (by its memory cap or its time,
@@ -13190,10 +13676,27 @@ export interface components {
              * @description Its GitHub repository: owner/repo.
              */
             github: string;
+            /**
+             * Guards
+             * @description Its guards (62.4): name → Guard, or off; the old `gate` and `checks` are read as guards.
+             */
+            guards?: {
+                [key: string]: components["schemas"]["Guard"] | "off";
+            };
+            /**
+             * Image
+             * @description The container image for its guards that run in a container.
+             */
+            image?: string | null;
             /** @description What the repo is called within the project (unique with its project). */
             name: components["schemas"]["Name"];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
+            /**
+             * Run In
+             * @description Where its guards run by default: the host or a container (None: the project's, else host).
+             */
+            run_in?: ("host" | "container") | null;
             /**
              * Sign Commits
              * @description Whether udl signs the commits it pushes (None: as soon as its account has a signing key).
@@ -14609,6 +15112,52 @@ export interface components {
             points: number;
         };
         /**
+         * Service
+         * @description One helper service a container guard needs (62.6): a database or the like, on the job's
+         *     own network, ready before the guard starts and gone with it.
+         */
+        Service: {
+            /**
+             * Args
+             * @description More arguments for the server itself, after its image.
+             */
+            args?: string[];
+            /**
+             * Env
+             * @description Plain environment values for it; a name or value that looks like a secret is refused.
+             */
+            env?: {
+                [key: string]: string;
+            };
+            /**
+             * Image
+             * @description Its image, by digest (`name@sha256:...`; a tag is looked up once and kept by digest).
+             */
+            image: string;
+            /**
+             * In Memory
+             * @description Folders kept in memory (absolute paths, optionally path=size; no ':' or ',',
+             *     at most 2 GiB each).
+             */
+            in_memory?: string[];
+            /**
+             * Memory
+             * @description Its memory limit in bytes (1 GiB when nothing is said).
+             * @default 1073741824
+             */
+            memory: number;
+            /**
+             * Port
+             * @description The port the service listens on inside the job's network.
+             */
+            port: number;
+            /**
+             * Ready
+             * @description A command run inside the service until it succeeds.
+             */
+            ready: string[];
+        };
+        /**
          * SessionEventShape
          * @description One thing that happened in a session, as an operation answers it.
          */
@@ -15117,6 +15666,8 @@ export interface components {
             ai_reads?: boolean | null;
             /** Automations */
             automations?: boolean | null;
+            /** Changed */
+            changed?: boolean | null;
             /** Changes */
             changes?: boolean | null;
             /** Credential */
@@ -15240,6 +15791,23 @@ export interface components {
              * @description Its title.
              */
             title?: string | null;
+        };
+        /**
+         * SetGuardRequest
+         * @description Set one guard of a project or a repo (62.4), leaving the others as they are.
+         */
+        SetGuardRequest: {
+            /**
+             * Guard
+             * @description The guard, or `off` to switch a project's guard off on this repo.
+             */
+            guard: components["schemas"]["Guard"] | "off";
+            /** @description The guard's name. */
+            name: components["schemas"]["Name"];
+            /** @description Its project's name (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The repo whose guard to set (None: the project's own guard). */
+            repo?: components["schemas"]["Name"] | null;
         };
         /**
          * SetHostRequest
@@ -16660,6 +17228,8 @@ export interface components {
         TaskInfo: {
             /** @description The feature it is part of. */
             feature?: components["schemas"]["Feature"] | null;
+            /** @description Its newest push job and its guards (None: it has not pushed yet). */
+            last_push?: components["schemas"]["LastPush"] | null;
             /**
              * Links
              * @description What points at it.
@@ -26457,6 +27027,84 @@ export interface operations {
             };
         };
     };
+    orch_check_guard_image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckGuardImageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuardImageCheck"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_clear_outage: {
         parameters: {
             query?: never;
@@ -28563,6 +29211,84 @@ export interface operations {
             };
         };
     };
+    orch_list_guards: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListGuardsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Guards"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_list_mentionable: {
         parameters: {
             query?: never;
@@ -30052,6 +30778,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Readiness"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_remove_guard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveGuardRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Deleted"];
                 };
             };
             /** @description Bad Request */
@@ -31768,6 +32572,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Feature"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_set_guard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetGuardRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Guards"];
                 };
             };
             /** @description Bad Request */

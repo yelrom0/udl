@@ -13,12 +13,13 @@ it is given are the project's own text.
 """
 
 # System Imports
+import re
 import string
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Final, Literal, Protocol, Self, get_args
+from typing import Annotated, Final, Literal, Protocol, Self, TypeGuard, get_args
 from uuid import UUID
 
 # Package Imports
@@ -31,16 +32,20 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     StringConstraints,
+    TypeAdapter,
     computed_field,
     field_validator,
     model_validator,
 )
 
-# Local Imports
+from udl.audit.redact import mask_secrets
 from udl.automations.events import EventType
 from udl.core.operations import ui_field
 from udl.db.models import JsonObject
 from udl.db.records import Name
+
+# Local Imports
+from udl.hosts.container import check_image
 
 __all__ = [
     "AFTER",
@@ -119,6 +124,7 @@ __all__ = [
     "GetTaskRequest",
     "GitHubAccount",
     "GitHubSlug",
+    "Guard",
     "HealthIssue",
     "HealthKind",
     "HostHealth",
@@ -334,7 +340,9 @@ class Mention(BaseModel):
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", use_attribute_docstrings=True, hide_input_in_errors=True
+    )
 
 
 class MentionRunInfo(_Model):
@@ -614,6 +622,228 @@ Gate = Annotated[list[GateArg], AfterValidator(_an_argv)]
 """A gate's argv: a program, then its arguments — at least one, none of them empty."""
 
 
+_SECRET_WORDS: Final = (
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "PASSPHRASE",
+    "APIKEY",
+    "CREDENTIAL",
+)
+_SECRET_WORD_PARTS: Final = {"AUTH", "KEY", "PAT", "PWD", "PASS"}
+_SAFE_ENV_NAMES: Final = {"POSTGRES_HOST_AUTH_METHOD", "POSTGRES_PASSWORD"}
+_LOGIN_IN_URL: Final = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
+
+
+def _looks_like_secret(name: str) -> bool:
+    """Whether an environment name looks like a secret."""
+    upper = name.upper()
+    if any(word in upper for word in _SECRET_WORDS):
+        return True
+    words = "".join(char if char.isalnum() else " " for char in name).upper().split()
+    return any(word in _SECRET_WORD_PARTS for word in words)
+
+
+class Service(_Model):
+    """One helper service a container guard needs (62.6): a database or the like, on the job's
+    own network, ready before the guard starts and gone with it."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", use_attribute_docstrings=True, hide_input_in_errors=True
+    )
+
+    image: str
+    """Its image, by digest (`name@sha256:...`; a tag is looked up once and kept by digest)."""
+    env: dict[str, str] = Field(default_factory=dict)
+    """Plain environment values for it; a name or value that looks like a secret is refused."""
+    port: PositiveInt
+    """The port the service listens on inside the job's network."""
+    ready: Gate
+    """A command run inside the service until it succeeds."""
+    memory: PositiveInt = 1024**3
+    """Its memory limit in bytes (1 GiB when nothing is said)."""
+    args: list[str] = Field(default_factory=list)
+    """More arguments for the server itself, after its image."""
+    in_memory: list[str] = Field(default_factory=list)
+    """Folders kept in memory (absolute paths, optionally path=size; no ':' or ',',
+    at most 2 GiB each)."""
+
+    @model_validator(mode="after")
+    def _check(self) -> Service:
+        check_image(self.image)
+        for entry in self.in_memory:
+            if entry.count("=") > 1:
+                raise ValueError(f"in_memory entry {entry!r} has more than one '='")
+            path, _, size = entry.partition("=")
+            if not path.startswith("/") or ":" in path or "," in path or "\n" in path:
+                raise ValueError(
+                    f"in_memory folder {entry!r} must be an absolute path without ':' or ','"
+                )
+            if size != "":
+                found = re.fullmatch(r"(\d+)([kKmMgG]?)", size)
+                if found is None:
+                    raise ValueError(f"in_memory size {size!r} is not a size like 64m or 2g")
+                amount = (
+                    int(found.group(1))
+                    * {
+                        "": 1,
+                        "k": 1024,
+                        "m": 1024**2,
+                        "g": 1024**3,
+                    }[found.group(2).lower()]
+                )
+                if amount <= 0 or amount > 2 * 1024**3:
+                    raise ValueError(f"in_memory size {size!r} is above 2 GiB")
+        for name, item in self.env.items():
+            if name in {"CI", "HOME", "PATH"}:
+                raise ValueError(f"environment name {name!r} is set by udl itself")
+            if name not in _SAFE_ENV_NAMES and _looks_like_secret(name):
+                raise ValueError(f"environment name {name!r} looks like a secret")
+            if mask_secrets(item) != item or _LOGIN_IN_URL.search(item) is not None:
+                raise ValueError(f"the value of environment name {name!r} looks like a secret")
+        return self
+
+
+class Guard(_Model):
+    """One guard: a command that checks a push or runs on request (62.4)."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", use_attribute_docstrings=True, hide_input_in_errors=True
+    )
+
+    command: Gate
+    """Its argv, as udl runs it."""
+    title: str = ""
+    """A short title for the guard."""
+    on: Literal["push", "request"] = "push"
+    """When it runs: before each push, or only when asked for."""
+    required: bool = True
+    """Whether a failure stops the push."""
+    enabled: bool = True
+    """Whether it is switched on."""
+    paths: list[str] = Field(default_factory=list)
+    """Globs of files it runs for; empty: always."""
+    step: PositiveInt = 1
+    """Its step: starts when the step before has passed; guards of one step run side by side."""
+    within: Annotated[PositiveInt, Field(le=1440)] | None = None
+    """Its time limit in minutes, 1 to 1440 (None: the host's gate limit)."""
+    memory: PositiveInt | None = None
+    """Its memory limit in bytes (None: the host's gate limit)."""
+    env: dict[str, str] = Field(default_factory=dict)
+    """Plain environment values for it; a name or value that looks like a secret is refused."""
+    run_in: Literal["host", "container"] | None = None
+    """Where it runs: the host, or a container (None: the project's or repo's default)."""
+    image: str | None = None
+    """The container image, for a guard that runs in a container."""
+    image_tag: str | None = None
+    """The tag an image digest came from (for asking whether a newer one is out)."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for a guard that runs in a container."""
+    network: Literal["open", "none"] = "open"
+    """A container guard's network: open, or none."""
+    services: dict[str, Service] = Field(default_factory=dict)
+    """Helper services started on the job's own network for this guard (62.6)."""
+
+    @model_validator(mode="after")
+    def _container_needs_an_image(self) -> Guard:
+        if self.run_in == "container":
+            has_image = self.image is not None and self.image.strip() != ""
+            has_file = self.containerfile is not None and self.containerfile.strip() != ""
+            if has_image == has_file:
+                raise ValueError(
+                    "a guard that runs in a container needs an image or a containerfile, "
+                    "exactly one"
+                )
+            if (has_file and (self.containerfile or "").startswith("/")) or (
+                has_file and ".." in (self.containerfile or "").split("/")
+            ):
+                raise ValueError("a containerfile path must be inside the repo")
+        elif self.image is not None or self.containerfile is not None:
+            raise ValueError(
+                "an image or containerfile is only for a guard that runs in a container"
+            )
+        if self.image is not None:
+            check_image(self.image)
+        if self.services and self.run_in == "host":
+            raise ValueError("services are only for a guard that runs in a container")
+        seen_env: dict[str, str] = {}
+        for name in self.services:
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
+                raise ValueError(f"service name {name!r} must match [a-z][a-z0-9-]{{0,30}}")
+            env_name = "".join(c if c.isalnum() else "_" for c in name).upper()
+            if env_name in seen_env:
+                raise ValueError(
+                    f"services {seen_env[env_name]!r} and {name!r} give the same "
+                    f"UDL_SERVICE_{env_name}_ name"
+                )
+            seen_env[env_name] = name
+        return self
+
+    @field_validator("env")
+    @classmethod
+    def _no_secret_env(cls, value: dict[str, str]) -> dict[str, str]:
+        for name, item in value.items():
+            if name in {"CI", "HOME", "PATH"}:
+                raise ValueError(f"environment name {name!r} is set by udl itself")
+            if name not in _SAFE_ENV_NAMES and _looks_like_secret(name):
+                raise ValueError(
+                    f"environment name {name!r} looks like a secret: guards take plain values, "
+                    "not secrets (put a secret in the account's credentials)"
+                )
+            if mask_secrets(item) != item or _LOGIN_IN_URL.search(item) is not None:
+                raise ValueError(
+                    f"the value of environment name {name!r} looks like a secret: guards take "
+                    "plain values, not secrets (put a secret in the account's credentials)"
+                )
+        return value
+
+
+GuardValue = Guard | Literal["off"]
+"""A repo guard: a Guard, or `off` to switch a project's guard off there."""
+
+_GATE: TypeAdapter[Gate] = TypeAdapter(Gate)
+_CHECKS: TypeAdapter[dict[str, Gate]] = TypeAdapter(dict[str, Gate])
+
+
+def is_object_dict(value: object) -> TypeGuard[dict[str, object]]:
+    """Whether `value` is a string-keyed dict (a record's raw fields)."""
+    return isinstance(value, dict)
+
+
+def guards_from_old(data: dict[str, object]) -> dict[str, object]:
+    """Read an old repo's `gate` and `checks` as `guards` (62.4)."""
+    if "guards" in data:
+        if "gate" in data or "checks" in data:
+            copy = dict(data)
+            copy.pop("gate", None)
+            copy.pop("checks", None)
+            return copy
+        return data
+    if "gate" not in data and "checks" not in data:
+        return data
+    copy = dict(data)
+    gate_raw = copy.pop("gate", None)
+    checks_raw = copy.pop("checks", {})
+    gate = _GATE.validate_python(gate_raw if gate_raw is not None else list(DEFAULT_GATE))
+    checks = _CHECKS.validate_python(checks_raw)
+    if "gate" in checks:
+        raise ValueError("`gate` is taken: it is the repo's own gate, set in `gate`")
+    guards: dict[str, Guard] = {
+        "gate": Guard(command=gate, title="gate", on="push", required=True, step=1)
+    }
+    for name, command in checks.items():
+        guards[name] = Guard(command=command, title=name, on="request", required=True, step=1)
+    copy["guards"] = guards
+    return copy
+
+
+def default_repo_guards() -> dict[str, GuardValue]:
+    return {
+        "gate": Guard(command=list(DEFAULT_GATE), title="gate", on="push", required=True, step=1)
+    }
+
+
 def slugify(text: str) -> str:
     """`text` as a branch's tail: lower case, and anything but a letter or digit a dash."""
     slug = "".join(char.lower() if char.isalnum() else "-" for char in text.strip())
@@ -725,6 +955,37 @@ class Project(_Model):
     """The agent that merges them: a reviewer or a manager of this project (28.7)."""
     stack: bool = False
     """Whether a task may start on top of one that is not merged yet (63.4)."""
+    guards: dict[Name, Guard] = Field(default_factory=dict)
+    """Guards for all its repos; a repo's guard of the same name replaces it."""
+    guard_files: list[str] = Field(default_factory=lambda: list(DEFAULT_GUARD_FILES))
+    """Files whose change means a branch changes its own guards."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Project:
+        if self.run_in == "container" and not (self.image or self.containerfile):
+            raise ValueError(
+                "a project whose guards run in a container needs an image or a containerfile"
+            )
+        if self.run_in != "container" and (
+            self.image is not None or self.containerfile is not None
+        ):
+            raise ValueError("an image is only for guards that run in a container")
+        return self
+
+
+DEFAULT_GUARD_FILES: tuple[str, ...] = (
+    "Makefile",
+    "package.json",
+    "pyproject.toml",
+    "Containerfile",
+    ".github/workflows/**",
+)
 
 
 class ProjectChanged(BaseModel):
@@ -770,11 +1031,8 @@ class Repo(_Model):
     """The branch PRs go into."""
     sign_commits: bool | None = None
     """Whether udl signs the commits it pushes (None: as soon as its account has a signing key)."""
-    gate: Gate = Field(default_factory=lambda: list(DEFAULT_GATE))
-    """The argv that is its gate (e.g. ["make", "check"]), run before a push."""
-    checks: dict[Name, Gate] = Field(default_factory=dict)
-    """Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
-    `gate` is refused: it is the repo's own gate."""
+    guards: dict[Name, GuardValue] = Field(default_factory=default_repo_guards)
+    """Its guards (62.4): name → Guard, or off; the old `gate` and `checks` are read as guards."""
     tests: dict[Name, TestCommand] = Field(default_factory=dict)
     """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
@@ -784,6 +1042,24 @@ class Repo(_Model):
     """Host name → the main checkout's path there (empty: udl does not know where it is yet)."""
     branch_pattern: CheckedBranchPattern = DEFAULT_BRANCH_PATTERN
     """How its task branches are named: {type}/{key}-{slug} (23.1)."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the project's, else host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Repo:
+        if self.run_in == "container" and not (self.image or self.containerfile):
+            raise ValueError(
+                "a repo whose guards run in a container needs an image or a containerfile"
+            )
+        if self.run_in != "container" and (
+            self.image is not None or self.containerfile is not None
+        ):
+            raise ValueError("an image is only for guards that run in a container")
+        return self
 
     def branch(self, *, type: str, key: str, slug: str) -> str:  # noqa: A002 - (as its pattern names it)
         """The branch for a task of this repo: its pattern with `type`, `key` and `slug` in it.
@@ -791,11 +1067,11 @@ class Repo(_Model):
         The slug is slugified (lower case, dashes), so a task's title is a branch's tail."""
         return render_branch(self.branch_pattern, type=type, key=key, slug=slug)
 
-    @field_validator("checks")
+    @model_validator(mode="before")
     @classmethod
-    def _checks_not_named_gate(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
-        if "gate" in value:
-            raise ValueError("`gate` is taken: it is the repo's own gate, set in `gate`")
+    def _read_old_gate_and_checks(cls, value: object) -> object:
+        if is_object_dict(value):
+            return guards_from_old(value)
         return value
 
 
@@ -1420,6 +1696,8 @@ class TestCommand(_Model):
 class GateRun(_Model):
     """The gate a push ran: how it ended, and the end of what it printed."""
 
+    image: str | None = None
+    """The image the guard ran in, by digest (None: ran on the host)."""
     exit_code: int
     """Its exit code (0: it passed, which is the only way a push goes on)."""
     output: str
@@ -1913,6 +2191,8 @@ class MergeRow(_Model):
     """When it reached where it is: ready, or merged."""
     followed: list[Key] = Field(default_factory=list[Key])
     """The tasks that needed it (what followed a merge: they rebase and push again)."""
+    guard_files: list[str] = Field(default_factory=list[str])
+    """The guard files this task's push changed (it changes its own checks)."""
 
 
 class AgentRole(StrEnum):
@@ -2461,6 +2741,103 @@ class DeleteRepoRequest(_Model):
     """The repo's name."""
 
 
+class GuardLast(_Model):
+    """The last result of a guard, read once for the list."""
+
+    state: str
+    """Its state: passed, failed, stopped, left out or not run."""
+    when: AwareDatetime | None = None
+    """When it last ran or ended."""
+    seconds: float | None = None
+    """How long it took."""
+    task: Key | None = None
+    """The task whose push ran it."""
+
+
+class Guards(_Model):
+    """A project's or a repo's guards (62.4): name -> Guard, or off on a repo."""
+
+    project: Name
+    """The project they belong to."""
+    repo: Name | None = None
+    """The repo, when they are its guards; None for the project's own."""
+    guards: dict[Name, GuardValue] = Field(default_factory=dict)
+    """The guards by name."""
+    defaults: dict[Name, Guard] = Field(default_factory=dict)
+    """The default guards that fit the repo's checkout (when `list_guards` was asked for them)."""
+    defaults_problem: str | None = None
+    """Why the defaults could not be read, in one line; None when they could."""
+    last: dict[Name, GuardLast] = Field(default_factory=dict)
+    """Each guard's last result, read in one query (no entry: never ran)."""
+    may_change: bool = True
+    """Whether the caller may change guards (the page hides controls when false)."""
+
+
+class ListGuardsRequest(_Model):
+    """List a project's or a repo's guards (62.4)."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guards to list (None: the project's own guards)."""
+    defaults: bool = False
+    """Also answer the default guards that fit the repo's checkout (`Guards.defaults`)."""
+
+
+class CheckGuardImageRequest(_Model):
+    """Ask whether a newer image is out for one container guard (62.6)."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guard to check (None: the project's own guard)."""
+    name: Name
+    """The guard's name."""
+    host: HostName = "local"
+    """The host whose engine looks the image up."""
+
+
+class GuardImageCheck(_Model):
+    """Whether a newer image is out for a guard (62.6): only when somebody asks."""
+
+    name: Name
+    """The guard's name."""
+    image: str | None = None
+    """The image stored on the guard (by digest)."""
+    tag: str | None = None
+    """The tag it came from, if any."""
+    digest: str | None = None
+    """The digest the tag points at now, when asked."""
+    newer: bool = False
+    """Whether the tag points at another digest than the guard's."""
+    problem: str | None = None
+    """Why the newer image could not be looked up, in one line."""
+
+
+class SetGuardRequest(_Model):
+    """Set one guard of a project or a repo (62.4), leaving the others as they are."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guard to set (None: the project's own guard)."""
+    name: Name
+    """The guard's name."""
+    guard: GuardValue
+    """The guard, or `off` to switch a project's guard off on this repo."""
+
+
+class RemoveGuardRequest(_Model):
+    """Remove one guard of a project or a repo (62.4)."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guard to remove (None: the project's own guard)."""
+    name: Name
+    """The guard's name."""
+
+
 class ListFeaturesRequest(_Model):
     """Asking for a project's features (all of them, when none is named)."""
 
@@ -2777,6 +3154,42 @@ class GetTaskRequest(_Model):
     """The project (None: the only one, while udl has one)."""
 
 
+class PushGuard(_Model):
+    """One guard of a task's last push, as its page shows it."""
+
+    name: Name
+    """Its name."""
+    title: str = ""
+    """What it is called."""
+    state: str = ""
+    """What became of it: passed, failed, stopped, left_out or not_run."""
+    required: bool = True
+    """Whether its failure stopped the push."""
+    exit_code: int | None = None
+    """Its exit code, when it ran to one."""
+    seconds: float | None = None
+    """How long it took."""
+    why: str | None = None
+    """Why it ended as it did."""
+    used_again: bool = False
+    """Whether a result from an earlier push was used again."""
+    output: str = ""
+    """The end of what it printed, for a guard that failed or was stopped."""
+
+
+class LastPush(_Model):
+    """The task's newest push job and its guards (62.4)."""
+
+    job: UUID
+    """The gate job's id."""
+    state: GateState
+    """How the push ended, or where it is."""
+    guard_files: list[str] = Field(default_factory=list[str])
+    """Guard files this push changed."""
+    guards: list[PushGuard] = Field(default_factory=list[PushGuard])
+    """Its guards, in plan order."""
+
+
 class TaskInfo(_Model):
     """A task, with what hangs on it."""
 
@@ -2790,6 +3203,8 @@ class TaskInfo(_Model):
     """Its notes, oldest first."""
     questions: list[JsonObject] = Field(default_factory=list[JsonObject])
     """Its open questions (28.1's record: none yet, so this is empty)."""
+    last_push: LastPush | None = None
+    """Its newest push job and its guards (None: it has not pushed yet)."""
 
 
 class SetTaskRequest(_Model):

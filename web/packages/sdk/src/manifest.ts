@@ -42,6 +42,10 @@ export type Route = string;
  */
 export type Icon = string | null;
 /**
+ * Where the page sits: the main menu (the default) or the Settings list (45.7).
+ */
+export type Section = ("main" | "settings") | null;
+/**
  * Pages in the navigation.
  */
 export type Nav = NavItem[];
@@ -149,7 +153,7 @@ export type Icon2 = string | null;
 /**
  * Where the page sits: the main menu (the default) or the Settings list (45.7).
  */
-export type Section = ("main" | "settings") | null;
+export type Section1 = ("main" | "settings") | null;
 /**
  * Which tabs stay, in this order (all of them, as udl lists them, when this is empty).
  */
@@ -210,6 +214,7 @@ export interface NavItem {
   title: Title;
   route: Route;
   icon?: Icon;
+  section?: Section;
 }
 /**
  * Something the shell puts in one of its slots.
@@ -255,7 +260,7 @@ export interface Generated {
 export interface GeneratedNav {
   title: Title3;
   icon?: Icon2;
-  section?: Section;
+  section?: Section1;
 }
 /**
  * The operations to move under a group of this name (the group's own order is the dict's).

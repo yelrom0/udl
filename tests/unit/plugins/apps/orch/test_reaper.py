@@ -16,6 +16,7 @@ from udl.core.service import UDLService
 from udl.errors import NotAllowed
 from udl.hosts.shell import Host, Interaction, LocalShell, Probe, ResourceLimits
 from udl.plugins.apps.orch import reaper
+from udl.plugins.apps.orch.guard_runs import GuardResult, GuardState
 from udl.plugins.apps.orch.models import GatePurpose, GateState
 from udl.plugins.apps.orch.records import GateJob
 from udl.process import CancelToken, ProcessResult
@@ -426,3 +427,103 @@ async def test_without_systemd_ending_a_run_signals_its_process_group_only(tmp_p
         await outside.wait()
         if not task.done():
             task.cancel()
+
+
+def test_runs_of_gives_a_job_without_guards_itself() -> None:
+    old = job()
+    assert reaper.runs_of(old) == [old]
+
+
+def test_runs_of_views_each_running_guard_with_its_own_unit_and_limit() -> None:
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    first, second, third = uuid4(), uuid4(), uuid4()
+    found = job(
+        started_at=now,
+        guards=[
+            GuardResult(
+                name="lint",
+                state=GuardState.RUNNING,
+                run_id=first,
+                unit=f"udl-gate-udl-63.7-{first.hex[:8]}",
+                invocation="inv-a",
+                started_at=now,
+                within=3,
+            ),
+            GuardResult(
+                name="test",
+                state=GuardState.RUNNING,
+                run_id=second,
+                unit=f"udl-gate-udl-63.7-{second.hex[:8]}",
+                invocation="inv-b",
+                started_at=now,
+                within=7,
+            ),
+            GuardResult(name="done", state=GuardState.PASSED, run_id=third),
+        ],
+    )
+    views = reaper.runs_of(found)
+    assert [one.id for one in views] == [first, second]
+    assert [one.unit for one in views] == [
+        f"udl-gate-udl-63.7-{first.hex[:8]}",
+        f"udl-gate-udl-63.7-{second.hex[:8]}",
+    ]
+    assert [one.invocation for one in views] == ["inv-a", "inv-b"]
+    assert [one.minutes for one in views] == [3, 7]
+    assert all(one.project == "udl" and one.task == "63.7" for one in views)
+
+
+def test_a_guard_uses_its_own_limit_when_the_gate_limit_is_longer_or_shorter() -> None:
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    long_id, short_id = uuid4(), uuid4()
+    found = job(
+        purpose=GatePurpose.PUSH,
+        started_at=now,
+        minutes=10,
+        guards=[
+            GuardResult(
+                name="long",
+                state=GuardState.RUNNING,
+                run_id=long_id,
+                unit=f"udl-gate-udl-63.7-{long_id.hex[:8]}",
+                invocation="inv-a",
+                started_at=now,
+                within=45,
+            ),
+            GuardResult(
+                name="short",
+                state=GuardState.RUNNING,
+                run_id=short_id,
+                unit=f"udl-gate-udl-63.7-{short_id.hex[:8]}",
+                invocation="inv-b",
+                started_at=now,
+                within=3,
+            ),
+        ],
+    )
+    views = {one.id: one for one in reaper.runs_of(found)}
+    later = now + timedelta(minutes=11)
+    assert reaper.due(views[long_id], reaper.Measures(gate_minutes=None), later) is None
+    assert reaper.due(views[short_id], reaper.Measures(gate_minutes=None), later) == "time"
+
+
+async def test_end_run_leaves_a_guard_unit_of_another_invocation_alone() -> None:
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    run_id = uuid4()
+    found = job(
+        started_at=now,
+        guards=[
+            GuardResult(
+                name="lint",
+                state=GuardState.RUNNING,
+                run_id=run_id,
+                unit=f"udl-gate-udl-63.7-{run_id.hex[:8]}",
+                invocation="inv-1",
+                started_at=now,
+                within=3,
+            )
+        ],
+    )
+    view = reaper.runs_of(found)[0]
+    shell = _Shell("inv-2")
+    assert not await reaper.end_run(shell, view)
+    assert all("stop" not in command for command in shell.commands)

@@ -346,7 +346,13 @@ class OrchTokens:
                 if run is None or run.state is not MentionState.ANSWERING:
                     await MentionTokenRecords(self._records).delete_for(mention.run)
                     return None
+                from udl.plugins.apps.orch import reading
+
+                person = None
                 if self._service is not None:
+                    person = await reading.principal_for(self._service, self._records, run.asked_by)
+                    if person is None:
+                        return None
                     from udl.plugins.apps.orch import mentions as spoken
 
                     if not await spoken.may_run(self._service, self._records, run):
@@ -357,6 +363,7 @@ class OrchTokens:
                     name=run.asked_by,
                     workspace=run.workspace,
                     read_only_project=run.project,
+                    on_behalf_of=person,
                     credential=str(mention.id),
                 )
             chat = await self._chat_records.by_id(kept.chat)

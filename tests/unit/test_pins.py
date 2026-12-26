@@ -342,6 +342,14 @@ def test_the_runtime_installs_the_ssh_client_from_a_pinned_snapshot() -> None:
     assert "ssh -V" in text
 
 
+def test_the_runtime_installs_git_from_the_same_pinned_snapshot() -> None:
+    text = CONTAINERFILE.read_text()
+
+    assert "openssh-client=1:10.0p1-7+deb13u4" in text
+    assert "git=1:2.47.3-0+deb13u1" in text
+    assert "git --version" in text
+
+
 def test_uv_builds_udl_itself() -> None:
     """uv builds a `uv_build` project without downloading the backend when its own version is in
     the range, and `uv.lock` doesn't cover a backend that is downloaded."""

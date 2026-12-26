@@ -352,6 +352,13 @@ PY
 ) || fail "the SSH port forward did not reach the server: $forward_out"
 has "forward ok" "$forward_out" || fail "the SSH port forward said '$forward_out'"
 
+# git works as udl's user under a read-only root, and appgit pushes over HTTPS to a local
+# server with a certificate trusted through GIT_SSL_CAINFO. Only /data and /tmp are writable.
+git_out=$(docker run --rm -i --read-only --tmpfs /tmp --user 10001:10001 \
+	--entrypoint python "$IMAGE" - <"$ROOT/scripts/image-check-git.py" 2>&1) ||
+	fail "the image's git check failed: $git_out"
+has "git push ok" "$git_out" || fail "the image's git check said '$git_out'"
+
 # A record survives docker compose down && up.
 curl -fsS -X PUT -H "X-API-Key: $API_KEY" -H 'Content-Type: application/json' \
 	-d '{"tool":"yt-dlp"}' "http://127.0.0.1:$PORT/sites/example.com/strategies" >/dev/null

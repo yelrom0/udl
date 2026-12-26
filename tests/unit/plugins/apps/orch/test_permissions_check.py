@@ -30,7 +30,7 @@ from udl.people.policy import Statement
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.people.records import Membership, ProjectRole, Role, User, UserStatus
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.models import MergePolicy, Tasks
+from udl.plugins.apps.orch.models import GuardImageCheck, Guards, MergePolicy, Tasks
 from udl.plugins.apps.orch.models import Task as TaskShape
 from udl.plugins.apps.orch.records import (
     DecisionKind,
@@ -39,6 +39,8 @@ from udl.plugins.apps.orch.records import (
     Project,
     ProjectMember,
     ProjectRecords,
+    Repo,
+    RepoRecords,
     Task,
     TaskRecords,
 )
@@ -292,3 +294,99 @@ async def test_an_agent_acting_for_a_member_cannot_run_local_operations(
             await service.call("list_hosts", {})
     finally:
         current_principal.reset(token)
+
+
+async def test_check_guard_image_and_guard_changes_need_orch_admin(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    records = AppRecords(service.db)
+    await RepoRecords(records).save_repo(
+        Repo(
+            project="udl",
+            name="udl",
+            github="yelrom0/udl",
+            account="github:yelrom0",
+            checkouts={"local": "~/Documents/code/udl"},
+        )
+    )
+    await service.call(
+        "orch_set_guard",
+        {
+            "project": "udl",
+            "name": "box",
+            "guard": {
+                "run_in": "container",
+                "command": ["true"],
+                "image": "python@sha256:" + "a" * 64,
+                "image_tag": "python:3.12",
+            },
+        },
+    )
+    cases: list[tuple[str, Principal, Role | None, ProjectRole | None, bool]] = [
+        ("owner", Principal(kind=PrincipalKind.OWNER, name="owner"), None, None, True),
+        ("admin", Principal(kind=PrincipalKind.USER, name="admin"), Role.ADMIN, None, True),
+        ("member", Principal(kind=PrincipalKind.USER, name="member"), Role.MEMBER, None, False),
+        (
+            "guest",
+            Principal(kind=PrincipalKind.USER, name="guest"),
+            Role.GUEST,
+            ProjectRole.VIEWER,
+            False,
+        ),
+        (
+            "maint",
+            Principal(kind=PrincipalKind.USER, name="maint"),
+            Role.MEMBER,
+            ProjectRole.MAINTAINER,
+            True,
+        ),
+        (
+            "contrib",
+            Principal(kind=PrincipalKind.USER, name="contrib"),
+            Role.MEMBER,
+            ProjectRole.CONTRIBUTOR,
+            False,
+        ),
+        (
+            "viewer",
+            Principal(kind=PrincipalKind.USER, name="viewer"),
+            Role.MEMBER,
+            ProjectRole.VIEWER,
+            False,
+        ),
+        (
+            "gina",
+            Principal(kind=PrincipalKind.USER, name="gina"),
+            Role.GUEST,
+            ProjectRole.VIEWER,
+            False,
+        ),
+    ]
+    for handle, _principal, membership, project_role, _may in cases:
+        if membership is not None:
+            await hub.upsert_record(Membership(user=handle, workspace="acme", role=membership))
+        if project_role is not None:
+            await records.save(ProjectMember(project="udl", user=handle, role=project_role))
+    for _handle, principal, _membership, _project_role, may in cases:
+        token = current_principal.set(principal)
+        try:
+            guards = await service.call("orch_list_guards", {"project": "udl"})
+            assert isinstance(guards, Guards)
+            assert guards.may_change is may
+            if may:
+                answer = await service.call(
+                    "orch_check_guard_image",
+                    {"project": "udl", "name": "box", "host": "elsewhere"},
+                )
+                assert isinstance(answer, GuardImageCheck)
+                assert answer.problem is not None
+                assert "local" in answer.problem
+            else:
+                with pytest.raises(NotAllowed, match=r"orch\.admin"):
+                    await service.call(
+                        "orch_check_guard_image",
+                        {"project": "udl", "name": "box", "host": "elsewhere"},
+                    )
+        finally:
+            current_principal.reset(token)
