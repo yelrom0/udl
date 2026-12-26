@@ -8,34 +8,58 @@ was running when udl stopped is given back once, and one that was interrupted tw
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 # Package Imports
 from udl.clock import Clock
 from udl.core.service import UDLService
-from udl.errors import NotAllowed, PluginFailed, ToolUnavailable, UDLError
+from udl.errors import GateCapped, NotAllowed, PluginFailed, ToolUnavailable, UDLError
+from udl.hosts import Host
+from udl.hosts.container import (
+    choose_engine,
+    cleanup_ended_containers,
+    cleanup_ended_networks,
+    cleanup_ended_task_volumes,
+    container_hosts,
+    udl_id,
+)
+from udl.hosts.images import cleanup_old_images, is_digest
+from udl.hosts.services import ServiceLike
 from udl.hosts.shell import HostShell, LocalShell, ResourceLimits, enforces, unit_name
 from udl.plugins.apps.base import AppEvents, AppRecords
-from udl.plugins.apps.orch import job_tmp, workspace
+from udl.plugins.apps.orch import guard_plan, job_tmp, workspace
 from udl.plugins.apps.orch import reaper as reaper_module
 from udl.plugins.apps.orch.events import GATE_ENDED, GATE_STARTED, GateEnded, GateStarted
+from udl.plugins.apps.orch.guard_runs import (
+    GuardResult,
+    GuardState,
+    StepNotRun,
+    run_plan,
+)
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
+    DONE,
+    MERGED,
     GateInfo,
     GatePurpose,
     GateRun,
     GateState,
     GateSummary,
+    Guard,
     PushResult,
 )
 from udl.plugins.apps.orch.records import (
     GateJob,
     GateJobRecords,
+    Project,
+    ProjectRecords,
     Repo,
+    RepoRecords,
     Task,
     TaskRecords,
 )
@@ -51,6 +75,29 @@ IDLE_SECONDS: float = 10.0
 
 _RepoOf = Callable[[Task], Awaitable[Repo]]
 _Held = Callable[[str], Awaitable[bool]]
+
+
+class GuardChangedWorktree(Exception):
+    """A guard changed the worktree: the job is void and names the guard."""
+
+    def __init__(self, guard: str, problem: str, *, one_of: Sequence[str] | None = None) -> None:
+        super().__init__(problem)
+        self.guard = guard
+        if one_of:
+            names = ", ".join(f"`{name}`" for name in one_of)
+            self.message = f"one of {names} changed the worktree: {problem}"
+        else:
+            self.message = f"the guard `{guard}` changed the worktree: {problem}"
+        self.output = ""
+
+
+@dataclass(frozen=True)
+class PushRun:
+    """What a push's guards did: the run, their results, and the guard files it changed."""
+
+    run: GateRun
+    guards: tuple[GuardResult, ...]
+    guard_files: tuple[str, ...]
 
 
 class _GateSettings(Protocol):
@@ -93,6 +140,7 @@ class GateJobs:
         self._lock_waiters: dict[tuple[str, str], int] = {}
         self._temps: dict[UUID, tuple[HostShell, str]] = {}
         self._test_lock = asyncio.Lock()
+        self._stale_task: asyncio.Task[None] | None = None
         self._reaper = reaper_module.Reaper(
             records=records, clock=clock, settings=settings, service=service, gates=self
         )
@@ -245,9 +293,29 @@ class GateJobs:
                 self._lock_waiters[key] = remaining
 
     async def passed_gate(
-        self, *, project: str, task: str, host: str, sha: str, base: str
+        self,
+        *,
+        project: str,
+        task: str,
+        host: str,
+        sha: str,
+        base: str,
+        repo: Repo | None = None,
+        task_record: Task | None = None,
+        shell: HostShell | None = None,
     ) -> GateJob | None:
-        """A passed `gate` job for the same commit, host and base (63.2), newest first."""
+        """A passed `gate` job for the same commit, host and base (63.2), newest first; with
+        the repo, task and shell, only when all guards of today's plan passed for it."""
+        needed: list[guard_plan.PlacedGuard] = []
+        found_project: Project | None = None
+        if repo is not None and task_record is not None and shell is not None:
+            found_project = await ProjectRecords(self._records).project(project)
+            if found_project is None:
+                found_project = Project(name=project, title=project)
+            placed = guard_plan.guards_of(found_project, repo)
+            changed = await guard_plan.changed_files(shell, task_record.worktree or "", base)
+            a_plan = guard_plan.plan(placed, changed)
+            needed = [guard for step in a_plan.steps for guard in step.guards]
         found = await self._jobs.jobs(
             project=project,
             task=task,
@@ -261,6 +329,17 @@ class GateJobs:
                 and one.sha == sha
                 and one.base == base
             ):
+                if one.guards and needed and found_project is not None and repo is not None:
+                    passed = {
+                        guard.fingerprint
+                        for guard in one.guards
+                        if guard.state is GuardState.PASSED and guard.fingerprint
+                    }
+                    if not all(
+                        guard_plan.guard_fingerprint(guard.guard, found_project, repo) in passed
+                        for guard in needed
+                    ):
+                        continue
                 return one
         return None
 
@@ -393,21 +472,43 @@ class GateJobs:
         return fresh if fresh is not None else stopped
 
     async def _stop_unit_for(self, job: GateJob) -> str:
-        """Stop the unit of a running job and run its repo's clean-up (best effort)."""
+        """Stop the units of a running job (one for each running guard, or its own), then run
+        its repo's clean-up once (best effort)."""
         if job.started_at is None:
             return ""
         try:
+            from udl.plugins.apps.orch import reaper
+
             task = await TaskRecords(self._records).task(job.project, job.task)
             if task is None:
                 return ""
             repo = await self._repo_of(task)
             shell = await self._service.hosts.shell(job.host)
-            said = await workspace.stop_gate_unit(
-                shell,
-                job=job,
-                cleanup=repo.gate_cleanup,
-                path=task.worktree or "",
-            )
+            if not job.guards:
+                said = await workspace.stop_gate_unit(
+                    shell,
+                    job=job,
+                    cleanup=repo.gate_cleanup,
+                    path=task.worktree or "",
+                )
+            else:
+                parts: list[str] = []
+                for run in reaper.runs_of(job):
+                    part = await workspace.stop_gate_unit(
+                        shell, job=run, cleanup=None, path=task.worktree or ""
+                    )
+                    if part.strip():
+                        parts.append(part)
+                if repo.gate_cleanup is not None:
+                    part = await workspace.stop_gate_unit(
+                        shell,
+                        job=None,
+                        cleanup=repo.gate_cleanup,
+                        path=task.worktree or "",
+                    )
+                    if part.strip():
+                        parts.append(part)
+                said = "\n".join(parts)
             if said.strip():
                 await self._note_output(job.id, said)
             return said
@@ -427,12 +528,20 @@ class GateJobs:
                 return
 
     async def _remember_invocation(self, job_id: UUID, unit: str, invocation: str) -> None:
-        """Store the unit's InvocationID on the running job (so only that run can be ended)."""
+        """Store the unit's InvocationID on the running job, or on its guard's line (so only
+        that run can be ended); two guards that start together never lose each other's."""
         for _ in range(5):
             fresh = await self._jobs.job(job_id)
             if fresh is None or fresh.state is not GateState.RUNNING:
                 return
-            updated = fresh.model_copy(update={"unit": unit, "invocation": invocation})
+            if not fresh.guards:
+                updated = fresh.model_copy(update={"unit": unit, "invocation": invocation})
+            else:
+                lines = [
+                    one.model_copy(update={"invocation": invocation}) if one.unit == unit else one
+                    for one in fresh.guards
+                ]
+                updated = fresh.model_copy(update={"guards": lines})
             if await self._records.swap(fresh, updated):
                 return
 
@@ -506,12 +615,121 @@ class GateJobs:
         except Exception:
             log.warning("watching task changes for gate jobs", exc_info=True)
 
+    async def _remember_resolved_image(
+        self,
+        project_name: str,
+        repo_name: str,
+        guard_name: str,
+        old_image: str,
+        new_image: str,
+        tag: str,
+    ) -> None:
+        """Write a tag's resolved digest back to the guard that still has that tag, with swap."""
+        for _ in range(5):
+            repo = await RepoRecords(self._records).repo(project_name, repo_name)
+            if repo is not None:
+                stored = repo.guards.get(guard_name)
+                if isinstance(stored, Guard):
+                    if stored.image != old_image:
+                        return
+                    updated = stored.model_copy(update={"image": new_image, "image_tag": tag})
+                    candidate = repo.model_copy(
+                        update={"guards": {**repo.guards, guard_name: updated}}
+                    )
+                    if await self._records.swap(repo, candidate):
+                        return
+                    continue
+            project = await ProjectRecords(self._records).project(project_name)
+            if project is not None:
+                stored = project.guards.get(guard_name)
+                if isinstance(stored, Guard):
+                    if stored.image != old_image:
+                        return
+                    updated = stored.model_copy(update={"image": new_image, "image_tag": tag})
+                    candidate = project.model_copy(
+                        update={"guards": {**project.guards, guard_name: updated}}
+                    )
+                    if await self._records.swap(project, candidate):
+                        return
+                    continue
+            return
+
+    async def _last_image_use(self) -> dict[str, datetime]:
+        """The newest end time of each image any guard run used (for cleanup by last use)."""
+        used: dict[str, datetime] = {}
+        for job in await self._jobs.jobs(limit=500):
+            at = job.ended_at or job.queued_at
+            for one in job.guards:
+                if not one.image:
+                    continue
+                current = used.get(one.image)
+                if current is None or at > current:
+                    used[one.image] = at
+        return used
+
+    async def _clean_containers_on(self, host: Host, owner: str, finished: set[str]) -> None:
+        """Remove stale guard containers on one host, with its own time limit and try."""
+        try:
+            shell = await asyncio.wait_for(self._service.hosts.shell(host.name), timeout=15)
+            engine = await asyncio.wait_for(choose_engine(shell, host.container_engine), timeout=15)
+            active = {str(one.id) for one in await self._jobs.running()}
+            await asyncio.wait_for(
+                cleanup_ended_containers(
+                    shell, engine=engine.binary, active_jobs=active, owner_id=owner
+                ),
+                timeout=60,
+            )
+            await asyncio.wait_for(
+                cleanup_ended_task_volumes(
+                    shell, engine=engine.binary, owner_id=owner, finished=finished
+                ),
+                timeout=60,
+            )
+            await asyncio.wait_for(
+                cleanup_ended_networks(
+                    shell, engine=engine.binary, active_jobs=active, owner_id=owner
+                ),
+                timeout=60,
+            )
+            await asyncio.wait_for(
+                cleanup_old_images(
+                    shell,
+                    engine=engine.binary,
+                    owner_id=owner,
+                    last_used=await self._last_image_use(),
+                ),
+                timeout=60,
+            )
+        except Exception:
+            log.warning("removing stale guard containers on %s", host.name, exc_info=True)
+
+    async def _remove_stale_containers(self) -> None:
+        """Remove this udl's guard containers left by jobs that ended with the old process."""
+        owner = udl_id()
+        names = container_hosts()
+        if not names:
+            return
+        try:
+            hosts = [one for one in await self._service.hosts.all() if one.name in names]
+            projects = ProjectRecords(self._records)
+            finished: set[str] = set()
+            for project in await projects.projects():
+                for task in await TaskRecords(self._records).tasks(project.name):
+                    if task.state in (MERGED, DONE, CANCELLED):
+                        finished.add(f"{project.name}/{task.key}")
+        except Exception:
+            log.warning("listing hosts for stale guard containers", exc_info=True)
+            return
+        await asyncio.gather(*(self._clean_containers_on(one, owner, finished) for one in hosts))
+
     async def recover(self) -> None:
         """Give back jobs that were running when udl stopped; fail one stopped twice."""
         try:
             await self._reaper.recover()
         except Exception:
             log.warning("recovering gate jobs", exc_info=True)
+        if self._stale_task is None or self._stale_task.done():
+            self._stale_task = asyncio.create_task(self._remove_stale_containers())
         running = await self._jobs.running()
         active = {one.id for one in running}
         for found in running:
@@ -530,6 +748,7 @@ class GateJobs:
                             "state": GateState.WAITING,
                             "started_at": None,
                             "why": "given back after a restart",
+                            "guards": [],
                         }
                     )
                 )
@@ -681,6 +900,9 @@ class GateJobs:
                 finally:
                     watch.cancel()
                     await asyncio.gather(watch, return_exceptions=True)
+                    if not work.done():
+                        work.cancel()
+                    await asyncio.gather(work, return_exceptions=True)
                 current = await self._jobs.job(running.id)
                 if current is not None and current.state is GateState.STOPPED:
                     await self._stop_unit_for(current)
@@ -746,6 +968,413 @@ class GateJobs:
         self._temps[running.id] = (shell, path)
         return path
 
+    async def _store_guards(self, job_id: UUID, results: Sequence[GuardResult]) -> None:
+        """Store the job's guard results through the secret masker, keeping each guard's start
+        fields when a later state change does not carry them."""
+        masked = [
+            one.model_copy(
+                update={
+                    "output": self._service.mask_secrets(one.output),
+                    "why": None if one.why is None else self._service.mask_secrets(one.why),
+                }
+            )
+            for one in results
+        ]
+        for _ in range(5):
+            fresh = await self._jobs.job(job_id)
+            if fresh is None:
+                return
+            old_by_name = {one.name: one for one in fresh.guards}
+            merged: list[GuardResult] = []
+            for one in masked:
+                old = old_by_name.get(one.name)
+                if old is not None:
+                    update: dict[str, object] = {}
+                    if one.run_id is None and old.run_id is not None:
+                        update["run_id"] = old.run_id
+                    if not one.unit and old.unit:
+                        update["unit"] = old.unit
+                    if not one.invocation and old.invocation:
+                        update["invocation"] = old.invocation
+                    if one.started_at is None and old.started_at is not None:
+                        update["started_at"] = old.started_at
+                    if one.within is None and old.within is not None:
+                        update["within"] = old.within
+                    if not one.output and old.output and one.state is GuardState.RUNNING:
+                        update["output"] = old.output
+                    if update:
+                        one = one.model_copy(update=update)
+                merged.append(one)
+            updated = fresh.model_copy(update={"guards": merged})
+            if await self._records.swap(fresh, updated):
+                return
+
+    def _masked_results(self, results: Sequence[GuardResult]) -> list[GuardResult]:
+        """Guard results with secrets in their text masked, as stored."""
+        return [
+            one.model_copy(
+                update={
+                    "output": self._service.mask_secrets(one.output),
+                    "why": None if one.why is None else self._service.mask_secrets(one.why),
+                }
+            )
+            for one in results
+        ]
+
+    async def _store_guard_files(self, job_id: UUID, files: Sequence[str]) -> None:
+        """Store which guard files this push changed."""
+        for _ in range(5):
+            fresh = await self._jobs.job(job_id)
+            if fresh is None:
+                return
+            updated = fresh.model_copy(update={"guard_files": list(files)})
+            if await self._records.swap(fresh, updated):
+                return
+
+    async def _begin_guard(
+        self,
+        job_id: UUID,
+        name: str,
+        run_id: UUID,
+        unit: str,
+        started_at: datetime,
+        within: int | None = None,
+    ) -> None:
+        """Write a guard's run id, unit and start on its line before its process starts."""
+        for _ in range(5):
+            fresh = await self._jobs.job(job_id)
+            if fresh is None:
+                return
+            lines = [
+                one.model_copy(
+                    update={
+                        "state": GuardState.RUNNING,
+                        "run_id": run_id,
+                        "unit": unit,
+                        "started_at": started_at,
+                        "within": within,
+                    }
+                )
+                if one.name == name
+                else one
+                for one in fresh.guards
+            ]
+            updated = fresh.model_copy(update={"guards": lines})
+            if await self._records.swap(fresh, updated):
+                return
+
+    async def _reused_guards(self, job: GateJob) -> dict[str, GuardResult]:
+        """Guard results that passed before for the same commit, base, host and settings."""
+        found: dict[str, GuardResult] = {}
+        history = await self._jobs.jobs(project=job.project, task=job.task)
+        for previous in history:
+            if (
+                previous.id == job.id
+                or previous.purpose is not GatePurpose.PUSH
+                or previous.host != job.host
+                or previous.sha != job.sha
+                or previous.base != job.base
+                or previous.state in (GateState.VOID, GateState.WAITING, GateState.RUNNING)
+            ):
+                continue
+            for one in previous.guards:
+                if (
+                    one.state is GuardState.PASSED
+                    and one.fingerprint
+                    and one.fingerprint not in found
+                ):
+                    found[one.fingerprint] = one
+        return found
+
+    async def run_push_guards(
+        self,
+        job: GateJob,
+        task: Task,
+        *,
+        repo: Repo,
+        host: Host,
+        shell: HostShell,
+        lane: workspace.GateLane | None,
+        within: timedelta,
+        tmp_dir: str | None = None,
+        persist: bool = True,
+        only: str | None = None,
+    ) -> PushRun:
+        """Run the push guards of `job`'s repo in order and side by side within a step; a failed
+        required guard stops the rest and raises NotAllowed naming it."""
+        project = await ProjectRecords(self._records).project(job.project)
+        if project is None:
+            project = Project(name=job.project, title=job.project)
+        placed = guard_plan.guards_of(project, repo)
+        touched: list[str] = []
+        if only is not None:
+            chosen = next((one for one in placed if one.name == only), None)
+            if chosen is None:
+                raise NotAllowed(f"the repo has no guard {only!r}")
+            a_plan = guard_plan.GuardPlan(
+                steps=(guard_plan.Step(number=chosen.guard.step, guards=(chosen,)),),
+                left_out=(),
+            )
+        else:
+            changed = await guard_plan.changed_files(shell, task.worktree or "", job.base)
+            touched = [file for file in changed if guard_plan.matches(project.guard_files, [file])]
+            if persist:
+                await self._store_guard_files(job.id, touched)
+            a_plan = guard_plan.plan(placed, changed)
+        held_lane = lane
+        if held_lane is None:
+            held_lane = workspace.GateLane(
+                self._service.db,
+                host=host.name,
+                holder=f"gate-job:{job.id}",
+                clock=self._clock,
+                ttl=within + workspace.GATE_MARGIN,
+                slots=self._settings.gates_per_host,
+            )
+
+        async def on_change(results: list[GuardResult]) -> None:
+            if persist:
+                await self._store_guards(job.id, results)
+
+        reuse = await self._reused_guards(job) if only is None else {}
+        stopped_names: set[str] = set()
+
+        async def run_one(chosen: guard_plan.PlacedGuard) -> GuardResult:
+            guard = chosen.guard
+            run_in, image = guard_plan.effective_run_in(guard, project, repo)
+            fingerprint = guard_plan.guard_fingerprint(guard, project, repo)
+            if only is None and fingerprint in reuse:
+                old = reuse[fingerprint]
+                return GuardResult(
+                    name=chosen.name,
+                    title=guard.title,
+                    source=chosen.source,
+                    step=guard.step,
+                    required=guard.required,
+                    state=GuardState.PASSED,
+                    exit_code=old.exit_code,
+                    seconds=old.seconds,
+                    ran_on=old.ran_on,
+                    output=old.output,
+                    used_again=True,
+                    fingerprint=fingerprint,
+                )
+            run_id = uuid4()
+            started_at = self._clock.now()
+            unit = unit_name("udl-gate", task.project, task.key, run_id.hex[:8])
+            minutes = guard.within or self._settings.gate_minutes
+            if persist:
+                await self._begin_guard(job.id, chosen.name, run_id, unit, started_at, guard.within)
+            view = job.model_copy(
+                update={
+                    "id": run_id,
+                    "unit": unit,
+                    "invocation": "",
+                    "started_at": started_at,
+                    "state": GateState.RUNNING,
+                    "minutes": minutes,
+                }
+            )
+
+            async def provider() -> GateJob | None:
+                fresh = await self._jobs.job(job.id)
+                if fresh is None:
+                    return view
+                line = next((one for one in fresh.guards if one.run_id == run_id), None)
+                if line is None:
+                    return view
+                return fresh.model_copy(
+                    update={
+                        "id": run_id,
+                        "unit": line.unit,
+                        "invocation": line.invocation,
+                        "started_at": line.started_at or started_at,
+                        "minutes": line.within or minutes,
+                    }
+                )
+
+            async def remember(invocation: str) -> None:
+                if persist:
+                    await self._remember_invocation(job.id, unit, invocation)
+
+            def answer(
+                state: GuardState,
+                *,
+                exit_code: int | None,
+                seconds: float | None,
+                why: str | None = None,
+                output: str = "",
+                image: str | None = None,
+            ) -> GuardResult:
+                return GuardResult(
+                    name=chosen.name,
+                    title=guard.title,
+                    source=chosen.source,
+                    step=guard.step,
+                    required=guard.required,
+                    run_id=run_id,
+                    unit=unit,
+                    started_at=started_at,
+                    within=guard.within,
+                    ran_on=host.name,
+                    state=state,
+                    exit_code=exit_code,
+                    seconds=seconds,
+                    why=why,
+                    output=output,
+                    image=image,
+                    fingerprint=fingerprint,
+                )
+
+            containerfile = guard_plan.effective_containerfile(guard, project, repo)
+            services: Mapping[str, ServiceLike] | None = guard.services or None
+
+            async def run_it(cf: str | None, svc: Mapping[str, ServiceLike] | None) -> GateRun:
+                return await workspace.run_gate(
+                    task,
+                    repo=repo,
+                    host=host,
+                    shell=shell,
+                    service=self._service,
+                    within=timedelta(minutes=minutes),
+                    memory=guard.memory or self._settings.gate_memory,
+                    slots=self._settings.gates_per_host,
+                    unit=unit,
+                    holder=f"gate-job:{job.id}",
+                    lane=held_lane,
+                    argv=guard.command,
+                    job=view,
+                    job_provider=provider,
+                    on_invocation=remember,
+                    tmp_dir=tmp_dir,
+                    env=guard.env,
+                    run_in=run_in,
+                    image=image,
+                    sha=job.sha,
+                    network=guard.network,
+                    containerfile=cf,
+                    services=svc,
+                )
+
+            try:
+                ran = await run_it(containerfile, services)
+            except NotAllowed as failed:
+                if isinstance(failed, GateCapped):
+                    stopped_names.add(chosen.name)
+                return answer(
+                    GuardState.FAILED,
+                    exit_code=failed.exit_code,
+                    seconds=round((self._clock.now() - started_at).total_seconds(), 1),
+                    why=failed.message,
+                    output=failed.hint or "",
+                )
+            if (
+                containerfile is None
+                and ran.image is not None
+                and guard.image is not None
+                and not is_digest(guard.image)
+                and guard.image != ran.image
+            ):
+                tag = guard.image_tag or guard.image
+                await self._remember_resolved_image(
+                    repo.project, repo.name, chosen.name, guard.image, ran.image, tag
+                )
+            return answer(
+                GuardState.PASSED,
+                exit_code=ran.exit_code,
+                seconds=ran.seconds,
+                output=ran.output,
+                image=ran.image,
+            )
+
+        changed_worktree: list[tuple[list[str], str]] = []
+
+        def runs_on_host(chosen: guard_plan.PlacedGuard) -> bool:
+            if guard_plan.effective_run_in(chosen.guard, project, repo)[0] != "host":
+                return False
+            fingerprint = guard_plan.guard_fingerprint(chosen.guard, project, repo)
+            return not (only is None and fingerprint in reuse)
+
+        async def before_step(step: guard_plan.Step) -> str | None:
+            if not any(runs_on_host(one) for one in step.guards):
+                return None
+            return await workspace.worktree_problem(task, shell=shell, sha=job.sha) or None
+
+        async def after_step(
+            step: guard_plan.Step, step_results: Sequence[GuardResult]
+        ) -> str | None:
+            host_names = {one.name for one in step.guards if runs_on_host(one)}
+            if not host_names:
+                return None
+            problem = await workspace.worktree_problem(task, shell=shell, sha=job.sha)
+            if problem:
+                names = [one.name for one in step_results if one.name in host_names]
+                changed_worktree.append((names, problem))
+                return problem
+            return None
+
+        if lane is None:
+            async with held_lane.held():
+                results = await run_plan(
+                    a_plan, run_one, on_change, before_step=before_step, after_step=after_step
+                )
+        else:
+            results = await run_plan(
+                a_plan, run_one, on_change, before_step=before_step, after_step=after_step
+            )
+        stopped_names.update(one.name for one in results if one.state is GuardState.STOPPED)
+        if changed_worktree:
+            stopped_names.update(changed_worktree[0][0])
+        if stopped_names and repo.gate_cleanup:
+            said = await workspace.cleanup_worktree(shell, repo.gate_cleanup, task.worktree or "")
+            if said:
+                results = [
+                    one.model_copy(update={"output": f"{one.output}\n{said}".strip()})
+                    if one.name in stopped_names
+                    and one.state in (GuardState.FAILED, GuardState.STOPPED)
+                    else one
+                    for one in results
+                ]
+                await on_change(results)
+        if changed_worktree:
+            names, problem = changed_worktree[0]
+            if len(names) == 1:
+                raise GuardChangedWorktree(names[0], problem)
+            raise GuardChangedWorktree(names[0], problem, one_of=names)
+        if not a_plan.steps:
+            said = "no guards to run"
+            if a_plan.left_out:
+                said = "no guards to run: " + "; ".join(
+                    f"{one.guard.name} {one.reason}" for one in a_plan.left_out
+                )
+            return PushRun(
+                run=GateRun(exit_code=0, output=said, seconds=0.0, ended_at=self._clock.now()),
+                guards=tuple(self._masked_results(results)),
+                guard_files=tuple(touched),
+            )
+        failed = next(
+            (one for one in results if one.state is GuardState.FAILED and one.required),
+            None,
+        )
+        if failed is not None:
+            output = self._service.mask_secrets(failed.output)
+            if failed.exit_code is not None:
+                why = f"`{failed.name}` failed with exit code {failed.exit_code}"
+            else:
+                why = f"`{failed.name}` failed: {self._service.mask_secrets(failed.why or '')}"
+            raise NotAllowed(why, hint=output or None, exit_code=failed.exit_code)
+        output = "\n".join(one.output for one in results if one.output.strip())
+        return PushRun(
+            run=GateRun(
+                exit_code=0,
+                output=output,
+                seconds=round(sum(one.seconds or 0.0 for one in results), 1),
+                ended_at=self._clock.now(),
+            ),
+            guards=tuple(self._masked_results(results)),
+            guard_files=tuple(touched),
+        )
+
     async def _run_running(
         self, running: GateJob, lane: workspace.GateLane, within: timedelta
     ) -> None:
@@ -761,56 +1390,41 @@ class GateJobs:
             tmp_dir = await self._make_temp(running, task, shell)
             await self._run_test(running, task, repo=repo, shell=shell, tmp_dir=tmp_dir)
             return
-        problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
-        if problem:
-            await self._end(running, state=GateState.VOID, why=problem)
-            return
         tmp_dir = await self._make_temp(running, task, shell)
-        argv: list[str] | None = None
+        only: str | None = None
         if running.purpose is GatePurpose.CHECKS:
-            if running.check == "gate":
-                argv = repo.gate
-            else:
-                argv = repo.checks.get(running.check)
-                if argv is None:
-                    await self._end(
-                        running,
-                        state=GateState.VOID,
-                        why=f"the repo has no check {running.check!r}",
-                    )
-                    return
-        ran = await workspace.run_gate(
-            task,
-            repo=repo,
-            host=host,
-            shell=shell,
-            service=self._service,
-            within=within,
-            memory=self._settings.gate_memory,
-            cleanup=repo.gate_cleanup,
-            slots=self._settings.gates_per_host,
-            unit=unit_name("udl-gate", running.project, running.task, running.id.hex[:8]),
-            holder=f"gate-job:{running.id}",
-            lane=lane,
-            argv=argv,
-            job=running,
-            job_provider=lambda running=running: self._jobs.job(running.id),
-            on_invocation=lambda invocation, running=running: self._remember_invocation(
-                running.id,
-                unit_name("udl-gate", running.project, running.task, running.id.hex[:8]),
-                invocation,
-            ),
-            tmp_dir=tmp_dir,
-        )
-        problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
-        if problem:
-            await self._end(
-                running,
-                state=GateState.VOID,
-                why=problem,
-                exit_code=ran.exit_code,
-                output=ran.output,
+            only = running.check
+            project_record = await ProjectRecords(self._records).project(running.project)
+            if project_record is None:
+                project_record = Project(name=running.project, title=running.project)
+            found = next(
+                (one for one in guard_plan.guards_of(project_record, repo) if one.name == only),
+                None,
             )
+            if found is None or not found.guard.enabled:
+                await self._end(
+                    running,
+                    state=GateState.VOID,
+                    why=f"the repo has no check {running.check!r}",
+                )
+                return
+        try:
+            outcome = await self.run_push_guards(
+                running,
+                task,
+                repo=repo,
+                host=host,
+                shell=shell,
+                lane=lane,
+                within=within,
+                tmp_dir=tmp_dir,
+                only=only,
+            )
+        except StepNotRun as blocked:
+            await self._end(running, state=GateState.VOID, why=blocked.problem)
+            return
+        except GuardChangedWorktree as changed:
+            await self._end(running, state=GateState.VOID, why=changed.message)
             return
         fresh = await self._jobs.job(running.id)
         if fresh is None or fresh.state is not GateState.RUNNING:
@@ -819,8 +1433,8 @@ class GateJobs:
             await self._end(
                 fresh,
                 state=GateState.PASSED,
-                exit_code=ran.exit_code,
-                output=ran.output,
+                exit_code=outcome.run.exit_code,
+                output=outcome.run.output,
             )
             return
         check = workspace.PushCheck(
@@ -839,13 +1453,15 @@ class GateJobs:
             records=self._records,
             title=fresh.title or None,
             body=fresh.body or None,
-            ran=ran,
+            ran=outcome.run,
+            guards=outcome.guards,
+            guard_files=outcome.guard_files,
         )
         await self._end(
             fresh,
             state=GateState.PASSED,
-            exit_code=ran.exit_code,
-            output=ran.output,
+            exit_code=outcome.run.exit_code,
+            output=outcome.run.output,
             pull=result.pull or "",
         )
 

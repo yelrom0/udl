@@ -129,6 +129,8 @@ class ProcessResult(BaseModel):
     limits: Literal["enforced", "unenforced"] | None = None
     """Whether the run was under a memory cap the host enforces (`enforced`), asked for but not
     enforced (`unenforced`: no user systemd there), or not asked for (None, 27.12)."""
+    oom: bool = False
+    """Whether the kernel ended it at its memory cap (`OOMKilled` in a container)."""
 
 
 def close_pipes(process: asyncio.subprocess.Process) -> None:

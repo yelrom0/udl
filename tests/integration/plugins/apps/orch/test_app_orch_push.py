@@ -31,7 +31,7 @@ from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import appgit
-from udl.plugins.apps.orch.models import IN_PROGRESS, PushResult
+from udl.plugins.apps.orch.models import IN_PROGRESS, Guard, PushResult
 from udl.plugins.apps.orch.models import Principal as Who
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
@@ -177,7 +177,7 @@ async def service(
                 github=REPO,
                 account="github:work",
                 base_branch="main",
-                gate=["true"],
+                guards={"gate": Guard(command=["true"])},
                 checkouts={"local": str(tmp_path / "checkout")},
             )
         )

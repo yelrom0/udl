@@ -7,13 +7,14 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import shutil
 import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
 from udl.config import data_dir
-from udl.errors import ConfigError, NotAllowed, PluginFailed
+from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
 from udl.plugins.integrations.base import ConnectMethod
 from udl.plugins.integrations.github.client import web_base
 
@@ -28,6 +29,21 @@ class RepoLike(Protocol):
     project: str
     github: str
     account: str
+
+
+GIT_MISSING: Final = (
+    "git is not installed on this machine, so udl cannot fetch or push through a "
+    "GitHub App account."
+)
+GIT_MISSING_HINT: Final = (
+    "Install git on the machine udl runs on, or use a token account for this repository."
+)
+
+
+def require_git() -> None:
+    """Refuse plainly when git is not on this machine's PATH."""
+    if shutil.which("git") is None:
+        raise ToolUnavailable(GIT_MISSING, hint=GIT_MISSING_HINT)
 
 
 _CREDENTIAL: Final = (
@@ -139,6 +155,7 @@ async def _local(
             "-c",
             "http.followRedirects=false",
         )
+    require_git()
     done = await shell.run(
         [
             "env",
@@ -380,6 +397,7 @@ async def fetch_to_host(
     refs/remotes/origin/* through a bundle."""
     import re
 
+    require_git()
     token = await _token(service, repo, write=False)
     local = await service.hosts.shell("local")
     path = bare_path(service, repo)
@@ -525,6 +543,7 @@ async def push_from_host(
 ) -> None:
     """Take the commits `base..sha` out of `worktree` as a bundle, verify them in udl's bare
     repository and push exactly `sha` to `branch` with the lease `origin_sha`."""
+    require_git()
     token = await _token(service, repo, write=True)
     local = await service.hosts.shell("local")
     path = bare_path(service, repo)

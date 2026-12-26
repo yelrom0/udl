@@ -47,6 +47,7 @@ class ErrorCode(StrEnum):
     UNAUTHORIZED = "unauthorized"
     SECRET_STORE_ERROR = "secret_store_error"  # noqa: S105 - (a code, not a secret)
     TEMPLATE_FAILED = "template_failed"
+    GATE_CAPPED = "gate_capped"
     REAUTH_REQUIRED = "reauth_required"
     INVALID_FILTER = "invalid_filter"
     ALREADY_EXISTS = "already_exists"
@@ -284,6 +285,12 @@ class NotAllowed(UDLError):
     API, the MCP server), or writing to a read-only database."""
 
     code = ErrorCode.NOT_ALLOWED
+
+
+class GateCapped(NotAllowed):
+    """A gate hit its time or memory cap: it ran and was stopped by its limit."""
+
+    code = ErrorCode.GATE_CAPPED
 
 
 class OwnerMayNot(NotAllowed):

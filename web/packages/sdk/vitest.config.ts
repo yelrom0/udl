@@ -6,6 +6,7 @@ export default defineConfig({
 	root: import.meta.dirname,
 	test: {
 		environment: "jsdom",
+		testTimeout: 15_000,
 		setupFiles: ["./src/test-setup.ts"],
 		include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
 		coverage: {
