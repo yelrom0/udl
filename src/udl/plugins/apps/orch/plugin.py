@@ -2013,11 +2013,18 @@ class Orch(AppPlugin[OrchSettings]):
             ),
             reverse=True,
         )
+        total = len(recent)
         recent = recent[request.offset : request.offset + request.limit]
         now_rows.sort(
             key=lambda row: (row.start or datetime.min.replace(tzinfo=UTC), row.key), reverse=True
         )
-        return ModelActivity(now=now_rows, recent=recent)
+        return ModelActivity(
+            now=now_rows,
+            recent=recent,
+            total=total,
+            offset=request.offset,
+            limit=request.limit,
+        )
 
     async def get_agent(self, request: GetAgentRequest) -> AgentInfo:
         """One agent, with its queue, its current session and the agents that report to it.

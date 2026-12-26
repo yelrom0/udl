@@ -92,6 +92,14 @@ export function registerPlugin(info: UIPluginInfo): void {
 			place: item.place ?? "end",
 		});
 	}
+	// (20.12: what a model has worked on, drawn on its AI page: every plugin's, together.)
+	for (const key of contributes.aiModel ?? []) {
+		shellRegistry.point("aiModel").add("", {
+			plugin: identity,
+			key: `${info.name}/${key}`,
+			entry: key,
+		});
+	}
 	// (24.7: what it replaces in the page udl generates, by the operation's name or a prefix.)
 	for (const name of contributes.operationViews ?? []) {
 		shellRegistry.point("operationViews").add(name, { plugin: identity, key: name, entry: name });

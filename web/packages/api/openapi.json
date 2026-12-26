@@ -939,6 +939,14 @@
         "title": "Actions",
         "type": "object"
       },
+      "ActivityKind": {
+        "enum": [
+          "task",
+          "chat",
+          "comment"
+        ],
+        "type": "string"
+      },
       "AddLinkRequest": {
         "additionalProperties": false,
         "description": "Linking something to a feature or a task (a question and an action come with 28.x).",
@@ -10873,6 +10881,271 @@
         "title": "Misfire",
         "type": "string"
       },
+      "ModelActivity": {
+        "additionalProperties": false,
+        "description": "What is running on a model now, and the recent history that used it.",
+        "properties": {
+          "limit": {
+            "default": 50,
+            "description": "How many recent rows one page holds.",
+            "exclusiveMinimum": 0.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "now": {
+            "description": "The open tasks of agents whose current model it is.",
+            "items": {
+              "$ref": "#/components/schemas/ModelActivityRow"
+            },
+            "title": "Now",
+            "type": "array"
+          },
+          "offset": {
+            "default": 0,
+            "description": "How many recent rows were skipped.",
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "recent": {
+            "description": "Recent tasks, chats and comment answers that used it, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/ModelActivityRow"
+            },
+            "title": "Recent",
+            "type": "array"
+          },
+          "total": {
+            "default": 0,
+            "description": "How many recent rows match the filters (before limit and offset).",
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "ModelActivity",
+        "type": "object"
+      },
+      "ModelActivityRequest": {
+        "additionalProperties": false,
+        "description": "One model's activity: what runs on it now, and the recent history that used it.",
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActivityKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only rows of this kind (None: all three)."
+          },
+          "limit": {
+            "default": 50,
+            "description": "How many recent rows to answer (default 50).",
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "model": {
+            "description": "The model: its id (`openrouter/deepseek/x`) or its name with `provider`.",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "offset": {
+            "default": 0,
+            "description": "How many recent rows to skip.",
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only rows of this project (None: every project the caller may read)."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its provider, when the model is given as the provider's own name (`deepseek/x`).",
+            "title": "Provider"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only rows that ended (or started) at or after this time.",
+            "title": "Since"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "title": "ModelActivityRequest",
+        "type": "object"
+      },
+      "ModelActivityRow": {
+        "additionalProperties": false,
+        "description": "One task, chat or comment answer that used a model.",
+        "properties": {
+          "agent": {
+            "default": "",
+            "description": "The agent that ran on the model, or the person a chat belongs to.",
+            "title": "Agent",
+            "type": "string"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it cost, when known.",
+            "title": "Cost"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it ended, when it has.",
+            "title": "End"
+          },
+          "key": {
+            "description": "Its key: a task's key, a chat's id, or a comment's item key.",
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ActivityKind",
+            "description": "What it is."
+          },
+          "project": {
+            "default": "",
+            "description": "The project it belongs to (empty for a chat).",
+            "title": "Project",
+            "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it started.",
+            "title": "Start"
+          },
+          "state": {
+            "default": "",
+            "description": "Where it is (a task's open state or a session's, or a chat's state).",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "description": "Its title (a task's title, a chat's title, or a comment's item).",
+            "title": "Title",
+            "type": "string"
+          },
+          "tokens": {
+            "default": 0,
+            "description": "Tokens it sent and received together, when known.",
+            "minimum": 0.0,
+            "title": "Tokens",
+            "type": "integer"
+          },
+          "turns": {
+            "default": 0,
+            "description": "How many turns it had.",
+            "minimum": 0.0,
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "key"
+        ],
+        "title": "ModelActivityRow",
+        "type": "object"
+      },
+      "ModelInUse": {
+        "additionalProperties": false,
+        "description": "One model with activity or an agent on it.",
+        "properties": {
+          "last_used": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it was last used, when there is a row for it.",
+            "title": "Last Used"
+          },
+          "name": {
+            "description": "Its name within the provider.",
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Its provider (empty when the model id has no prefix).",
+            "title": "Provider",
+            "type": "string"
+          },
+          "running": {
+            "default": 0,
+            "description": "How many open tasks are on it now.",
+            "minimum": 0.0,
+            "title": "Running",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider",
+          "name"
+        ],
+        "title": "ModelInUse",
+        "type": "object"
+      },
       "ModelOutageShape": {
         "additionalProperties": false,
         "description": "One model an agent cannot use now (44.1): what is out, and when it may be back.",
@@ -10948,6 +11221,22 @@
           "hours_per_point"
         ],
         "title": "ModelRow",
+        "type": "object"
+      },
+      "ModelsInUse": {
+        "additionalProperties": false,
+        "description": "Every model with a row or an agent on it, by provider and name.",
+        "properties": {
+          "models": {
+            "description": "The models, in a stable order.",
+            "items": {
+              "$ref": "#/components/schemas/ModelInUse"
+            },
+            "title": "Models",
+            "type": "array"
+          }
+        },
+        "title": "ModelsInUse",
         "type": "object"
       },
       "MoveTaskRequest": {
@@ -34781,6 +35070,180 @@
           }
         ],
         "summary": "What there is to merge (28.3): the ready ones in merge order, grouped by repo; the ones",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/model_activity": {
+      "post": {
+        "description": "One model's activity: the open tasks of agents whose current model it is (`now`), and\nthe recent tasks, chats and comment answers that used it, newest first. Never a\ntranscript, a prompt or an answer: only each row's title and its link.",
+        "operationId": "orch_model_activity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelActivityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelActivity"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "One model's activity: the open tasks of agents whose current model it is (`now`), and",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/models_in_use": {
+      "post": {
+        "description": "The models in use: every model with an activity row or an agent on it, how many open\ntasks run on it now, and when it was last used. Each kind is read once, not once per\nmodel.",
+        "operationId": "orch_models_in_use",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelsInUse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The models in use: every model with an activity row or an agent on it, how many open",
         "tags": [
           "orch"
         ]

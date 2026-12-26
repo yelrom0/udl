@@ -92,6 +92,14 @@
 					"title": "Header",
 					"type": "array"
 				},
+				"aiModel": {
+					"description": "What it draws on a model's page (20.12): what the model has worked on.",
+					"items": {
+						"type": "string"
+					},
+					"title": "Aimodel",
+					"type": "array"
+				},
 				"operationViews": {
 					"description": "The operations whose panel it replaces (a mount of its own).",
 					"items": {

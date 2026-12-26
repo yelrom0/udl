@@ -31,6 +31,7 @@ const RECORDS: {
 	widgets: (spec) => spec.widgets,
 	panels: (spec) => spec.panels,
 	header: (spec) => spec.header,
+	aiModel: (spec) => spec.aiModel,
 	operationViews: (spec) => spec.operationViews,
 	resultViews: (spec) => spec.resultViews,
 	fieldWidgets: (spec) => spec.fieldWidgets,

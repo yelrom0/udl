@@ -7,6 +7,7 @@ import { counted } from "../format";
 import { useAgent, useSession } from "../hooks";
 import { asObject, asText, messageOf } from "../json";
 import { type AgentUsage, switchedNote } from "../model";
+import { ModelLink } from "../modelLink";
 import { Page, Said } from "../page";
 import { Contents, entryOf, Section } from "../sections";
 import { AgentEditor } from "./editor";
@@ -121,7 +122,13 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 						<span className="text-xs">{info.status === "" ? "idle" : info.status}</span>
 						<span className="badge badge-ghost badge-sm border-base-content/20">{agent.role}</span>
 						<span className="text-xs opacity-70">
-							{[agent.runner, currentModel, agent.host].filter((one) => one !== "").join(" · ")}
+							{[agent.runner, agent.host].filter((one) => one !== "").join(" · ")}
+							{currentModel !== "" && (
+								<>
+									{" · "}
+									<ModelLink model={currentModel} />
+								</>
+							)}
 						</span>
 						{info.current_model !== agent.model && (
 							<span className="text-xs opacity-70">

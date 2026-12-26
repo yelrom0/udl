@@ -2758,6 +2758,12 @@ class ModelActivity(_Model):
     """The open tasks of agents whose current model it is."""
     recent: list[ModelActivityRow] = Field(default_factory=list[ModelActivityRow])
     """Recent tasks, chats and comment answers that used it, newest first."""
+    total: NonNegativeInt = 0
+    """How many recent rows match the filters (before limit and offset)."""
+    offset: NonNegativeInt = 0
+    """How many recent rows were skipped."""
+    limit: PositiveInt = 50
+    """How many recent rows one page holds."""
 
 
 class ModelsInUseRequest(_Model):

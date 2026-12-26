@@ -4,6 +4,7 @@ import { pageCrumbs } from "../crumbs";
 import { usePageProject, useProgress } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { asSize, type FeatureProgress, type ModelRow, type RecentTask } from "../model";
+import { ModelLink } from "../modelLink";
 import { Page, Said } from "../page";
 import { SizeChip } from "../sizeChip";
 import { hasProjectChoice } from "../stores/project";
@@ -171,7 +172,9 @@ function ModelRowView({ row }: { readonly row: ModelRow }) {
 	return (
 		<tr>
 			<td>
-				<p className="font-mono text-sm">{row.model}</p>
+				<p className="font-mono text-sm">
+					<ModelLink model={row.model} />
+				</p>
 				<p className="text-xs opacity-60">{`${row.runner} · ${row.tasks} tasks`}</p>
 			</td>
 			<td className="text-right tabular-nums">{row.hours_per_point.toFixed(1)}</td>

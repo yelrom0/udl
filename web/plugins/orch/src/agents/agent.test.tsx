@@ -170,7 +170,10 @@ describe("an agent's page (29.6)", () => {
 		).toBeTruthy();
 		expect(screen.getByLabelText("working")).toBeTruthy();
 		expect(screen.getByText("implementer")).toBeTruthy();
-		expect(screen.getByText("opencode · deepseek-v4.1 · local")).toBeTruthy();
+		const model = screen.getByRole("link", { name: "deepseek-v4.1" });
+		expect(model.getAttribute("href")).toBe("/ai/models/-/deepseek-v4.1");
+		expect(model.parentElement?.textContent).toContain("opencode");
+		expect(model.parentElement?.textContent).toContain("local");
 		expect(screen.getByText("reports to boss")).toBeTruthy();
 		expect(screen.getByText("You build udl.")).toBeTruthy();
 	});
@@ -673,7 +676,10 @@ describe("an agent's page: the rest of what a person may do (29.6)", () => {
 		);
 		await read();
 
-		expect(screen.getByText("opencode · two · local")).toBeTruthy();
+		const shown = screen.getByRole("link", { name: "two" });
+		expect(shown.getAttribute("href")).toBe("/ai/models/-/two");
+		expect(shown.parentElement?.textContent).toContain("opencode");
+		expect(shown.parentElement?.textContent).toContain("local");
 		expect(
 			screen.getByText(`instead of one until ${new Date(until).toLocaleString()}`),
 		).toBeTruthy();
@@ -879,7 +885,10 @@ describe("an agent's page: it says when its model switches, without a reload (44
 		});
 		await settle();
 
-		expect(screen.getByText("opencode · two · local")).toBeTruthy();
+		const shown = screen.getByRole("link", { name: "two" });
+		expect(shown.getAttribute("href")).toBe("/ai/models/-/two");
+		expect(shown.parentElement?.textContent).toContain("opencode");
+		expect(shown.parentElement?.textContent).toContain("local");
 		expect(
 			screen.getByText(`instead of deepseek-v4.1 until ${new Date(until).toLocaleString()}`),
 		).toBeTruthy();
