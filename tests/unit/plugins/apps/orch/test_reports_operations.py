@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 # Package Imports
 import pytest
@@ -46,6 +47,7 @@ from udl.plugins.apps.orch.models import (
 )
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
+    AgentReport,
     AgentSession,
     Feature,
     FeatureRecords,
@@ -147,6 +149,41 @@ async def test_orch_reports_are_newest_first_in_pages(
     assert [one.text for one in first.reports] == ["Report 2.", "Report 1."]
     assert [one.text for one in second.reports] == ["Report 0."]
     assert second.total == 3
+
+
+async def test_a_late_page_of_two_thousand_reports_reads_ten(
+    hub_service: tuple[UDLService, DBManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _ = hub_service
+    when = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    records = AppRecords(service.db)
+    await records.save_all(
+        [
+            AgentReport(
+                project="udl",
+                author="user:owner",
+                text=f"Report {number}.",
+                at=when + timedelta(seconds=number),
+            )
+            for number in range(2000)
+        ]
+    )
+    read: list[int] = []
+    connection = service.db.database("local")
+    real = connection.list_records
+
+    async def capture(kind: type[AgentReport], query: RecordQuery) -> list[AgentReport]:
+        found = await real(kind, query)
+        if kind is AgentReport:
+            read.append(len(found))
+        return found
+
+    monkeypatch.setattr(connection, "list_records", capture)
+    page = await service.call("orch_reports", {"project": "udl", "limit": 10, "offset": 1990})
+
+    assert isinstance(page, Reports)
+    assert len(page.reports) == 10
+    assert read == [10]
 
 
 async def test_reports_cover_every_project_the_caller_may_read(
@@ -308,6 +345,75 @@ async def test_the_author_deletes_its_own_report(
         current_principal.reset(token)
 
     assert await ReportRecords(AppRecords(service.db)).get(made.id) is None
+
+
+async def test_project_roles_delete_a_report_of_their_project_only(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    records = AppRecords(service.db)
+    for handle, role in (
+        ("author", ProjectRole.CONTRIBUTOR),
+        ("maint", ProjectRole.MAINTAINER),
+        ("contrib", ProjectRole.CONTRIBUTOR),
+        ("member", ProjectRole.CONTRIBUTOR),
+        ("guest", ProjectRole.GUEST),
+    ):
+        await _active_user(hub, handle, Role.GUEST)
+        await records.save(
+            ProjectMember(project="udl" if handle == "member" else "other", user=handle, role=role)
+        )
+
+    author = Principal(kind=PrincipalKind.USER, name="author")
+    token = current_principal.set(author)
+    try:
+        own = await _write(service, project="other", text="Written by the author.")
+        await service.call("orch_delete_report", {"id": str(own.id)})
+    finally:
+        current_principal.reset(token)
+    assert await ReportRecords(records).get(own.id) is None
+
+    made = await _write(service, project="other", text="Written by the owner.")
+    for handle in ("maint", "contrib"):
+        token = current_principal.set(Principal(kind=PrincipalKind.USER, name=handle))
+        try:
+            await service.call("orch_delete_report", {"id": str(made.id)})
+        finally:
+            current_principal.reset(token)
+        assert await ReportRecords(records).get(made.id) is None
+        made = await _write(service, project="other", text="Written again by the owner.")
+
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="member"))
+    try:
+        with pytest.raises(DoesNotExist):
+            await service.call("orch_delete_report", {"id": str(made.id)})
+    finally:
+        current_principal.reset(token)
+    assert await ReportRecords(records).get(made.id) is not None
+
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="guest"))
+    try:
+        with pytest.raises(NotAllowed):
+            await service.call("orch_delete_report", {"id": str(made.id)})
+    finally:
+        current_principal.reset(token)
+    assert await ReportRecords(records).get(made.id) is not None
+
+
+async def test_deleting_a_missing_report_answers_like_an_unreadable_one(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await _active_user(hub, "writer", Role.GUEST)
+    await AppRecords(service.db).save(
+        ProjectMember(project="udl", user="writer", role=ProjectRole.CONTRIBUTOR)
+    )
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="writer"))
+    try:
+        with pytest.raises(DoesNotExist):
+            await service.call("orch_delete_report", {"id": str(UUID(int=0))})
+    finally:
+        current_principal.reset(token)
 
 
 def test_the_report_operations_are_offered_with_their_cli_and_rights() -> None:

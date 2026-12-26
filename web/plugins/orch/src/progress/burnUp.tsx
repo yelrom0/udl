@@ -241,12 +241,16 @@ export function plot(
 
 /** The numbers the cards, the chart and the table show for one day (45.5). */
 export interface DayNumbers {
+	/** The points merged by the day (or forecast by it, past today). */
 	readonly total: number;
+	/** The scope's points that day (or today's, past today). */
 	readonly scope: number;
+	/** `total` as a whole percentage of `scope` (0 when the scope is empty). */
 	readonly share: number;
+	/** The scope's points still left at that day, never below zero. */
 	readonly left: number;
+	/** The points merged a day over the seven ending then (null when there are too few days). */
 	readonly pace: number | null;
-	readonly expected: number;
 }
 
 /**
@@ -305,7 +309,6 @@ export function numbersAt(
 		share,
 		left,
 		pace,
-		expected: total,
 	};
 }
 

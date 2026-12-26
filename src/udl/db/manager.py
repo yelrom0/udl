@@ -307,6 +307,17 @@ class DBManager:
         self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(lambda db: db.list_records(kind, query))
+        self._check_connected()
+        live = [
+            connection.name for connection in self._connections if connection.name in self._live
+        ]
+        if len(live) == 1:
+            name = live[0]
+            try:
+                return await self._databases[name].list_records(kind, query)
+            except Exception as e:  # noqa: BLE001 - only the primary's failure is fatal
+                self._failed(name, e, fatal=name == self._primary)
+                return []
         field = query.order_field(kind)
         answers = await self._read(lambda db: db.list_records(kind, query.from_start()))
         records = _first_of_each(chain.from_iterable(answers), key=lambda record: record.id)
@@ -318,6 +329,7 @@ class DBManager:
                 key=lambda record: (
                     getattr(record, field) is not None,
                     getattr(record, field),
+                    record.created_at,
                     record.id,
                 ),
                 reverse=True,
@@ -329,6 +341,7 @@ class DBManager:
         self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(lambda db: db.count_records(kind, query))
+        self._check_connected()
         live = [
             connection.name for connection in self._connections if connection.name in self._live
         ]

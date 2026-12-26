@@ -20,8 +20,11 @@ from types import SimpleNamespace
 
 # Package Imports
 import httpx
+import httpx2
 import pytest
 from fastapi import FastAPI
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
 from pydantic import SecretStr
 from starlette.requests import Request
 
@@ -207,10 +210,6 @@ async def test_password_and_totp_sign_in_gives_a_person_session(
 async def test_the_ai_setup_check_operation_is_a_tool_at_the_workspace_mcp_address(
     tmp_path: Path,
 ) -> None:
-    import httpx2
-    from mcp import Client
-    from mcp.client.streamable_http import streamable_http_client
-
     async with hub_client(tmp_path) as (client, _hub, _harness, clock, app):
         signed_in = await sign_in(client, clock)
         assert signed_in.status_code == 200, signed_in.text

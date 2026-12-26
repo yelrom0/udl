@@ -3127,6 +3127,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/progress_day": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The tasks merged on one day of a project (45.5), reading only that day.
+         * @description The tasks merged on one day of a project (45.5), reading only that day.
+         */
+        post: operations["orch_progress_day"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/promote": {
         parameters: {
             query?: never;
@@ -3684,14 +3704,14 @@ export interface paths {
         /**
          * Create or edit an agent, by its name: what is not given is kept, a new one needs a
          * @description Create or edit an agent, by its name: what is not given is kept, a new one needs a
-         *     title and a runner, and `manager: ""` makes it report to the humans (admin).
+         *     title and a runner, and `manager: ""` makes it report to the humans (62.14).
          *
-         *     A new agent belongs to whoever makes it (the person behind an agent or a chat caller).
-         *     Only a hub admin or the server's owner may give an agent to somebody else; only the
-         *     server's owner may give it to the server's owner (`owner: ""` is None). When the owner
-         *     changes, the agent's tokens are deleted, since it then acts with the new owner's rights.
-         *     A manager must be another agent whose role is manager, and no chain of managers may
-         *     reach itself (what storing one checks).
+         *     Anyone with `orch.agents` may do this, within what it holds itself: a maker without
+         *     `orch.admin` can only use `like` on itself, one below it or one of its own; it cannot
+         *     hand on a role or a project it does not hold, cannot change the machine, harness,
+         *     options, model connection or limits, cannot edit itself or one above it, and is
+         *     counted against `agents_per_maker`. A hub admin or the server's owner is not bound
+         *     by those limits.
          */
         post: operations["orch_set_agent"];
         delete?: never;
@@ -5365,6 +5385,8 @@ export interface components {
              * @default local
              */
             host: string;
+            /** @description The agent or person that made it (None: made before 62.14, or by udl itself). */
+            made_by?: components["schemas"]["Name"] | null;
             /** @description The agent it reports to (None: the humans), whose role must be manager. */
             manager?: components["schemas"]["Name"] | null;
             /** @description What it may do for its reports, when it is a manager (O-D10). */
@@ -5758,6 +5780,18 @@ export interface components {
          * @description Every agent, each as `AgentInfo` answers one.
          */
         Agents: {
+            /**
+             * Can Admin
+             * @description Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited).
+             * @default true
+             */
+            can_admin: boolean;
+            /**
+             * Can Make
+             * @description Whether the caller may make or change agents (`orch.agents` on the workspace).
+             * @default true
+             */
+            can_make: boolean;
             /**
              * Items
              * @description The agents, by name.
@@ -10939,6 +10973,11 @@ export interface components {
          */
         ManagerPowers: {
             /**
+             * Agents
+             * @default false
+             */
+            agents: boolean;
+            /**
              * Answer
              * @default false
              */
@@ -10979,6 +11018,11 @@ export interface components {
              * @description The caller's handle, or owner.
              */
             name: string;
+            /**
+             * Public Url
+             * @description The hub's public address, when it has one.
+             */
+            public_url?: string | null;
             /**
              * Role
              * @description The caller's role in the workspace.
@@ -12356,8 +12400,6 @@ export interface components {
          *     models and the tasks merged lately.
          */
         Progress: {
-            /** @description The tasks merged on the day asked for (None when no day was asked for). */
-            day?: components["schemas"]["DayProgress"] | null;
             /**
              * Estimate Ratio
              * @description The median of actual ÷ estimated over them (how far the estimates are off).
@@ -12408,6 +12450,20 @@ export interface components {
             series?: components["schemas"]["SeriesPoint"][];
         };
         /**
+         * ProgressDayRequest
+         * @description Asking for the tasks merged on one day of a project (45.5).
+         */
+        ProgressDayRequest: {
+            /**
+             * Day
+             * Format: date
+             * @description The day whose merged tasks to list.
+             */
+            day: string;
+            /** @description The project. */
+            project: components["schemas"]["Name"];
+        };
+        /**
          * ProgressRequest
          * @description Asking for a project's progress.
          */
@@ -12418,11 +12474,6 @@ export interface components {
              * @default false
              */
             all: boolean;
-            /**
-             * Day
-             * @description The day whose merged tasks to list (None: none).
-             */
-            day?: string | null;
             /** @description The project. */
             project: components["schemas"]["Name"];
             /**
@@ -15243,6 +15294,11 @@ export interface components {
              * @description The host it runs on.
              */
             host?: string | null;
+            /**
+             * @description Take how it runs (machine, harness, options, model, fallbacks and limits) from this
+             *     agent. A maker without `orch.admin` may only use itself, one below it, or one of its own.
+             */
+            like?: components["schemas"]["Name"] | null;
             /**
              * Manager
              * @description The agent it reports to, or `""` for the humans.
@@ -29797,6 +29853,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Progress"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_progress_day: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProgressDayRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DayProgress"];
                 };
             };
             /** @description Bad Request */
