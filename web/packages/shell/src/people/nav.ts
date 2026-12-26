@@ -295,6 +295,7 @@ export function pageRule(
 		clean === "/panel" ||
 		clean === "/authorize" ||
 		clean === "/device" ||
+		clean === "/another-device" ||
 		clean.startsWith("/security-key/")
 	) {
 		return { area: null, needs: "read" };

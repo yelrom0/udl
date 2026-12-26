@@ -606,6 +606,13 @@ class Dispatcher:
             log.info(
                 "forgot %d ended gate jobs older than %d days", jobs, self._settings.session_days
             )
+        runs = await stored.MentionRunRecords(self._records).prune(before)
+        if runs:
+            log.info(
+                "forgot %d ended mention runs older than %d days",
+                runs,
+                self._settings.session_days,
+            )
 
     async def _pruning(self) -> None:
         """Prune on every `PRUNE_EVERY` tick, for as long as udl runs."""

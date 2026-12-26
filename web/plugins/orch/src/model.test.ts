@@ -396,7 +396,13 @@ describe("an agent's page (29.6)", () => {
 		expect(info.agent.host).toBe("local");
 		expect(info.agent.role).toBe("implementer");
 		expect(info.agent.manager).toBe("boss");
-		expect(info.agent.manages).toEqual({ assign: true, answer: false, review: true, plan: false });
+		expect(info.agent.manages).toEqual({
+			assign: true,
+			answer: false,
+			review: true,
+			plan: false,
+			agents: false,
+		});
 		expect(info.agent.projects).toEqual(["udl"]);
 		expect(info.agent.brief).toBe("You build udl.");
 		expect(info.agent.max_nudges).toBe(4);
@@ -432,6 +438,7 @@ describe("an agent's page (29.6)", () => {
 			answer: false,
 			review: false,
 			plan: false,
+			agents: false,
 		});
 		expect(info.agent.projects).toEqual([]);
 		expect(info.agent.enabled).toBe(true);

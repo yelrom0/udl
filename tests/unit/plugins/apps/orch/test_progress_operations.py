@@ -517,6 +517,53 @@ async def test_a_day_reads_only_that_day(
     assert with_2_000 == with_200
 
 
+async def test_a_day_reads_only_the_candidate_tasks(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+
+    async def read_task_count() -> int:
+        original_list = service.db.list_records
+        original_get = service.db.get_record
+        read = 0
+        R = TypeVar("R", bound=Record)
+
+        async def counting(kind: type[R], query: RecordQuery) -> list[R]:
+            nonlocal read
+            found = await original_list(kind, query)
+            if kind is Task:
+                read += len(found)
+            return found
+
+        async def getting(kind: type[R], record_id: UUID) -> R | None:
+            nonlocal read
+            found = await original_get(kind, record_id)
+            if kind is Task and found is not None:
+                read += 1
+            return found
+
+        monkeypatch.setattr(service.db, "list_records", counting)
+        monkeypatch.setattr(service.db, "get_record", getting)
+        try:
+            found = await service.call(
+                "orch_progress_day", {"project": "udl", "day": TODAY.date().isoformat()}
+            )
+        finally:
+            monkeypatch.setattr(service.db, "list_records", original_list)
+            monkeypatch.setattr(service.db, "get_record", original_get)
+        assert isinstance(found, DayProgress)
+        assert [one.key for one in found.tasks] == ["26.5"]
+        return read
+
+    assert await read_task_count() == 1
+    for number in range(30):
+        await tasks.save_task(
+            Task(project="udl", feature="26", key=f"26.{100 + number}", title=f"Other {number}")
+        )
+    assert await read_task_count() == 1
+
+
 async def test_a_day_uses_the_last_merge_and_agrees_with_the_series(service: UDLService) -> None:
     records = AppRecords(service.db)
     tasks = TaskRecords(records)
