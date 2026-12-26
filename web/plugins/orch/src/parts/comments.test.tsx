@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { draftKey, putInComment } from "../chatLink";
-import type { Mentionable, Note } from "../model";
+import type { Mentionable, MentionRun, Note } from "../model";
 import { fakeCtx } from "../testing/fake";
 import { Comments, type MentionSource, mentionablesOf } from "./comments";
 
@@ -1533,33 +1533,47 @@ describe("a comment draft from the chat window (66.4)", () => {
 		);
 	});
 
+	const ANSWERED_RUN: MentionRun = {
+		id: "r1",
+		note: "n1",
+		project: "udl",
+		owner_kind: "task",
+		owner_key: "26.1",
+		model: { kind: "model", runner: null, provider: "fake", host: "local", model: "opus" },
+		name: "Opus",
+		state: "answered",
+		asked_by: "user:alice",
+		started_at: "2026-11-24T01:00:00Z",
+		answered_at: "2026-11-24T01:01:00Z",
+		ended_at: "2026-11-24T01:01:00Z",
+		error: "",
+		answer_note: "n2",
+		tokens_in: 1,
+		tokens_out: 2,
+		cost_usd: "0.01",
+	};
+
+	const ANSWERED_NOTE: Note = {
+		id: "n1",
+		at: "2026-11-24T01:00:00Z",
+		author: "claude",
+		note_kind: "review",
+		text: "Reviewed.",
+		runs: [ANSWERED_RUN],
+	};
+
 	it("marks answered mention runs seen once per set of runs", async () => {
 		const fake = fakeCtx((name) => {
 			if (name === "orch_mark_answers_seen") return { marked: 1 };
 			return {};
 		});
-		const run = {
-			id: "r1",
-			note: "n1",
-			project: "udl",
-			owner_kind: "task",
-			owner_key: "26.1",
-			model: { kind: "model", runner: null, provider: "fake", host: "local", model: "opus" },
-			name: "Opus",
-			state: "answered",
-			asked_by: "user:alice",
-			started_at: "2026-11-24T01:00:00Z",
-			answered_at: "2026-11-24T01:01:00Z",
-			ended_at: "2026-11-24T01:01:00Z",
-			error: "",
-			answer_note: "n2",
-			tokens_in: 1,
-			tokens_out: 2,
-			cost_usd: "0.01",
-		};
-		const notes = [{ ...NOTES[0], runs: [run] }];
 		const view = render(
-			<Comments ctx={fake.ctx} notes={notes} onAdd={async () => {}} item="task:udl:26.1" />,
+			<Comments
+				ctx={fake.ctx}
+				notes={[ANSWERED_NOTE]}
+				onAdd={async () => {}}
+				item="task:udl:26.1"
+			/>,
 		);
 		await waitFor(() => {
 			expect(fake.calls.some((one) => one.name === "orch_mark_answers_seen")).toBe(true);
@@ -1567,13 +1581,18 @@ describe("a comment draft from the chat window (66.4)", () => {
 		const call = fake.calls.find((one) => one.name === "orch_mark_answers_seen");
 		expect(call?.request).toEqual({ owner_kind: "task", owner: "26.1", project: "udl" });
 		view.rerender(
-			<Comments ctx={fake.ctx} notes={notes} onAdd={async () => {}} item="task:udl:26.1" />,
+			<Comments
+				ctx={fake.ctx}
+				notes={[ANSWERED_NOTE]}
+				onAdd={async () => {}}
+				item="task:udl:26.1"
+			/>,
 		);
 		expect(fake.calls.filter((one) => one.name === "orch_mark_answers_seen")).toHaveLength(1);
 		view.rerender(
 			<Comments
 				ctx={fake.ctx}
-				notes={[{ ...NOTES[0], runs: [{ ...run, id: "r2" }] }]}
+				notes={[{ ...ANSWERED_NOTE, runs: [{ ...ANSWERED_RUN, id: "r2" }] }]}
 				onAdd={async () => {}}
 				item="task:udl:26.1"
 			/>,
@@ -1588,33 +1607,32 @@ describe("a comment draft from the chat window (66.4)", () => {
 			if (name === "orch_mark_answers_seen") throw new Error("gone");
 			return {};
 		});
-		const run = {
-			id: "r1",
-			note: "n1",
-			project: "udl",
-			owner_kind: "task",
-			owner_key: "26.1",
-			model: { kind: "model", runner: null, provider: "fake", host: "local", model: "opus" },
-			name: "Opus",
-			state: "answered",
-			asked_by: "user:alice",
-			started_at: "2026-11-24T01:00:00Z",
-			answered_at: "2026-11-24T01:01:00Z",
-			ended_at: "2026-11-24T01:01:00Z",
-			error: "",
-			answer_note: "n2",
-			tokens_in: 1,
-			tokens_out: 2,
-			cost_usd: "0.01",
+		const plain: Note = {
+			id: "n1",
+			at: "2026-11-24T01:00:00Z",
+			author: "claude",
+			note_kind: "review",
+			text: "Reviewed.",
 		};
-		const notes = [{ ...NOTES[0], runs: [run] }];
-		render(<Comments ctx={failing.ctx} notes={notes} onAdd={async () => {}} item="task:udl" />);
 		render(
-			<Comments ctx={failing.ctx} notes={[NOTES[0]]} onAdd={async () => {}} item="task:udl:1" />,
+			<Comments ctx={failing.ctx} notes={[ANSWERED_NOTE]} onAdd={async () => {}} item="task:udl" />,
 		);
-		render(<Comments ctx={failing.ctx} notes={notes} onAdd={async () => {}} item="task:udl:" />);
+		render(<Comments ctx={failing.ctx} notes={[plain]} onAdd={async () => {}} item="task:udl:1" />);
 		render(
-			<Comments ctx={failing.ctx} notes={notes} onAdd={async () => {}} item="task:udl:26.1" />,
+			<Comments
+				ctx={failing.ctx}
+				notes={[ANSWERED_NOTE]}
+				onAdd={async () => {}}
+				item="task:udl:"
+			/>,
+		);
+		render(
+			<Comments
+				ctx={failing.ctx}
+				notes={[ANSWERED_NOTE]}
+				onAdd={async () => {}}
+				item="task:udl:26.1"
+			/>,
 		);
 		await waitFor(() => {
 			expect(failing.calls.some((one) => one.name === "orch_mark_answers_seen")).toBe(true);
