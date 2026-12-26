@@ -32,7 +32,7 @@ from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import name_rewrite
 from udl.plugins.apps.orch.agents import Agent as AgentShape
 from udl.plugins.apps.orch.agents import AgentRole, SessionState
-from udl.plugins.apps.orch.models import READY, Inbox, QuestionState, Waiting
+from udl.plugins.apps.orch.models import READY, Inbox, OwnerKind, QuestionState, Waiting
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -45,7 +45,6 @@ from udl.plugins.apps.orch.records import (
     FeatureRecords,
     HumanAction,
     Link,
-    OwnerKind,
     Project,
     ProjectRecords,
     Question,
