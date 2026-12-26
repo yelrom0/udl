@@ -301,6 +301,115 @@ describe("the chat's panel", () => {
 		});
 	});
 
+	it("offers another machine's harnesses when local has none, and starts there (62.19)", async () => {
+		const { props, fake } = panel((name, request) => {
+			if (name === "orch_chat_list") {
+				return { items: [] };
+			}
+			if (name === "orch_list_runners") {
+				if (request.host === "local") {
+					return {
+						items: [
+							{
+								host: "local",
+								runner: "claude-code",
+								health: { installed: false, signed_in: false, version: "" },
+								models: [],
+							},
+						],
+						problems: [],
+					};
+				}
+				return {
+					items: [
+						{
+							host: "jeff-wiggle",
+							runner: "claude-code",
+							health: { installed: true, signed_in: true, version: "2.0.0" },
+							models: [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+						},
+						{
+							host: "jeff-wiggle",
+							runner: "codex",
+							health: { installed: true, signed_in: true, version: "1.0.0" },
+							models: [],
+						},
+					],
+					problems: [],
+				};
+			}
+			if (name === "orch_chat_start") {
+				return chat({ state: "running", host: "jeff-wiggle", runner: "codex" });
+			}
+			return { items: [] };
+		});
+		render(<ChatPanel {...props} />);
+
+		const form = await screen.findByLabelText("A new chat");
+		await waitFor(() => {
+			expect(within(form).getByRole("option", { name: "codex on jeff-wiggle" })).toBeTruthy();
+		});
+		fireEvent.change(within(form).getByLabelText("Harness"), {
+			target: { value: "jeff-wiggle/codex" },
+		});
+		fireEvent.change(within(form).getByLabelText("Folder"), {
+			target: { value: "/work/udl" },
+		});
+		fireEvent.click(within(form).getByRole("button", { name: "Start the chat" }));
+
+		await waitFor(() => {
+			expect(fake.calls.find((one) => one.name === "orch_chat_start")?.request).toEqual({
+				runner: "codex",
+				host: "jeff-wiggle",
+				directory: "/work/udl",
+				model: "",
+			});
+		});
+	});
+
+	it("starts a new chat on the machine and harness of the last chat (62.19)", async () => {
+		const { props } = panel((name, request) => {
+			if (name === "orch_chat_list") {
+				return { items: [chat({ host: "jeff-wiggle", runner: "codex" })] };
+			}
+			if (name === "orch_list_runners") {
+				if (request.host === "local") {
+					return { items: [], problems: [] };
+				}
+				return {
+					items: [
+						{
+							host: "jeff-wiggle",
+							runner: "claude-code",
+							health: { installed: true, signed_in: true, version: "2.0.0" },
+							models: [],
+						},
+						{
+							host: "jeff-wiggle",
+							runner: "codex",
+							health: { installed: true, signed_in: true, version: "1.0.0" },
+							models: [],
+						},
+					],
+					problems: [],
+				};
+			}
+			if (name === "orch_chat_get") {
+				return chat({ host: "jeff-wiggle", runner: "codex" });
+			}
+			return { items: [] };
+		});
+		render(<ChatPanel {...props} />);
+
+		fireEvent.click(await screen.findByRole("button", { name: "Start a new chat" }));
+		const form = await screen.findByLabelText("A new chat");
+		await waitFor(() => {
+			expect((within(form).getByLabelText("Harness") as HTMLSelectElement).value).toBe(
+				"jeff-wiggle/codex",
+			);
+		});
+	});
+
 	it("picks a past chat from the header", async () => {
 		const { props, fake } = panel((name) => {
 			if (name === "orch_chat_list") {

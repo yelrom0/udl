@@ -60,3 +60,83 @@ export function runnersStore(ctx: UIContext, host?: string): Loaded<RunnersState
 		},
 	};
 }
+
+/**
+ * The harnesses a chat may start on (62.19): every machine udl has records of, plus `local`
+ * (which is made only when asked for by name). Each read is asked on its own, so a slow or down
+ * machine doesn't hold up the others: what has answered can be chosen already, and one that
+ * could not be asked is named with its reason.
+ */
+export function chatRunnersStore(ctx: UIContext): Loaded<RunnersState> {
+	const store = createStore<RunnersState>(() => ({
+		items: [],
+		problems: [],
+		answered: false,
+		loaded: false,
+		error: null,
+	}));
+	let stopped = false;
+	let generation = 0;
+	const read = async (): Promise<void> => {
+		generation += 1;
+		const mine = generation;
+		const items = new Map<string, Runner>();
+		const problems: string[] = [];
+		let answered = false;
+		let failed: string | null = null;
+		let done = 0;
+		const total = 2;
+		const publish = (error: string | null): void => {
+			if (stopped || mine !== generation) {
+				return;
+			}
+			store.setState({
+				items: [...items.values()],
+				problems: [...problems],
+				answered,
+				loaded: done === total,
+				error,
+			});
+		};
+		const ask = async (host: string | undefined): Promise<void> => {
+			try {
+				const answer = asObject(
+					await ctx.call("orch_list_runners", host === undefined ? {} : { host }),
+				);
+				if (stopped || mine !== generation) {
+					return;
+				}
+				for (const one of runnersOf(answer)) {
+					items.set(`${one.host}/${one.runner}`, one);
+				}
+				for (const problem of asArray(answer.problems).map((one) => asText(one))) {
+					if (!problems.includes(problem)) {
+						problems.push(problem);
+					}
+				}
+				answered = true;
+			} catch (failure) {
+				if (stopped || mine !== generation) {
+					return;
+				}
+				const reason = messageOf(failure);
+				failed = reason;
+				if (!problems.includes(reason)) {
+					problems.push(reason);
+				}
+			}
+			done += 1;
+			publish(done === total && !answered ? failed : null);
+		};
+		publish(null);
+		await Promise.all([ask(undefined), ask("local")]);
+	};
+	void read();
+	return {
+		store,
+		refresh: read,
+		stop: () => {
+			stopped = true;
+		},
+	};
+}

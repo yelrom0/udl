@@ -26,7 +26,7 @@ import {
 	useSelectedProject,
 } from "./stores/project";
 import { type QuestionsState, questionsStore } from "./stores/questions";
-import { type RunnersState, runnersStore } from "./stores/runners";
+import { chatRunnersStore, type RunnersState, runnersStore } from "./stores/runners";
 import { type SearchState, searchStore } from "./stores/search";
 import { type SessionsState, sessionsStore } from "./stores/sessions";
 import { type TaskState, taskStore } from "./stores/task";
@@ -385,12 +385,12 @@ export function useRunners(ctx: UIContext): Refreshable<RunnersState> {
 	return useLoaded(ctx, make, NO_RUNNERS);
 }
 
-/** The harnesses on the local host: what a chat may run on (29.12). */
+/** The harnesses on every machine a chat may run on, plus local (29.12, 62.19). */
 function runnersOnLocal(ctx: UIContext): Loaded<RunnersState> {
-	return runnersStore(ctx, "local");
+	return chatRunnersStore(ctx);
 }
 
-/** The harnesses a chat may start on, read for the host it runs on (29.12). */
+/** The harnesses a chat may start on: every machine, and local (29.12, 62.19). */
 export function useChatRunners(ctx: UIContext): Refreshable<RunnersState> {
 	return useLoaded(ctx, runnersOnLocal, NO_RUNNERS);
 }

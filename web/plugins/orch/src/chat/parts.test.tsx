@@ -3,7 +3,7 @@
  * the new-chat form and the transcript's empty and queued cases.
  */
 
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { JsonObject } from "@udl/ui-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { chatOf, type Runner } from "../model";
@@ -39,6 +39,7 @@ function runner(over: Partial<Runner> = {}): Runner {
 		version: "2.0.0",
 		models: [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }],
 		sign_ins: [],
+		problems: [],
 		...over,
 	};
 }
@@ -156,14 +157,23 @@ describe("a new chat", () => {
 	it("takes the first installed harness, and its models", () => {
 		render(
 			<NewChat
-				runners={[runner({ installed: false, runner: "codex" }), runner()]}
+				runners={[
+					runner({ installed: false, runner: "codex" }),
+					runner({
+						models: [
+							{ id: "claude-opus-5-5", name: "Claude Opus 5.5" },
+							{ id: "bare", name: "" },
+						],
+					}),
+				]}
 				started
 				onStart={async () => {}}
 			/>,
 		);
 
-		expect((screen.getByLabelText("Harness") as HTMLSelectElement).value).toBe("claude-code");
+		expect((screen.getByLabelText("Harness") as HTMLSelectElement).value).toBe("local/claude-code");
 		expect(screen.getByRole("option", { name: "Claude Opus 5.5" })).toBeTruthy();
+		expect(screen.getByRole("option", { name: "bare" })).toBeTruthy();
 	});
 
 	it("starts with the model a person picked", async () => {
@@ -216,10 +226,191 @@ describe("a new chat", () => {
 		);
 
 		fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-opus-5-5" } });
-		fireEvent.change(screen.getByLabelText("Harness"), { target: { value: "codex" } });
+		fireEvent.change(screen.getByLabelText("Harness"), { target: { value: "local/codex" } });
 
 		expect((screen.getByLabelText("Model") as HTMLSelectElement).value).toBe("");
 		expect(screen.getByRole("option", { name: "GPT-5.5" })).toBeTruthy();
+	});
+
+	it("offers the same harness on two machines, and starts on the one chosen (62.19)", async () => {
+		const onStart = vi.fn(async () => {});
+		render(
+			<NewChat
+				runners={[runner({ host: "local" }), runner({ host: "jeff-wiggle" })]}
+				started
+				onStart={onStart}
+			/>,
+		);
+
+		expect(screen.getByRole("option", { name: "claude-code on local" })).toBeTruthy();
+		expect(screen.getByRole("option", { name: "claude-code on jeff-wiggle" })).toBeTruthy();
+		fireEvent.change(screen.getByLabelText("Harness"), {
+			target: { value: "jeff-wiggle/claude-code" },
+		});
+		fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/work/udl" } });
+		fireEvent.click(screen.getByRole("button", { name: "Start the chat" }));
+
+		expect(onStart).toHaveBeenCalledWith(
+			expect.objectContaining({ runner: "claude-code", host: "jeff-wiggle" }),
+		);
+	});
+
+	it("starts on the last chat's machine and harness, else the first signed in (62.19)", () => {
+		const runners = [
+			runner({ host: "local", runner: "codex", signed_in: false }),
+			runner({ host: "jeff-wiggle", runner: "claude-code" }),
+			runner({ host: "jeff-wiggle", runner: "codex" }),
+		];
+		const first = render(<NewChat runners={runners} started onStart={async () => {}} />);
+		expect((screen.getByLabelText("Harness") as HTMLSelectElement).value).toBe(
+			"jeff-wiggle/claude-code",
+		);
+		first.unmount();
+		render(
+			<NewChat
+				runners={runners}
+				started
+				last={{ host: "jeff-wiggle", runner: "codex" }}
+				onStart={async () => {}}
+			/>,
+		);
+		expect((screen.getByLabelText("Harness") as HTMLSelectElement).value).toBe("jeff-wiggle/codex");
+	});
+
+	it("lists a harness that is not signed in, cannot be chosen, and links to Machines (62.19)", () => {
+		render(
+			<NewChat
+				runners={[runner({ host: "jeff-wiggle", signed_in: false })]}
+				started
+				onStart={async () => {}}
+			/>,
+		);
+
+		const option = screen.getByRole("option", {
+			name: "claude-code on jeff-wiggle (not signed in)",
+		}) as HTMLOptionElement;
+		expect(option.disabled).toBe(true);
+		expect(
+			(screen.getByRole("button", { name: "Start the chat" }) as HTMLButtonElement).disabled,
+		).toBe(true);
+		expect(screen.getByRole("link", { name: "Machines" }).getAttribute("href")).toContain(
+			"/ui/p/orch/",
+		);
+	});
+
+	it("says no harness is installed only once every machine answered, and links to Machines (62.19)", () => {
+		const { rerender } = render(<NewChat runners={[]} started={false} onStart={async () => {}} />);
+
+		expect(screen.getByRole("option", { name: "Reading the harnesses…" })).toBeTruthy();
+		expect(screen.queryByText("No harness is installed")).toBeNull();
+		rerender(<NewChat runners={[]} started onStart={async () => {}} />);
+		expect(screen.getByRole("option", { name: "No harness is installed" })).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Machines" }).getAttribute("href")).toContain(
+			"/ui/p/orch/",
+		);
+	});
+
+	it("says no harness is available when a machine could not be asked (62.19)", () => {
+		render(
+			<NewChat
+				runners={[runner({ installed: false, problems: ["udl could not ask it: no route"] })]}
+				started
+				onStart={async () => {}}
+			/>,
+		);
+
+		expect(screen.getByRole("option", { name: "No harness is available" })).toBeTruthy();
+		expect(screen.queryByText("No harness is installed")).toBeNull();
+	});
+
+	it("names a machine that could not be asked, and its reason (62.19)", () => {
+		render(
+			<NewChat
+				runners={[
+					runner({ host: "local" }),
+					runner({
+						host: "jeff-wiggle",
+						installed: false,
+						problems: ["udl could not ask it: no route to host", "its doctor crashed"],
+					}),
+				]}
+				started
+				problems={[
+					"jeff-wiggle: no route to host",
+					"jeff-wiggle: no route to host",
+					"jeff-wiggle: udl could not ask it: no route to host",
+				]}
+				onStart={async () => {}}
+			/>,
+		);
+
+		const line = screen.getByText(/Some machines could not be asked/);
+		expect(line.textContent).toContain("jeff-wiggle: no route to host");
+		expect(line.textContent).toContain("jeff-wiggle: udl could not ask it: no route to host");
+		expect(line.textContent).toContain("jeff-wiggle: its doctor crashed");
+	});
+
+	it("takes the default sign-in when this browser keeps nothing (62.12, 62.19)", () => {
+		const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+			throw new Error("private mode");
+		});
+		try {
+			render(<NewChat runners={[runner()]} started onStart={async () => {}} />);
+			expect((screen.getByLabelText("Sign-in") as HTMLSelectElement).value).toBe("Default");
+		} finally {
+			read.mockRestore();
+		}
+	});
+
+	it("changes machine, model and sign-in together, and starts with the model chosen (62.19)", async () => {
+		localStorage.clear();
+		const onStart = vi.fn(async () => {});
+		render(
+			<NewChat
+				runners={[
+					runner({ host: "local", runner: "codex", models: [{ id: "gpt-5.5", name: "GPT-5.5" }] }),
+					runner({ host: "jeff-wiggle", sign_ins: ["Work", "Personal"] }),
+				]}
+				started
+				onStart={onStart}
+			/>,
+		);
+
+		fireEvent.change(screen.getByLabelText("Host"), { target: { value: "local" } });
+		fireEvent.change(screen.getByLabelText("Model"), { target: { value: "gpt-5.5" } });
+		fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/work/udl" } });
+		fireEvent.click(screen.getByRole("button", { name: "Start the chat" }));
+		expect(onStart).toHaveBeenCalledWith(
+			expect.objectContaining({ runner: "codex", host: "local", model: "gpt-5.5" }),
+		);
+
+		await waitFor(() => {
+			expect(
+				(screen.getByRole("button", { name: "Start the chat" }) as HTMLButtonElement).disabled,
+			).toBe(false);
+		});
+		fireEvent.change(screen.getByLabelText("Host"), { target: { value: "jeff-wiggle" } });
+		fireEvent.change(screen.getByLabelText("Sign-in"), { target: { value: "Work" } });
+		fireEvent.click(screen.getByRole("button", { name: "Start the chat" }));
+		await waitFor(() => {
+			expect(onStart).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					runner: "claude-code",
+					host: "jeff-wiggle",
+					sign_in: "Work",
+				}),
+			);
+		});
+	});
+
+	it("starts nothing when no harness can be chosen (62.19)", () => {
+		const onStart = vi.fn(async () => {});
+		render(<NewChat runners={[runner({ signed_in: false })]} started onStart={onStart} />);
+
+		fireEvent.change(screen.getByLabelText("Harness"), { target: { value: "" } });
+		fireEvent.change(screen.getByLabelText("Host"), { target: { value: "local" } });
+		fireEvent.submit(screen.getByLabelText("A new chat"));
+		expect(onStart).not.toHaveBeenCalled();
 	});
 });
 

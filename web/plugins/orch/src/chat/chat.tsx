@@ -185,7 +185,13 @@ export const ChatPanel: Component<PanelProps> = ({ ctx, close, popOut }) => {
 				{said === null && (
 					<NewChat
 						runners={runners.items}
-						started={chat.loaded}
+						problems={runners.problems}
+						started={runners.loaded}
+						last={
+							chat.chats[0] === undefined
+								? null
+								: { host: chat.chats[0].host, runner: chat.chats[0].runner }
+						}
 						onStart={async (request) => {
 							await chat.start(request);
 						}}

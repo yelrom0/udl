@@ -705,11 +705,14 @@ export interface Runner {
 	readonly host: string;
 	readonly runner: string;
 	readonly installed: boolean;
+	/** Whether any of its sign-ins on this host is signed in (62.12, 62.19). */
 	readonly signed_in: boolean;
 	readonly version: string;
 	readonly models: readonly RunnerModel[];
 	/** The named sign-ins this harness has on this host (62.12). */
 	readonly sign_ins: readonly string[];
+	/** What the harness's own doctor says is wrong, or why it could not be asked. */
+	readonly problems: readonly string[];
 }
 
 /** One row of a merge list, as the operation sends it. */
@@ -1413,19 +1416,21 @@ export function runnersOf(value: JsonValue | undefined): Runner[] {
 	return asArray(asObject(value).items).map((item) => {
 		const one = asObject(item);
 		const health = asObject(one.health);
+		const signIns = asArray(one.sign_ins).map((signIn) => asObject(signIn));
 		return {
 			host: asText(one.host),
 			runner: asText(one.runner),
 			installed: asFlag(health.installed),
-			signed_in: asFlag(health.signed_in),
+			signed_in: asFlag(health.signed_in) || signIns.some((signIn) => asFlag(signIn.signed_in)),
 			version: asText(health.version),
 			models: asArray(one.models).map((model) => {
 				const each = asObject(model);
 				return { id: asText(each.id), name: asText(each.name) };
 			}),
-			sign_ins: asArray(one.sign_ins)
-				.map((signIn) => asText(asObject(signIn).name))
+			sign_ins: signIns
+				.map((signIn) => asText(signIn.name))
 				.filter((name) => name !== "" && name !== "Default"),
+			problems: asArray(health.problems).map((problem) => asText(problem)),
 		};
 	});
 }

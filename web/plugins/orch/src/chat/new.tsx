@@ -1,13 +1,18 @@
 import { useMemo, useState } from "react";
 import type { Runner } from "../model";
 import type { StartChat } from "../stores/chat";
+import { workspaceHref } from "../workspace";
 
 /** The folder a chat works in: what a person types, or the one it was started in. */
 export interface NewChatProps {
 	/** The harnesses that answered (an installed one may be chosen). */
 	readonly runners: readonly Runner[];
-	/** Whether udl answered at all (before it has, the form is drawn empty). */
+	/** What machines could not be asked, one line each (62.19). */
+	readonly problems?: readonly string[];
+	/** Whether every machine answered at all (before it has, the form is drawn empty). */
 	readonly started: boolean;
+	/** The machine and harness of the last chat, preferred when it is still offered (62.19). */
+	readonly last?: { readonly host: string; readonly runner: string } | null;
 	onStart(request: StartChat): Promise<void>;
 }
 
@@ -39,29 +44,60 @@ function hostsOf(runners: readonly Runner[]): string[] {
 	return seen;
 }
 
+/** One machine and harness, as the form names it. */
+function keyOf(one: Runner): string {
+	return `${one.host}/${one.runner}`;
+}
+
 /**
  * A chat with no chat yet (29.12): whose harness, which model, where it runs and which folder it
- * works in. The runner is the one the person picked (or the first installed), and the folder is
- * the one they type — a chat works where a person works, so udl does not guess it.
+ * works in. The harness is one of every machine the person may use (62.19), and the folder is the
+ * one they type — a chat works where a person works, so udl does not guess it.
  */
-export function NewChat({ runners, started, onStart }: NewChatProps) {
+export function NewChat({ runners, problems = [], started, last = null, onStart }: NewChatProps) {
 	const installed = useMemo(() => runners.filter((one) => one.installed), [runners]);
-	const [runner, setRunner] = useState("");
+	const signedIn = useMemo(() => installed.filter((one) => one.signed_in), [installed]);
+	const [chosen, setChosen] = useState("");
 	const [model, setModel] = useState("");
 	const [host, setHost] = useState("");
 	const [signIn, setSignIn] = useState("");
 	const [directory, setDirectory] = useState("");
 	const [starting, setStarting] = useState(false);
 
-	const picked = installed.find((one) => one.runner === runner) ?? installed[0];
-	const where = hostsOf(installed).includes(host) ? host : (picked?.host ?? "local");
-	const selected =
-		installed.find((one) => one.runner === picked?.runner && one.host === where) ?? picked;
-	const models = selected?.models ?? [];
-	const signIns = selected?.sign_ins ?? [];
-	const remembered = rememberedSignIn(where, selected?.runner ?? "");
+	const chosenRunner = chosen === "" ? undefined : signedIn.find((one) => keyOf(one) === chosen);
+	const lastRunner =
+		last === null
+			? undefined
+			: signedIn.find((one) => one.host === last.host && one.runner === last.runner);
+	const hostRunner = host === "" ? undefined : signedIn.find((one) => one.host === host);
+	const picked = chosenRunner ?? (host === "" ? (lastRunner ?? signedIn[0]) : hostRunner);
+	const hosts = hostsOf(installed);
+	const where = picked?.host ?? (hosts.includes(host) ? host : (hosts[0] ?? "local"));
+	const models = picked?.models ?? [];
+	const signIns = picked?.sign_ins ?? [];
+	const remembered = rememberedSignIn(where, picked?.runner ?? "");
 	const signInValue = signIn !== "" && signIns.includes(signIn) ? signIn : remembered;
 	const chosenSignIn = signIns.includes(signInValue) ? signInValue : "Default";
+	const trouble = useMemo(() => {
+		const lines: string[] = [];
+		for (const line of problems) {
+			if (!lines.includes(line)) {
+				lines.push(line);
+			}
+		}
+		for (const one of runners) {
+			for (const problem of one.problems) {
+				const line = `${one.host}: ${problem}`;
+				if (!lines.includes(line)) {
+					lines.push(line);
+				}
+			}
+		}
+		return lines;
+	}, [problems, runners]);
+	const noneInstalled = installed.length === 0;
+	const nothing = started && noneInstalled && trouble.length === 0;
+	const needsSignIn = installed.some((one) => !one.signed_in);
 
 	const start = async (): Promise<void> => {
 		if (picked === undefined) {
@@ -69,10 +105,10 @@ export function NewChat({ runners, started, onStart }: NewChatProps) {
 		}
 		setStarting(true);
 		try {
-			rememberSignIn(where, picked.runner, chosenSignIn);
+			rememberSignIn(picked.host, picked.runner, chosenSignIn);
 			await onStart({
 				runner: picked.runner,
-				host: where,
+				host: picked.host,
 				directory: directory.trim(),
 				model: model === "" ? "" : model,
 				...(chosenSignIn === "Default" ? {} : { sign_in: chosenSignIn }),
@@ -100,25 +136,51 @@ export function NewChat({ runners, started, onStart }: NewChatProps) {
 				<select
 					className="select select-bordered select-sm"
 					aria-label="Harness"
-					value={picked?.runner ?? ""}
+					value={picked === undefined ? "" : keyOf(picked)}
 					onChange={(event) => {
-						setRunner(event.target.value);
+						const value = event.target.value;
+						const pickedOne = installed.find((one) => keyOf(one) === value);
+						setChosen(value);
+						setHost(pickedOne?.host ?? "");
 						setModel("");
 						setSignIn("");
 					}}
 				>
-					{installed.length === 0 && (
+					{noneInstalled && (
 						<option value="">
-							{started ? "No harness is installed" : "Reading the harnesses…"}
+							{started
+								? trouble.length > 0
+									? "No harness is available"
+									: "No harness is installed"
+								: "Reading the harnesses…"}
 						</option>
 					)}
+					{!noneInstalled && picked === undefined && (
+						<option value="">No harness is signed in</option>
+					)}
 					{installed.map((one) => (
-						<option key={`${one.host}-${one.runner}`} value={one.runner}>
-							{`${one.runner} on ${one.host}`}
+						<option key={keyOf(one)} value={keyOf(one)} disabled={!one.signed_in}>
+							{one.signed_in
+								? `${one.runner} on ${one.host}`
+								: `${one.runner} on ${one.host} (not signed in)`}
 						</option>
 					))}
 				</select>
 			</label>
+			{trouble.length > 0 && (
+				<p className="text-xs opacity-70">
+					{`Some machines could not be asked: ${trouble.join("; ")}`}
+				</p>
+			)}
+			{(needsSignIn || nothing) && (
+				<p className="text-xs opacity-70">
+					{nothing ? "Set a harness up on " : "Sign in on "}
+					<a className="link" href={workspaceHref("/ui/p/orch/")}>
+						Machines
+					</a>
+					.
+				</p>
+			)}
 			<label className="flex flex-col gap-1">
 				<span className="text-xs opacity-70">Model</span>
 				<select
@@ -174,16 +236,19 @@ export function NewChat({ runners, started, onStart }: NewChatProps) {
 					aria-label="Host"
 					value={where}
 					onChange={(event) => {
-						setHost(event.target.value);
+						const value = event.target.value;
+						setHost(value);
+						setChosen("");
+						setModel("");
 						setSignIn("");
 					}}
 				>
-					{hostsOf(installed).map((one) => (
+					{hosts.map((one) => (
 						<option key={one} value={one}>
 							{one}
 						</option>
 					))}
-					{hostsOf(installed).length === 0 && <option value="local">local</option>}
+					{hosts.length === 0 && <option value="local">local</option>}
 				</select>
 			</label>
 			<button
