@@ -3631,8 +3631,6 @@ class Orch(AppPlugin[OrchSettings]):
             or (person.kind is principals.PrincipalKind.USER and person.name == agent.owner)
         ):
             return
-        if person is None:
-            return
         if agent.owner:
             raise NotAllowed(
                 f"Only {agent.owner!r}, the owner of {agent.name!r}, may do that",

@@ -195,10 +195,10 @@ class Reporting:
     async def day_progress(self, project: str, day: date) -> DayProgress:
         """The tasks merged on `day`, by key (unsized ones have no size and no points).
 
-        Reads the StateChange pages from the end of that day back to its start, then the
-        StateChange and Wait records of the candidates those moves name (by their ids), and
-        each candidate task by its id; it does not read the project's whole history or its
-        other tasks.
+        Reads the StateChange pages for every project from the end of that day back to its
+        start, then the StateChange and Wait records of the candidates those moves name (by
+        their ids), and each candidate task by its id; it does not read the project's whole
+        history or its other tasks.
         """
         await ProjectRecords(self._records).require(project)
         start = datetime.combine(day, datetime.min.time(), tzinfo=self._now.tzinfo)

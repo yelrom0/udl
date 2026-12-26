@@ -14414,7 +14414,8 @@ export interface components {
             host?: string | null;
             /**
              * @description Take how it runs (machine, harness, options, model, fallbacks and limits) from this
-             *     agent. A maker without `orch.admin` may only use itself, one below it, or one of its own.
+             *     agent; a new agent also takes its brief and projects unless given. A maker without
+             *     `orch.admin` may only use itself, one below it, or one of its own.
              */
             like?: components["schemas"]["Name"] | null;
             /**

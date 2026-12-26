@@ -192,7 +192,11 @@ describe("the agents' store (29.6)", () => {
 	it("starts without the right to make or administer agents, and takes the answer's", async () => {
 		const fake = fakeCtx((name) => {
 			if (name === "orch_list_agents") {
-				return { ...(ANSWERS.orch_list_agents as object), can_make: true, can_admin: true } as never;
+				return {
+					...(ANSWERS.orch_list_agents as object),
+					can_make: true,
+					can_admin: true,
+				} as never;
 			}
 			return ANSWERS[name] as never;
 		});
@@ -211,7 +215,11 @@ describe("the agents' store (29.6)", () => {
 				throw new Error("it is down");
 			}
 			if (name === "orch_list_agents") {
-				return { ...(ANSWERS.orch_list_agents as object), can_make: true, can_admin: true } as never;
+				return {
+					...(ANSWERS.orch_list_agents as object),
+					can_make: true,
+					can_admin: true,
+				} as never;
 			}
 			return ANSWERS[name] as never;
 		});
@@ -233,7 +241,11 @@ describe("the agents' store (29.6)", () => {
 				throw Object.assign(new Error("not allowed"), { status: 403 });
 			}
 			if (name === "orch_list_agents") {
-				return { ...(ANSWERS.orch_list_agents as object), can_make: true, can_admin: true } as never;
+				return {
+					...(ANSWERS.orch_list_agents as object),
+					can_make: true,
+					can_admin: true,
+				} as never;
 			}
 			return ANSWERS[name] as never;
 		});
