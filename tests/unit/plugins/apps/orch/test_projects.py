@@ -23,7 +23,7 @@ from udl.plugins.apps.base import AppRecords
 
 # Local Imports
 from udl.plugins.apps.orch import models as data
-from udl.plugins.apps.orch.models import DEFAULT_BRANCH_PATTERN, MergePolicy
+from udl.plugins.apps.orch.models import DEFAULT_BRANCH_PATTERN, Guard, MergePolicy
 from udl.plugins.apps.orch.models import Project as ProjectData
 from udl.plugins.apps.orch.models import Repo as RepoData
 from udl.plugins.apps.orch.records import Counter as CounterRecord
@@ -112,18 +112,19 @@ def test_a_repo_says_which_project_it_is_and_where_it_lives() -> None:
 
     assert (found.project, found.name, found.github) == ("udl", "udl", "yelrom0/udl")
     assert (found.account, found.base_branch) == ("github:yelrom0", "main")
-    assert found.gate == ["make", "check"]
+    gate_guard = found.guards["gate"]
+    assert isinstance(gate_guard, Guard)
+    assert gate_guard.command == ["make", "check"]
     # (A repo says where its checkout is: udl does not guess it (the card gives no default).)
     assert found.checkouts == {}
     assert found.branch_pattern == DEFAULT_BRANCH_PATTERN
 
 
 def test_a_repos_gate_is_an_argv() -> None:
-    assert RepoData.model_validate(repo(gate=["uv", "run", "pytest"]).model_dump()).gate == [
-        "uv",
-        "run",
-        "pytest",
-    ]
+    parsed = RepoData.model_validate(repo(gate=["uv", "run", "pytest"]).model_dump())
+    gate_guard = parsed.guards["gate"]
+    assert isinstance(gate_guard, Guard)
+    assert gate_guard.command == ["uv", "run", "pytest"]
     with pytest.raises(ValidationError):
         RepoRecord.model_validate(repo(gate=["make check"]).model_dump())
 
@@ -195,7 +196,9 @@ def test_a_repos_example_says_where_its_checkouts_are() -> None:
     example = RepoRecord.example()
 
     assert example.checkouts
-    assert example.gate
+    gate_guard = example.guards["gate"]
+    assert isinstance(gate_guard, Guard)
+    assert gate_guard.command
     assert example.branch_pattern == DEFAULT_BRANCH_PATTERN
 
 
@@ -258,7 +261,11 @@ async def test_a_saved_repo_is_read_back(records: ProjectRecords, repos: RepoRec
 
     stored = await repos.repo("udl", "udl")
     assert stored is not None
-    assert stored.model_dump(exclude={"id", "created_at", "updated_at"}) == found.model_dump()
+    assert stored.model_dump(exclude={"id", "created_at", "updated_at"}) == (
+        RepoRecord.model_validate(found.model_dump()).model_dump(
+            exclude={"id", "created_at", "updated_at"}
+        )
+    )
     assert [item.name for item in await repos.repos("udl")] == ["udl"]
     assert await repos.repos_for("yelrom0/udl") == [stored]
     assert await repos.repo("udl", "other") is None

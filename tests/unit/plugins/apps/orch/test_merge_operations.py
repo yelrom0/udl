@@ -42,6 +42,7 @@ from udl.plugins.apps.orch.models import (
     READY,
     Actions,
     ActionWhen,
+    Guard,
     Merged,
     MergeList,
     MergeListRequest,
@@ -978,7 +979,7 @@ async def working(tmp_path: Path, a_repo: Path) -> AsyncIterator[UDLService]:
                 github="yelrom0/udl",
                 account="github:yelrom0",
                 base_branch="main",
-                gate=["true"],
+                guards={"gate": Guard(command=["true"])},
                 checkouts={"local": str(a_repo / "checkout")},
             )
         )

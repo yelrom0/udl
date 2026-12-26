@@ -9,7 +9,7 @@ The local fixture site that the downloader integration tests run against
 # System Imports
 import json
 import time
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 # Package Imports
 import httpx
@@ -29,6 +29,14 @@ def src_of(html: str, selector: str) -> str:
     src = node.attributes.get("src")
     assert src, f"{selector!r} has no src"
     return src
+
+
+def test_the_fixture_site_answers_on_both_loopback_addresses(fixture_site: FixtureSite) -> None:
+    port = urlsplit(fixture_site.url("/")).port
+    assert port is not None
+    for host in ("127.0.0.1", "[::1]"):
+        response = httpx.get(f"http://{host}:{port}{Page.DIRECT_FILE}")
+        assert response.status_code == 200
 
 
 def test_the_direct_file_is_a_real_mp4(fixture_site: FixtureSite) -> None:

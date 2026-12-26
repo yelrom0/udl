@@ -31,7 +31,7 @@ from udl.errors import NotAllowed, ToolUnavailable
 from udl.hosts import Host
 from udl.hosts.shell import HostShell, Interaction, ResourceLimits
 from udl.plugins.apps.base import AppPlugin, AppRecords, AppSettings
-from udl.plugins.apps.orch.models import IN_PROGRESS
+from udl.plugins.apps.orch.models import IN_PROGRESS, Guard
 from udl.plugins.apps.orch.models import Principal as Who
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
@@ -267,7 +267,7 @@ async def service(tmp_path: Path, home: Path) -> AsyncIterator[UDLService]:
                 github="yelrom0/udl",
                 account="github:yelrom0",
                 base_branch="main",
-                gate=["true"],
+                guards={"gate": Guard(command=["true"])},
                 gate_cleanup=["sh", "-c", "cat", "cleanup.txt"],
                 checkouts={"local": str(home / "checkout")},
             )
@@ -358,7 +358,7 @@ async def test_a_gate_stopped_at_its_memory_cap_pushes_nothing_and_says_so(
     """(The card's done-when: a gate stopped by its cap pushes nothing, and says `memory`.)"""
     shell = a_gate(
         await service.hosts.shell("local"),
-        gate=ProcessResult(returncode=137, stdout="", stderr="", limits="enforced"),
+        gate=ProcessResult(returncode=137, stdout="", stderr="", limits="enforced", oom=True),
     )
 
     with pytest.raises(NotAllowed, match="the gate passed its memory cap of 4 GiB") as refused:
@@ -375,6 +375,18 @@ async def test_a_gate_stopped_at_its_memory_cap_pushes_nothing_and_says_so(
     app = await service.apps.get("github")
     assert isinstance(app, FakeGitHub)
     assert app.opened == []
+
+
+async def test_a_killed_gate_that_was_not_oomed_is_an_ordinary_failure(
+    service: UDLService,
+) -> None:
+    shell = a_gate(
+        await service.hosts.shell("local"),
+        gate=ProcessResult(returncode=137, stdout="", stderr="", limits="enforced", oom=False),
+    )
+    with pytest.raises(NotAllowed, match="the gate failed with exit code 137") as failed:
+        await pushed(service, shell)
+    assert "memory cap" not in str(failed.value)
 
 
 async def test_a_gate_that_runs_past_its_time_is_stopped_and_says_so(

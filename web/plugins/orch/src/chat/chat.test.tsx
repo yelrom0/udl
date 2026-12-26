@@ -587,7 +587,9 @@ describe("chat window controls (66.4)", () => {
 		const { props } = panel(answered());
 		render(<ChatPanel {...props} />);
 		await screen.findByLabelText("Transcript");
-		expect(localStorage.getItem("udl-chat-place:c-1")).toBe("window");
+		await waitFor(() => {
+			expect(localStorage.getItem("udl-chat-place:c-1")).toBe("window");
+		});
 		window.history.pushState({}, "", "/");
 	});
 

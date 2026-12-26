@@ -1155,6 +1155,7 @@ class Chats:
                 name=chat.owner,
                 workspace=self._service.workspace,
                 read_only_project=project,
+                on_behalf_of=principal,
             )
 
         return reading.reading_tools(self._service, who)

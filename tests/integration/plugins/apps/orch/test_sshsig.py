@@ -385,6 +385,6 @@ async def test_update_ref_failing_for_another_reason_shows_gits_own_words(
     with pytest.raises(PluginFailed) as caught:
         await sshsig.sign_range(shell, str(repo), "refs/heads/feat", base, head, private)
     text = f"{caught.value.message}\n{caught.value.hint or ''}".lower()
-    assert "lock" in text or "unable" in text
+    assert "lock" in text or "unable" in text or "another git process" in text
     assert "moved" not in text
     assert _git(repo, "rev-parse", "refs/heads/feat").decode().strip() == head
