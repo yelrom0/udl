@@ -74,6 +74,10 @@ class ScriptedShell(HostShell):
         self.answers: dict[str, ProcessResult] = {}
         """What each argv answers, by `" ".join(argv)` (a missing one is a program udl has not:
         exit 127)."""
+        self.folder_answers: dict[tuple[str, str], ProcessResult] = {}
+        """What an argv answers inside one sign-in folder (`CLAUDE_CONFIG_DIR`)."""
+        self.folder_sequences: dict[tuple[str, str], list[ProcessResult]] = {}
+        """Answers in a sign-in folder that change call by call (the last one repeats)."""
         self.runs: list[list[str]] = []
         """Every argv it was asked to run, in order."""
         self.secret_envs: list[dict[str, str]] = []
@@ -100,6 +104,19 @@ class ScriptedShell(HostShell):
         self.answers[" ".join(argv)] = ProcessResult(
             returncode=code, stdout=stdout, stderr="" if code == 0 else stdout
         )
+
+    def answer_in(self, folder: str, argv: Sequence[str], stdout: str = "", code: int = 0) -> None:
+        """Say what a command answers inside one sign-in folder."""
+        self.folder_answers[(" ".join(argv), folder)] = ProcessResult(
+            returncode=code, stdout=stdout, stderr="" if code == 0 else stdout
+        )
+
+    def answer_in_sequence(self, folder: str, argv: Sequence[str], stdouts: Sequence[str]) -> None:
+        """Say what a command answers in a folder, one answer per call (the last repeats)."""
+        key = (" ".join(argv), folder)
+        self.folder_sequences[key] = [
+            ProcessResult(returncode=0, stdout=text, stderr="") for text in stdouts
+        ]
 
     async def run(
         self,
@@ -135,7 +152,16 @@ class ScriptedShell(HostShell):
                     returncode=FAILED, stdout="", stderr=f"cat: {path}: no such file"
                 )
             return ProcessResult(returncode=0, stdout=self.files[path], stderr="")
-        found = self.answers.get(command)
+        folder = (env or {}).get("CLAUDE_CONFIG_DIR")
+        found = None
+        if folder is not None:
+            sequence = self.folder_sequences.get((command, folder))
+            if sequence:
+                found = sequence.pop(0) if len(sequence) > 1 else sequence[0]
+            if found is None:
+                found = self.folder_answers.get((command, folder))
+        if found is None:
+            found = self.answers.get(command)
         if found is None:
             return ProcessResult(returncode=FAILED, stdout="", stderr=f"{argv[0]}: not found")
         return found

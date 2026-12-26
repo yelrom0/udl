@@ -1078,18 +1078,88 @@ async def test_opencode_keeps_tool_credentials_for_its_agents() -> None:
     assert "OPENAI_API_KEY" in OpenCode.auth_variables
 
 
-async def test_a_second_console_sign_in_without_a_key_is_refused(
+async def test_a_new_sign_in_that_is_signed_in_reports_nothing(
     hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import secrets as secrets_module
+
     _use_home(monkeypatch, tmp_path)
-    shell = hosts.shell("local")
-    shell.answer(["claude", "--version"], "2.0.1 (Claude Code)")
-    shell.answer(
+    script_claude(hosts.shell("local"))
+    monkeypatch.setattr(secrets_module, "token_hex", lambda _size: "12345678")
+    folder = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-12345678")
+    hosts.shell("local").answer_in(
+        folder,
         ["claude", "auth", "status"],
-        '{"loggedIn": true, "authMethod": "console", "email": "me@example.com"}',
+        '{"loggedIn": true, "email": "work@example.com", "subscriptionType": "max"}',
     )
-    shell.answer(["claude", "doctor"], "All good\n")
-    with pytest.raises(NotAllowed, match="Console"):
-        await hosts.harnesses.add_sign_in(
-            AddSignInRequest(host="local", runner="claude-code", name="Work")
-        )
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    assert made.signed_in is True
+    assert made.notice == ""
+    assert made.offer_sign_out is False
+
+
+async def test_a_new_sign_in_that_changed_another_is_said_on_both(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import secrets as secrets_module
+
+    from udl.db.records import RecordQuery
+    from udl.plugins.runners.records import SignIn
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    shell = hosts.shell("local")
+    ids = iter(["aaaa", "bbbb"])
+    monkeypatch.setattr(secrets_module, "token_hex", lambda _size: next(ids))
+    work = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-aaaa")
+    personal = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-bbbb")
+    shell.answer_in_sequence(
+        work,
+        ["claude", "auth", "status"],
+        [
+            '{"loggedIn": true, "email": "work@example.com"}',
+            '{"loggedIn": true, "email": "work@example.com"}',
+            '{"loggedIn": false}',
+        ],
+    )
+    shell.answer_in(
+        personal,
+        ["claude", "auth", "status"],
+        '{"loggedIn": true, "email": "personal@example.com"}',
+    )
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Personal")
+    )
+    assert "Work" in made.notice
+    assert made.offer_sign_out is True
+    records = await hosts.service.db.list_records(SignIn, RecordQuery(where={"name": "Work"}))
+    assert records
+    assert "Personal" in records[0].notice
+    assert records[0].offer_sign_out is True
+
+
+async def test_a_new_sign_in_whose_answer_cannot_be_read_is_said(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import secrets as secrets_module
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    monkeypatch.setattr(secrets_module, "token_hex", lambda _size: "12345678")
+    folder = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-12345678")
+    hosts.shell("local").folder_answers[("claude auth status", folder)] = (
+        hosts.shell("local")
+        .answers["claude --version"]
+        .model_copy(update={"returncode": 127, "stdout": "", "stderr": "not found"})
+    )
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    assert "could not read" in made.notice
+    assert made.offer_sign_out is True
+    assert made.signed_in is False
