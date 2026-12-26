@@ -16,7 +16,7 @@ from pydantic import JsonValue, SecretStr
 
 # Local Imports
 from support.clock import FakeClock
-from support.github import BASE, TEST_PEM, TOKEN, FakeGitHub
+from support.github import BASE, TEST_PEM, TOKEN, FakeGitHub, check_run_body
 from support.interfaces import Harness
 from udl.core.service import UDLService
 from udl.db.models import JsonObject
@@ -24,10 +24,10 @@ from udl.db.records import RECORD_KINDS, RecordQuery
 from udl.errors import ConfigError, DoesNotExist, NotAllowed, PluginFailed, ReauthRequired
 from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.plugins.integrations.base import AccountStatus, ConnectMethod
+from udl.plugins.integrations.base import Account, AccountStatus, ConnectMethod
 from udl.plugins.integrations.base import AccountStatus as Status
 from udl.plugins.integrations.github import app as github_app
-from udl.plugins.integrations.github.app import convert_manifest
+from udl.plugins.integrations.github.app import GitHubAppCredentials, convert_manifest
 from udl.plugins.integrations.github.client import GitHubClient, app_permissions, new_client
 from udl.plugins.integrations.github.plugin import GitHubIntegration, PullDetail
 from udl.plugins.registry import INTEGRATIONS
@@ -79,6 +79,54 @@ async def connect_app(service: UDLService, fake: FakeGitHub) -> str:
     return str(done.account.id)
 
 
+@pytest.mark.parametrize(
+    ("options", "page"),
+    [
+        (
+            {"api_url": "https://ghe.example.com/api/v3", "app_owner": "acme"},
+            "https://ghe.example.com/organizations/acme/settings/apps/new",
+        ),
+        (
+            {"api_url": "https://ghe.example.com/api/v3/"},
+            "https://ghe.example.com/settings/apps/new",
+        ),
+        (
+            {"api_url": "https://api.github.com", "app_owner": "acme"},
+            "https://github.com/organizations/acme/settings/apps/new",
+        ),
+    ],
+)
+async def test_an_app_is_created_on_its_servers_web_address(
+    service: UDLService, options: JsonObject, page: str
+) -> None:
+    connection = await service.connect_account(
+        ConnectAccountRequest(
+            integration="github",
+            name="work",
+            method=ConnectMethod.APP,
+            options=options,
+        )
+    )
+    assert connection.authorization_url is not None
+    assert connection.authorization_url.startswith(f"{page}?state=")
+
+
+async def test_an_enterprise_apps_disconnect_note_links_to_its_server(service: UDLService) -> None:
+    integration = await service.integrations.get("github")
+    assert isinstance(integration, GitHubIntegration)
+    account = Account(
+        integration="github",
+        name="work",
+        method=ConnectMethod.APP,
+        options={"api_url": "https://ghe.example.com/api/v3", "app_owner": "acme"},
+    )
+    credentials = GitHubAppCredentials(
+        app_id=1, client_id="", slug="udl-test", private_key=SecretStr("key")
+    )
+    note = await integration.disconnect_note(account, credentials)
+    assert "https://ghe.example.com/organizations/acme/settings/apps/udl-test" in (note or "")
+
+
 async def test_the_app_is_created_from_the_manifest_and_its_installations_listed(
     service: UDLService, fake: FakeGitHub
 ) -> None:
@@ -110,6 +158,24 @@ async def test_an_installation_token_asks_for_one_repo_and_only_the_needed_permi
     assert found.number == 7
     assert all(one["repositories"] == ["widgets"] for one in fake.token_requests)
     assert any(one["permissions"] == {"pull_requests": "read"} for one in fake.token_requests)
+
+
+async def test_a_pull_opened_by_the_app_names_the_apps_bot_user(
+    service: UDLService, fake: FakeGitHub
+) -> None:
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+    pull = fake.pulls[REPO][0]
+    fake.pulls[REPO][0] = pull.model_copy(
+        update={"user": pull.user.model_copy(update={"login": ""})}
+    )
+    found = await service.call(
+        "github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}
+    )
+    assert isinstance(found, PullDetail)
+    assert found.author == "udl-test[bot]"
 
 
 async def test_a_suspended_installation_needs_connecting_again(
@@ -428,6 +494,43 @@ async def test_an_app_installed_anew_is_found_after_the_old_id_is_forgotten(
     )
     assert isinstance(second, PullDetail)
     assert second.number == 7
+
+
+async def test_the_annotations_of_failed_checks_are_read_at_once(
+    service: UDLService, fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await connect_app(service, fake)
+    app_id = next(iter(fake.apps))
+    fake.install_app(app_id, 42, "acme", [REPO])
+    await service.set_account(SetAccountRequest(account="github:work", options={"repos": [REPO]}))
+    fake.set_checks(
+        "abc1234",
+        check_run_body("first", "failure"),
+        check_run_body("second", "failure"),
+        check_run_body("fine", "success"),
+    )
+    started = 0
+    both = asyncio.Event()
+
+    async def at_once(self: GitHubClient, repo: str, run_id: int) -> list[str]:
+        nonlocal started
+        started += 1
+        if started == 2:
+            both.set()
+        await asyncio.wait_for(both.wait(), timeout=1)
+        return [f"note for {run_id}"]
+
+    monkeypatch.setattr(GitHubClient, "check_annotations", at_once)
+    found = await service.call(
+        "github_get_pull", {"account": "github:work", "repo": REPO, "number": 7}
+    )
+    assert isinstance(found, PullDetail)
+    assert [check.name for check in found.checks] == ["first", "second", "fine"]
+    assert [check.output.startswith("note for ") for check in found.checks] == [
+        True,
+        True,
+        False,
+    ]
 
 
 def test_every_known_github_call_has_a_permission_and_unknown_ones_are_refused() -> None:
