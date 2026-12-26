@@ -1085,7 +1085,11 @@ async def test_a_new_sign_in_that_is_signed_in_reports_nothing(
 
     _use_home(monkeypatch, tmp_path)
     script_claude(hosts.shell("local"))
-    monkeypatch.setattr(secrets_module, "token_hex", lambda _size: "12345678")
+
+    def token_hex(_size: int = 8) -> str:
+        return "12345678"
+
+    monkeypatch.setattr(secrets_module, "token_hex", token_hex)
     folder = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-12345678")
     hosts.shell("local").answer_in(
         folder,
@@ -1112,7 +1116,11 @@ async def test_a_new_sign_in_that_changed_another_is_said_on_both(
     script_claude(hosts.shell("local"))
     shell = hosts.shell("local")
     ids = iter(["aaaa", "bbbb"])
-    monkeypatch.setattr(secrets_module, "token_hex", lambda _size: next(ids))
+
+    def token_hex(_size: int = 8) -> str:
+        return next(ids)
+
+    monkeypatch.setattr(secrets_module, "token_hex", token_hex)
     work = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-aaaa")
     personal = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-bbbb")
     shell.answer_in_sequence(
@@ -1150,7 +1158,11 @@ async def test_a_new_sign_in_whose_answer_cannot_be_read_is_said(
 
     _use_home(monkeypatch, tmp_path)
     script_claude(hosts.shell("local"))
-    monkeypatch.setattr(secrets_module, "token_hex", lambda _size: "12345678")
+
+    def token_hex(_size: int = 8) -> str:
+        return "12345678"
+
+    monkeypatch.setattr(secrets_module, "token_hex", token_hex)
     folder = str(tmp_path / ".local/share/udl/sign-ins/claude-code/s-12345678")
     hosts.shell("local").folder_answers[("claude auth status", folder)] = (
         hosts.shell("local")
@@ -1163,3 +1175,40 @@ async def test_a_new_sign_in_whose_answer_cannot_be_read_is_said(
     assert "could not read" in made.notice
     assert made.offer_sign_out is True
     assert made.signed_in is False
+
+
+async def test_closing_and_stopping_end_a_private_opencode_server(hosts: Hosts) -> None:
+    from support.opencode import FakeShell as OpenCodeShell
+    from udl.plugins.runners.base import signed_in_shell
+    from udl.plugins.runners.manage import _Made  # pyright: ignore[reportPrivateUsage]
+    from udl.plugins.runners.opencode import OpenCode, OpenCodeOptions
+
+    shell = OpenCodeShell()
+    wrapped = signed_in_shell(
+        shell,
+        variable="XDG_DATA_HOME",
+        folder="/sign-ins/One",
+        drop=OpenCode.auth_variables,
+    )
+    runner = OpenCode(OpenCodeOptions(), shell=wrapped, clock=FakeClock())
+    await runner._service()  # pyright: ignore[reportPrivateUsage]
+    assert len(shell.started) == 1
+    harnesses = hosts.harnesses
+    harnesses._runners[("local", "opencode", "One")] = _Made(  # pyright: ignore[reportPrivateUsage]
+        runner=runner,
+        options=OpenCodeOptions(),
+        host=host("local"),
+    )
+    await harnesses._close_sign_in_runner(  # pyright: ignore[reportPrivateUsage]
+        "local", "opencode", "One"
+    )
+    assert shell.interactions[0].closed is True
+    second = OpenCode(OpenCodeOptions(), shell=wrapped, clock=FakeClock())
+    await second._service()  # pyright: ignore[reportPrivateUsage]
+    harnesses._runners[("local", "opencode", "Two")] = _Made(  # pyright: ignore[reportPrivateUsage]
+        runner=second,
+        options=OpenCodeOptions(),
+        host=host("local"),
+    )
+    await harnesses.stop()
+    assert all(one.closed for one in shell.interactions)

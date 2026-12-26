@@ -1586,3 +1586,58 @@ async def test_a_404_from_opencode_s_own_api_is_not_model_gone(service: FakeOpen
     assert isinstance(events[-1], TurnEnded)
     assert events[-1].reason is TurnReason.ERROR
     assert "404" in (events[-1].text or "")
+
+
+def _private_runner(shell: FakeShell) -> OpenCode:
+    from udl.plugins.runners.base import signed_in_shell
+
+    wrapped = signed_in_shell(
+        shell,
+        variable="XDG_DATA_HOME",
+        folder="/sign-ins/One",
+        drop=OpenCode.auth_variables,
+    )
+    return OpenCode(OpenCodeOptions(), shell=wrapped, clock=FakeClock())
+
+
+async def test_two_private_starts_at_once_make_one_process() -> None:
+    shell = FakeShell()
+    runner = _private_runner(shell)
+    first, second = await asyncio.gather(
+        runner._service(),  # pyright: ignore[reportPrivateUsage]
+        runner._service(),  # pyright: ignore[reportPrivateUsage]
+    )
+    assert first == second
+    assert len(shell.started) == 1
+    assert len(shell.interactions) == 1
+    assert shell.private_passwords
+    assert PASSWORD not in shell.private_passwords
+    env = shell.started_envs[0]
+    assert env["OPENCODE_PASSWORD"] == env["OPENCODE_SERVER_PASSWORD"]
+
+
+async def test_a_dead_private_server_is_started_anew() -> None:
+    shell = FakeShell()
+    runner = _private_runner(shell)
+    first = await runner._service()  # pyright: ignore[reportPrivateUsage]
+    shell.interactions[0].running = False
+    second = await runner._service()  # pyright: ignore[reportPrivateUsage]
+    assert second != first
+    assert len(shell.started) == 2
+    assert shell.interactions[0].closed is True
+    assert len(shell.interactions) == 2
+
+
+async def test_close_ends_the_private_server_and_a_new_runner_starts_another() -> None:
+    shell = FakeShell()
+    runner = _private_runner(shell)
+    await runner._service()  # pyright: ignore[reportPrivateUsage]
+    assert len(shell.started) == 1
+    await runner.close()
+    assert shell.interactions[0].closed is True
+    fresh = _private_runner(shell)
+    await fresh._service()  # pyright: ignore[reportPrivateUsage]
+    assert len(shell.started) == 2
+    assert len(shell.interactions) == 2
+    await fresh.close()
+    assert all(one.closed for one in shell.interactions)
