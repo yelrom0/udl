@@ -242,6 +242,7 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 				const freshIds = new Set(fresh.map((one) => one.id));
 				const holdsAll = fresh.length >= answer.total;
 				if (!was.reports.some((one) => freshIds.has(one.id))) {
+					olderSequence.current += 1;
 					return {
 						...was,
 						loaded: true,
@@ -253,6 +254,7 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 						newCount: 0,
 						error: null,
 						refused: false,
+						loadingOlder: false,
 					};
 				}
 				const lastFresh = fresh[fresh.length - 1];
