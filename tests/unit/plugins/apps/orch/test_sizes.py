@@ -116,11 +116,50 @@ def test_totals_count_sized_tasks_and_leave_the_cancelled_ones_out() -> None:
         ]
     )
 
-    assert found == Totals(points=8, points_merged=3, points_ready=5, unsized=1)
+    assert found == Totals(
+        points=8, points_merged=3, points_ready=5, unsized=1, tasks=3, tasks_merged=1
+    )
 
 
 def test_totals_of_nothing_are_zero() -> None:
     assert Totals.of([]) == Totals()
+
+
+def test_totals_count_unsized_tasks_even_with_no_points() -> None:
+    """A feature whose tasks have no sizes still says how many there are, and none are merged."""
+    found = Totals.of([_shape("26.1", None, OPEN), _shape("26.2", None, "in_progress")])
+
+    assert found == Totals(unsized=2, tasks=2, tasks_merged=0)
+
+
+def test_totals_count_merged_and_done_tasks_as_merged() -> None:
+    found = Totals.of(
+        [
+            _shape("26.1", "S", "merged"),
+            _shape("26.2", "M", "done"),
+            _shape("26.3", None, "done"),
+        ]
+    )
+
+    assert found == Totals(points=4, points_merged=4, unsized=1, tasks=3, tasks_merged=3)
+
+
+def test_totals_of_all_merged_tasks_are_all_merged() -> None:
+    found = Totals.of([_shape("26.1", "M", "merged"), _shape("26.2", "S", "done")])
+
+    assert found == Totals(points=4, points_merged=4, tasks=2, tasks_merged=2)
+
+
+def test_totals_leave_cancelled_tasks_out_of_the_task_counts_too() -> None:
+    found = Totals.of(
+        [
+            _shape("26.1", "M", "merged"),
+            _shape("26.2", None, "cancelled"),
+            _shape("26.3", "L", "cancelled"),
+        ]
+    )
+
+    assert found == Totals(points=3, points_merged=3, tasks=1, tasks_merged=1)
 
 
 async def test_a_feature_s_answer_has_its_totals(service: UDLService) -> None:
@@ -130,7 +169,9 @@ async def test_a_feature_s_answer_has_its_totals(service: UDLService) -> None:
     found = await service.call("orch_get_feature", {"key": "26"})
 
     assert isinstance(found, FeatureInfo)
-    assert found.totals == Totals(points=8, points_merged=3, points_ready=5, unsized=0)
+    assert found.totals == Totals(
+        points=8, points_merged=3, points_ready=5, unsized=0, tasks=2, tasks_merged=1
+    )
     assert [(task.key, task.size, task.points) for task in found.tasks] == [
         ("26.1", "M", 3),
         ("26.2", "L", 5),
@@ -146,7 +187,9 @@ async def test_listing_a_project_s_features_has_the_project_s_totals(
     found = await service.call("orch_list_features", {})
 
     assert isinstance(found, Features)
-    assert found.totals == Totals(points=1, points_merged=1, points_ready=0, unsized=1)
+    assert found.totals == Totals(
+        points=1, points_merged=1, points_ready=0, unsized=1, tasks=2, tasks_merged=1
+    )
 
 
 # ---------------------------------------------------------------------------------------------

@@ -1249,8 +1249,9 @@ class Sized(Protocol):
 
 
 class Totals(_Model):
-    """What a feature's or a project's tasks come to, in points (26.8): the tasks nobody is
-    going to do (cancelled) are not counted, and the ones without a size are counted instead."""
+    """What a feature's or a project's tasks come to, in points (26.8) and in tasks (45.19): the
+    tasks nobody is going to do (cancelled) are not counted, and the ones without a size are
+    counted instead."""
 
     points: NonNegativeInt = 0
     """The points of every sized task."""
@@ -1260,14 +1261,22 @@ class Totals(_Model):
     """The points of the tasks whose PRs are green, waiting to be merged."""
     unsized: NonNegativeInt = 0
     """How many of its tasks have no size yet."""
+    tasks: NonNegativeInt = 0
+    """How many tasks it has (cancelled ones not counted)."""
+    tasks_merged: NonNegativeInt = 0
+    """How many of its tasks are merged or done."""
 
     @classmethod
     def of(cls, tasks: Iterable[Sized]) -> Self:
-        """`tasks` counted: what is done, what is ready, and what has no size."""
-        points = merged = ready = unsized = 0
+        """`tasks` counted: what is done, what is ready, what has no size, and how many there
+        are."""
+        points = merged = ready = unsized = count = merged_count = 0
         for one in tasks:
             if one.state == CANCELLED:
                 continue
+            count += 1
+            if one.state in (MERGED, DONE):
+                merged_count += 1
             if one.size is None:
                 unsized += 1
                 continue
@@ -1276,7 +1285,14 @@ class Totals(_Model):
                 merged += POINTS[one.size]
             elif one.state == READY:
                 ready += POINTS[one.size]
-        return cls(points=points, points_merged=merged, points_ready=ready, unsized=unsized)
+        return cls(
+            points=points,
+            points_merged=merged,
+            points_ready=ready,
+            unsized=unsized,
+            tasks=count,
+            tasks_merged=merged_count,
+        )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -3012,7 +3028,7 @@ class ForecastInfo(_Model):
 
 
 class FeatureProgress(_Model):
-    """One feature's points, and when it is forecast to be done."""
+    """One feature's tasks and points, and when it is forecast to be done."""
 
     key: Key
     """The feature's key."""
@@ -3022,8 +3038,14 @@ class FeatureProgress(_Model):
     """Its points, merged and not."""
     merged: int
     """The points merged."""
+    tasks: NonNegativeInt = 0
+    """How many tasks it has (cancelled ones not counted)."""
+    tasks_merged: NonNegativeInt = 0
+    """How many of its tasks are merged or done."""
+    unsized: NonNegativeInt = 0
+    """How many of its tasks have no size yet."""
     forecast: ForecastInfo | None = None
-    """When what is left of it is done (None: nothing sized is left)."""
+    """When what is left of it is done (None: nothing sized is left, or nobody works on it)."""
 
 
 class RecentTask(_Model):
@@ -3083,8 +3105,8 @@ class Progress(_Model):
     """The points merged, all of them (not only those the series' days hold)."""
     pace: float = 0.0
     """The points merged a day over the last seven."""
-    forecast: ForecastInfo
-    """When the open, sized work is done."""
+    forecast: ForecastInfo | None = None
+    """When the open, sized work is done (None: nothing is left, or nobody works on it)."""
     features: list[FeatureProgress] = Field(default_factory=list[FeatureProgress])
     """Each feature's points and its own forecast."""
     models: list[ModelRow] = Field(default_factory=list[ModelRow])

@@ -1459,14 +1459,17 @@ def feature(console: Console, found: FeatureInfo) -> None:
     one = found.feature
     totals = found.totals
     said = f"[bold]{escape(one.key)}[/]  {escape(one.title)}  [dim]{escape(one.status)}[/]"
-    # (What the tasks come to: 26.8's points, and the sizes are on the rows below.)
-    said += f"  [dim]points: {totals.points}"
-    if totals.points_merged:
-        said += f", {totals.points_merged} merged"
-    if totals.points_ready:
-        said += f", {totals.points_ready} ready"
+    # (What the tasks come to: how many merged (45.19), then 26.8's points when any task has a
+    # size, and the sizes are on the rows below.)
+    said += f"  [dim]tasks: {totals.tasks_merged} of {totals.tasks} merged"
     if totals.unsized:
         said += f", {totals.unsized} unsized"
+    if totals.points:
+        said += f", points: {totals.points}"
+        if totals.points_merged:
+            said += f", {totals.points_merged} merged"
+        if totals.points_ready:
+            said += f", {totals.points_ready} ready"
     said += "[/]"
     console.print(said)
     if one.spec:

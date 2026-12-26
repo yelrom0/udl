@@ -1173,7 +1173,14 @@ def _feature_info(**fields: object) -> FeatureInfo:
                 "status": "active",
                 "order": 26,
             },
-            "totals": {"points": 5, "points_merged": 2, "points_ready": 1, "unsized": 1},
+            "totals": {
+                "points": 5,
+                "points_merged": 2,
+                "points_ready": 1,
+                "unsized": 1,
+                "tasks": 3,
+                "tasks_merged": 1,
+            },
             "tasks": [
                 {
                     "project": "udl",
@@ -1292,14 +1299,70 @@ def test_a_feature_without_links_or_notes_says_nothing_of_them() -> None:
     assert "Notes" not in said
 
 
-def test_a_feature_with_no_totals_says_only_the_points() -> None:
-    """A feature whose tasks have no sizes: `points: 0`, and none of the zero parts."""
+def test_a_feature_with_no_tasks_says_only_its_task_count() -> None:
+    """A feature with no tasks: `tasks: 0 of 0 merged`, and no points line at all (45.19)."""
     said = shown_at_80(render.feature, _feature_info(totals={}))
 
     first = said.splitlines()[0]
-    assert "points: 0" in first
-    assert "merged" not in first
+    assert "tasks: 0 of 0 merged" in first
+    assert "points" not in first
     assert "ready" not in first
+    assert "unsized" not in first
+
+
+def test_a_feature_with_no_sized_tasks_has_no_points_and_says_its_tasks() -> None:
+    """(45.19: four tasks, one merged, none sized: tasks and unsized, never `points: 0`.)"""
+    said = shown_at_80(
+        render.feature,
+        _feature_info(totals={"tasks": 4, "tasks_merged": 1, "unsized": 4}),
+    )
+
+    first = said.splitlines()[0]
+    assert "tasks: 1 of 4 merged" in first
+    assert "4 unsized" in first
+    assert "points" not in first
+
+
+def test_a_feature_with_some_unsized_tasks_says_both_the_tasks_and_the_points() -> None:
+    said = shown_at_80(
+        render.feature,
+        _feature_info(
+            totals={
+                "points": 5,
+                "points_merged": 2,
+                "tasks": 4,
+                "tasks_merged": 1,
+                "unsized": 2,
+            }
+        ),
+    )
+
+    first = said.splitlines()[0]
+    assert "tasks: 1 of 4 merged" in first
+    assert "2 unsized" in first
+    assert "points: 5" in first
+
+
+def test_a_feature_whose_tasks_all_have_a_size_says_no_unsized() -> None:
+    said = shown_at_80(
+        render.feature,
+        _feature_info(
+            totals={
+                "points": 8,
+                "points_merged": 3,
+                "points_ready": 5,
+                "tasks": 2,
+                "tasks_merged": 1,
+                "unsized": 0,
+            }
+        ),
+    )
+
+    first = said.splitlines()[0]
+    assert "tasks: 1 of 2 merged" in first
+    assert "points: 8" in first
+    assert "3 merged" in first
+    assert "5 ready" in first
     assert "unsized" not in first
 
 
@@ -1328,12 +1391,16 @@ def test_an_unsized_task_shows_a_dash_and_a_spec_less_one_prints_nothing() -> No
 
 
 def test_a_feature_s_points_are_on_its_own_line() -> None:
-    """What its tasks come to (26.8): the points are read beside the feature's title, so a
-    `features show` still says what a feature is worth without reading every row."""
+    """What its tasks come to (26.8, 45.19): the task count and the points are read beside the
+    feature's title, so a `features show` still says what a feature is worth without reading
+    every row. (At 80 columns the header wraps onto a second line: the first paragraph is the
+    header.)"""
     said = shown_at_80(render.feature, _feature_info())
 
-    first = said.splitlines()[0]
-    assert "points: 5" in first
-    assert "2 merged" in first
-    assert "1 ready" in first
-    assert "1 unsized" in first
+    header = said.split("\n\n", 1)[0].replace("\n", " ")
+    assert "tasks: 1 of 3 merged" in header
+    assert header.index("tasks:") < header.index("points: 5")
+    assert "points: 5" in header
+    assert "2 merged" in header
+    assert "1 ready" in header
+    assert "1 unsized" in header

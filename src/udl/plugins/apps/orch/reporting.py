@@ -47,11 +47,11 @@ from udl.plugins.apps.orch.models import (
     RateInfo,
     RecentTask,
     SeriesPoint,
+    Totals,
     as_shape,
 )
 from udl.plugins.apps.orch.models import Task as Shaped
 from udl.plugins.apps.orch.progress import (
-    DEFAULT_HOURS,
     Card,
     Forecast,
     Load,
@@ -328,19 +328,18 @@ class Reporting:
         A task that is merged or done counts as merged, whatever its history says — an imported
         plan's `[x]` writes no move (27.10's records say so), and it is merged all the same."""
         mine = [task for task in tasks if task.feature == feature.key and task.state != CANCELLED]
-        left = [task for task in mine if task.state not in CLOSED and points_of(task.size)]
+        totals = Totals.of(mine)
         return FeatureProgress(
             key=feature.key,
             title=feature.title,
-            points=sum(points_of(task.size) or 0 for task in mine),
-            merged=sum(
-                points_of(task.size) or 0
-                for task in mine
-                if merged_at(task, history.get(task.id, [])) is not None
-            ),
+            points=totals.points,
+            merged=totals.points_merged,
+            tasks=totals.tasks,
+            tasks_merged=totals.tasks_merged,
+            unsized=totals.unsized,
             forecast=_info(
                 _forecast_of(
-                    left,
+                    mine,
                     rates,
                     spreads,
                     hours_a_day,
@@ -348,9 +347,7 @@ class Reporting:
                     remaining=remaining,
                     now=self._now,
                 )
-            )
-            if left
-            else None,
+            ),
         )
 
     def _model_rows(
@@ -436,12 +433,15 @@ def _forecast_of(
     *,
     remaining: Mapping[UUID, timedelta],
     now: datetime,
-) -> Forecast:
+) -> Forecast | None:
     """`finishes` over the work `tasks` are: each agent's own in queue order, and the tasks
-    nobody has spread over the enabled implementers in name order."""
+    nobody has spread over the enabled implementers in name order. None when there is no
+    forecast to give: nothing is left, no enabled implementer takes the work (none is enabled,
+    or a task is assigned to one that is not), or nobody has worked hours to learn from."""
     enabled = [
         agent for agent in sorted(agents.values(), key=lambda one: one.name) if agent.enabled
     ]
+    names = {agent.name for agent in enabled}
     average = _average_day(hours_a_day, [agent.name for agent in enabled])
     loads: dict[str, list[timedelta]] = {agent.name: [] for agent in enabled}
     unassigned: list[Task] = []
@@ -453,8 +453,11 @@ def _forecast_of(
             unsized += 1
         elif task.assignee is None:
             unassigned.append(task)
+        elif task.assignee not in names:
+            # (Sized work left for an agent that is not switched on: nobody enabled takes it.)
+            return None
         else:
-            loads.setdefault(task.assignee, []).append(_hours_left(task, remaining, rates, agents))
+            loads[task.assignee].append(_hours_left(task, remaining, rates, agents))
     for index, task in enumerate(
         sorted(unassigned, key=lambda one: (one.position is None, one.position or 0, one.key))
     ):
@@ -462,18 +465,23 @@ def _forecast_of(
             loads[enabled[index % len(enabled)].name].append(
                 _hours_left(task, remaining, rates, agents)
             )
-    found = [
-        Load(
-            agent=name,
-            hours=sum(hours, timedelta(0)),
-            hours_a_day=_day_of(name, hours_a_day, average),
-            low=_low_or_high(_model_of(name, agents), spreads, low=True),
-            high=_low_or_high(_model_of(name, agents), spreads, low=False),
+    found: list[Load] = []
+    for name, hours in loads.items():
+        left = sum(hours, timedelta(0))
+        if left <= timedelta(0):
+            continue
+        found.append(
+            Load(
+                agent=name,
+                hours=left,
+                hours_a_day=_day_of(name, hours_a_day, average),
+                low=_low_or_high(_model_of(name, agents), spreads, low=True),
+                high=_low_or_high(_model_of(name, agents), spreads, low=False),
+            )
         )
-        for name, hours in loads.items()
-        if hours
-    ]
     forecast = finishes(found, now=now)
+    if forecast is None:
+        return None
     return Forecast(
         likely=forecast.likely, early=forecast.early, late=forecast.late, unsized=unsized
     )
@@ -531,12 +539,12 @@ def _rate_for(
 
 
 def _day_of(name: str, hours_a_day: Mapping[str, float], average: float) -> float:
-    """An agent's hours a day: its own when it has worked lately, else the project's average,
-    else `DEFAULT_HOURS`."""
+    """An agent's hours a day: its own when it has worked lately, else the project's average
+    (0.0 when nobody has worked lately: there is no forecast to give)."""
     own = hours_a_day.get(name, 0.0)
     if own >= FEWEST:
         return own
-    return average if average >= FEWEST else DEFAULT_HOURS
+    return average if average >= FEWEST else 0.0
 
 
 def _average_day(hours_a_day: Mapping[str, float], names: Sequence[str]) -> float:
@@ -552,8 +560,10 @@ def _low_or_high(model: str | None, spreads: Spreads, *, low: bool) -> float:
     return found[0 if low else 1] if found is not None else 1.0
 
 
-def _info(found: Forecast) -> ForecastInfo:
-    """`found` as the shape a page reads."""
+def _info(found: Forecast | None) -> ForecastInfo | None:
+    """`found` as the shape a page reads (None: there is no forecast)."""
+    if found is None:
+        return None
     return ForecastInfo(
         likely=found.likely, early=found.early, late=found.late, unsized=found.unsized
     )

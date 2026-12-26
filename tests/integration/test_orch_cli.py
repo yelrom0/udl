@@ -313,6 +313,7 @@ async def test_the_cli_sizes_a_task_and_shows_the_totals(tmp_path: Path) -> None
     assert json.loads(sized.stdout)["points"] == 5
     assert shown.exit_code == 0, shown.output
     assert "Size" in shown.stdout
+    assert "tasks: 0 of 1 merged" in shown.stdout
     assert "points: 5" in shown.stdout
     # (The task's own row: `26.2` and its size on one line of the table.)
     assert re.search(r"^.*\b26\.2\b.*\bL\b.*$", shown.stdout, re.MULTILINE)
@@ -322,6 +323,8 @@ async def test_the_cli_sizes_a_task_and_shows_the_totals(tmp_path: Path) -> None
         "points_merged": 0,
         "points_ready": 0,
         "unsized": 0,
+        "tasks": 1,
+        "tasks_merged": 0,
     }
 
 

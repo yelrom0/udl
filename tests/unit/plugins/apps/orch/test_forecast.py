@@ -85,6 +85,7 @@ def test_an_agent_finishes_after_its_hours_at_its_own_day() -> None:
 
     found = finishes(loads, now=NOW)
 
+    assert found is not None
     assert found.likely == NOW + timedelta(days=2)
     assert (found.early, found.late) == (found.likely, found.likely)
     assert found.unsized == 0
@@ -100,6 +101,7 @@ def test_the_early_day_is_the_last_agent_s_early_one() -> None:
 
     found = finishes(loads, now=NOW)
 
+    assert found is not None
     assert found.early == NOW + timedelta(days=1, hours=12)  # (deepseek-b's, not a's 2 hours)
     assert found.likely == NOW + timedelta(days=2)
 
@@ -112,6 +114,7 @@ def test_the_last_agent_to_finish_is_the_likely_day() -> None:
 
     found = finishes(loads, now=NOW)
 
+    assert found is not None
     assert found.likely == NOW + timedelta(days=3)
 
 
@@ -120,6 +123,7 @@ def test_the_spread_makes_the_early_and_late_days() -> None:
 
     found = finishes(loads, now=NOW)
 
+    assert found is not None
     assert found.early == NOW + timedelta(days=1)
     assert found.likely == NOW + timedelta(days=2)
     assert found.late == NOW + timedelta(days=4)
@@ -132,21 +136,54 @@ def test_an_idle_agent_s_hours_a_day_is_the_project_s() -> None:
 
     found = finishes(loads, now=NOW)
 
+    assert found is not None
     assert found.likely == NOW + timedelta(days=2)
 
 
-def test_no_work_at_all_is_done_now() -> None:
-    found = finishes([], now=NOW)
-
-    assert (found.early, found.likely, found.late) == (NOW, NOW, NOW)
+def test_no_work_at_all_has_no_forecast() -> None:
+    assert finishes([], now=NOW) is None
 
 
-def test_a_forecast_never_ends_before_now() -> None:
-    loads = [Load(agent="a", hours=timedelta(hours=-5), hours_a_day=8, low=0.5, high=1.5)]
+def test_a_load_with_nothing_left_has_no_forecast() -> None:
+    loads = [Load(agent="a", hours=timedelta(0), hours_a_day=8, low=1.0, high=1.0)]
+
+    assert finishes(loads, now=NOW) is None
+
+
+def test_a_load_with_nothing_left_does_not_decide_the_others() -> None:
+    loads = [
+        Load(agent="a", hours=timedelta(0), hours_a_day=0.0, low=1.0, high=1.0),
+        Load(agent="b", hours=timedelta(hours=8), hours_a_day=8, low=1.0, high=1.0),
+    ]
 
     found = finishes(loads, now=NOW)
 
-    assert NOW <= found.early <= found.likely <= found.late
+    assert found is not None
+    assert found.likely == NOW + timedelta(days=1)
+
+
+def test_a_load_with_no_hours_a_day_has_no_forecast() -> None:
+    """(A day of zero hours is not a day of no days: nobody has worked hours to learn from.)"""
+    loads = [Load(agent="a", hours=timedelta(hours=8), hours_a_day=0.0, low=1.0, high=1.0)]
+
+    assert finishes(loads, now=NOW) is None
+
+
+def test_one_load_that_cannot_be_told_has_no_forecast() -> None:
+    """(With several loads the last one decides, so one whose day is unknown makes the whole
+    forecast unknown.)"""
+    loads = [
+        Load(agent="a", hours=timedelta(hours=8), hours_a_day=8, low=1.0, high=1.0),
+        Load(agent="b", hours=timedelta(hours=16), hours_a_day=0.0, low=1.0, high=1.0),
+    ]
+
+    assert finishes(loads, now=NOW) is None
+
+
+def test_negative_hours_left_have_no_forecast() -> None:
+    loads = [Load(agent="a", hours=timedelta(hours=-5), hours_a_day=8, low=0.5, high=1.5)]
+
+    assert finishes(loads, now=NOW) is None
 
 
 @given(
@@ -159,11 +196,17 @@ def test_a_forecast_never_ends_before_now() -> None:
             low=st.floats(min_value=0.0, max_value=2.0, allow_nan=False),
             high=st.floats(min_value=1.0, max_value=5.0, allow_nan=False),
         ),
+        min_size=1,
         max_size=5,
     )
 )
 def test_a_forecast_never_ends_before_now_and_its_range_holds(loads: list[Load]) -> None:
-    """(The card's property: a forecast never ends before `now`, and `early ≤ likely ≤ late`.)"""
+    """(The card's property: a forecast never ends before `now`, and `early ≤ likely ≤ late`; with
+    nothing left to do there is no forecast.)"""
     found = finishes(loads, now=NOW)
 
+    if all(one.hours <= timedelta(0) for one in loads):
+        assert found is None
+        return
+    assert found is not None
     assert NOW <= found.early <= found.likely <= found.late
