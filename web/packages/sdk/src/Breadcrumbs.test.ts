@@ -9,6 +9,7 @@ const context = {
 	navigate: () => {},
 	lastAddress: () => null,
 	cameFrom: () => null,
+	remember: () => {},
 	setNavCount: () => {},
 	toast: () => {},
 	confirm: async () => true,
@@ -75,8 +76,14 @@ describe("Breadcrumbs", () => {
 			crumbs: [{ label: "Inbox", href: "/ui/p/orch/inbox" }, { label: "Q&A" }],
 		});
 		expect(target.querySelectorAll("[class]")).toHaveLength(0);
+		const list = target.querySelector("ul");
+		expect(list).not.toBeNull();
+		expect([...(list?.children ?? [])].every((child) => child.tagName === "LI")).toBe(true);
 		const separators = [...target.querySelectorAll('[aria-hidden="true"]')];
 		expect(separators.map((one) => one.textContent)).toEqual(["›", "›"]);
+		for (const separator of separators) {
+			expect(separator.parentElement?.tagName).toBe("LI");
+		}
 		for (const separator of separators) {
 			const style = (separator as HTMLElement).style;
 			expect(style.marginLeft).not.toBe("");

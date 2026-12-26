@@ -34,6 +34,7 @@ from udl.plugins.runners.base import SessionRef
 # reason here, so a new operation cannot quietly say nothing.
 EXCEPTIONS: Final[dict[str, str]] = {
     "orch_chat_start": "a chat with a person's own harness is the workspace's; the host starts it",
+    "orch_report": "a report is about its project; the agent and session only say who wrote it",
 }
 
 _RESOURCE_FIELDS: Final = frozenset(

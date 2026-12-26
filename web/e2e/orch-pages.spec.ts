@@ -150,9 +150,9 @@ test("a feature's page draws its tasks, and a task's title and breadcrumbs reach
 		.locator("nav[aria-label='Breadcrumb'] li");
 	await expect(crumbs).toHaveCount(4);
 	await expect(crumbs.nth(0)).toHaveText("Inbox");
-	await expect(crumbs.nth(1)).toHaveText("udl");
-	await expect(crumbs.nth(2)).toHaveText(`Feature ${feature} Screens`);
-	await expect(crumbs.nth(3)).toHaveText(`Task ${first} The first thing`);
+	await expect(crumbs.nth(1)).toHaveText("›udl");
+	await expect(crumbs.nth(2)).toHaveText(`›Feature ${feature} Screens`);
+	await expect(crumbs.nth(3)).toHaveText(`›Task ${first} The first thing`);
 	await expect(crumbs.nth(3).locator("a")).toHaveCount(0);
 
 	// (The feature, one step up.)

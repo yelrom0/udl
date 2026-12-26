@@ -23,13 +23,17 @@ Element.prototype.setAttribute = function (name, value) {
 };
 const { init } = await import("/api-docs/redoc.standalone.js");
 
+const fontFamily =
+	getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim() ||
+	getComputedStyle(document.body).fontFamily;
+
 init(
 	"/openapi.json",
 	{
 		disableTelemetry: true,
 		theme: {
 			typography: {
-				fontFamily: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+				fontFamily,
 				code: {
 					fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
 				},
