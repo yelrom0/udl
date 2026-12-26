@@ -11,6 +11,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { ConfirmHost } from "../components/ConfirmHost";
 import { Logo } from "../components/Logo";
 import { useSession } from "../stores/session";
+import { basePath } from "../workspace";
 import {
 	answerDeviceSignIn,
 	type DeviceSignInInspect,
@@ -219,7 +220,7 @@ export function AnotherDevicePage() {
 				<p>Sign in to udl on this device first, then type the code here or scan the link again.</p>
 				<Link
 					to="/login"
-					search={{ next: "/ui/another-device" }}
+					search={{ next: `${basePath()}/another-device` }}
 					className="btn btn-primary mt-4 w-full"
 				>
 					Sign in
