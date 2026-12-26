@@ -43,6 +43,12 @@ POWERS: Final = {
     "agent-answers": ("orch_answer",),
     "agent-reviews": ("orch_review_task",),
     "agent-plans": ("orch_set_task", "orch_split_task"),
+    "agent-makes-agents": (
+        "orch_set_agent",
+        "orch_pause_agent",
+        "orch_resume_agent",
+        "orch_delete_agent",
+    ),
 }
 
 
@@ -52,7 +58,7 @@ async def test_access_and_manages_agree_with_each_other() -> None:
     worker = Agent(name="a", title="A", runner="fake", access=["agent-worker"])
     assert worker.powers() == ManagerPowers()
     planner = Agent(name="b", title="B", runner="fake", access=["agent-supervisor", "agent-plans"])
-    assert planner.powers() == ManagerPowers(plan=True)
+    assert planner.powers() == ManagerPowers(plan=True, agents=True)
     assert powers_for_access(["agent-assigns"]).assign
     old = Agent(
         name="c",
@@ -61,7 +67,7 @@ async def test_access_and_manages_agree_with_each_other() -> None:
         role=AgentRole.MANAGER,
         manages=ManagerPowers(review=True),
     )
-    assert old.powers() == ManagerPowers(review=True)
+    assert old.powers() == ManagerPowers(review=True, agents=True)
 
 
 def test_the_agent_roles_are_built_in_roles() -> None:
@@ -72,6 +78,7 @@ def test_the_agent_roles_are_built_in_roles() -> None:
         "agent-answers",
         "agent-reviews",
         "agent-plans",
+        "agent-makes-agents",
         "agent-reviewer",
     ):
         assert name in BUILT_IN_ROLES, name
@@ -108,6 +115,7 @@ def test_an_agent_never_has_an_admin_permission() -> None:
         "agent-answers",
         "agent-reviews",
         "agent-plans",
+        "agent-makes-agents",
         "agent-reviewer",
     ):
         statements = workspace_statements(role)
@@ -125,7 +133,7 @@ def test_the_new_agent_roles_match_the_old_table_operation_by_operation() -> Non
 
     ops = list(OperationRegistry.discover(PluginRegistry.discover(builtin_only=True)))
     powers_cases = [None, ManagerPowers()]
-    for power in ("assign", "answer", "review", "plan"):
+    for power in ("assign", "answer", "review", "plan", "agents"):
         powers_cases.append(ManagerPowers(**{power: True}))
     for role in AgentRole:
         for powers in powers_cases:
@@ -148,13 +156,18 @@ def test_the_new_agent_roles_match_the_old_table_operation_by_operation() -> Non
                         switched |= frozenset(POWERS["agent-reviews"])
                     if powers.plan:
                         switched |= frozenset(POWERS["agent-plans"])
+                    if powers.agents:
+                        switched |= frozenset(POWERS["agent-makes-agents"])
+                new_agent_ops = set(POWERS["agent-makes-agents"])
                 old = (
                     op.name in old_set
                     or (role is AgentRole.MANAGER and op.name in switched)
+                    or (role is AgentRole.MANAGER and op.name in new_agent_ops)
                     or (
                         role is AgentRole.REVIEWER
                         and op.name.startswith("orch_")
                         and not op.hints.admin
+                        and op.name not in new_agent_ops
                     )
                 )
                 new = agent_allowed(role, op.name, admin=op.hints.admin, powers=powers)
