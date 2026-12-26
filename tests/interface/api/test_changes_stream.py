@@ -10,24 +10,41 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 # Package Imports
 import pytest
 from fastapi import FastAPI
+from pydantic import SecretStr
 from starlette.types import Message
 
 # Local Imports
 from support.interfaces import Harness
 from support.tasks import held
-from udl.config import APISettings, AutomationsSettings
+from udl.config import APISettings, AutomationsSettings, WebSettings
 from udl.db.changes import ChangeNotice
-from udl.db.models import DownloadRecord, Site
+from udl.db.models import DownloadRecord, Site, utcnow
+from udl.db.records import RecordQuery
+from udl.hub.config import HubSettings
+from udl.hub.records import Workspace
 from udl.interfaces.api.app import create_app
+from udl.people.policy import Statement
+from udl.people.records import (
+    CustomRole,
+    Membership,
+    PersonSession,
+    Role,
+    RoleBinding,
+    User,
+    UserStatus,
+)
+from udl.people.tokens import AccessTokens
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import Counter, Project, Task
-from udl.plugins.registry import APPS
+from udl.plugins.databases.sqlite import SQLitePlugin
+from udl.plugins.registry import APPS, DATABASES
 
 
 @pytest.fixture
@@ -173,3 +190,254 @@ async def test_a_lagged_reader_gets_the_lagged_marker(
     heard = await stream(app, 1, happen)
 
     assert heard == [{"event": "lagged", "data": {"lagged": True}}]
+
+
+# --- who hears what, through the stream itself ---
+
+KEY = "s3cret"
+
+
+def _hub_settings(tmp_path: Path) -> HubSettings:
+    return HubSettings.model_validate(
+        {
+            "enabled": True,
+            "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
+            "workspace_db": f"sqlite:///{tmp_path / 'workspaces' / '{workspace}.db'}",
+            "public_url": "http://localhost:8765",
+        }
+    )
+
+
+@pytest.fixture
+async def hub_app(tmp_path: Path) -> AsyncIterator[tuple[FastAPI, Any]]:
+    made_harness = Harness(
+        tmp_path,
+        api=APISettings(api_key=SecretStr(KEY)),
+        hub=_hub_settings(tmp_path),
+        web=WebSettings(enabled=True),
+        automations=AutomationsSettings(enabled=False, scripts_dir=tmp_path / "scripts"),
+    )
+    made_harness.registry.register(DATABASES, SQLitePlugin)
+    made_harness.registry.register(APPS, Orch)
+    made = create_app(made_harness.settings, make_service=made_harness.service)
+    async with held(made.router.lifespan_context(made)):
+        hub = made.state.workspace_services.hub
+        await hub.upsert_record(Workspace(name="default"))
+        yield made, hub
+
+
+async def token_for(hub: Any, handle: str) -> str:
+    issued = await AccessTokens(hub).issue(handle, "test", scopes=("read", "write"))
+    return str(issued.token)
+
+
+async def listen_many(
+    app: FastAPI,
+    tokens: list[str],
+    then: Any,
+    *,
+    counts: list[int | None] | None = None,
+    settle: float = 0.4,
+) -> list[list[dict[str, Any]]]:
+    """Open /events/stream for each token, run `then`, and collect what each arrived."""
+    body: list[list[bytes]] = [[] for _ in tokens]
+    events: list[list[dict[str, Any]]] = [[] for _ in tokens]
+    gone = [asyncio.Event() for _ in tokens]
+    started = [asyncio.Event() for _ in tokens]
+    status: list[list[int]] = [[] for _ in tokens]
+    serving: list[asyncio.Task[None]] = []
+
+    for index, token in enumerate(tokens):
+
+        async def receive(gone: asyncio.Event = gone[index]) -> Message:
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(
+            message: Message,
+            index: int = index,
+            started: asyncio.Event = started[index],
+        ) -> None:
+            if message["type"] == "http.response.start":
+                status[index].append(int(message["status"]))
+                started.set()
+            elif message["type"] == "http.response.body":
+                body[index].append(message.get("body", b""))
+                events[index][:] = _sse(b"".join(body[index]).decode())
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/events/stream",
+            "raw_path": b"/events/stream",
+            "query_string": b"",
+            "headers": [
+                (b"host", b"127.0.0.1:8765"),
+                (b"authorization", f"Bearer {token}".encode()),
+            ],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 8765),
+        }
+        serving.append(asyncio.create_task(app(scope, receive, send)))
+
+    for one in started:
+        await asyncio.wait_for(one.wait(), 2)
+    assert all(one == [200] for one in status), status
+    await asyncio.sleep(0.05)
+    await then()
+    wanted = counts if counts is not None else [None] * len(tokens)
+    if any(one is not None for one in wanted):
+        deadline = asyncio.get_running_loop().time() + 2
+        while asyncio.get_running_loop().time() < deadline:
+            if all(want is None or len(events[i]) >= want for i, want in enumerate(wanted)):
+                break
+            await asyncio.sleep(0.01)
+    if all(one is None for one in wanted):
+        await asyncio.sleep(settle)
+    for one in gone:
+        one.set()
+    await asyncio.wait_for(asyncio.gather(*serving), 2)
+    return events
+
+
+async def listen(
+    app: FastAPI,
+    token: str,
+    then: Any,
+    *,
+    count: int | None = None,
+    settle: float = 0.4,
+) -> list[dict[str, Any]]:
+    return (await listen_many(app, [token], then, counts=[count], settle=settle))[0]
+
+
+async def _make_watcher(
+    hub: Any,
+    handle: str,
+    *,
+    permissions: tuple[tuple[str, str], ...],
+    role_name: str,
+) -> str:
+    await hub.upsert_record(
+        User(
+            handle=handle,
+            display_name=handle.title(),
+            email=f"{handle}@example.com",
+            status=UserStatus.ACTIVE,
+        )
+    )
+    await hub.upsert_record(Membership(user=handle, workspace="default", role=Role.GUEST))
+    await hub.upsert_record(
+        CustomRole(
+            workspace="default",
+            name=role_name,
+            statements=[
+                Statement(effect="allow", permissions=(permission,), resources=(resource,))
+                for permission, resource in permissions
+            ],
+        )
+    )
+    await hub.upsert_record(
+        RoleBinding(workspace="default", subject=f"user:{handle}", role=role_name)
+    )
+    return await token_for(hub, handle)
+
+
+async def test_somebody_without_the_right_hears_nothing_through_the_stream(
+    hub_app: tuple[FastAPI, Any],
+) -> None:
+    app, hub = hub_app
+    token = await _make_watcher(
+        hub,
+        "nora",
+        permissions=(("events.read", "workspace"),),
+        role_name="event-listener",
+    )
+    service = await app.state.workspace_services.get("default")
+    await service.db.upsert_record(Project(name="P", title="Project"))
+
+    async def happen() -> None:
+        await service.db.upsert_record(Task(project="P", feature="F", key="T", title="Task"))
+
+    heard = await listen(app, token, happen)
+    assert heard == []
+
+
+async def test_a_person_hears_their_own_session_and_token_only(
+    hub_app: tuple[FastAPI, Any],
+) -> None:
+    app, hub = hub_app
+    for handle in ("alice", "bob"):
+        await hub.upsert_record(
+            User(
+                handle=handle,
+                display_name=handle.title(),
+                email=f"{handle}@example.com",
+                status=UserStatus.ACTIVE,
+            )
+        )
+        await hub.upsert_record(Membership(user=handle, workspace="default", role=Role.MEMBER))
+    alice_token = await token_for(hub, "alice")
+    bob_token = await token_for(hub, "bob")
+    alice = await hub.list_records(User, RecordQuery(where={"handle": "alice"}))
+    assert alice
+    now = utcnow()
+
+    async def happen() -> None:
+        await hub.upsert_record(
+            PersonSession(
+                user="alice",
+                user_id=alice[0].id,
+                token_hash="a" * 64,
+                expires_at=now + timedelta(hours=1),
+                last_seen_at=now,
+            )
+        )
+        await AccessTokens(hub).issue("alice", "second", scopes=("read",))
+
+    alice_heard, bob_heard = await listen_many(
+        app, [alice_token, bob_token], happen, counts=[2, None], settle=0.3
+    )
+    assert sorted(one["data"]["kind"] for one in alice_heard) == [
+        "access_token",
+        "person_session",
+    ]
+    assert [one["event"] for one in alice_heard] == ["udl.changed", "udl.changed"]
+    assert bob_heard == []
+
+
+async def test_a_right_taken_away_stops_notices_after_the_cache_expires(
+    hub_app: tuple[FastAPI, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, hub = hub_app
+    from udl.interfaces.api.routes import events as events_route
+
+    assert events_route.RIGHTS_CACHE_SECONDS <= 5.0
+    monkeypatch.setattr(events_route, "RIGHTS_CACHE_SECONDS", 0.05)
+    token = await _make_watcher(
+        hub,
+        "rita",
+        permissions=(
+            ("events.read", "workspace"),
+            ("orch.read", "project:P"),
+        ),
+        role_name="project-reader",
+    )
+    service = await app.state.workspace_services.get("default")
+    await service.db.upsert_record(Project(name="P", title="Project"))
+    binding = (await hub.list_records(RoleBinding, RecordQuery(where={"subject": "user:rita"})))[0]
+
+    async def happen() -> None:
+        await service.db.upsert_record(Task(project="P", feature="F", key="T1", title="One"))
+        await asyncio.sleep(0.25)
+        await hub.delete_record(RoleBinding, binding.id)
+        await asyncio.sleep(0.15)
+        await service.db.upsert_record(Task(project="P", feature="F", key="T2", title="Two"))
+
+    heard = await listen(app, token, happen, count=1, settle=0.3)
+    assert [one["data"] for one in heard if one["event"] == "udl.changed"] == [
+        {"workspace": "default", "kind": "orch_task", "resource": "feature:P/F"}
+    ]

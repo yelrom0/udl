@@ -1,0 +1,106 @@
+import { type Browser, expect, type Page, test } from "@playwright/test";
+import { gotoWorkspace, SIGNED_IN, unique } from "./helpers";
+
+/**
+ * 45.30: two browsers on one udl see each other's changes without a reload. One finishes a
+ * to-do; the other's page loses it and the header's bell goes down by one.
+ */
+
+async function call(page: Page, name: string, body: object): Promise<unknown> {
+	const answer = await page.request.post(`/plugins/orch/${name}`, {
+		headers: { "X-UDL-CSRF": "1", Origin: new URL(page.url()).origin },
+		data: body,
+	});
+	expect(answer.ok(), `${name} answered ${answer.status()}: ${await answer.text()}`).toBe(true);
+	return await answer.json();
+}
+
+function bell(page: Page) {
+	return page.getByRole("button", { name: /thing(s)? wait(s)? on you|Nothing waits on you/ });
+}
+
+async function bellCount(page: Page): Promise<number> {
+	const label = (await bell(page).getAttribute("aria-label")) ?? "";
+	const found = label.match(/^(\d+)/);
+	return found === null ? 0 : Number(found[1]);
+}
+
+async function openSecond(browser: Browser): Promise<{ page: Page; close: () => Promise<void> }> {
+	const context = await browser.newContext({ storageState: SIGNED_IN });
+	const page = await context.newPage();
+	return { page, close: () => context.close() };
+}
+
+async function seeded(
+	page: Page,
+	testInfo: { project: { name: string } },
+): Promise<{
+	project: string;
+	key: string;
+}> {
+	await gotoWorkspace(page, "/ui/");
+	const project = unique(`live${testInfo.project.name}`);
+	await call(page, "set_project", { name: project, title: `Live ${testInfo.project.name}` });
+	const made = (await call(page, "set_action", {
+		project,
+		title: `Finish this (${testInfo.project.name})`,
+		text: "A to-do both browsers see.",
+		when: "now",
+	})) as { key?: string };
+	const key = made.key ?? "";
+	expect(key, "the to-do has a key").toBeTruthy();
+	return { project, key };
+}
+
+test("a to-do finished in one browser leaves the other's page and bell without a reload", async ({
+	page,
+	browser,
+}, testInfo) => {
+	const { project, key } = await seeded(page, testInfo);
+	const second = await openSecond(browser);
+	try {
+		await gotoWorkspace(page, `/ui/p/orch/actions?project=${project}`);
+		await gotoWorkspace(second.page, `/ui/p/orch/actions?project=${project}`);
+		await expect(page.locator(`#${key}`)).toBeVisible();
+		await expect(second.page.locator(`#${key}`)).toBeVisible();
+
+		const before = await bellCount(second.page);
+		expect(before).toBeGreaterThanOrEqual(1);
+
+		const row = page.locator(`#${key}`);
+		await row.getByLabel(`Result for ${key}`).fill("Done in the first browser");
+		await row.getByRole("button", { name: "Done" }).click();
+		await expect(page.locator(`#${key}`)).toHaveCount(0, { timeout: 15_000 });
+
+		// (The other browser's page is not reloaded: its own row leaves and the bell goes down.)
+		await expect(second.page.locator(`#${key}`)).toHaveCount(0, { timeout: 15_000 });
+		await expect.poll(() => bellCount(second.page), { timeout: 15_000 }).toBe(before - 1);
+	} finally {
+		await second.close();
+	}
+});
+
+test("after the second browser's connection is cut it catches up without a reload", async ({
+	page,
+	browser,
+}, testInfo) => {
+	const { project, key } = await seeded(page, testInfo);
+	const second = await openSecond(browser);
+	try {
+		await gotoWorkspace(page, `/ui/p/orch/actions?project=${project}`);
+		await gotoWorkspace(second.page, `/ui/p/orch/actions?project=${project}`);
+		await expect(page.locator(`#${key}`)).toBeVisible();
+		await expect(second.page.locator(`#${key}`)).toBeVisible();
+
+		await second.page.context().setOffline(true);
+		const row = page.locator(`#${key}`);
+		await row.getByLabel(`Result for ${key}`).fill("Done while the other was offline");
+		await row.getByRole("button", { name: "Done" }).click();
+		await expect(page.locator(`#${key}`)).toHaveCount(0, { timeout: 15_000 });
+
+		await second.page.context().setOffline(false);
+		await expect(second.page.locator(`#${key}`)).toHaveCount(0, { timeout: 20_000 });
+	} finally {
+		await second.close();
+	}
+});

@@ -275,19 +275,22 @@ async def test_a_write_after_the_listener_started_is_not_lost() -> None:
 async def test_the_last_write_time_wins_when_a_notice_is_already_waiting() -> None:
     feed = ChangeFeed(coalesce=0.05)
     notice = ChangeNotice(workspace="default", kind="orch_task", resource="feature:P/F")
-    listener = asyncio.create_task(_collect(feed))
+    heard: list[ChangeNotice] = []
+
+    async def listen() -> None:
+        async for one in feed.notices():
+            heard.append(one)
+
+    listener = asyncio.create_task(listen())
     await asyncio.sleep(0)
     # (A delivered, then B of the same record while A is waiting in the listener's queue.)
-    feed._enqueue(1.0, notice)
-    feed._enqueue(2.0, notice)
+    base = asyncio.get_running_loop().time()
+    feed._enqueue(base + 10, notice)
+    feed._enqueue(base + 20, notice)
+    await asyncio.sleep(0.01)
     feed.close()
     await asyncio.wait_for(listener, 1)
-    assert feed.is_closed
-
-
-async def _collect(feed: ChangeFeed) -> None:
-    async for _ in feed.notices():
-        pass
+    assert heard == [notice]
 
 
 def test_drawn_kinds_are_cached_per_registry_and_refreshed_on_register(
@@ -321,3 +324,45 @@ def test_hub_workspace_is_not_a_valid_workspace_name() -> None:
     from udl.hub.records import WORKSPACE_NAME_PATTERN
 
     assert re.fullmatch(WORKSPACE_NAME_PATTERN, HUB_WORKSPACE) is None
+
+
+async def test_twenty_pages_do_not_slow_two_hundred_saves() -> None:
+    """45.30: 20 open pages (each reading on a notice) and 200 writes stay quick and read little."""
+    import time
+
+    from udl.db.records import RecordQuery
+    from udl.plugins.apps.orch.records import Feature, Task
+
+    manager = make_manager()
+    await manager.connect()
+    await manager.upsert_record(Project(name="P", title="Project"))
+    await manager.upsert_record(Feature(project="P", key="F", title="Feature"))
+
+    async def writes(start: int) -> float:
+        began = time.perf_counter()
+        for index in range(start, start + 200):
+            await manager.upsert_record(
+                Task(project="P", feature="F", key=f"T{index}", title=f"Task {index}")
+            )
+        return time.perf_counter() - began
+
+    without = await writes(0)
+    await asyncio.sleep(0.25)
+
+    reads = {"n": 0}
+
+    async def page() -> None:
+        async for _ in manager.changes.notices():
+            reads["n"] += 1
+            await manager.list_records(Task, RecordQuery(where={"feature": "F"}))
+
+    pages = [asyncio.create_task(page()) for _ in range(20)]
+    await asyncio.sleep(0.05)
+    with_pages = await writes(200)
+    await asyncio.sleep(0.3)
+    manager.changes.close()
+    await asyncio.wait_for(asyncio.gather(*pages), 2)
+    await manager.close()
+
+    assert reads["n"] <= 40, reads
+    assert with_pages < max(without * 5, 0.5), (without, with_pages)
