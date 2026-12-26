@@ -20,6 +20,7 @@ from udl.plugins.apps.orch.references import (
     parse_branch,
     parse_commit,
     parse_file,
+    parse_key,
     parse_number,
     plain_summary,
     progress_words,
@@ -110,6 +111,28 @@ def test_a_udl_url_names_a_kind_a_project_and_a_key(
     given: str, want: tuple[str, str, str] | None
 ) -> None:
     assert canonical_udl(given) == want
+
+
+@pytest.mark.parametrize(
+    ("given", "want"),
+    [
+        ("45.22", ("task", "45.22")),
+        ("F-1.1", ("task", "F-1.1")),
+        ("45", ("feature", "45")),
+        ("F-1", ("feature", "F-1")),
+        ("Q-2", ("question", "Q-2")),
+        ("A-3", ("action", "A-3")),
+        ("#254", None),
+        ("udl:task/udl/45.22", None),
+        ("Q-", None),
+        ("45.22.1", None),
+        ("not a key", None),
+    ],
+)
+def test_a_bare_key_names_a_kind_and_its_key(
+    given: str, want: tuple[str, str] | None
+) -> None:
+    assert parse_key(given) == want
 
 
 @pytest.mark.parametrize(

@@ -127,8 +127,11 @@ async def test_each_reference_in_a_text_is_resolved_in_order(
     asked = [
         "F-1.1",
         "udl:feature/udl/F-1",
+        "F-1",
         "udl:question/udl/Q-1",
+        "Q-1",
         "udl:action/udl/A-1",
+        "A-1",
         "udl:agent/deepseek-a",
         "https://github.com/acme/widgets/pull/7",
         "https://github.com/acme/widgets/issues/12",
@@ -163,6 +166,7 @@ async def test_each_reference_in_a_text_is_resolved_in_order(
         "udl:feature/udl/F-1",
     )
     assert feature.summary == "Build it"
+    assert by_ref["F-1"] == feature.model_copy(update={"ref": "F-1"})
     question = by_ref["udl:question/udl/Q-1"]
     assert (question.kind, question.key, question.title, question.url) == (
         "question",
@@ -171,6 +175,7 @@ async def test_each_reference_in_a_text_is_resolved_in_order(
         "udl:question/udl/Q-1",
     )
     assert question.summary == "Which one?"
+    assert by_ref["Q-1"] == question.model_copy(update={"ref": "Q-1"})
     action = by_ref["udl:action/udl/A-1"]
     assert (action.kind, action.key, action.title, action.url) == (
         "action",
@@ -179,6 +184,7 @@ async def test_each_reference_in_a_text_is_resolved_in_order(
         "udl:action/udl/A-1",
     )
     assert action.summary == "The key"
+    assert by_ref["A-1"] == action.model_copy(update={"ref": "A-1"})
     agent = by_ref["udl:agent/deepseek-a"]
     assert (agent.kind, agent.key, agent.title, agent.url, agent.project) == (
         "agent",
@@ -292,3 +298,18 @@ async def test_a_bare_key_is_a_task_and_a_file_address_can_be_a_github_url(
     assert answer.refs[1].url == (
         "https://github.com/acme/widgets/blob/main/src/udl/hub/app.py#L10"
     )
+
+
+async def test_a_bare_number_is_a_feature_key(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, _fake = references_service
+    await FeatureRecords(AppRecords(service.db)).save_feature(
+        Feature(project="udl", key="45", title="A numbered feature")
+    )
+
+    answer = await service.call("orch_references", {"project": "udl", "refs": ["45"]})
+
+    assert [(one.ref, one.kind, one.key, one.title, one.url) for one in answer.refs] == [
+        ("45", "feature", "45", "A numbered feature", "udl:feature/udl/45")
+    ]

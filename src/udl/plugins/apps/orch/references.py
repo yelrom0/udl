@@ -36,6 +36,7 @@ __all__ = [
     "parse_branch",
     "parse_commit",
     "parse_file",
+    "parse_key",
     "parse_number",
     "parse_task_key",
     "plain_summary",
@@ -56,6 +57,9 @@ _TASK_KEY: Final = re.compile(r"^(?:[A-Z][A-Z0-9_]*-[0-9]+(?:\.[0-9]+)+|[0-9]{2,
 _SCHEME: Final = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 _FILE: Final = re.compile(r"^[^\s]+/[^\s]*$")
 _COMMIT: Final = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_FEATURE_KEY: Final = re.compile(r"^(?:F-[1-9][0-9]*|[0-9]+)$")
+_QUESTION_KEY: Final = re.compile(r"^Q-[1-9][0-9]*$")
+_ACTION_KEY: Final = re.compile(r"^A-[1-9][0-9]*$")
 _LINES: Final = re.compile(r"^L?(\d+)(?:-L?(\d+))?$")
 _COLON_LINES: Final = re.compile(r":(\d+)(?:-(\d+))?$")
 BRANCH_PREFIXES: Final = ("feat/", "fix/", "test/", "docs/", "chore/", "refactor/", "release/")
@@ -188,6 +192,20 @@ def parse_task_key(text: str) -> str | None:
     """`text` as a task key (`F-1.1`, `45.22`), or None when it is not one."""
     value = text.strip()
     return value if _TASK_KEY.match(value) is not None else None
+
+
+def parse_key(text: str) -> tuple[str, str] | None:
+    """`text` as a udl key of its kind: a task, a feature, a question or an action."""
+    value = text.strip()
+    if parse_task_key(value) is not None:
+        return "task", value
+    if _QUESTION_KEY.match(value) is not None:
+        return "question", value
+    if _ACTION_KEY.match(value) is not None:
+        return "action", value
+    if _FEATURE_KEY.match(value) is not None:
+        return "feature", value
+    return None
 
 
 class _Answer(BaseModel):

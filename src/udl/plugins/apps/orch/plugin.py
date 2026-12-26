@@ -353,8 +353,8 @@ from udl.plugins.apps.orch.references import (
     parse_branch,
     parse_commit,
     parse_file,
+    parse_key,
     parse_number,
-    parse_task_key,
     plain_summary,
 )
 from udl.plugins.apps.orch.reporting import Reporting
@@ -4737,11 +4737,10 @@ class Orch(AppPlugin[OrchSettings]):
             if repo is None:
                 return None
             return await self._github_number_reference(ref, repo, number, service=service)
-        key = parse_task_key(ref)
+        key = parse_key(ref)
         if key is not None:
-            return await self._udl_reference(
-                ref, ("task", project, key), project=project, read=read
-            )
+            kind, name = key
+            return await self._udl_reference(ref, (kind, project, name), project=project, read=read)
         branch = parse_branch(ref)
         if branch is not None:
             if repo is None:
