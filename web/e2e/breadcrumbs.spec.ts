@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { gotoWorkspace, SIGNED_IN } from "./helpers";
 
@@ -79,11 +80,12 @@ async function expectSigns(page: Page): Promise<void> {
 	const nav = page.getByRole("navigation", { name: "Breadcrumb" });
 	await expect(nav).toBeVisible();
 	const crumbs = nav.locator("ul > li");
-	const signs = nav.locator('ul > span[aria-hidden="true"]');
+	const signs = nav.locator('ul > li > span[aria-hidden="true"]');
 	await expect(crumbs.first()).toBeVisible();
 	const count = await crumbs.count();
 	expect(count).toBeGreaterThanOrEqual(2);
 	await expect(signs).toHaveCount(count - 1);
+	await expect(nav.locator("ul > span")).toHaveCount(0);
 	for (const sign of await signs.all()) {
 		await expect(sign).toHaveText("›");
 		await expect(sign).toBeVisible();
@@ -138,6 +140,17 @@ for (const size of [
 		await expectSigns(page);
 		if (size.name === "phone") {
 			await expectOneLine(page, size.width);
+		}
+		const shots = process.env.UDL_E2E_SHOTS?.trim();
+		if (shots) {
+			mkdirSync(shots, { recursive: true });
+			const theme =
+				(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) ??
+				testInfo.project.name;
+			await page.screenshot({
+				path: `${shots}/45.17-final-breadcrumbs-${size.width}-${theme}.png`,
+				fullPage: true,
+			});
 		}
 		await gotoWorkspace(page, "/ui/");
 		await gotoWorkspace(page, "/ui/p/orch/questions?project=udl");

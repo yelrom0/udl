@@ -38,6 +38,7 @@ __all__ = [
     "QUESTION_ANSWERED",
     "QUESTION_ASKED",
     "QUESTION_CLOSED",
+    "REPORT_WRITTEN",
     "TASK_BLOCKED",
     "TASK_CHANGED",
     "ActionDropped",
@@ -52,6 +53,7 @@ __all__ = [
     "QuestionAnswered",
     "QuestionAsked",
     "QuestionClosed",
+    "ReportWritten",
     "TaskBlocked",
     "TaskChanged",
 ]
@@ -181,6 +183,17 @@ class ActionDropped(_Model):
     """The action, by key (`A-1`)."""
     by: str = ""
     """Who dropped it: an agent's name, or `user:<handle>`."""
+
+
+class ReportWritten(_Model):
+    """A supervisor wrote a report (45.33): what is going on, without its text."""
+
+    project: str
+    """The project the report is about."""
+    author: str = ""
+    """Who wrote it: an agent's name, or `user:<handle>`."""
+    id: str
+    """The report's id."""
 
 
 class ActionNeeded(_Model):
@@ -398,6 +411,20 @@ ACTION_DROPPED: Final = EventType(
     source="orch",
 )
 """What orch publishes when a person's action is dropped (28.2, 45.17)."""
+
+REPORT_WRITTEN: Final = EventType(
+    name="orch.report.written",
+    data=ReportWritten,
+    summary="A supervisor wrote a report",
+    example=ReportWritten(
+        project="udl",
+        author="claude",
+        id="7f3a1c2e-9d4a-4a37-8c1e-0d2b7a5c9e11",
+    ),
+    subject=lambda event: f"A report on {event.project} by {event.author or 'someone'}",
+    source="orch",
+)
+"""What orch publishes when a supervisor's report is written (45.33)."""
 
 ACTION_NEEDED: Final = EventType(
     name="orch.action.needed",
