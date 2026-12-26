@@ -21,6 +21,7 @@ const NEW: AgentDetail = {
 	runner: "",
 	model: "",
 	fallbacks: [],
+	sign_ins: [],
 	host: "local",
 	role: "implementer",
 	manager: null,

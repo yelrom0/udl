@@ -431,6 +431,8 @@ export interface SessionSummary {
 	readonly tokens_out: number;
 	readonly cost: number | null;
 	readonly last_text: string;
+	/** The sign-in this session belongs to (62.12). */
+	readonly sign_in: string;
 }
 
 /** One thing a session's runner said, as its transcript holds it (27.9's `AnAgentEvent`). */
@@ -555,6 +557,7 @@ export interface AgentDetail {
 	readonly runner: string;
 	readonly model: string;
 	readonly fallbacks: readonly string[];
+	readonly sign_ins: readonly string[];
 	readonly host: string;
 	readonly role: string;
 	/** The agent it reports to (null: the humans). */
@@ -629,6 +632,10 @@ export interface AgentInfo {
 	readonly switched_from: string;
 	/** The models that are out for it now, earliest back first (44.2). */
 	readonly outages: readonly ModelOutage[];
+	/** The sign-in its current session uses (62.12). */
+	readonly sign_in: string;
+	/** The sign-ins it may use, in order (62.12). */
+	readonly sign_ins: readonly string[];
 }
 
 /** What a provider key has left, as its provider says (27.14's `KeyUsage`): never the key. */
@@ -668,6 +675,18 @@ export interface AgentUsage {
 export interface RunnerModel {
 	readonly id: string;
 	readonly name: string;
+}
+
+/** One sign-in of a harness on a host (62.12): its name, account, plan and state. */
+export interface SignInState {
+	readonly name: string;
+	readonly folder: string;
+	readonly default: boolean;
+	readonly signed_in: boolean;
+	readonly account: string | null;
+	readonly plan: string | null;
+	readonly problems: readonly string[];
+	readonly agents: readonly string[];
 }
 
 /** A harness on a host: whether it is there, signed in, and what it can run. */
@@ -1208,6 +1227,7 @@ function sessionSummaryOf(value: JsonValue | undefined): SessionSummary | null {
 		tokens_out: asNumber(one.tokens_out),
 		cost: asDecimal(one.cost),
 		last_text: asText(one.last_text),
+		sign_in: asText(one.sign_in) === "" ? "Default" : asText(one.sign_in),
 	};
 }
 
@@ -1231,6 +1251,7 @@ function agentDetailOf(value: JsonValue | undefined): AgentDetail {
 		runner: asText(one.runner),
 		model: asText(one.model),
 		fallbacks: asArray(one.fallbacks).map((fallback) => asText(fallback)),
+		sign_ins: asArray(one.sign_ins).map((signIn) => asText(signIn)),
 		host: asText(one.host),
 		role: asText(one.role),
 		manager: typeof one.manager === "string" && one.manager !== "" ? one.manager : null,
@@ -1285,6 +1306,8 @@ export function agentInfoOf(value: JsonValue | undefined): AgentInfo {
 		current_model: asText(info.current_model),
 		switched_from: asText(info.switched_from),
 		outages: asArray(info.outages).map(modelOutageOf),
+		sign_in: asText(info.sign_in) === "" ? "Default" : asText(info.sign_in),
+		sign_ins: asArray(info.sign_ins).map((name) => asText(name)),
 	};
 }
 
@@ -1389,6 +1412,8 @@ export interface HarnessState {
 	readonly problems: readonly string[];
 	/** Anything else worth showing (a missing sign-in's hint). */
 	readonly detail: string | null;
+	/** The harness's sign-ins on this host (62.12). */
+	readonly sign_ins: readonly SignInState[];
 }
 
 /** A host and the harnesses it runs: the Machines view's card (29.9). */
@@ -1419,6 +1444,19 @@ export function machinesOf(value: JsonValue | undefined): Machine[] {
 			limited_until: asText(health.limited_until) === "" ? null : asText(health.limited_until),
 			problems: asArray(health.problems).map((problem) => asText(problem)),
 			detail: asText(health.detail) === "" ? null : asText(health.detail),
+			sign_ins: asArray(one.sign_ins).map((raw) => {
+				const each = asObject(raw);
+				return {
+					name: asText(each.name),
+					folder: asText(each.folder),
+					default: asFlag(each.default),
+					signed_in: asFlag(each.signed_in),
+					account: asText(each.account) === "" ? null : asText(each.account),
+					plan: asText(each.plan) === "" ? null : asText(each.plan),
+					problems: asArray(each.problems).map((problem) => asText(problem)),
+					agents: asArray(each.agents).map((agent) => asText(agent)),
+				};
+			}),
 		};
 		const found = machines.find((machine) => machine.host === host);
 		if (found === undefined) {
@@ -1549,6 +1587,7 @@ export function sessionOf(value: JsonValue | undefined): Session {
 		last_text: asText(one.last_text),
 		created_at: asText(one.created_at),
 		limited_until: typeof one.limited_until === "string" ? one.limited_until : null,
+		sign_in: asText(one.sign_in) === "" ? "Default" : asText(one.sign_in),
 		ref: {
 			runner: asText(ref.runner),
 			id: asText(ref.id),

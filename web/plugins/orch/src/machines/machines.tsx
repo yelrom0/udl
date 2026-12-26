@@ -19,6 +19,7 @@ import {
 	reportOfSignIn,
 	runnerProblemsOf,
 	type SignInReport,
+	type SignInState,
 } from "../model";
 import { coalesced, on } from "../stores/once";
 import { localTime, stateWords } from "../task/tests";
@@ -101,7 +102,7 @@ function Harness({
 	readonly host: string;
 	readonly harness: HarnessState;
 	readonly act: Act;
-	readonly onSignIn: (host: string, runner: string) => void;
+	readonly onSignIn: (host: string, runner: string, signIn?: string) => void;
 	readonly busy: string | null;
 }) {
 	const key = `${host}/${harness.runner}`;
@@ -137,6 +138,14 @@ function Harness({
 			{harness.detail === null ? null : (
 				<p className="text-base-content/60 text-xs">{harness.detail}</p>
 			)}
+			<SignIns
+				host={host}
+				runner={harness.runner}
+				signIns={harness.sign_ins}
+				act={act}
+				busy={working}
+				onSignIn={onSignIn}
+			/>
 			<div className="flex flex-wrap gap-2">
 				{harness.installed ? null : (
 					<button
@@ -178,6 +187,147 @@ function Harness({
 				)}
 			</div>
 		</li>
+	);
+}
+
+/** A harness's sign-ins on a host (62.12): each name, account, plan and state, with add, sign
+ * in, sign out, rename and remove. */
+function SignIns({
+	host,
+	runner,
+	signIns,
+	act,
+	busy,
+	onSignIn,
+}: {
+	readonly host: string;
+	readonly runner: string;
+	readonly signIns: readonly SignInState[];
+	readonly act: Act;
+	readonly busy: boolean;
+	readonly onSignIn: (host: string, runner: string, signIn?: string) => void;
+}) {
+	const [name, setName] = useState("");
+	const [renaming, setRenaming] = useState<string | null>(null);
+	const [newName, setNewName] = useState("");
+	const key = `${host}/${runner}`;
+	return (
+		<div className="mt-1 flex flex-col gap-1" data-sign-ins={key}>
+			{signIns.map((signIn) => (
+				<div className="flex flex-wrap items-center gap-2 text-xs" key={signIn.name}>
+					<span className="font-mono">{signIn.name}</span>
+					<span className="text-base-content/60">
+						{signIn.signed_in ? "signed in" : "not signed in"}
+					</span>
+					{signIn.plan === null ? null : (
+						<span className="text-base-content/60">{signIn.plan} plan</span>
+					)}
+					{signIn.account === null ? null : (
+						<span className="text-base-content/60">as {signIn.account}</span>
+					)}
+					{signIn.agents.length === 0 ? null : (
+						<span className="text-base-content/60">used by {signIn.agents.join(", ")}</span>
+					)}
+					{signIn.default ? null : (
+						<>
+							<button
+								type="button"
+								className="btn btn-ghost btn-xs"
+								disabled={busy}
+								onClick={() => {
+									setRenaming(signIn.name);
+									setNewName(signIn.name);
+								}}
+							>
+								Rename {signIn.name}
+							</button>
+							<button
+								type="button"
+								className="btn btn-ghost btn-xs"
+								disabled={busy}
+								onClick={() => void act("orch_remove_sign_in", { host, runner, name: signIn.name })}
+							>
+								Remove {signIn.name}
+							</button>
+						</>
+					)}
+					{signIn.signed_in ? (
+						<button
+							type="button"
+							className="btn btn-ghost btn-xs"
+							disabled={busy}
+							onClick={() =>
+								void act("orch_runner_logout", {
+									host,
+									runner,
+									sign_in: signIn.name,
+									confirm: signIn.name === "Default" ? key : `${key}/${signIn.name}`,
+								})
+							}
+						>
+							Sign out {signIn.name}
+						</button>
+					) : (
+						<button
+							type="button"
+							className="btn btn-ghost btn-xs"
+							disabled={busy}
+							onClick={() =>
+								onSignIn(host, runner, signIn.name === "Default" ? undefined : signIn.name)
+							}
+						>
+							Sign in {signIn.name}
+						</button>
+					)}
+					{renaming === signIn.name ? (
+						<>
+							<input
+								className="input input-bordered input-xs"
+								aria-label={`New name for ${signIn.name}`}
+								value={newName}
+								onChange={(event) => setNewName(event.target.value)}
+							/>
+							<button
+								type="button"
+								className="btn btn-xs"
+								disabled={busy || newName.trim() === ""}
+								onClick={() => {
+									void act("orch_rename_sign_in", {
+										host,
+										runner,
+										name: signIn.name,
+										new_name: newName.trim(),
+									});
+									setRenaming(null);
+								}}
+							>
+								Save name for {signIn.name}
+							</button>
+						</>
+					) : null}
+				</div>
+			))}
+			<div className="flex flex-wrap items-center gap-2">
+				<input
+					className="input input-bordered input-xs"
+					aria-label={`New sign-in name for ${key}`}
+					placeholder="Add a sign-in"
+					value={name}
+					onChange={(event) => setName(event.target.value)}
+				/>
+				<button
+					type="button"
+					className="btn btn-xs"
+					disabled={busy || name.trim() === ""}
+					onClick={() => {
+						void act("orch_add_sign_in", { host, runner, name: name.trim() });
+						setName("");
+					}}
+				>
+					Add a sign-in
+				</button>
+			</div>
+		</div>
 	);
 }
 
@@ -464,7 +614,12 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 									harness={harness}
 									act={act}
 									busy={busy}
-									onSignIn={(host, runner) => void act("orch_runner_login", { host, runner })}
+									onSignIn={(host, runner, signIn) =>
+										void act(
+											"orch_runner_login",
+											signIn === undefined ? { host, runner } : { host, runner, sign_in: signIn },
+										)
+									}
 								/>
 							))}
 						</ul>

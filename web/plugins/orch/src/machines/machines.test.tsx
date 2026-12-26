@@ -29,6 +29,28 @@ const answer: JsonValue = {
 				plan: "Max",
 				guards: true,
 			},
+			sign_ins: [
+				{
+					name: "Default",
+					folder: "",
+					default: true,
+					signed_in: true,
+					account: "me@example.com",
+					plan: "Max",
+					problems: [],
+					agents: [],
+				},
+				{
+					name: "Work",
+					folder: "/home/me/.local/share/udl/sign-ins/claude-code/Work",
+					default: false,
+					signed_in: true,
+					account: "work@example.com",
+					plan: "Team",
+					problems: [],
+					agents: ["deepseek-b"],
+				},
+			],
 		},
 		{
 			host: "local",
@@ -168,6 +190,41 @@ describe("the machines view (29.9)", () => {
 		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={async () => answer} />);
 
 		expect(await screen.findByText("thevault/opencode: it did not answer")).toBeTruthy();
+	});
+
+	it("lists a harness's sign-ins and adds, renames and removes one", async () => {
+		const fake = fakeCtx(() => answer);
+		render(<Machines ctx={fake.ctx} operation={operation} schema={{}} run={async () => answer} />);
+
+		expect(await screen.findByText("Work")).toBeTruthy();
+		expect(screen.getByText("as work@example.com")).toBeTruthy();
+		expect(screen.getByText(/Team/)).toBeTruthy();
+		const name = screen.getByLabelText("New sign-in name for local/claude-code");
+		fireEvent.change(name, { target: { value: "Personal" } });
+		fireEvent.click(screen.getAllByRole("button", { name: "Add a sign-in" })[0] as HTMLElement);
+		await waitFor(() =>
+			expect(fake.calls).toContainEqual({
+				name: "orch_add_sign_in",
+				request: { host: "local", runner: "claude-code", name: "Personal" },
+			}),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Rename Work" }));
+		const renamed = screen.getByLabelText("New name for Work");
+		fireEvent.change(renamed, { target: { value: "Office" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save name for Work" }));
+		await waitFor(() =>
+			expect(fake.calls).toContainEqual({
+				name: "orch_rename_sign_in",
+				request: { host: "local", runner: "claude-code", name: "Work", new_name: "Office" },
+			}),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Remove Work" }));
+		await waitFor(() =>
+			expect(fake.calls).toContainEqual({
+				name: "orch_remove_sign_in",
+				request: { host: "local", runner: "claude-code", name: "Work" },
+			}),
+		);
 	});
 
 	it("reads the list again when asked to", async () => {
