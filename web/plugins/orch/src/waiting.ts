@@ -142,9 +142,10 @@ export function waitingHref(line: WaitingLine): string {
 			question: "questions",
 			action: "actions",
 		};
-		const page = line.owner_kind === null || line.owner_kind === undefined
-			? undefined
-			: pages[line.owner_kind];
+		const page =
+			line.owner_kind === null || line.owner_kind === undefined
+				? undefined
+				: pages[line.owner_kind];
 		if (page !== undefined) {
 			return base(`/p/orch/${page}/${encodeURIComponent(line.key)}`);
 		}
