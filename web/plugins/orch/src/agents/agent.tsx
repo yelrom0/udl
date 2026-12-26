@@ -122,13 +122,19 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 						<span className="text-xs">{info.status === "" ? "idle" : info.status}</span>
 						<span className="badge badge-ghost badge-sm border-base-content/20">{agent.role}</span>
 						<span className="text-xs opacity-70">
-							{[agent.runner, agent.host].filter((one) => one !== "").join(" · ")}
-							{currentModel !== "" && (
+							{agent.runner !== "" && (
 								<>
+									{agent.runner}
 									{" · "}
-									<ModelLink model={currentModel} />
 								</>
 							)}
+							{currentModel !== "" && (
+								<>
+									<ModelLink model={currentModel} />
+									{agent.host !== "" && " · "}
+								</>
+							)}
+							{agent.host}
 						</span>
 						{info.current_model !== agent.model && (
 							<span className="text-xs opacity-70">

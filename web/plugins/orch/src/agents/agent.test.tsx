@@ -172,8 +172,7 @@ describe("an agent's page (29.6)", () => {
 		expect(screen.getByText("implementer")).toBeTruthy();
 		const model = screen.getByRole("link", { name: "deepseek-v4.1" });
 		expect(model.getAttribute("href")).toBe("/ui/ai/models/-/deepseek-v4.1");
-		expect(model.parentElement?.textContent).toContain("opencode");
-		expect(model.parentElement?.textContent).toContain("local");
+		expect(model.parentElement?.textContent).toBe("opencode · deepseek-v4.1 · local");
 		expect(screen.getByText("reports to boss")).toBeTruthy();
 		expect(screen.getByText("You build udl.")).toBeTruthy();
 	});
