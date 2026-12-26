@@ -510,8 +510,7 @@ async def _rebase_stacked(
             f"{task.key!r} is blocked: {below.key} was cancelled",
             hint="A task stacked on a cancelled one is not rebased by guess.",
         )
-    links = await LinkRecords(records).for_owner(below.project, OwnerKind.TASK, below.key)
-    pull = next((link for link in links if link.link_kind == "pull"), None)
+    pull = await LinkRecords(records).pull_of(below.project, below.key)
     if pull is not None and pull.state.state == "closed":
         await TaskRecords(records).block_stacked_above(below, f"the pull of {below.key} was closed")
         raise NotAllowed(
@@ -1090,12 +1089,8 @@ async def _merge_after(task: Task, *, records: AppRecords) -> list[str]:
     links = LinkRecords(records)
     found: list[str] = []
     for key in task.needs:
-        urls = [
-            link.url
-            for link in await links.for_owner(task.project, OwnerKind.TASK, key)
-            if link.link_kind == "pull"
-        ]
-        ref = pull_ref(urls[0]) if urls else None
+        pull = await links.pull_of(task.project, key)
+        ref = pull_ref(pull.url) if pull is not None else None
         if ref is not None:
             found.append(f"Merge after #{ref[1]}")
     return found

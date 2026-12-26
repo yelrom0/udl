@@ -459,8 +459,9 @@ class OpenTask(_Model):
     """Its key within the project."""
     title: Title
     """What it is, in a line."""
-    state: Literal["working", "waiting", "set_aside"]
-    """What the agent is doing with it: working on it, waiting for something, or set aside."""
+    state: Literal["working", "waiting", "set_aside", "idle"]
+    """What the agent is doing with it: working on it, waiting for something, set aside, or idle
+    (in progress with no running session)."""
     waits_for: Literal["tests", "ci", "bot", "manager", "answer", "limit"] | None = None
     """What it waits for, when it waits."""
     since: AwareDatetime | None = None

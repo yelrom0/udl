@@ -280,10 +280,19 @@ async def run_process(
 
     stop_task: asyncio.Task[None] | None = None
 
+    def stop_failed(task: asyncio.Task[None]) -> None:
+        """Log a stop that failed, once, when it ends."""
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            log.warning("Stopping %s failed: %s", args[0], error)
+
     def stopping() -> asyncio.Task[None]:
         nonlocal stop_task
         if stop_task is None:
             stop_task = asyncio.ensure_future(stop())
+            stop_task.add_done_callback(stop_failed)
         return stop_task
 
     async def wait_stopping() -> None:
@@ -295,10 +304,6 @@ async def run_process(
                 await asyncio.wait({task})
             except asyncio.CancelledError as error:
                 interrupted = error
-        if not task.cancelled():
-            error = task.exception()
-            if error is not None:
-                log.warning("Stopping %s failed: %s", args[0], error)
         if interrupted is not None:
             raise interrupted
 

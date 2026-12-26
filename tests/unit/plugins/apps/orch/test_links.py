@@ -15,8 +15,9 @@ fake service (no GitHub here).
 # System Imports
 import asyncio
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 # Package Imports
 import pytest
@@ -239,6 +240,90 @@ async def test_a_link_can_be_added_twice_as_the_same_url(links: LinkRecords) -> 
     )
 
     assert again.id == first.id  # (one URL, one link: adding it again is the same link)
+
+
+async def _pull(
+    links: LinkRecords, number: int, state: Literal["open", "closed", "merged"], at: datetime
+) -> Link:
+    """A pull link of task `26.2`, with `created_at` set to `at`."""
+    link = await links.add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner="26.2",
+        kind="pull",
+        url=f"https://github.com/yelrom0/udl/pull/{number}",
+        state=PullState(state=state),
+    )
+    await links.records.db.update_record(link.model_copy(update={"created_at": at}))
+    return link
+
+
+async def test_pull_of_prefers_an_open_pull_over_a_closed_one(links: LinkRecords) -> None:
+    at = datetime(2026, 12, 25, tzinfo=UTC)
+    await _pull(links, 1, "closed", at)
+    await _pull(links, 2, "open", at)
+
+    found = await links.pull_of("udl", "26.2")
+
+    assert found is not None
+    assert found.url.endswith("/pull/2")
+
+
+async def test_pull_of_prefers_a_merged_pull_over_a_closed_one(links: LinkRecords) -> None:
+    at = datetime(2026, 12, 25, tzinfo=UTC)
+    await _pull(links, 1, "closed", at)
+    await _pull(links, 2, "merged", at)
+
+    found = await links.pull_of("udl", "26.2")
+
+    assert found is not None
+    assert found.url.endswith("/pull/2")
+
+
+async def test_pull_of_prefers_an_open_pull_over_a_merged_one(links: LinkRecords) -> None:
+    at = datetime(2026, 12, 25, tzinfo=UTC)
+    await _pull(links, 1, "open", at)
+    await _pull(links, 2, "merged", at)
+
+    found = await links.pull_of("udl", "26.2")
+
+    assert found is not None
+    assert found.url.endswith("/pull/1")
+
+
+async def test_pull_of_takes_the_newest_open_pull(links: LinkRecords) -> None:
+    older = datetime(2026, 12, 24, tzinfo=UTC)
+    newer = datetime(2026, 12, 25, tzinfo=UTC)
+    await _pull(links, 1, "open", older)
+    await _pull(links, 2, "open", newer)
+
+    found = await links.pull_of("udl", "26.2")
+
+    assert found is not None
+    assert found.url.endswith("/pull/2")
+
+
+async def test_pull_of_breaks_a_tie_by_id(links: LinkRecords) -> None:
+    at = datetime(2026, 12, 25, tzinfo=UTC)
+    first = await _pull(links, 1, "open", at)
+    second = await _pull(links, 2, "open", at)
+
+    found = await links.pull_of("udl", "26.2")
+
+    assert found is not None
+    assert found.id == max(first.id, second.id, key=str)
+
+
+async def test_pull_of_answers_none_when_the_task_has_no_pull(links: LinkRecords) -> None:
+    await links.add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner="26.2",
+        kind="url",
+        url="https://example.com/one",
+    )
+
+    assert await links.pull_of("udl", "26.2") is None
 
 
 async def test_a_task_is_findable_from_its_prs_url(links: LinkRecords) -> None:

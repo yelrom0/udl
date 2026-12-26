@@ -393,7 +393,7 @@ test("an agent's page draws each open task and what it waits for (63.5)", async 
 	await page.goto(`/ui/p/orch/agents/${agent}`);
 	const open = named(page, "Open tasks");
 	await expect(open).toContainText(task);
-	await expect(open).toContainText("working");
+	await expect(open).toContainText("not running");
 });
 
 test("a job output link goes to the task's Tests section (63.5)", async ({ page }, testInfo) => {
