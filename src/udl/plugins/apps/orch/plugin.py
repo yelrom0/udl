@@ -2574,12 +2574,15 @@ class Orch(AppPlugin[OrchSettings]):
             return f"agent:{who.name}"
         if who.kind is principals.PrincipalKind.CHAT:
             return f"chat:{who.chat if who.chat is not None else who.name}"
-        if who.kind is principals.PrincipalKind.SYSTEM:
+        if who.kind is principals.PrincipalKind.SYSTEM or (
+            who.kind is principals.PrincipalKind.OWNER and who.roles is not None
+        ):
             from udl.automations.events import current_run
 
             run = current_run.get()
-            return f"automation:{run.action if run is not None else who.name}"
-        if who.is_owner:
+            name = run.action if run is not None else who.name
+            return f"automation:{name}"
+        if who.kind is principals.PrincipalKind.OWNER and who.roles is None:
             return "user:owner"
         if who.kind is principals.PrincipalKind.USER:
             return f"user:{who.name}"
@@ -2594,7 +2597,7 @@ class Orch(AppPlugin[OrchSettings]):
         if service is None:
             return []
         who = _caller()
-        if who is None or who.is_owner:
+        if who is None or (who.kind is principals.PrincipalKind.OWNER and who.roles is None):
             return [Statement(effect="allow", permissions=("*",), resources=("*",))]
         try:
             return list(
@@ -2807,6 +2810,11 @@ class Orch(AppPlugin[OrchSettings]):
             ):
                 if field not in given:
                     given[field] = getattr(example, field)
+            if original is None:
+                if "brief" not in given:
+                    given["brief"] = example.brief
+                if "projects" not in given:
+                    given["projects"] = list(example.projects)
         from udl.people.permissions import BUILT_IN_ROLES, agent_access_roles
         from udl.plugins.apps.orch.agents import powers_for_access
 
@@ -3052,8 +3060,10 @@ class Orch(AppPlugin[OrchSettings]):
             maker_statements = await self._maker_statements(agent_maker)
             ceiling = await self._maker_ceiling()
             await self._may_hand_on_roles(maker_statements, found.access or [], ceiling)
-            # Projects: only the ones it works on.
-            await self._check_maker_projects(agent_maker, found.projects)
+            # Projects: narrowed to the ones the maker may hand on.
+            narrowed_projects = await self._narrow_maker_projects(agent_maker, found.projects)
+            if narrowed_projects != found.projects:
+                found = found.model_copy(update={"projects": narrowed_projects})
             limit_tasks = baseline.max_open_tasks if baseline is not None else None
             if limit_tasks is not None and found.max_open_tasks > limit_tasks:
                 raise NotAllowed(
@@ -3075,17 +3085,22 @@ class Orch(AppPlugin[OrchSettings]):
                     await self.service.secrets.delete(secret_ref(found.name))
         if was_new and not free and maker_key is not None and not maker_key.startswith("user:"):
             count_limit = self.settings.agents_per_maker
-            key = maker_key
             if count_limit > 0:
-                async with _making_lock(key):
-                    made = await self._agents_made_by(agents, key)
-                    if len(made) >= count_limit:
-                        raise NotAllowed(
-                            f"{key!r} has already made {len(made)} agents (at most "
-                            f"{count_limit} by `agents_per_maker`)",
-                            hint="Only the server's owner or a hub admin can change "
-                            "`agents_per_maker`, or remove one of the agents it made.",
-                        )
+                chain = await self._maker_chain(agents, maker_key)
+                if chain:
+                    async with _making_lock(chain[-1]):
+                        chain = await self._maker_chain(agents, maker_key)
+                        for key in chain:
+                            made = await self._agents_made_by(agents, key)
+                            if len(made) >= count_limit:
+                                raise NotAllowed(
+                                    f"{key!r} has already made {len(made)} agents (at most "
+                                    f"{count_limit} by `agents_per_maker`)",
+                                    hint="Only the server's owner or a hub admin can change "
+                                    "`agents_per_maker`, or remove one of the agents it made.",
+                                )
+                        saved = await agents.save_agent(found)
+                else:
                     saved = await agents.save_agent(found)
             else:
                 saved = await agents.save_agent(found)
@@ -3123,7 +3138,11 @@ class Orch(AppPlugin[OrchSettings]):
     def _caller_is_admin_or_owner(self) -> bool:
         """Whether the caller (not an agent or a chat) is a hub admin or the server's owner."""
         who = _behind(_caller())
-        return who is None or who.is_owner or who.is_hub_admin
+        if who is None:
+            return True
+        if who.kind is principals.PrincipalKind.OWNER:
+            return who.roles is None
+        return who.kind is principals.PrincipalKind.USER and who.hub_admin
 
     async def _caller_is_free_maker(self) -> bool:
         """Whether the caller may make agents without a maker's bounds: `orch.admin` on the
@@ -3136,13 +3155,35 @@ class Orch(AppPlugin[OrchSettings]):
             return False
         if who.scopes is not None and "admin" not in who.scopes:
             return False
-        if who.is_owner:
-            return True
+        if who.kind is principals.PrincipalKind.OWNER:
+            return who.roles is None
         service = self.service
         if service is None:
             return who.is_hub_admin
         found = await readable_for(service, "orch.admin")
         return found.allows(WORKSPACE)
+
+    async def _maker_chain(self, agents: stored.AgentRecords, key: str) -> list[str]:
+        """The maker keys whose `agents_per_maker` limits a new agent by `key` counts under:
+        `key` itself and every agent, chat or automation above it in `made_by` (persons are
+        not counted)."""
+        if key.startswith("user:"):
+            return []
+        chain = [key]
+        current = key
+        seen: set[str] = {key}
+        while current.startswith("agent:"):
+            name = current[len("agent:") :]
+            found = await agents.agent(name)
+            if found is None or found.made_by is None:
+                break
+            parent = found.made_by
+            if parent.startswith("user:") or parent in seen:
+                break
+            seen.add(parent)
+            chain.append(parent)
+            current = parent
+        return chain
 
     async def _agents_made_by(self, agents: stored.AgentRecords, key: str) -> list[stored.Agent]:
         """Agents whose maker chain leads to `key`, including what its helpers made."""
@@ -3169,60 +3210,46 @@ class Orch(AppPlugin[OrchSettings]):
                     counted.append(one)
         return counted
 
-    async def _check_maker_projects(
+    async def _narrow_maker_projects(
         self, agent_maker: stored.Agent | None, projects: Sequence[str]
-    ) -> None:
-        """Refuse projects the maker may not hand on (62.14): an agent those it works on, a
-        person those they may write in (an empty list means all, only if they may write in all)."""
+    ) -> list[str]:
+        """Narrow `projects` to what the maker may hand on (62.14): an agent those it works on,
+        a person those they may write in."""
         if agent_maker is not None:
             allowed = list(agent_maker.projects)
-            if projects and allowed and any(project not in allowed for project in projects):
+            if not allowed:
+                return list(projects)
+            if not projects:
+                return allowed
+            narrowed = [project for project in projects if project in allowed]
+            if not narrowed:
                 raise NotAllowed(
                     "You cannot give an agent a project you do not work on",
                     hint="Choose from your own projects.",
                 )
-            if not projects and allowed:
-                raise NotAllowed(
-                    "You cannot give an agent every project",
-                    hint="Choose from your own projects.",
-                )
-            return
+            return narrowed
         service = self.service
         if service is None:
-            return
+            return list(projects)
         write = await readable_for(service, "orch.write")
         if projects:
-            if any(not write.allows(f"project:{project}") for project in projects):
+            narrowed = [project for project in projects if write.allows(f"project:{project}")]
+            if not narrowed:
                 raise NotAllowed(
                     "You cannot give an agent a project you may not write in",
                     hint="Choose projects you may write in.",
                 )
-            return
-        from udl.people.policy import matches_permission
-        from udl.people.resources import overlaps
-
+            return narrowed
         if write.allows(WORKSPACE):
-            return
-        if write.allows("project:*"):
-            for statements in (write.statements, write.ceiling or ()):
-                for statement in statements:
-                    if statement.effect != "deny":
-                        continue
-                    if not any(
-                        matches_permission(pattern, "orch.write", "deny")
-                        for pattern in statement.permissions
-                    ):
-                        continue
-                    if any(overlaps(pattern, "project:*") for pattern in statement.resources):
-                        raise NotAllowed(
-                            "You cannot give an agent every project",
-                            hint="Choose projects you may write in.",
-                        )
-            return
-        raise NotAllowed(
-            "You cannot give an agent every project",
-            hint="Choose projects you may write in.",
-        )
+            return []
+        existing = await stored.ProjectRecords(self.records).projects()
+        allowed = [one.name for one in existing if write.allows(f"project:{one.name}")]
+        if not allowed:
+            raise NotAllowed(
+                "You cannot give an agent every project",
+                hint="Choose projects you may write in.",
+            )
+        return allowed
 
     def _require_server_owner(self, message: str) -> None:
         who = _behind(_caller())
@@ -3427,26 +3454,37 @@ class Orch(AppPlugin[OrchSettings]):
         owner, or an agent over itself or its reports (26.8, 27.8). Refuses anyone else, naming
         the agent's owner."""
         who = _behind(_caller())
-        if who is None or who.is_owner or who.is_hub_admin:
+        if who is None or (who.kind is principals.PrincipalKind.OWNER and who.roles is None):
+            return
+        if who.kind is principals.PrincipalKind.USER and who.hub_admin:
             return
         if who.is_agent:
-            if (
-                who.name == agent.name
-                or agent.made_by == f"agent:{who.name}"
-                or await in_subtree(stored.AgentRecords(self.records), who.name, agent.name)
-            ):
+            if who.name == agent.name:
+                return
+            if agent.made_by == f"agent:{who.name}":
+                maker = await stored.AgentRecords(self.records).agent(who.name)
+                if maker is not None and agent.owner == maker.owner:
+                    return
+            if await in_subtree(stored.AgentRecords(self.records), who.name, agent.name):
                 return
             raise NotAllowed(
                 f"{agent.name!r} is not in {who.name}'s subtree",
                 hint="A manager acts for its own reports (27.8): an agent outside them is not "
                 "its to move, answer for or review.",
             )
+        if who.kind is principals.PrincipalKind.OWNER and who.roles is not None:
+            if agent.made_by == self._maker_key() and agent.owner is None:
+                return
+            raise NotAllowed(
+                f"{agent.name!r} was not made by this automation",
+                hint="An automation acts only for what it made itself.",
+            )
         person = who
-        if who.kind in (principals.PrincipalKind.AGENT, principals.PrincipalKind.CHAT):
+        if who.kind is principals.PrincipalKind.CHAT:
             person = _behind(who.on_behalf_of)
         if person is not None and (
-            person.is_owner
-            or person.is_hub_admin
+            (person.kind is principals.PrincipalKind.OWNER and person.roles is None)
+            or (person.kind is principals.PrincipalKind.USER and person.hub_admin)
             or (person.kind is principals.PrincipalKind.USER and person.name == agent.owner)
         ):
             return

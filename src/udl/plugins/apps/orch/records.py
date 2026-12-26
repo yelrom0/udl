@@ -798,7 +798,7 @@ class Agent(Record):
     others)."""
 
     kind = "orch_agent"
-    indexed = ("name", "role", "manager", "owner")
+    indexed = ("name", "role", "manager", "owner", "made_by")
     unique = (("name",),)
 
     name: Name
@@ -2144,6 +2144,10 @@ class AgentRecords:
             await self._records.delete(UsageAlert, alert.id)
         for outage in await self._records.list(ModelOutage, RecordQuery(where={"agent": name})):
             await self._records.delete(ModelOutage, outage.id)
+        for child in await self._records.list(
+            Agent, RecordQuery(where={"made_by": f"agent:{name}"})
+        ):
+            await self._records.save(child.model_copy(update={"made_by": agent.made_by}))
         return await self._records.delete(Agent, agent.id)
 
     async def _check_hierarchy(self, agent: Agent) -> None:
