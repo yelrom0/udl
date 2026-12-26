@@ -404,6 +404,15 @@ async def test_a_refused_automation_raises_one_to_action_asking_admins_to_take_i
         result = await call(service, None, "run_action", {"name": "who"})
         assert result.run.status is RunStatus.FAILED
 
+    from udl.automations.events import EventRecord
+    from udl.plugins.apps.orch import actions as orch_actions
+
+    events = await service.db.list_records(
+        EventRecord, RecordQuery(where={"type": "automation.owner.missing"})
+    )
+    assert any(one.data.get("action") == "who" for one in events)
+    for _ in range(2):
+        await orch_actions.take_over_automation(AppRecords(service.db), "who")
     actions = await AppRecords(service.db).list(HumanAction, RecordQuery(where={"state": "open"}))
     mine = [one for one in actions if "who" in one.title]
     assert len(mine) == 1
@@ -443,6 +452,14 @@ async def test_an_automation_refused_because_its_owner_lost_the_permission_asks_
     assert result.run.status is RunStatus.FAILED
     assert result.run.error is not None
     assert "owner may not" in result.run.error.message
+    from udl.automations.events import EventRecord
+    from udl.plugins.apps.orch import actions as orch_actions
+
+    events = await service.db.list_records(
+        EventRecord, RecordQuery(where={"type": "automation.owner.missing"})
+    )
+    assert any(one.data.get("action") == "move-done" for one in events)
+    await orch_actions.take_over_automation(AppRecords(service.db), "move-done")
     actions = await AppRecords(service.db).list(HumanAction, RecordQuery(where={"state": "open"}))
     assert any("move-done" in one.title for one in actions)
 
@@ -674,10 +691,10 @@ async def test_an_automation_never_gets_more_than_the_person_who_saved_it(
                 "operation": "orch_move_task",
                 "arguments": {"project": "udl", "key": "26.1", "to": "done"},
             },
-            "access": ["agent-admin", "admin"],
+            "access": ["admin"],
         },
     )
-    assert (await stored_action(service, "move-done")).access == ["agent-admin", "admin"]
+    assert (await stored_action(service, "move-done")).access == ["admin"]
     result = await call(service, None, "run_action", {"name": "move-done"})
     assert result.run.status is RunStatus.FAILED
     assert result.run.error is not None

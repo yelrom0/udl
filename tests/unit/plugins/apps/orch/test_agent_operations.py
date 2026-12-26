@@ -47,10 +47,12 @@ from udl.plugins.apps.orch.agents import (
     AgentRole,
     Agents,
     AgentStatus,
+    ManagerPowers,
     Sent,
     SessionInfo,
     SessionState,
     an_event,
+    powers_of,
 )
 from udl.plugins.apps.orch.models import AssignTaskRequest
 from udl.plugins.apps.orch.models import Task as TaskShape
@@ -331,6 +333,135 @@ async def test_a_workspace_own_role_gives_an_agent_its_manager_power(service: UD
         current_principal.reset(token)
     assert isinstance(edited, TaskShape)
     assert edited.size == "M"
+
+
+async def test_a_custom_role_in_access_does_not_stick_after_a_role_change(
+    service: UDLService,
+) -> None:
+    """`manages` only holds the built-in names' powers; a custom role in access does not turn
+    into a built-in role when `role` changes."""
+    await service.call(
+        "set_role",
+        {
+            "name": "planner",
+            "statements": [
+                {"effect": "allow", "permissions": ["orch.plan"], "resources": ["workspace"]}
+            ],
+        },
+    )
+    made = await service.call(
+        "orch_set_agent",
+        {
+            "name": "boss",
+            "title": "Boss",
+            "runner": "fake",
+            "role": "manager",
+            "access": ["planner"],
+        },
+    )
+    assert isinstance(made, AgentShape)
+    assert made.manages == ManagerPowers()
+    await service.call("orch_set_agent", {"name": "boss", "role": "implementer"})
+    agents = AgentRecords(AppRecords(service.db))
+    stored = await agents.agent("boss")
+    assert stored is not None
+    assert stored.manages == ManagerPowers()
+    assert "agent-plans" not in stored.access_roles()
+    await service.call("delete_role", {"name": "planner"})
+    token = current_principal.set(
+        Principal(
+            kind=PrincipalKind.AGENT,
+            name="boss",
+            role=str(stored.role),
+            roles=stored.access_roles(),
+        )
+    )
+    try:
+        with pytest.raises(NotAllowed, match="orch_set_task"):
+            await service.call("orch_set_task", {"key": "F-1.1", "size": "M"})
+    finally:
+        current_principal.reset(token)
+
+
+async def test_a_binding_does_not_stick_as_a_manager_power_after_a_role_change(
+    service: UDLService,
+) -> None:
+    """A binding is read live by `powers_of`, not saved into `manages` and carried on."""
+    await service.call(
+        "set_role",
+        {
+            "name": "planner",
+            "statements": [
+                {"effect": "allow", "permissions": ["orch.plan"], "resources": ["workspace"]}
+            ],
+        },
+    )
+    await service.call(
+        "orch_set_agent",
+        {
+            "name": "boss",
+            "title": "Boss",
+            "runner": "fake",
+            "role": "manager",
+            "access": ["agent-supervisor"],
+        },
+    )
+    await service.call("bind_role", {"subject": "agent:boss", "role": "planner"})
+    await service.call(
+        "orch_set_agent",
+        {"name": "boss", "access": ["agent-supervisor"]},
+    )
+    agents = AgentRecords(AppRecords(service.db))
+    stored = await agents.agent("boss")
+    assert stored is not None
+    assert stored.manages == ManagerPowers()
+    await service.call("unbind_role", {"subject": "agent:boss", "role": "planner"})
+    await service.call("orch_set_agent", {"name": "boss", "role": "implementer"})
+    stored = await agents.agent("boss")
+    assert stored is not None
+    assert "agent-plans" not in stored.access_roles()
+    assert not (await powers_of(service, stored)).plan
+
+
+async def test_a_manager_that_may_answer_by_a_custom_role_gets_the_question(
+    service: UDLService,
+) -> None:
+    """Routing asks `powers_of`, so an answer power from a custom role counts."""
+    from udl.plugins.apps.orch import questions as asked
+    from udl.plugins.apps.orch.records import QuestionRecords
+
+    await service.call(
+        "set_role",
+        {
+            "name": "answerer",
+            "statements": [
+                {"effect": "allow", "permissions": ["orch.answers"], "resources": ["workspace"]}
+            ],
+        },
+    )
+    await service.call(
+        "orch_set_agent",
+        {
+            "name": "boss",
+            "title": "Boss",
+            "runner": "fake",
+            "role": "manager",
+            "access": ["answerer"],
+        },
+    )
+    await service.call(
+        "orch_set_agent",
+        {"name": "worker", "title": "Worker", "runner": "fake", "manager": "boss"},
+    )
+    found = await asked.ask(
+        QuestionRecords(AppRecords(service.db)),
+        project="udl",
+        task="F-1.1",
+        title="Which way?",
+        asked_by="worker",
+        service=service,
+    )
+    assert found.to == "boss"
 
 
 async def test_a_stored_agent_with_a_persons_name_is_still_listed(
