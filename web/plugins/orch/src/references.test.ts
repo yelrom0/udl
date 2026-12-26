@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Reference } from "./references";
 import {
 	findReferences,
 	laterOf,
@@ -160,6 +161,44 @@ describe("references in a text (45.22)", () => {
 				.flatMap((call) => call.request.refs as string[])
 				.sort();
 			expect(askedUdl).toEqual([...udlRefs].sort());
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("hands udl's links on before GitHub answers", async () => {
+		vi.useFakeTimers();
+		try {
+			const udlRef = "45.19";
+			const githubRef = "https://github.com/acme/widgets/pull/7";
+			const fake = fakeCtx((name, request) => {
+				if (name !== "orch_references") {
+					return {};
+				}
+				const refs = Array.isArray(request.refs) ? request.refs : [];
+				if (refs.includes(githubRef)) {
+					return new Promise<never>(() => {});
+				}
+				return {
+					project: "udl",
+					refs: refs.map((ref) => ({
+						ref,
+						kind: "task",
+						key: String(ref),
+						title: "",
+						state: "open",
+						url: `udl:task/udl/${String(ref)}`,
+						project: "udl",
+					})),
+				};
+			});
+			const answers: ReadonlyMap<string, Reference>[] = [];
+			void requestReferences(fake.ctx, "udl", "", [udlRef, githubRef], (found) => {
+				answers.push(found);
+			});
+			await vi.advanceTimersByTimeAsync(100);
+			expect(answers).toHaveLength(1);
+			expect([...answers[0]?.keys() ?? []]).toEqual([udlRef]);
 		} finally {
 			vi.useRealTimers();
 		}

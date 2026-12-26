@@ -4,7 +4,12 @@ import { marked } from "marked";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Entry } from "./contents";
 import { slugOf } from "./contents";
-import { candidateRefs, linkReferences, requestReferences } from "./references";
+import {
+	candidateRefs,
+	linkReferences,
+	type Reference,
+	requestReferences,
+} from "./references";
 import "./markdown.css";
 
 /** What `<Markdown>` is given: the text, as a spec, a note or a question's thread writes it. */
@@ -484,12 +489,12 @@ export function Markdown({ text, prefix, compact = false, ctx, project, repo }: 
 			return;
 		}
 		let alive = true;
-		void requestReferences(ctx, project, repo ?? "", refs).then((found) => {
-			if (!alive || found.size === 0) {
-				return;
+		const link = (found: ReadonlyMap<string, Reference>): void => {
+			if (alive && found.size > 0) {
+				linkReferences(root, found, project);
 			}
-			linkReferences(root, found, project);
-		});
+		};
+		void requestReferences(ctx, project, repo ?? "", refs, link).then(link);
 		return () => {
 			alive = false;
 		};

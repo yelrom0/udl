@@ -304,6 +304,7 @@ export function requestReferences(
 	project: string,
 	repo: string,
 	refs: readonly string[],
+	onAnswer?: (found: ReadonlyMap<string, Reference>) => void,
 ): Promise<ReadonlyMap<string, Reference>> {
 	const wanted = [...new Set(refs.filter((ref) => ref !== ""))];
 	const result = new Map<string, Reference>();
@@ -357,14 +358,22 @@ export function requestReferences(
 	if (waiting.length === 0) {
 		return Promise.resolve(result);
 	}
-	return Promise.all(waiting).then((maps) => {
-		for (const map of maps) {
-			for (const [ref, one] of map) {
-				result.set(ref, one);
-			}
-		}
-		return result;
-	});
+	return Promise.all(
+		waiting.map((promise) =>
+			promise.then((map) => {
+				for (const [ref, one] of map) {
+					result.set(ref, one);
+				}
+				if (onAnswer !== undefined) {
+					try {
+						onAnswer(new Map(result));
+					} catch {
+						// (A page that went away while the answer came is not a failed request.)
+					}
+				}
+			}),
+		),
+	).then(() => result);
 }
 
 const OWN_PAGES: Readonly<Record<string, string>> = {

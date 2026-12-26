@@ -836,3 +836,48 @@ async def test_a_partial_caller_sees_only_what_hangs_on_a_task_they_may_read(
         ("https://github.com/acme/widgets/commit/0edfd354", "commit"),
         ("feat/x", "branch"),
     ]
+
+
+async def test_a_stored_file_link_keeps_the_lines_of_the_reference(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = references_service
+    records = AppRecords(service.db)
+    links = LinkRecords(records)
+    await links.add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner="F-1.1",
+        kind="file",
+        url="https://github.com/acme/widgets/blob/main/src/x.py",
+        title="Stored file",
+        state=PullState(state="open"),
+    )
+    before = len(fake.calls)
+
+    answer = References.model_validate(
+        await service.call(
+            "orch_references",
+            {
+                "project": "udl",
+                "refs": [
+                    "src/x.py:40-52",
+                    "https://github.com/acme/widgets/blob/main/src/x.py#L40-L52",
+                ],
+            },
+        )
+    )
+
+    assert len(fake.calls) == before
+    assert [(one.ref, one.kind, one.url) for one in answer.refs] == [
+        (
+            "src/x.py:40-52",
+            "file",
+            "https://github.com/acme/widgets/blob/main/src/x.py#L40-L52",
+        ),
+        (
+            "https://github.com/acme/widgets/blob/main/src/x.py#L40-L52",
+            "file",
+            "https://github.com/acme/widgets/blob/main/src/x.py#L40-L52",
+        ),
+    ]
