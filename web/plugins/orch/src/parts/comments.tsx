@@ -275,6 +275,39 @@ export function Comments({
 	const backFrame = useRef<number | null>(null);
 	const currentItem = useRef(item);
 	currentItem.current = item;
+	const markedAnswers = useRef<string | null>(null);
+	useEffect(() => {
+		if (ctx === undefined || item === undefined) {
+			return;
+		}
+		const parts = item.split(":");
+		if (parts.length !== 3) {
+			return;
+		}
+		const answered = notes
+			.flatMap((note) => note.runs ?? [])
+			.filter((run) => run.state === "answered")
+			.map((run) => run.id);
+		if (answered.length === 0) {
+			return;
+		}
+		const signature = answered.join(",");
+		if (markedAnswers.current === signature) {
+			return;
+		}
+		markedAnswers.current = signature;
+		const [ownerKind, ownerProject, owner] = parts;
+		if (ownerKind === undefined || ownerProject === undefined || owner === undefined) {
+			return;
+		}
+		void ctx
+			.call("orch_mark_answers_seen", {
+				owner_kind: ownerKind,
+				owner,
+				project: ownerProject,
+			})
+			.catch(() => undefined);
+	}, [ctx, item, notes]);
 	const currentText = useRef(text);
 	currentText.current = text;
 	const currentCaret = useRef(caret);

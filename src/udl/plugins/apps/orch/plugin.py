@@ -74,7 +74,7 @@ from udl.plugins.apps.orch import agents as agents_shape
 from udl.plugins.apps.orch import gate_jobs as gates_jobs
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
-from udl.plugins.apps.orch import mentions, name_rewrite, names, transitions
+from udl.plugins.apps.orch import mentions, name_rewrite, names, reading, transitions
 from udl.plugins.apps.orch import merge as merged
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
@@ -187,6 +187,7 @@ from udl.plugins.apps.orch.models import (
     AgentLine,
     AgentReportInfo,
     AnswerRequest,
+    AnswersSeen,
     AQuestion,
     AskRequest,
     AssignTaskRequest,
@@ -237,6 +238,7 @@ from udl.plugins.apps.orch.models import (
     ListQuestionsRequest,
     ListTasksRequest,
     ManagerVerdict,
+    MarkAnswersSeenRequest,
     Mention,
     Mentionable,
     MentionableList,
@@ -1427,6 +1429,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "add_link": _owner_resource,
     "remove_link": _owner_resource,
     "add_note": _owner_resource,
+    "mark_answers_seen": _owner_resource,
     # Questions and human actions take their task's resource, else their project's.
     "answer": _question_resource,
     "close_question": _question_resource,
@@ -2124,6 +2127,11 @@ class Orch(AppPlugin[OrchSettings]):
                     arguments=("owner", "text"),
                     options={"reply_to": "--reply-to", "mentions": "--mention"},
                 ),
+            ),
+            cls.operation(
+                "mark_answers_seen",
+                title="Mark your mention answers on an item seen",
+                hints=OperationHints(idempotent=True),
             ),
             cls.operation(
                 "list_mentionable",
@@ -4267,7 +4275,6 @@ class Orch(AppPlugin[OrchSettings]):
         ]
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.FEATURE, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.FEATURE, found.id)
-        await self._mark_mention_answers_seen(project, OwnerKind.FEATURE, found.id)
         return FeatureInfo(
             feature=as_shape(Feature, found),
             tasks=[as_shape(Task, one) for one in tasks],
@@ -4388,7 +4395,6 @@ class Orch(AppPlugin[OrchSettings]):
         feature = await stored.FeatureRecords(self.records).feature(project, found.feature)
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.TASK, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, found.id)
-        await self._mark_mention_answers_seen(project, OwnerKind.TASK, found.id)
         return TaskInfo(
             task=as_shape(Task, found),
             feature=as_shape(Feature, feature) if feature is not None else None,
@@ -4772,15 +4778,7 @@ class Orch(AppPlugin[OrchSettings]):
                     "A reply must be to a note on the same item",
                     hint="Name a note of this task, feature, question or action as `reply_to`.",
                 )
-            current = reply
-            seen: set[UUID] = {current.id}
-            while current.reply_to is not None and current.reply_to not in seen:
-                parent = await notes.get(current.reply_to)
-                if parent is None:
-                    break
-                seen.add(parent.id)
-                current = parent
-            reply_to = current.id
+            reply_to = await notes.root(reply)
         chosen: list[Mention] = []
         if request.mentions:
             offered = await self.list_mentionable(
@@ -4875,6 +4873,14 @@ class Orch(AppPlugin[OrchSettings]):
             raise DoesNotExist(f"There is no mention run {request.run}")
         if _by(_caller()).who != found.asked_by:
             raise NotAllowed("Only the person who asked may try a mention again")
+        if self.service is not None and not await mentions.may_run(
+            self.service, self.records, found
+        ):
+            if not await reading.may(
+                self.service, self.records, found.asked_by, "orch.read", f"project:{found.project}"
+            ):
+                raise NotAllowed("The person who asked can no longer read this project")
+            raise NotAllowed("The person who asked can no longer use harnesses here")
         if self._mentions is not None:
             retried = await self._mentions.retry(found)
         else:
@@ -4897,20 +4903,28 @@ class Orch(AppPlugin[OrchSettings]):
             )
         return shaped
 
-    async def _mark_mention_answers_seen(
-        self, project: str, owner_kind: OwnerKind, owner_id: UUID
-    ) -> None:
-        """Mark the caller's answers on an item seen: they opened its page (66.2)."""
-        asked_by = _by(_caller()).name
+    async def mark_answers_seen(self, request: MarkAnswersSeenRequest) -> AnswersSeen:
+        """Mark the answers to your mentions on an item seen: the page calls this once the
+        answer is on screen. Only a signed-in person may call it, and only their own answers
+        are marked."""
+        who = _caller()
+        if who is None or who.kind is not principals.PrincipalKind.USER:
+            raise NotAllowed("Only a signed-in person may mark their answers seen")
+        project = await self._project(request.project)
+        owners = await self._owner_ids(project, request.owner_kind, request.owner)
+        asked_by = _by(who).name
         runs = stored.MentionRunRecords(self.records)
         now = self.clock.now()
-        for run in await runs.for_owner(project, owner_kind, owner_id):
+        marked = 0
+        for run in await runs.for_owner(project, request.owner_kind, owners[0]):
             if (
                 run.state is MentionState.ANSWERED
                 and run.asked_by == asked_by
                 and run.seen_at is None
             ):
                 await runs.save(run.model_copy(update={"seen_at": now}))
+                marked += 1
+        return AnswersSeen(marked=marked)
 
     async def list_mentionable(
         self, request: ListMentionableRequest, *, service: UDLService
@@ -4921,9 +4935,12 @@ class Orch(AppPlugin[OrchSettings]):
         await self._project(request.project)
         found: list[Mentionable] = []
         not_offered: list[str] = []
-        if service.allows_local():
+        who = principals.current_principal.get()
+        may_harness = who is None or await reading.principal_may_mention_harness(service, who)
+        if service.allows_local() and may_harness:
             try:
-                runners = await self.list_runners(ListRunnersRequest())
+                detail = await service.call("orch_list_runners", {})
+                runners = RunnerStatusList.model_validate(detail.model_dump())
             except UDLError, PluginError, ValidationError, SecretStoreError:
                 runners = None
             if runners is not None:
@@ -5469,7 +5486,6 @@ class Orch(AppPlugin[OrchSettings]):
         shaped: list[Action] = []
         for one in found:
             said = await notes.for_owner(OwnerKind.ACTION, one.id)
-            await self._mark_mention_answers_seen(project, OwnerKind.ACTION, one.id)
             shaped.append(_action(one).model_copy(update={"notes": await self._note_infos(said)}))
         return Actions(project=project, actions=shaped)
 
@@ -5675,7 +5691,6 @@ class Orch(AppPlugin[OrchSettings]):
         thread = await questions.thread(found)
         named = await asked.named(questions, found)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.QUESTION, found.id)
-        await self._mark_mention_answers_seen(project, OwnerKind.QUESTION, found.id)
         return AQuestion(
             question=_question(found),
             thread=[Message(text=one.text, author=one.author, at=one.at) for one in thread],

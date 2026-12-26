@@ -65,7 +65,6 @@ from udl.errors import (
     NotAllowed,
 )
 from udl.people.access_changes import notify_access_changed
-from udl.people.principals import Principal as PeoplePrincipal
 from udl.people.records import ProjectRole, UserHandle
 from udl.plugins.apps.base import AppRecords, watch_records
 from udl.plugins.apps.orch import names
@@ -1178,8 +1177,6 @@ class MentionRun(Record):
     """Where its answer is."""
     asked_by: str = ""
     """Who wrote the note."""
-    asker: PeoplePrincipal | None = None
-    """Who asked, as a principal for checking access and reading tools."""
     started_at: AwareDatetime = Field(default_factory=utcnow)
     """When it was first queued."""
     answered_at: AwareDatetime | None = None
@@ -2635,6 +2632,18 @@ class NoteRecords:
     async def get(self, note_id: UUID) -> Note | None:
         """The note with that id, or None when there is none."""
         return await self._records.get(Note, note_id)
+
+    async def root(self, note: Note) -> UUID:
+        """The root of `note`'s thread (itself when it is not a reply)."""
+        current = note
+        seen: set[UUID] = {current.id}
+        while current.reply_to is not None and current.reply_to not in seen:
+            parent = await self.get(current.reply_to)
+            if parent is None:
+                break
+            seen.add(parent.id)
+            current = parent
+        return current.id
 
     async def for_owner(self, owner_kind: OwnerKind, owner: UUID) -> list[Note]:
         """Every note on the record `owner` of `owner_kind`, oldest first (then by when it was

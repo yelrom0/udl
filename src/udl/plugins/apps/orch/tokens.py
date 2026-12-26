@@ -43,6 +43,7 @@ from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import name_rewrite, names
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers, SessionState
 from udl.plugins.apps.orch.chat import chat_secret_ref
+from udl.plugins.apps.orch.models import MentionState
 from udl.plugins.apps.orch.records import (
     AgentRecords,
     AgentToken,
@@ -342,9 +343,15 @@ class OrchTokens:
                 if mention is None:
                     return None
                 run = await MentionRunRecords(self._records).get(mention.run)
-                if run is None or run.state.value != "answering":
+                if run is None or run.state is not MentionState.ANSWERING:
                     await MentionTokenRecords(self._records).delete_for(mention.run)
                     return None
+                if self._service is not None:
+                    from udl.plugins.apps.orch import mentions as spoken
+
+                    if not await spoken.may_run(self._service, self._records, run):
+                        await MentionTokenRecords(self._records).delete_for(mention.run)
+                        return None
                 return Principal(
                     kind=PrincipalKind.CHAT,
                     name=run.asked_by,

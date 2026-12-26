@@ -43,7 +43,6 @@ from pydantic import (
 
 # Local Imports
 from udl.clock import Clock
-from udl.config import data_dir
 from udl.db.models import JsonObject
 from udl.db.records import Name
 from udl.errors import DoesNotExist, NotAllowed, PluginError, UDLError
@@ -72,6 +71,15 @@ from udl.plugins.apps.orch.models import (
     Text,
     Title,
 )
+from udl.plugins.apps.orch.reading import (
+    MAX_TOOL_ROUNDS as MAX_TOOL_ROUNDS,
+)
+from udl.plugins.apps.orch.reading import (
+    MAX_TOOL_TEXT as MAX_TOOL_TEXT,
+)
+from udl.plugins.apps.orch.reading import (
+    PROMPT_LIMIT as PROMPT_LIMIT,
+)
 from udl.plugins.runners.base import (
     AgentEvent,
     McpEndpoint,
@@ -99,15 +107,6 @@ LOCAL: Final = "local"
 
 _POLL: Final = 0.25
 """How often a waiting permission looks for its answer (a person answers in a moment, or not)."""
-
-MAX_TOOL_ROUNDS: Final = 24
-"""How many model/tool rounds one provider turn may take before it is ended (66.3)."""
-
-MAX_TOOL_TEXT: Final = 20_000
-"""How much of a tool's answer is given back to the model (66.3)."""
-
-_PROMPT_LIMIT: Final = 30_000
-"""How much of the item's context is put in one turn's prompt (66.3)."""
 
 
 class _Model(BaseModel):
@@ -491,7 +490,13 @@ class Chats:
         temporary = False
         if not directory:
             if request.about is not None:
-                directory = await self._about_folder(request.host)
+                directory, _shell = await reading.temporary_folder(
+                    self._service,
+                    request.host,
+                    kind="chats",
+                    prefix="c",
+                    what="chat",
+                )
                 temporary = True
             else:
                 directory = await self._folder(request.host)
@@ -566,31 +571,6 @@ class Chats:
         if request.text.strip():
             return await self.send(chat, request.text, draft=request.draft)
         return await self.info(chat)
-
-    def _temp_folder(self) -> Path:
-        """An empty folder of the chat's own under udl's temporary folder (66.3)."""
-        folder = data_dir() / "tmp" / "chats" / uuid4().hex
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        return folder
-
-    async def _about_folder(self, host: str) -> str:
-        """An empty folder of a chat about a comment, on its host (66.3)."""
-        if host == LOCAL:
-            return str(self._temp_folder())
-        shell = await self._service.hosts.shell(host)
-        made = await shell.run(
-            [
-                "sh",
-                "-lc",
-                'umask 077; mkdir -p "$HOME/.cache/udl/chats"; '
-                'mktemp -d "$HOME/.cache/udl/chats/c-XXXXXX"',
-            ]
-        )
-        lines = [line.strip() for line in made.stdout.splitlines() if line.strip()]
-        folder = lines[-1] if lines else ""
-        if not folder.startswith("/"):
-            raise UDLError(f"Could not make a folder for the chat on host {host!r}")
-        return folder
 
     async def _codex_driver(self, chat: stored.Chat) -> CodexChat:
         """The `app-server` driver of `chat`: `codex app-server`, which relays its approvals
@@ -990,11 +970,11 @@ class Chats:
         udl made for the chat (66.3) is removed whole."""
         if chat.temporary and chat.directory:
             if chat.host == LOCAL:
-                shutil.rmtree(Path(chat.directory), ignore_errors=True)
+                await reading.remove_folder(chat.directory, None)
             else:
                 with contextlib.suppress(UDLError, PluginError):
                     shell = await self._service.hosts.shell(chat.host)
-                    await shell.run(["rm", "-rf", "--", chat.directory], check=False)
+                    await reading.remove_folder(chat.directory, shell)
             return
         if chat.host != LOCAL or not chat.directory:
             return
@@ -1137,7 +1117,7 @@ class Chats:
         quote_part = fenced("quote", about.quote) if about.quote else ""
         draft_part = fenced("draft", draft) if draft else "Draft: (empty)"
         fixed = len("\n".join([*lead, quote_part, draft_part, *tail])) + 40
-        budget = max(0, _PROMPT_LIMIT - fixed)
+        budget = max(0, PROMPT_LIMIT - fixed)
         detail = ""
         if about.item:
             detail = await reading.item_detail(
@@ -1173,7 +1153,7 @@ class Chats:
             return PeoplePrincipal(
                 kind=PrincipalKind.CHAT,
                 name=chat.owner,
-                workspace=getattr(self._service, "workspace", None),
+                workspace=self._service.workspace,
                 read_only_project=project,
             )
 
@@ -1281,21 +1261,12 @@ class ProviderChat:
                 yield TurnEnded(reason=TurnReason.DONE, text=content.strip())
                 return
             messages.append(ChatMessage(role=ChatRole.ASSISTANT, content=content, tool_calls=calls))
-            for call in calls:
-                yield ToolStarted(name=call.name, summary=call.name)
-                if call.arguments_error is not None:
-                    answer = json.dumps({"error": call.arguments_error})
-                    failed = True
+            async for step in reading.tool_call_messages(calls, self._call_tool, self._cancelled):
+                if isinstance(step, reading.ToolCallStarted):
+                    yield ToolStarted(name=step.call.name, summary=step.call.name)
                 else:
-                    answer, failed = await self._call_tool(call.name, call.arguments)
-                yield ToolFinished(name=call.name, ok=not failed)
-                messages.append(
-                    ChatMessage(
-                        role=ChatRole.TOOL,
-                        content=answer if not failed else json.dumps({"error": answer}),
-                        tool_call_id=call.id,
-                    )
-                )
+                    yield ToolFinished(name=step.call.name, ok=not step.failed)
+                    messages.append(step.message)
         too_many = "I could not answer within the allowed number of tool calls."
         yield TextDelta(text=too_many)
         yield TurnEnded(reason=TurnReason.DONE, text=too_many)

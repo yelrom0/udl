@@ -49,6 +49,20 @@ def test_orch_offers_the_notes_operation() -> None:
     assert offered["add_note"].cli.arguments == ("owner", "text")
 
 
+async def offer_runners(service: UDLService, monkeypatch: pytest.MonkeyPatch, offered: Any) -> None:
+    """Make `orch_list_runners` (called through service.call) answer with `offered`."""
+    from dataclasses import replace
+
+    app = await service.apps.get("orch")
+    assert isinstance(app, Orch)
+    op = service.operations.get("orch_list_runners")
+
+    async def call(_service: UDLService, request: Any) -> Any:
+        return await offered(app, request)
+
+    monkeypatch.setitem(service.operations._ops, "orch_list_runners", replace(op, method=call))
+
+
 async def a_note(service: UDLService, **request: Any) -> NoteInfo:
     """The answer of `orch_add_note`, as any interface's caller gets it."""
     found = await service.call("orch_add_note", request)
@@ -244,7 +258,7 @@ async def test_a_picked_model_is_held_as_the_mention(
             ]
         )
 
-    monkeypatch.setattr(Orch, "list_runners", offered)
+    await offer_runners(service, monkeypatch, offered)
     listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
     assert [one.name for one in listed.models] == ["sonnet"]
     made = await a_note(
@@ -302,7 +316,7 @@ async def test_a_runner_s_models_say_whether_they_are_free(
             ]
         )
 
-    monkeypatch.setattr(Orch, "list_runners", offered)
+    await offer_runners(service, monkeypatch, offered)
     listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
     assert [(one.name, one.costs_money) for one in listed.models] == [
         ("deepseek-free", False),
@@ -337,7 +351,7 @@ async def test_mentionable_names_are_unique_when_two_runners_share_a_model_name(
             ]
         )
 
-    monkeypatch.setattr(Orch, "list_runners", offered)
+    await offer_runners(service, monkeypatch, offered)
     listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
     names = [one.name for one in listed.models]
     assert len(names) == len(set(names)) == 2
@@ -394,7 +408,7 @@ async def test_a_runner_that_cannot_be_asked_leaves_the_provider_models(
     async def local_for(self: AIProviders, name: str) -> bool | None:
         return False
 
-    monkeypatch.setattr(Orch, "list_runners", broken)
+    await offer_runners(service, monkeypatch, broken)
     monkeypatch.setattr(AIProviders, "models", models)
     monkeypatch.setattr(AIProviders, "local_for", local_for)
     listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
@@ -500,7 +514,7 @@ async def test_a_remote_runner_is_not_offered_without_hub_url_and_says_why(
             ]
         )
 
-    monkeypatch.setattr(Orch, "list_runners", offered)
+    await offer_runners(service, monkeypatch, offered)
     listed = MentionableList.model_validate(await service.call("orch_list_mentionable", {}))
     assert listed.models == []
     assert any("hub_url" in reason and "other" in reason for reason in listed.not_offered)
