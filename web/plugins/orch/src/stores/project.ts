@@ -139,7 +139,10 @@ let listGeneration = 0;
 let listInFlight: Promise<void> | null = null;
 let listRefs = 0;
 let listCtx: UIContext | null = null;
+let listOwner: UIContext | null = null;
 let listEventStop: (() => void) | null = null;
+let listPerson: string | null = null;
+let listPersonStop: (() => void) | null = null;
 const listListeners = new Set<() => void>();
 
 /** The key the project list is kept under (the workspace's own). */
@@ -156,6 +159,13 @@ function setList(next: ProjectListState): void {
 	}
 }
 
+/** Forget the list (another workspace or another person): the next read starts empty. */
+function resetList(): void {
+	listGeneration += 1;
+	listInFlight = null;
+	setList(NO_LIST);
+}
+
 /** Start again with no list when the workspace changed (never the old workspace's list). */
 function syncProjectWorkspace(): void {
 	const key = listKey();
@@ -163,10 +173,7 @@ function syncProjectWorkspace(): void {
 		return;
 	}
 	listWorkspace = key;
-	listGeneration += 1;
-	listInFlight = null;
-	listState = NO_LIST;
-	projectCount = 0;
+	resetList();
 }
 
 /** Read the visible projects, sharing one read in flight between every reader. */
@@ -209,11 +216,52 @@ export function subscribeProjectList(listener: () => void): () => void {
 	};
 }
 
+/** Whether `value` is a shell store's state carrying a person's `id`. */
+function hasId(value: unknown): value is { id: unknown } {
+	return typeof value === "object" && value !== null && "id" in value;
+}
+
+/** The id in a person store's state, or null when there is none. */
+function idOf(value: unknown): string | null {
+	if (!hasId(value) || typeof value.id !== "string") {
+		return null;
+	}
+	return value.id;
+}
+
+/** A new page context (another tab, or a test) starts with no list; the same one keeps it. */
+function resetForCtx(ctx: UIContext): void {
+	if (listRefs === 0 && listOwner !== ctx) {
+		listOwner = ctx;
+		resetList();
+	}
+}
+
 /** Attach a reader to the shared list, and let it go when the last one leaves. */
 function attachProjectList(ctx: UIContext): () => void {
 	syncProjectWorkspace();
+	resetForCtx(ctx);
+	const first = listRefs === 0;
 	listRefs += 1;
 	listCtx = ctx;
+	const id = idOf(ctx.stores.person?.getState());
+	if (id !== listPerson) {
+		listPerson = id;
+		resetList();
+	}
+	if (listPersonStop === null && ctx.stores.person !== undefined) {
+		const person = ctx.stores.person;
+		listPersonStop = person.subscribe((next) => {
+			const now = idOf(next);
+			if (now !== listPerson) {
+				listPerson = now;
+				resetList();
+				if (listRefs > 0 && listCtx !== null) {
+					void loadProjectList(listCtx, true);
+				}
+			}
+		});
+	}
 	if (listEventStop === null) {
 		listEventStop = ctx.events.subscribe("orch.project.changed", () => {
 			if (listCtx !== null) {
@@ -221,9 +269,10 @@ function attachProjectList(ctx: UIContext): () => void {
 			}
 		});
 	}
-	// (A reader that comes when the last answer was an error reads again: a failure does not
-	// stick for as long as the header's menu keeps the list alive.)
-	if ((!listState.loaded || listState.error !== null) && listInFlight === null) {
+	if (first) {
+		// (A first reader draws the shared list it finds and reads again behind it.)
+		void loadProjectList(ctx, true);
+	} else if ((!listState.loaded || listState.error !== null) && listInFlight === null) {
 		void loadProjectList(ctx, false);
 	}
 	return () => {
@@ -231,11 +280,9 @@ function attachProjectList(ctx: UIContext): () => void {
 		if (listRefs === 0) {
 			listEventStop?.();
 			listEventStop = null;
+			listPersonStop?.();
+			listPersonStop = null;
 			listCtx = null;
-			listGeneration += 1;
-			listInFlight = null;
-			listState = NO_LIST;
-			projectCount = 0;
 		}
 	};
 }
@@ -247,11 +294,12 @@ function attachProjectList(ctx: UIContext): () => void {
  */
 export function useProjectList(ctx: UIContext, active = true): ProjectListState {
 	const key = listKey();
-	syncProjectWorkspace();
+	// (Drawing only reads: another workspace's list, or a new page context's, is NO_LIST until
+	// the effect resets it.)
 	const state = useSyncExternalStore(
 		subscribeProjectList,
-		() => listState,
-		() => listState,
+		() => (key === listWorkspace && !(listRefs === 0 && listOwner !== ctx) ? listState : NO_LIST),
+		() => (key === listWorkspace && !(listRefs === 0 && listOwner !== ctx) ? listState : NO_LIST),
 	);
 	useEffect(() => {
 		if (!active) {
