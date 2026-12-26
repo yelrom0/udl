@@ -154,3 +154,16 @@ def test_values_from_the_secret_store_are_masked() -> None:
     secret = "stored-secret-value"  # noqa: S105 - (a test value)
     out = redact(Answer(text=f"value={secret}"), secrets=[secret])
     assert out["text"] == f"value={MASK}"
+
+
+def test_a_personal_tokens_shown_prefix_is_kept_and_anything_longer_is_masked() -> None:
+    from udl.audit.redact import mask_secrets
+    from udl.people.tokens import PREFIX_LENGTH
+
+    prefix = "udl_pat_" + "a" * (PREFIX_LENGTH - len("udl_pat_"))
+    assert mask_secrets(prefix) == prefix
+    assert mask_secrets(prefix + "b") == MASK
+    full = prefix + "b" * 30
+    assert mask_secrets(full) == MASK
+    assert mask_secrets(f"before {prefix} after") == f"before {prefix} after"
+    assert mask_secrets(f"before {full} after") == f"before {MASK} after"

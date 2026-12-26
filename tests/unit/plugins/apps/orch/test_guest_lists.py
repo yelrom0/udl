@@ -604,5 +604,3 @@ async def test_a_guest_is_not_told_about_another_project_s_waiting_gate_jobs(
         assert "local has 3 gate jobs waiting" in listed.note
     finally:
         current_principal.reset(token)
-    finally:
-        current_principal.reset(token)

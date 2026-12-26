@@ -7643,6 +7643,12 @@ export interface components {
          */
         Features: {
             /**
+             * Brief
+             * @description Whether the features were sent without their specs.
+             * @default false
+             */
+            brief: boolean;
+            /**
              * Features
              * @description The features themselves.
              */
@@ -9996,6 +10002,12 @@ export interface components {
          * @description Asking for a project's features (all of them, when none is named).
          */
         ListFeaturesRequest: {
+            /**
+             * Brief
+             * @description Leave every feature's spec empty (the answer says `brief` too).
+             * @default false
+             */
+            brief: boolean;
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
         };
@@ -10043,6 +10055,12 @@ export interface components {
              * @description Only the tasks of this agent (or `user:<handle>`).
              */
             assignee?: string | null;
+            /**
+             * Brief
+             * @description Leave every task's spec empty (the answer says `brief` too).
+             * @default false
+             */
+            brief: boolean;
             /**
              * Feature
              * @description Only the tasks of this feature.
@@ -15707,6 +15725,12 @@ export interface components {
          * @description A project's tasks, by key.
          */
         Tasks: {
+            /**
+             * Brief
+             * @description Whether the tasks were sent without their specs.
+             * @default false
+             */
+            brief: boolean;
             /**
              * Project
              * @description The project they are of.
