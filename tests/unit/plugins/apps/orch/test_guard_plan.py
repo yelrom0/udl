@@ -184,3 +184,22 @@ def test_wait_time_adds_each_steps_longest_guard_and_the_margin() -> None:
     steps = [(1, 60), (1, 5), (2, None), (3, 20)]
     # step 1: 60, step 2: default 30, step 3: 20; plus 10 margin = 120
     assert wait_time(steps, 30, margin) == timedelta(minutes=120)
+
+
+def test_the_fingerprint_of_a_guard_includes_the_defaults_it_takes_from_its_project() -> None:
+    from udl.plugins.apps.orch.guard_plan import guard_fingerprint
+
+    guard = a_guard(["true"])
+    project = Project(name="p", title="P")
+    repo = a_repo()
+    host = guard_fingerprint(guard, project, repo)
+    assert host == guard_fingerprint(guard, project.model_copy(update={"title": "Other"}), repo)
+    one = project.model_copy(update={"run_in": "container", "image": "one:latest"})
+    two = project.model_copy(update={"run_in": "container", "image": "two:latest"})
+    other_file = project.model_copy(update={"run_in": "container", "containerfile": "C"})
+    assert (
+        len({host, guard_fingerprint(guard, one, repo), guard_fingerprint(guard, two, repo)}) == 3
+    )
+    assert guard_fingerprint(guard, other_file, repo) != guard_fingerprint(guard, one, repo)
+    closed = guard.model_copy(update={"network": "none"})
+    assert guard_fingerprint(closed, project, repo) != host

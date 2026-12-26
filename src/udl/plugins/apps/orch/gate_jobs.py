@@ -37,7 +37,7 @@ from udl.plugins.apps.orch.events import GATE_ENDED, GATE_STARTED, GateEnded, Ga
 from udl.plugins.apps.orch.guard_runs import (
     GuardResult,
     GuardState,
-    guard_fingerprint,
+    StepNotRun,
     run_plan,
 )
 from udl.plugins.apps.orch.models import (
@@ -307,6 +307,7 @@ class GateJobs:
         """A passed `gate` job for the same commit, host and base (63.2), newest first; with
         the repo, task and shell, only when all guards of today's plan passed for it."""
         needed: list[guard_plan.PlacedGuard] = []
+        found_project: Project | None = None
         if repo is not None and task_record is not None and shell is not None:
             found_project = await ProjectRecords(self._records).project(project)
             if found_project is None:
@@ -328,13 +329,16 @@ class GateJobs:
                 and one.sha == sha
                 and one.base == base
             ):
-                if one.guards and needed:
+                if one.guards and needed and found_project is not None and repo is not None:
                     passed = {
                         guard.fingerprint
                         for guard in one.guards
                         if guard.state is GuardState.PASSED and guard.fingerprint
                     }
-                    if not all(guard_fingerprint(guard.guard) in passed for guard in needed):
+                    if not all(
+                        guard_plan.guard_fingerprint(guard.guard, found_project, repo) in passed
+                        for guard in needed
+                    ):
                         continue
                 return one
         return None
@@ -1102,10 +1106,6 @@ class GateJobs:
         if project is None:
             project = Project(name=job.project, title=job.project)
         placed = guard_plan.guards_of(project, repo)
-        container_job = any(
-            guard_plan.effective_run_in(one.guard, project, repo)[0] == "container"
-            for one in placed
-        )
         touched: list[str] = []
         if only is not None:
             chosen = next((one for one in placed if one.name == only), None)
@@ -1142,7 +1142,7 @@ class GateJobs:
         async def run_one(chosen: guard_plan.PlacedGuard) -> GuardResult:
             guard = chosen.guard
             run_in, image = guard_plan.effective_run_in(guard, project, repo)
-            fingerprint = guard_fingerprint(guard)
+            fingerprint = guard_plan.guard_fingerprint(guard, project, repo)
             if only is None and fingerprint in reuse:
                 old = reuse[fingerprint]
                 return GuardResult(
@@ -1230,82 +1230,6 @@ class GateJobs:
             services: Mapping[str, ServiceLike] | None = guard.services or None
 
             async def run_it(cf: str | None, svc: Mapping[str, ServiceLike] | None) -> GateRun:
-                if cf is not None and svc is not None:
-                    return await workspace.run_gate(
-                        task,
-                        repo=repo,
-                        host=host,
-                        shell=shell,
-                        service=self._service,
-                        within=timedelta(minutes=minutes),
-                        memory=guard.memory or self._settings.gate_memory,
-                        slots=self._settings.gates_per_host,
-                        unit=unit,
-                        holder=f"gate-job:{job.id}",
-                        lane=held_lane,
-                        argv=guard.command,
-                        job=view,
-                        job_provider=provider,
-                        on_invocation=remember,
-                        tmp_dir=tmp_dir,
-                        env=guard.env,
-                        run_in=run_in,
-                        image=image,
-                        sha=job.sha,
-                        network=guard.network,
-                        containerfile=cf,
-                        services=svc,
-                    )
-                if cf is not None:
-                    return await workspace.run_gate(
-                        task,
-                        repo=repo,
-                        host=host,
-                        shell=shell,
-                        service=self._service,
-                        within=timedelta(minutes=minutes),
-                        memory=guard.memory or self._settings.gate_memory,
-                        slots=self._settings.gates_per_host,
-                        unit=unit,
-                        holder=f"gate-job:{job.id}",
-                        lane=held_lane,
-                        argv=guard.command,
-                        job=view,
-                        job_provider=provider,
-                        on_invocation=remember,
-                        tmp_dir=tmp_dir,
-                        env=guard.env,
-                        run_in=run_in,
-                        image=image,
-                        sha=job.sha,
-                        network=guard.network,
-                        containerfile=cf,
-                    )
-                if svc is not None:
-                    return await workspace.run_gate(
-                        task,
-                        repo=repo,
-                        host=host,
-                        shell=shell,
-                        service=self._service,
-                        within=timedelta(minutes=minutes),
-                        memory=guard.memory or self._settings.gate_memory,
-                        slots=self._settings.gates_per_host,
-                        unit=unit,
-                        holder=f"gate-job:{job.id}",
-                        lane=held_lane,
-                        argv=guard.command,
-                        job=view,
-                        job_provider=provider,
-                        on_invocation=remember,
-                        tmp_dir=tmp_dir,
-                        env=guard.env,
-                        run_in=run_in,
-                        image=image,
-                        sha=job.sha,
-                        network=guard.network,
-                        services=svc,
-                    )
                 return await workspace.run_gate(
                     task,
                     repo=repo,
@@ -1328,6 +1252,8 @@ class GateJobs:
                     image=image,
                     sha=job.sha,
                     network=guard.network,
+                    containerfile=cf,
+                    services=svc,
                 )
 
             try:
@@ -1363,22 +1289,39 @@ class GateJobs:
 
         changed_worktree: list[tuple[list[str], str]] = []
 
+        def runs_on_host(chosen: guard_plan.PlacedGuard) -> bool:
+            if guard_plan.effective_run_in(chosen.guard, project, repo)[0] != "host":
+                return False
+            fingerprint = guard_plan.guard_fingerprint(chosen.guard, project, repo)
+            return not (only is None and fingerprint in reuse)
+
+        async def before_step(step: guard_plan.Step) -> str | None:
+            if not any(runs_on_host(one) for one in step.guards):
+                return None
+            return await workspace.worktree_problem(task, shell=shell, sha=job.sha) or None
+
         async def after_step(
             step: guard_plan.Step, step_results: Sequence[GuardResult]
         ) -> str | None:
-            if container_job:
+            host_names = {one.name for one in step.guards if runs_on_host(one)}
+            if not host_names:
                 return None
             problem = await workspace.worktree_problem(task, shell=shell, sha=job.sha)
             if problem:
-                changed_worktree.append(([one.name for one in step_results], problem))
+                names = [one.name for one in step_results if one.name in host_names]
+                changed_worktree.append((names, problem))
                 return problem
             return None
 
         if lane is None:
             async with held_lane.held():
-                results = await run_plan(a_plan, run_one, on_change, after_step=after_step)
+                results = await run_plan(
+                    a_plan, run_one, on_change, before_step=before_step, after_step=after_step
+                )
         else:
-            results = await run_plan(a_plan, run_one, on_change, after_step=after_step)
+            results = await run_plan(
+                a_plan, run_one, on_change, before_step=before_step, after_step=after_step
+            )
         stopped_names.update(one.name for one in results if one.state is GuardState.STOPPED)
         if changed_worktree:
             stopped_names.update(changed_worktree[0][0])
@@ -1447,18 +1390,6 @@ class GateJobs:
             tmp_dir = await self._make_temp(running, task, shell)
             await self._run_test(running, task, repo=repo, shell=shell, tmp_dir=tmp_dir)
             return
-        project_for_guards = await ProjectRecords(self._records).project(running.project)
-        if project_for_guards is None:
-            project_for_guards = Project(name=running.project, title=running.project)
-        running_container = any(
-            guard_plan.effective_run_in(one.guard, project_for_guards, repo)[0] == "container"
-            for one in guard_plan.guards_of(project_for_guards, repo)
-        )
-        if not running_container:
-            problem = await workspace.worktree_problem(task, shell=shell, sha=running.sha)
-            if problem:
-                await self._end(running, state=GateState.VOID, why=problem)
-                return
         tmp_dir = await self._make_temp(running, task, shell)
         only: str | None = None
         if running.purpose is GatePurpose.CHECKS:
@@ -1489,6 +1420,9 @@ class GateJobs:
                 tmp_dir=tmp_dir,
                 only=only,
             )
+        except StepNotRun as blocked:
+            await self._end(running, state=GateState.VOID, why=blocked.problem)
+            return
         except GuardChangedWorktree as changed:
             await self._end(running, state=GateState.VOID, why=changed.message)
             return
