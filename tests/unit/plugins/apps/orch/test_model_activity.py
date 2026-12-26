@@ -26,8 +26,17 @@ from udl.db.records import Record, RecordQuery
 from udl.errors import DoesNotExist
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
+from udl.people.policy import Statement
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import Membership, ProjectRole, Role, User, UserStatus
+from udl.people.records import (
+    CustomRole,
+    Membership,
+    ProjectRole,
+    Role,
+    RoleBinding,
+    User,
+    UserStatus,
+)
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import SessionState
 from udl.plugins.apps.orch.model_activity import ModelRef, model_ref
@@ -50,10 +59,12 @@ from udl.plugins.apps.orch.records import (
     Chat,
     Feature,
     FeatureRecords,
+    HumanAction,
     MentionRun,
     Project,
     ProjectMember,
     ProjectRecords,
+    Question,
     SessionRecords,
     Task,
     TaskRecords,
@@ -712,6 +723,108 @@ def hub_settings() -> HubSettings:
             "db": [{"name": "hub", "plugin": "memory", "url": "memory://", "primary": True}],
         }
     )
+
+
+async def test_comment_rows_follow_the_item_s_own_reading_rule(tmp_path: Path) -> None:
+    registry = orch_registry()
+    async with (
+        hub_manager(hub_settings(), registry) as hub,
+        UDLService(settings(tmp_path), registry=registry, workspace="acme", hub_db=hub) as running,
+    ):
+        records = AppRecords(running.db)
+        await ProjectRecords(records).save_project(Project(name="mine", title="Mine"))
+        await FeatureRecords(records).save_feature(Feature(project="mine", key="1", title="One"))
+        await TaskRecords(records).save_task(
+            Task(project="mine", feature="1", key="1.1", title="Task 1.1", state=OPEN)
+        )
+        question = await records.save(
+            Question(project="mine", key="Q-1", title="Ask 1.1", task="1.1")
+        )
+        action = await records.save(
+            HumanAction(project="mine", key="A-1", title="Do 1.1", task="1.1")
+        )
+        feature = await FeatureRecords(records).feature("mine", "1")
+        assert feature is not None
+        for index, (owner_kind, owner, owner_key) in enumerate(
+            (
+                (OwnerKind.QUESTION, question.id, "Q-1"),
+                (OwnerKind.ACTION, action.id, "A-1"),
+                (OwnerKind.FEATURE, feature.id, "1"),
+            ),
+            1,
+        ):
+            await records.save(
+                MentionRun(
+                    project="mine",
+                    note=UUID(int=index),
+                    owner_kind=owner_kind,
+                    owner=owner,
+                    owner_key=owner_key,
+                    model=Mention(provider="openrouter", model="deepseek/x"),
+                    asked_by="user:owner",
+                    state=MentionState.ANSWERED,
+                    started_at=NOW,
+                    ended_at=NOW + timedelta(minutes=1),
+                )
+            )
+        users: dict[str, User] = {}
+        for handle, statements in (
+            (
+                "project-only",
+                (
+                    Statement(
+                        effect="allow", permissions=("orch.read",), resources=("project:mine",)
+                    ),
+                    Statement(
+                        effect="deny",
+                        permissions=("orch.read",),
+                        resources=("feature:mine/1/1.1",),
+                    ),
+                ),
+            ),
+            (
+                "with-rights",
+                (
+                    Statement(
+                        effect="allow", permissions=("orch.read",), resources=("project:mine",)
+                    ),
+                ),
+            ),
+        ):
+            user = await hub.upsert_record(
+                User(handle=handle, display_name=handle, status=UserStatus.ACTIVE)
+            )
+            users[handle] = user
+            await hub.upsert_record(Membership(user=handle, workspace="acme", role=Role.GUEST))
+            await hub.upsert_record(
+                CustomRole(workspace="acme", name=handle, statements=list(statements))
+            )
+            await hub.upsert_record(
+                RoleBinding(workspace="acme", subject=f"user:{handle}", role=handle)
+            )
+
+        async def seen(handle: str) -> list[str]:
+            token = current_principal.set(
+                Principal(
+                    kind=PrincipalKind.USER,
+                    name=handle,
+                    user_id=users[handle].id,
+                    workspace="acme",
+                    role="guest",
+                )
+            )
+            try:
+                found = await running.call(
+                    "orch_model_activity",
+                    {"model": "openrouter/deepseek/x", "kind": "comment"},
+                )
+            finally:
+                current_principal.reset(token)
+            assert isinstance(found, ModelActivity)
+            return [row.title for row in found.recent]
+
+        assert await seen("project-only") == ["One"]
+        assert sorted(await seen("with-rights")) == ["Ask 1.1", "Do 1.1", "One"]
 
 
 async def test_a_guest_sees_only_their_project_s_activity(

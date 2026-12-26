@@ -3077,6 +3077,23 @@ class Orch(AppPlugin[OrchSettings]):
         page_size = max(needed, 50)
         item_cache: dict[tuple[OwnerKind, str, str], tuple[str, bool] | None] = {}
 
+        def project_ok(project: str) -> bool:
+            if visibility.full:
+                return True
+            if visibility.read_filter is not None:
+                return visibility.read_filter.allows(f"project:{project}")
+            return visibility.reads(project)
+
+        async def task_resource_ok(project: str, key: str) -> bool:
+            task = await stored.TaskRecords(self.records).task(project, key)
+            if task is None:
+                return project_ok(project)
+            if visibility.full:
+                return True
+            if visibility.read_filter is not None:
+                return visibility.read_filter.allows(_task_resource_of(task))
+            return visibility.reads(project)
+
         async def shown_item(run: stored.MentionRun) -> tuple[str, bool] | None:
             cache_key = (run.owner_kind, run.project, run.owner_key)
             if cache_key not in item_cache:
@@ -3090,19 +3107,37 @@ class Orch(AppPlugin[OrchSettings]):
                         run.project, run.owner_key
                     )
                     if feature is not None:
-                        found = (feature.title, True)
+                        allowed = visibility.full or (
+                            visibility.read_filter.may_see(
+                                _feature_resource_of(run.project, run.owner_key)
+                            )
+                            if visibility.read_filter is not None
+                            else visibility.reads(run.project)
+                        )
+                        found = (feature.title, allowed)
                 elif run.owner_kind is OwnerKind.QUESTION:
                     question = await stored.QuestionRecords(self.records).question(
                         run.project, run.owner_key
                     )
                     if question is not None:
-                        found = (question.title, True)
+                        allowed = (
+                            await task_resource_ok(run.project, question.task)
+                            if question.task
+                            else project_ok(run.project)
+                        )
+                        found = (question.title, allowed)
                 elif run.owner_kind is OwnerKind.ACTION:
                     action = await acted.ActionRecords(self.records).action(
                         run.project, run.owner_key
                     )
                     if action is not None:
-                        found = (action.title, True)
+                        key = action.task or action.after
+                        allowed = (
+                            await task_resource_ok(run.project, key)
+                            if key
+                            else project_ok(run.project)
+                        )
+                        found = (action.title, allowed)
                 item_cache[cache_key] = found
             return item_cache[cache_key]
 
