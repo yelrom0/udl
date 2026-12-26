@@ -32,7 +32,7 @@ from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import name_rewrite
 from udl.plugins.apps.orch.agents import Agent as AgentShape
 from udl.plugins.apps.orch.agents import AgentRole, SessionState
-from udl.plugins.apps.orch.models import Inbox, QuestionState
+from udl.plugins.apps.orch.models import Inbox, QuestionState, Waiting
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -872,3 +872,37 @@ async def test_a_hub_without_an_api_key_issues_an_agent_token_through_the_operat
         assert found.name == "doer"
         assert found.on_behalf_of is not None
         assert found.on_behalf_of.name == "alice"
+
+
+async def test_waiting_shows_a_guest_only_their_own_projects(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    """45.17: a guest of one project sees that project's waiting lines and no other project's."""
+    from udl.people.records import ProjectRole
+    from udl.plugins.apps.orch.records import ProjectMember as ProjectMemberRecord
+
+    service, hub = hub_service
+    await add_user(hub, "gina", role=Role.GUEST)
+    records = AppRecords(service.db)
+    await records.save(Project(name="other", title="Other"))
+    await records.save(ProjectMemberRecord(project="udl", user="gina", role=ProjectRole.VIEWER))
+    await records.save(HumanAction(project="udl", key="A-1", title="In udl", assignee="user:gina"))
+    await records.save(
+        HumanAction(project="other", key="A-1", title="In other", assignee="user:gina")
+    )
+    await QuestionRecords(records).save_question(
+        Question(project="udl", key="Q-1", title="Asked in udl", to="humans")
+    )
+    await QuestionRecords(records).save_question(
+        Question(project="other", key="Q-1", title="Asked in other", to="humans")
+    )
+
+    gina = current_principal.set(Principal(kind=PrincipalKind.USER, name="gina"))
+    try:
+        found = await service.call("orch_waiting", {})
+        assert isinstance(found, Waiting)
+        projects = {one.project for one in found.lines}
+        assert projects == {"udl"}
+        assert any(one.title == "In udl" for one in found.lines)
+    finally:
+        current_principal.reset(gina)

@@ -37,7 +37,7 @@ def test_every_orch_operation_has_a_resource_rule() -> None:
     ops = Orch.operations()
 
     assert {op.name for op in ops} == set(ORCH_RESOURCES)
-    assert len(ops) == 86
+    assert len(ops) == 87
     for op in ops:
         assert op.hints.resource_async is not None, op.name
 
