@@ -611,7 +611,9 @@ class AccountManager:
         credentials = await self._kept(account)
         if credentials is not None:
             integration = await self._service.integrations.get(account.integration)
-            notice = integration.disconnect_note(account, credentials)
+            notice = await integration.disconnect_note(
+                account, credentials, secret_get=lambda name: self.kept_secret(account, name)
+            )
             try:
                 revoked = True if await integration.revoke(account, credentials) else None
             except UDLError as e:

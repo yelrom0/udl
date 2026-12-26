@@ -723,6 +723,21 @@ describe("checking for a newer image", () => {
 		expect(await screen.findByText("up to date")).toBeTruthy();
 	});
 
+	it("hides the button from somebody who may not change the guard", async () => {
+		const containerGuard = guard({
+			run_in: "container",
+			image: "python@sha256:" + "a".repeat(64),
+		});
+		await drawn({
+			orch_list_guards: (request: JsonObject) =>
+				guardsAnswer({
+					may_change: false,
+					...(request.repo === "udl" ? { repo: "udl", guards: { gate: containerGuard } } : {}),
+				}) as unknown as JsonValue,
+		});
+		expect(screen.queryByRole("button", { name: "Check for a newer image" })).toBeNull();
+	});
+
 	it("shows the problem the server gives", async () => {
 		const containerGuard = guard({
 			run_in: "container",
