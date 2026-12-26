@@ -329,6 +329,14 @@ class DBManager:
         self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(lambda db: db.count_records(kind, query))
+        live = [connection.name for connection in self._connections if connection.name in self._live]
+        if len(live) == 1:
+            name = live[0]
+            try:
+                return await self._databases[name].count_records(kind, query)
+            except Exception as e:  # noqa: BLE001 - only the primary's failure is fatal
+                self._failed(name, e, fatal=name == self._primary)
+                return 0
         answers = await self._read(lambda db: db.record_ids(kind, query))
         ids: set[UUID] = set()
         for answer in answers:

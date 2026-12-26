@@ -241,6 +241,20 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 				const fresh = answer.reports;
 				const freshIds = new Set(fresh.map((one) => one.id));
 				const holdsAll = fresh.length >= answer.total;
+				if (!was.reports.some((one) => freshIds.has(one.id))) {
+					return {
+						...was,
+						loaded: true,
+						reports: fresh,
+						total: answer.total,
+						newer: 0,
+						oldestAt: answer.oldestAt ?? was.oldestAt,
+						index: 0,
+						newCount: 0,
+						error: null,
+						refused: false,
+					};
+				}
 				const lastFresh = fresh[fresh.length - 1];
 				const lastTime = lastFresh === undefined ? Number.NaN : new Date(lastFresh.at).getTime();
 				const kept = was.reports.filter((one) => {
@@ -536,7 +550,17 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 			className="udl-card card-body w-full gap-3 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
 		>
 			<div className="flex items-center justify-between gap-2">
-				<h2 className="card-title text-base">Latest</h2>
+				<div className="flex min-w-0 items-center gap-2">
+					<h2 className="card-title text-base">Latest</h2>
+					{!atNewest && (
+						<button type="button" className="btn btn-ghost btn-sm" onClick={goNewest}>
+							Newest
+						</button>
+					)}
+					{state.newCount > 0 && (
+						<span className="badge badge-primary badge-sm">{`${state.newCount} new`}</span>
+					)}
+				</div>
 				{count > 0 && (
 					<label className="flex items-center gap-1 text-sm">
 						<span className="sr-only">Go to a day</span>
@@ -579,16 +603,6 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 					>
 						Newer
 					</button>
-				</div>
-			)}
-			{!atNewest && (
-				<div className="flex items-center gap-2">
-					<button type="button" className="btn btn-ghost btn-sm" onClick={goNewest}>
-						Newest
-					</button>
-					{state.newCount > 0 && (
-						<span className="badge badge-primary badge-sm">{`${state.newCount} new`}</span>
-					)}
 				</div>
 			)}
 			{state.error !== null && (
