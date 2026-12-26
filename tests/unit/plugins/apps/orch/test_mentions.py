@@ -815,3 +815,63 @@ async def test_a_note_arriving_while_dispatch_reads_the_runs_is_not_lost(
         release.set()
         stop.set()
         await asyncio.wait_for(running, 3)
+
+
+async def test_mention_runs_are_queried_by_index_and_old_ended_ones_are_pruned(
+    service: UDLService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from udl.plugins.apps.orch.records import MentionRun
+
+    records = AppRecords(service.db)
+    runs = MentionRunRecords(records)
+    now = datetime(2026, 12, 27, 9, 0, tzinfo=UTC)
+
+    def make(note: UUID, state: MentionState, ended: datetime | None = None) -> MentionRun:
+        return MentionRun(
+            project="udl",
+            note=note,
+            owner_kind=OwnerKind.TASK,
+            owner=uuid4(),
+            owner_key="26.1",
+            model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
+            name="Opus",
+            asked_by="user:owner",
+            state=state,
+            started_at=now - timedelta(days=40),
+            ended_at=ended,
+        )
+
+    wanted_note = uuid4()
+    await runs.add(make(wanted_note, MentionState.WAITING))
+    for _ in range(300):
+        await runs.add(make(uuid4(), MentionState.ANSWERED, now - timedelta(days=2)))
+    calls: list[Any] = []
+    original = records.list
+
+    async def counted(kind: Any, query: Any = None) -> Any:
+        calls.append(query)
+        return await original(kind, query)
+
+    monkeypatch.setattr(records, "list", counted)
+    grouped = await runs.for_notes([wanted_note])
+    assert len(calls) == 1
+    assert "note" in calls[0].among
+    assert len(grouped[wanted_note]) == 1
+    calls.clear()
+    active = await runs.active()
+    assert len(calls) == 1
+    assert "state" in calls[0].among
+    assert [one.note for one in active] == [wanted_note]
+    monkeypatch.undo()
+
+    old = await runs.add(make(uuid4(), MentionState.ANSWERED, now - timedelta(days=31)))
+    recent = await runs.add(make(uuid4(), MentionState.FAILED, now - timedelta(days=1)))
+    waiting = await runs.add(make(uuid4(), MentionState.WAITING))
+    pruned = await runs.prune(now - timedelta(days=30))
+    assert pruned == 1
+    assert await runs.get(old.id) is None
+    assert await runs.get(recent.id) is not None
+    assert await runs.get(waiting.id) is not None
