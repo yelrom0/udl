@@ -1634,3 +1634,20 @@ async def test_callers_by_operations_table(
     finally:
         if current_run_token is not None:
             current_run.reset(current_run_token)
+
+
+async def test_get_agent_says_whether_the_caller_may_control_it(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await _user(hub, "alice")
+    await _user(hub, "bob")
+    await _agent(service, "mine", owner="alice")
+    owner = Principal(kind=PrincipalKind.USER, name="alice", workspace="acme")
+    other = Principal(kind=PrincipalKind.USER, name="bob", workspace="acme")
+    mine = await _call_as(service, owner, "orch_get_agent", {"name": "mine"})
+    theirs = await _call_as(service, other, "orch_get_agent", {"name": "mine"})
+    assert isinstance(mine, AgentInfo)
+    assert mine.can_control is True
+    assert isinstance(theirs, AgentInfo)
+    assert theirs.can_control is False

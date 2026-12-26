@@ -152,18 +152,20 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 						)}
 					</div>
 					<div className="flex flex-wrap gap-2">
-						<button
-							className="btn btn-xs btn-ghost"
-							disabled={busy}
-							onClick={() => {
-								void write(agent.paused ? "orch_resume_agent" : "orch_pause_agent", {
-									name: agent.name,
-								});
-							}}
-							type="button"
-						>
-							{agent.paused ? "Resume" : "Pause"}
-						</button>
+						{info.can_control && (
+							<button
+								className="btn btn-xs btn-ghost"
+								disabled={busy}
+								onClick={() => {
+									void write(agent.paused ? "orch_resume_agent" : "orch_pause_agent", {
+										name: agent.name,
+									});
+								}}
+								type="button"
+							>
+								{agent.paused ? "Resume" : "Pause"}
+							</button>
+						)}
 						{session !== null && (
 							<button
 								className="btn btn-xs btn-ghost"
@@ -176,59 +178,63 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 								Stop its session
 							</button>
 						)}
-						<button
-							className="btn btn-xs btn-ghost"
-							disabled={busy}
-							onClick={() => {
-								setBusy(true);
-								void ctx
-									.call("orch_issue_token", { agent: agent.name })
-									.then((answer) => {
-										setToken(asText(asObject(answer).token));
-									})
-									.catch((failure: unknown) => {
-										ctx.toast(messageOf(failure), "error");
-									})
-									.finally(() => {
-										setBusy(false);
-									});
-							}}
-							type="button"
-						>
-							Issue a token
-						</button>
-						<button
-							className="btn btn-xs btn-ghost"
-							onClick={() => {
-								setEditing(true);
-							}}
-							type="button"
-						>
-							Edit
-						</button>
-						<button
-							className="btn btn-xs btn-ghost text-error"
-							disabled={busy}
-							onClick={() => {
-								void (async () => {
-									if (!(await ctx.confirm(`Delete ${agent.name}?`, { ok: "Delete" }))) {
-										return;
-									}
-									setBusy(true);
-									try {
-										await ctx.call("orch_delete_agent", { name: agent.name });
-										ctx.navigate(workspaceHref("/ui/p/orch/agents"));
-									} catch (failure) {
-										ctx.toast(messageOf(failure), "error");
-									} finally {
-										setBusy(false);
-									}
-								})();
-							}}
-							type="button"
-						>
-							Delete
-						</button>
+						{info.can_control && (
+							<>
+								<button
+									className="btn btn-xs btn-ghost"
+									disabled={busy}
+									onClick={() => {
+										setBusy(true);
+										void ctx
+											.call("orch_issue_token", { agent: agent.name })
+											.then((answer) => {
+												setToken(asText(asObject(answer).token));
+											})
+											.catch((failure: unknown) => {
+												ctx.toast(messageOf(failure), "error");
+											})
+											.finally(() => {
+												setBusy(false);
+											});
+									}}
+									type="button"
+								>
+									Issue a token
+								</button>
+								<button
+									className="btn btn-xs btn-ghost"
+									onClick={() => {
+										setEditing(true);
+									}}
+									type="button"
+								>
+									Edit
+								</button>
+								<button
+									className="btn btn-xs btn-ghost text-error"
+									disabled={busy}
+									onClick={() => {
+										void (async () => {
+											if (!(await ctx.confirm(`Delete ${agent.name}?`, { ok: "Delete" }))) {
+												return;
+											}
+											setBusy(true);
+											try {
+												await ctx.call("orch_delete_agent", { name: agent.name });
+												ctx.navigate(workspaceHref("/ui/p/orch/agents"));
+											} catch (failure) {
+												ctx.toast(messageOf(failure), "error");
+											} finally {
+												setBusy(false);
+											}
+										})();
+									}}
+									type="button"
+								>
+									Delete
+								</button>
+							</>
+						)}
 					</div>
 					{token !== null && (
 						<div className="rounded-lg border border-warning/40 bg-warning/10 p-2 text-xs">

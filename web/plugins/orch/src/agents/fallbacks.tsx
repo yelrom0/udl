@@ -9,6 +9,7 @@ export interface FallbackListProps {
 	readonly value: readonly string[];
 	readonly onChange: (next: readonly string[]) => void;
 	readonly disabled?: boolean;
+	readonly describedBy?: string;
 }
 
 /** The fallbacks after adding `model`: once, and never the first choice. */
@@ -69,6 +70,7 @@ export function FallbackList({
 	value,
 	onChange,
 	disabled = false,
+	describedBy,
 }: FallbackListProps) {
 	const [chosen, setChosen] = useState("");
 	const [dragged, setDragged] = useState<string | null>(null);
@@ -84,7 +86,7 @@ export function FallbackList({
 		onChange(movedFallback(value, at, by));
 	};
 	return (
-		<fieldset className="flex flex-col gap-1 text-xs sm:col-span-2">
+		<fieldset aria-describedby={describedBy} className="flex flex-col gap-1 text-xs sm:col-span-2">
 			<legend>Fallback models</legend>
 			{value.length > 0 && (
 				<ol aria-label="Fallbacks in order" className="flex flex-col gap-1">
@@ -161,7 +163,7 @@ export function FallbackList({
 				</ol>
 			)}
 			<div className="flex flex-wrap items-end gap-2">
-				<label className="flex items-center gap-2 text-xs">
+				<label className="flex flex-col gap-1 text-xs">
 					Add a fallback model
 					<select
 						aria-label="Fallback models"

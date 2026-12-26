@@ -3660,8 +3660,21 @@ class Orch(AppPlugin[OrchSettings]):
                 status = AgentStatus.WORKING
             elif open_tasks and all(one.state in ("waiting", "set_aside") for one in open_tasks):
                 status = AgentStatus.WAITING
+        try:
+            await self._may_control_agent(agent)
+            can_control = True
+        except NotAllowed:
+            can_control = False
+        who = _caller()
+        if (
+            who is not None
+            and who.kind is principals.PrincipalKind.AGENT
+            and who.name == agent.name
+        ):
+            can_control = False
         return AgentInfo(
             agent=shape,
+            can_control=can_control,
             status=status,
             session=None if session is None else as_shape(AgentSessionShape, session),
             queue=[_entry(one) for one in queue],

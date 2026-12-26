@@ -513,6 +513,8 @@ class AgentInfo(_Model):
     """The models that are out for it now, earliest back first (44.2)."""
     can_like: bool = True
     """Whether the caller may use this agent as `like` (62.14)."""
+    can_control: bool = True
+    """Whether the caller may pause, edit, delete or issue a token for this agent."""
 
 
 class ClearOutageRequest(_Model):

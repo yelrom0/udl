@@ -160,6 +160,12 @@ export function AgentEditor({
 					</select>
 				</label>
 			)}
+			{!canAdmin && (
+				<p className="text-xs opacity-70" id={`${id}-locked`}>
+					Machine, harness and model come from the agent it is like. Changing them needs a workspace
+					admin.
+				</p>
+			)}
 			<div className="grid gap-3 sm:grid-cols-2">
 				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-name`}>
 					Name
@@ -193,6 +199,7 @@ export function AgentEditor({
 						// that becomes a select under a person's typing would lose what they typed.
 						// Until it answers, the field is disabled and says so.)
 						<input
+							aria-describedby={!canAdmin ? `${id}-locked` : undefined}
 							aria-label="Runner"
 							className="input input-bordered input-sm"
 							disabled
@@ -207,6 +214,7 @@ export function AgentEditor({
 						// not up yet. A select with nothing in it would be a dead end: a person may
 						// still name the runner their agent runs on.)
 						<input
+							aria-describedby={!canAdmin ? `${id}-locked` : undefined}
 							aria-label="Runner"
 							className="input input-bordered input-sm"
 							disabled={!canAdmin}
@@ -221,6 +229,7 @@ export function AgentEditor({
 						/>
 					) : (
 						<select
+							aria-describedby={!canAdmin ? `${id}-locked` : undefined}
 							aria-label="Runner"
 							className="select select-bordered select-sm"
 							disabled={!canAdmin}
@@ -244,6 +253,7 @@ export function AgentEditor({
 				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-host`}>
 					Host
 					<select
+						aria-describedby={!canAdmin ? `${id}-locked` : undefined}
 						aria-label="Host"
 						className="select select-bordered select-sm"
 						disabled={!canAdmin}
@@ -263,6 +273,7 @@ export function AgentEditor({
 				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-model`}>
 					Model
 					<select
+						aria-describedby={!canAdmin ? `${id}-locked` : undefined}
 						aria-label="Model"
 						className="select select-bordered select-sm"
 						disabled={!canAdmin}
@@ -288,6 +299,7 @@ export function AgentEditor({
 					</select>
 				</label>
 				<FallbackList
+					describedBy={!canAdmin ? `${id}-locked` : undefined}
 					disabled={!canAdmin}
 					models={models}
 					onChange={setFallbacks}
