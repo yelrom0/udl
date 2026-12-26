@@ -69,6 +69,8 @@ class FakeClaudeCode(_FakeHarness):
 
     name: ClassVar[str] = "claude-code"
     supports_only_udl_tools: ClassVar[bool] = True
+    capabilities: ClassVar[frozenset[str]] = frozenset({"several_sign_ins"})
+    sign_in_variable: ClassVar[str | None] = "CLAUDE_CONFIG_DIR"
 
     def model_ids(self) -> tuple[str, ...]:
         return ("opus", "sonnet", "haiku")
@@ -78,6 +80,8 @@ class FakeCodex(_FakeHarness):
     """The `codex` stand-in, with the models the real runner offers."""
 
     name: ClassVar[str] = "codex"
+    capabilities: ClassVar[frozenset[str]] = frozenset({"several_sign_ins"})
+    sign_in_variable: ClassVar[str | None] = "CODEX_HOME"
 
     def model_ids(self) -> tuple[str, ...]:
         return ("gpt-5.1-codex", "gpt-5.1-codex-mini")
@@ -87,6 +91,8 @@ class FakeOpenCode(_FakeHarness):
     """The `opencode` stand-in, with a fixed model list."""
 
     name: ClassVar[str] = "opencode"
+    capabilities: ClassVar[frozenset[str]] = frozenset({"several_sign_ins"})
+    sign_in_variable: ClassVar[str | None] = "XDG_DATA_HOME"
 
     def model_ids(self) -> tuple[str, ...]:
         return ("deepseek-v4.1", "ernie-free")

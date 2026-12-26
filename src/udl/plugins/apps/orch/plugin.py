@@ -132,11 +132,11 @@ from udl.plugins.apps.orch.events import (
     HOST_UNHEALTHY,
     MENTION_CHANGED,
     MODEL_SWITCHED,
-    SIGN_IN_SWITCHED,
     NOTE_ADDED,
     QUESTION_ANSWERED,
     QUESTION_ASKED,
     QUESTION_CLOSED,
+    SIGN_IN_SWITCHED,
     TASK_BLOCKED,
     TASK_CHANGED,
     AgentChanged,
@@ -1968,7 +1968,7 @@ class Orch(AppPlugin[OrchSettings]):
                 cli=CLISpec(
                     path=(*_RUNNERS, "login"),
                     arguments=("host", "runner"),
-                    options={"provider": "--provider"},
+                    options={"provider": "--provider", "sign_in": "--sign-in"},
                 ),
                 ui=UISpec(group="Machines", order=3),
             ),
@@ -1990,7 +1990,11 @@ class Orch(AppPlugin[OrchSettings]):
                 "runner_logout",
                 title="Sign a harness out",
                 hints=OperationHints(admin=True, destructive=True, local=True),
-                cli=CLISpec(path=(*_RUNNERS, "logout"), arguments=("host", "runner", "confirm")),
+                cli=CLISpec(
+                    path=(*_RUNNERS, "logout"),
+                    arguments=("host", "runner", "confirm"),
+                    options={"sign_in": "--sign-in"},
+                ),
                 ui=UISpec(group="Machines", order=6),
             ),
             cls.operation(
@@ -2269,7 +2273,10 @@ class Orch(AppPlugin[OrchSettings]):
                 "set_agent",
                 title="Create or edit an agent",
                 hints=OperationHints(admin=True, idempotent=True),
-                cli=CLISpec(path=(*_AGENTS, "set"), options={"fallbacks": "--fallback"}),
+                cli=CLISpec(
+                    path=(*_AGENTS, "set"),
+                    options={"fallbacks": "--fallback", "sign_ins": "--sign-in"},
+                ),
             ),
             cls.operation(
                 "clear_outage",
@@ -3310,7 +3317,11 @@ class Orch(AppPlugin[OrchSettings]):
             current_model=(session.model if session is not None and session.model else agent.model),
             switched_from=session.switched_from if session is not None else "",
             outages=[_outage_shape(one) for one in live],
-            sign_in=session.sign_in if session is not None else "Default",
+            sign_in=(
+                session.sign_in
+                if session is not None
+                else (agent.sign_ins[0] if agent.sign_ins else "Default")
+            ),
             sign_ins=list(agent.sign_ins),
         )
 

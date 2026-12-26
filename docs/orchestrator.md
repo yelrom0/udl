@@ -349,6 +349,29 @@ A runner that is not installed or not signed in says so: `udl orch runners insta
 then `udl orch runners login local claude-code` (the sign-in link it prints is the harness's own; udl
 never sees the token).
 
+#### Several sign-ins of one harness
+
+One machine can keep more than one sign-in of a harness, each in its own folder made by udl
+(`~/.local/share/udl/sign-ins/<harness>/<name>`, mode 0700): Claude Code's `CLAUDE_CONFIG_DIR`,
+Codex's `CODEX_HOME`, and OpenCode's data directory. The existing sign-in is **Default** and
+keeps working where it always has. Harnesses that cannot keep several (`several_sign_ins` false)
+keep only Default.
+
+```sh
+udl orch runners add-sign-in local claude-code Work   # make the folder; then sign in to it
+udl orch runners login local claude-code --sign-in Work
+udl orch runners sign-ins local claude-code           # name, account, plan and state
+udl orch agents set --name deepseek-b --sign-in Personal --sign-in Work
+```
+
+An agent's `sign_ins` is an ordered list; empty means Default. Its first sign-in is used. When
+that one is out of quota, the next is tried before another model, but only when a person has put
+more than one in the list: with one, the agent waits as before. A session belongs to the sign-in
+it started with; after a switch the task goes on in a new session in the same worktree, with the
+task's notes. `udl orch runners rename-sign-in`, `udl orch runners remove-sign-in` (it asks when
+agents use it) and `udl orch runners logout` take `--sign-in` too. A rule on
+`sign_in:<machine>/<harness>/<name>` keeps one plan for some people or agents.
+
 ### 3. The project, and its repo
 
 ```sh
