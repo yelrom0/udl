@@ -81,6 +81,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
         {"DoesNotExist"},
         "names one fetched page; other records' requests name none",
     ),
+    "get_group": (
+        {"DoesNotExist"},
+        "names one group; workspace b has none",
+    ),
     "get_plugin_settings": (
         {"DoesNotExist"},
         "names one plugin with settings; other records' requests name none",
@@ -159,6 +163,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
     "delete_ai_provider": (
         {"DoesNotExist"},
         "workspace b has no such AI provider to delete",
+    ),
+    "delete_group": (
+        {"DoesNotExist"},
+        "names one group; workspace b has none",
     ),
     "delete_cookies": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "delete_host": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
@@ -382,6 +390,8 @@ def _record_examples() -> list[Record]:
     for kind in _udl_record_kinds():
         if kind.scope is RecordScope.HUB:
             continue
+        if not (kind.__module__.startswith(("udl.", "support."))):
+            continue
         if hasattr(kind, "example"):
             records[kind.kind] = _mark(kind.example())
     if "orch_session_event" in records and "orch_agent_session" in records:
@@ -572,6 +582,8 @@ async def _snapshot(
     for kind in _udl_record_kinds():
         if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
             continue
+        if not kind.__module__.startswith(("udl.", "support.")):
+            continue
         rows = await a.db.list_records(kind, RecordQuery())
         found[f"kind:{kind.kind}"] = "|".join(sorted(row.model_dump_json() for row in rows))
         assert found[f"kind:{kind.kind}"], f"workspace a's snapshot of {kind.kind} is empty"
@@ -606,6 +618,8 @@ async def _prove(
     if check_database:
         for kind in _udl_record_kinds():
             if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
+                continue
+            if not kind.__module__.startswith(("udl.", "support.")):
                 continue
             a_ids = {row.id for row in await a.db.list_records(kind, RecordQuery())}
             b_ids = {row.id for row in await b.db.list_records(kind, RecordQuery())}

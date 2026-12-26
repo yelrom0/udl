@@ -28,6 +28,7 @@ import { Route as DownloadsIndexRouteImport } from './routes/downloads/index'
 import { Route as EventsIndexRouteImport } from './routes/events/index'
 import { Route as RunsIndexRouteImport } from './routes/runs/index'
 import { Route as SchedulesIndexRouteImport } from './routes/schedules/index'
+import { Route as SecurityKeyHandleRouteImport } from './routes/security-key/$handle'
 import { Route as SitesIndexRouteImport } from './routes/sites/index'
 import { Route as SubscriptionsIndexRouteImport } from './routes/subscriptions/index'
 import { Route as PPluginSplatRouteImport } from './routes/p/$plugin/$'
@@ -128,6 +129,11 @@ const SchedulesIndexRoute = SchedulesIndexRouteImport.update({
   path: '/schedules/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SecurityKeyHandleRoute = SecurityKeyHandleRouteImport.update({
+  id: '/security-key/$handle',
+  path: '/security-key/$handle',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SitesIndexRoute = SitesIndexRouteImport.update({
   id: '/sites/',
   path: '/sites/',
@@ -161,6 +167,7 @@ export interface FileRoutesByFullPath {
   '/plugins': typeof PluginsRoute
   '/reset': typeof ResetRoute
   '/settings': typeof SettingsRoute
+  '/security-key/$handle': typeof SecurityKeyHandleRoute
   '/accounts/': typeof AccountsIndexRoute
   '/actions/': typeof ActionsIndexRoute
   '/ai/': typeof AiIndexRoute
@@ -186,6 +193,7 @@ export interface FileRoutesByTo {
   '/plugins': typeof PluginsRoute
   '/reset': typeof ResetRoute
   '/settings': typeof SettingsRoute
+  '/security-key/$handle': typeof SecurityKeyHandleRoute
   '/accounts': typeof AccountsIndexRoute
   '/actions': typeof ActionsIndexRoute
   '/ai': typeof AiIndexRoute
@@ -212,6 +220,7 @@ export interface FileRoutesById {
   '/plugins': typeof PluginsRoute
   '/reset': typeof ResetRoute
   '/settings': typeof SettingsRoute
+  '/security-key/$handle': typeof SecurityKeyHandleRoute
   '/accounts/': typeof AccountsIndexRoute
   '/actions/': typeof ActionsIndexRoute
   '/ai/': typeof AiIndexRoute
@@ -239,6 +248,7 @@ export interface FileRouteTypes {
     | '/plugins'
     | '/reset'
     | '/settings'
+    | '/security-key/$handle'
     | '/accounts/'
     | '/actions/'
     | '/ai/'
@@ -264,6 +274,7 @@ export interface FileRouteTypes {
     | '/plugins'
     | '/reset'
     | '/settings'
+    | '/security-key/$handle'
     | '/accounts'
     | '/actions'
     | '/ai'
@@ -289,6 +300,7 @@ export interface FileRouteTypes {
     | '/plugins'
     | '/reset'
     | '/settings'
+    | '/security-key/$handle'
     | '/accounts/'
     | '/actions/'
     | '/ai/'
@@ -315,6 +327,7 @@ export interface RootRouteChildren {
   PluginsRoute: typeof PluginsRoute
   ResetRoute: typeof ResetRoute
   SettingsRoute: typeof SettingsRoute
+  SecurityKeyHandleRoute: typeof SecurityKeyHandleRoute
   AccountsIndexRoute: typeof AccountsIndexRoute
   ActionsIndexRoute: typeof ActionsIndexRoute
   AiIndexRoute: typeof AiIndexRoute
@@ -464,6 +477,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SchedulesIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/security-key/$handle': {
+      id: '/security-key/$handle'
+      path: '/security-key/$handle'
+      fullPath: '/security-key/$handle'
+      preLoaderRoute: typeof SecurityKeyHandleRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/sites/': {
       id: '/sites/'
       path: '/sites'
@@ -507,6 +527,7 @@ const rootRouteChildren: RootRouteChildren = {
   PluginsRoute: PluginsRoute,
   ResetRoute: ResetRoute,
   SettingsRoute: SettingsRoute,
+  SecurityKeyHandleRoute: SecurityKeyHandleRoute,
   AccountsIndexRoute: AccountsIndexRoute,
   ActionsIndexRoute: ActionsIndexRoute,
   AiIndexRoute: AiIndexRoute,

@@ -230,6 +230,53 @@ async def test_audit_target_is_the_operations_own_key(tmp_path: Path) -> None:
         assert (invited.kind, invited.key) == ("workspace", "beta")
 
 
+async def test_every_orch_operation_with_a_key_or_task_names_the_project_in_its_target(
+    tmp_path: Path,
+) -> None:
+    from udl.audit.writer import audit_target
+    from udl.plugins.apps.base import AppRecords
+    from udl.plugins.apps.orch.records import (
+        Feature,
+        FeatureRecords,
+        Project,
+        ProjectRecords,
+        Task,
+        TaskRecords,
+    )
+
+    harness = Harness(tmp_path)
+    service = harness.service()
+    await service.start()
+    try:
+        records = AppRecords(service.db)
+        await ProjectRecords(records).save_project(Project(name="udl", title="udl"))
+        await FeatureRecords(records).save_feature(
+            Feature(project="udl", key="26", title="Work tracking", order=26)
+        )
+        await TaskRecords(records).save_task(
+            Task(project="udl", feature="26", key="26.1", title="A task")
+        )
+        checked: list[str] = []
+        for op in Orch.operations():
+            fields = set(op.request.model_fields)
+            if "key" in fields:
+                kwargs: dict[str, object] = {"key": "26.1"}
+            elif "task" in fields:
+                kwargs = {"task": "26.1"}
+            else:
+                continue
+            if op.name == "list_tests":
+                kwargs["project"] = "udl"
+            request = op.request.model_construct(None, **kwargs)
+            target = await audit_target(op, request, service=service, workspace="default")
+            assert "udl" in target.key, (op.name, target)
+            checked.append(op.name)
+        assert "get_task" in checked
+        assert "get_feature" in checked
+    finally:
+        await service.close()
+
+
 _KEY_FIELDS: tuple[str, ...] = (
     "key",
     "task",

@@ -252,8 +252,7 @@ describe("the progress page (29.11)", () => {
 		const fake = fakeCtx(() => new Promise(() => {}));
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
 		expect(screen.queryByText("Reading the progress…")).toBeNull();
-		await new Promise((resolve) => setTimeout(resolve, 160));
-		expect(screen.getByText("Reading the progress…")).toBeTruthy();
+		expect(await screen.findByText("Reading the progress…")).toBeTruthy();
 	});
 
 	it("says what a read failed with", async () => {

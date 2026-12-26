@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, NonNegativeInt
 from udl.audit.jcs import jcs
 from udl.audit.models import AuditContent, AuditEntry, AuditEntryView, Hash
 from udl.core.contracts import PermissionService
-from udl.core.operations import Operation
+from udl.core.operations import Operation, Touches
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
@@ -270,6 +270,13 @@ async def may_see_entry_contents(
         resource = "hub"
     else:
         resource = WORKSPACE
-    if resource == ANYWHERE:
-        return allowed_anywhere(statements, permission)
-    return evaluate(statements, permission, resource).allowed
+    from udl.people.grants import permitted
+
+    if isinstance(resource, Touches):
+        return permitted(statements, permission, resource)
+    if isinstance(resource, str):
+        if resource == ANYWHERE:
+            return allowed_anywhere(statements, permission)
+        return evaluate(statements, permission, resource).allowed
+    values = tuple(resource)
+    return bool(values) and permitted(statements, permission, Touches(on=values))
