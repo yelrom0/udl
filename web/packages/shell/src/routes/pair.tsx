@@ -6,8 +6,7 @@
 
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { landing } from "../people/landing";
-import { usePeople } from "../people/store";
+import { goOnAfter } from "../people/goOn";
 import { pair, SignInError } from "../stores/session";
 
 export const Route = createFileRoute("/pair")({
@@ -34,8 +33,7 @@ function PairPage() {
 		window.history.replaceState(null, "", window.location.pathname + window.location.search);
 		void pair(code)
 			.then(async () => {
-				await usePeople.getState().identify();
-				void navigate({ to: await landing() });
+				await goOnAfter(navigate, undefined);
 			})
 			.catch((error: unknown) => {
 				setRefused(error instanceof SignInError ? error.message : String(error));

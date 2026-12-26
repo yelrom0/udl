@@ -93,13 +93,28 @@ export async function workspaceFetch(
 /** Add the workspace to an `EventSource` address (which cannot carry headers). */
 export function withWorkspaceQuery(path: string): string {
 	const name = currentWorkspace();
-	if (name === "default" || path.includes("workspace=")) {
+	if (name === "default") {
 		return path;
 	}
-	return `${path}${path.includes("?") ? "&" : "?"}workspace=${encodeURIComponent(name)}`;
+	const hashAt = path.indexOf("#");
+	const beforeHash = hashAt >= 0 ? path.slice(0, hashAt) : path;
+	const hash = hashAt >= 0 ? path.slice(hashAt) : "";
+	const question = beforeHash.indexOf("?");
+	const query = new URLSearchParams(question >= 0 ? beforeHash.slice(question + 1) : "");
+	if (query.has("workspace")) {
+		return path;
+	}
+	return `${beforeHash}${question >= 0 ? "&" : "?"}workspace=${encodeURIComponent(name)}${hash}`;
 }
 
-async function readWorkspaces(): Promise<string[] | null> {
+/** The key for what this browser keeps, scoped by workspace (`default` keeps the plain key). */
+export function scopedKey(base: string): string {
+	const workspace = workspaceFromLocation();
+	return workspace === null || workspace === "default" ? base : `${base}:${workspace}`;
+}
+
+/** The workspaces this person may open, or `null` when the list cannot be read. */
+export async function readWorkspaces(): Promise<string[] | null> {
 	try {
 		const answer = await globalThis.fetch("/session/workspaces", {
 			credentials: "same-origin",

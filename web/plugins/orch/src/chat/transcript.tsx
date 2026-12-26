@@ -63,7 +63,7 @@ export function Transcript({
 				if (block.kind === "text") {
 					return (
 						<div key={key} className="flex flex-col gap-1">
-							<Markdown text={block.text} />
+							<Markdown compact text={block.text} />
 							{onPutInComment !== undefined && (
 								<button
 									type="button"

@@ -84,6 +84,16 @@ vi.mock("./plugins/load", () => ({
 				return { update: () => {}, unmount: () => {} };
 			},
 		},
+		header: {
+			project: (target: HTMLElement) => {
+				target.innerHTML = '<button type="button">Project menu</button>';
+				return { update: () => {}, unmount: () => {} };
+			},
+			bell: (target: HTMLElement) => {
+				target.innerHTML = '<button type="button">Bell</button>';
+				return { update: () => {}, unmount: () => {} };
+			},
+		},
 	}),
 }));
 
@@ -178,6 +188,19 @@ describe("the shell", () => {
 		expect(signOutButton.getAttribute("title")).toBe("Sign out");
 	});
 
+	it("draws the logo as the header's link to the dashboard (45.25)", async () => {
+		udl();
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+
+		const link = screen.getByRole("link", { name: "udl" });
+		expect(link.getAttribute("aria-label")).toBe("udl");
+		const logo = link.querySelector('svg[role="img"][aria-label="udl"]');
+		expect(logo).not.toBeNull();
+		expect(logo?.querySelector("path")?.getAttribute("fill")).toBe("currentColor");
+		expect(link.textContent?.trim()).toBe("");
+	});
+
 	it("puts theme and Sign out at the menu's foot on a narrow page, and in the header on a wide one, each once (45.10)", async () => {
 		viewportIsWide(false);
 		udl();
@@ -207,6 +230,46 @@ describe("the shell", () => {
 		expect(within(side).queryByRole("button", { name: "Sign out" })).toBeNull();
 		expect(screen.getAllByRole("combobox", { name: "Theme" })).toHaveLength(1);
 		expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(1);
+	});
+
+	it("draws a start header contribution after the workspace on a wide page and at the top of the menu on a narrow one (45.12)", async () => {
+		viewportIsWide(true);
+		udl();
+		const plugin: UIPluginInfo = {
+			...CHAT,
+			name: "proj",
+			plugin: null,
+			isolation: "none",
+			base_url: "/ui/plugins/proj/",
+			entry_url: "/ui/plugins/proj/index.js",
+			contributes: {
+				header: [
+					{ id: "project", title: "Project", place: "start" },
+					{ id: "bell", title: "Bell" },
+				],
+			},
+		};
+		setPlugins([plugin], []);
+		registerPlugins([plugin]);
+		draw("/ui/downloads");
+		await screen.findByRole("heading", { name: "Downloads" });
+		const header = document.querySelector<HTMLElement>("header.udl-header");
+		const side = document.querySelector<HTMLElement>(".drawer-side");
+		expect(header).not.toBeNull();
+		expect(side).not.toBeNull();
+		if (header === null || side === null) {
+			return;
+		}
+		expect(within(header).getByRole("button", { name: "Project menu" })).toBeTruthy();
+		expect(within(header).getByRole("button", { name: "Bell" })).toBeTruthy();
+		expect(within(side).queryByRole("button", { name: "Project menu" })).toBeNull();
+
+		act(() => {
+			viewportIsWide(false);
+		});
+		expect(within(header).queryByRole("button", { name: "Project menu" })).toBeNull();
+		expect(within(header).getByRole("button", { name: "Bell" })).toBeTruthy();
+		await within(side).findByRole("button", { name: "Project menu" });
 	});
 
 	it("puts settings pages under Settings, with one Settings entry in the main menu (45.7)", async () => {
@@ -251,6 +314,30 @@ describe("the shell", () => {
 				"menu-active",
 			);
 		}
+	});
+
+	it("keeps a visited address under its workspace base, and a crumb goes back to it (45.14)", async () => {
+		udl();
+		window.history.replaceState({}, "", "/ui/w/acme/settings?tab=2");
+		const router = createRouter({
+			routeTree,
+			basepath: "/ui/w/acme",
+			history: createMemoryHistory({ initialEntries: ["/ui/w/acme/settings?tab=2"] }),
+		});
+		onNavigate(routerNavigation(router.history, "/ui/w/acme"));
+		render(<RouterProvider router={router} />);
+		await waitFor(() => {
+			const entries = JSON.parse(sessionStorage.getItem("udl.visited") ?? "[]") as {
+				address?: string;
+			}[];
+			expect(entries.some((one) => one.address === "/ui/w/acme/settings?tab=2")).toBe(true);
+		});
+		await act(async () => {
+			await router.navigate({ to: "/accounts" });
+		});
+		const crumbs = await screen.findByRole("navigation", { name: "Breadcrumb" });
+		const settings = within(crumbs).getByRole("link", { name: "Settings" });
+		expect(settings.getAttribute("href")).toBe("/ui/w/acme/settings?tab=2");
 	});
 
 	it("draws an old settings address inside Settings (45.7)", async () => {
@@ -354,7 +441,10 @@ describe("the shell", () => {
 		udl({ signedIn: false });
 		draw("/ui/downloads");
 
-		expect(await screen.findByRole("heading", { level: 1, name: "udl" })).toBeTruthy();
+		const heading = await screen.findByRole("heading", { level: 1, name: "udl" });
+		expect(heading).toBeTruthy();
+		expect(heading.querySelector('svg[role="img"][aria-label="udl"]')).not.toBeNull();
+		expect(heading.textContent?.trim()).toBe("");
 		expect(screen.getByText("This browser isn't paired with udl yet.")).toBeTruthy();
 		expect(screen.getByText("udl web open")).toBeTruthy();
 		expect(screen.getByText("udl web pair")).toBeTruthy();

@@ -9,6 +9,7 @@ Fixtures shared by every test
 # System Imports
 import asyncio
 import contextlib
+import functools
 import gc
 import logging
 import os
@@ -19,6 +20,7 @@ import threading
 import time
 import traceback
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -37,6 +39,7 @@ from pymongo.errors import PyMongoError
 from sqlalchemy.engine import make_url
 
 # Local Imports
+from support import shards
 from support.antibot import AntiBotSite
 from support.fixture_site import FixtureSite
 from support.servers import MONGODB, POSTGRES, RUN, Run, serve
@@ -190,6 +193,15 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
         thread.join(timeout=1.0)
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--shard",
+        action="store",
+        default=None,
+        help="run only one part of the test files, N/M (for example --shard 2/4)",
+    )
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Begin the run (or join it, in a pytest-xdist worker), and refuse a whole suite run outside a
     slot where the machine asks for one.
@@ -205,6 +217,12 @@ def pytest_configure(config: pytest.Config) -> None:
     value of it counts.
     """
     config.stash[RUN] = Run.joined() if hasattr(config, "workerinput") else Run.begin()
+    shard = config.getoption("shard", default=None)
+    if shard is not None:
+        try:
+            shards.parse_shard(str(shard))
+        except ValueError as error:
+            raise pytest.UsageError(str(error)) from error
     if os.environ.get("UDL_REQUIRE_SLOT") != "1" or os.environ.get("WAIT_SLOT_HELD"):
         return
     if config.getoption("cov_source", default=None) and not config.getoption(
@@ -322,13 +340,74 @@ def _collected() -> Iterator[None]:
     gc.collect()
 
 
+@functools.cache
+def _shard_plan(shard: str) -> tuple[frozenset[str], frozenset[str]]:
+    """The files of `shard`, and every test file, dealt once per run."""
+    root = TESTS_DIR.parent
+    files = sorted(str(path.relative_to(root)) for path in TESTS_DIR.rglob("test_*.py"))
+    part, total = shards.parse_shard(shard)
+    chosen = shards.for_part(files, shards.load_weights(), part, total)
+    return frozenset(chosen), frozenset(files)
+
+
+def _shard_files(config: pytest.Config) -> tuple[frozenset[str], frozenset[str], Path]:
+    """The shard's chosen files, every test file, and the repository root."""
+    shard = config.getoption("shard", default=None)
+    chosen, known = _shard_plan(str(shard))
+    return chosen, known, TESTS_DIR.parent
+
+
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    """Do not import a test file that another part has."""
+    shard = config.getoption("shard", default=None)
+    if shard is None:
+        return None
+    if collection_path.suffix != ".py" or not collection_path.name.startswith("test_"):
+        return None
+    chosen, known, root = _shard_files(config)
+    try:
+        relative = str(collection_path.resolve().relative_to(root.resolve()))
+    except ValueError:
+        # (Not ours: let collection report it, as any file outside the repository.)
+        return None
+    if relative not in known:
+        # (Left for collection: modifyitems names it as a file no part deals.)
+        return None
+    return True if relative not in chosen else None
+
+
 @pytest.hookimpl(tryfirst=True)  # before -m deselects anything
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Mark tests by layer: tests/integration -> integration, tests/smoke -> network."""
     for item in items:
-        layer = item.path.relative_to(TESTS_DIR).parts[0]
+        try:
+            layer = item.path.relative_to(TESTS_DIR).parts[0]
+        except ValueError:
+            continue
         if marker := _LAYER_MARKERS.get(layer):
             item.add_marker(marker)
+    shard = config.getoption("shard", default=None)
+    if shard is None:
+        return
+    chosen, known, root = _shard_files(config)
+    keep: list[pytest.Item] = []
+    dropped: list[pytest.Item] = []
+    for item in items:
+        try:
+            relative = str(item.path.relative_to(root))
+        except ValueError:
+            raise pytest.UsageError(
+                f"{item.path} is not inside the repository and no shard part deals it"
+            ) from None
+        if relative not in known:
+            raise pytest.UsageError(f"{relative} is not a test file the shard deals (test_*.py)")
+        if relative in chosen:
+            keep.append(item)
+        else:
+            dropped.append(item)
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = keep
 
 
 @pytest.fixture(scope="session")
@@ -408,3 +487,51 @@ def mongodb_url(mongodb_server: str) -> Iterator[str]:
     yield urlunsplit(urlsplit(mongodb_server)._replace(path=f"/{name}"))
     with _mongo(mongodb_server) as client:
         client.drop_database(name)
+
+
+@dataclass
+class _MongoKept:
+    """One MongoDB database a worker uses for its tests, and the shape it last had."""
+
+    url: str
+    name: str
+    shape: dict[str, frozenset[str]] | None = None
+
+
+@pytest.fixture(scope="session")
+def _mongodb_kept(mongodb_server: str) -> Iterator[_MongoKept]:
+    """The worker's MongoDB database, dropped when the worker ends."""
+    name = f"udl_test_{uuid4().hex}"
+    url = urlunsplit(urlsplit(mongodb_server)._replace(path=f"/{name}"))
+    yield _MongoKept(url=url, name=name)
+    with _mongo(mongodb_server) as client:
+        client.drop_database(name)
+
+
+def _mongo_shape(
+    client: pymongo.MongoClient[dict[str, object]], name: str
+) -> dict[str, frozenset[str]]:
+    """The collections in the database `name` and their index names."""
+    database = client[name]
+    return {
+        collection: frozenset(database[collection].index_information())
+        for collection in database.list_collection_names()
+    }
+
+
+@pytest.fixture
+def mongodb_emptied_url(_mongodb_kept: _MongoKept, mongodb_server: str) -> Iterator[str]:
+    """The worker's MongoDB database, emptied after each test; a test that changes its shape
+    (adds a collection or drops an index) gets a fresh database for the next test."""
+    yield _mongodb_kept.url
+    with _mongo(mongodb_server) as client:
+        database = client[_mongodb_kept.name]
+        shape = _mongo_shape(client, _mongodb_kept.name)
+        if _mongodb_kept.shape is None:
+            _mongodb_kept.shape = shape
+        elif shape != _mongodb_kept.shape:
+            client.drop_database(_mongodb_kept.name)
+            _mongodb_kept.shape = None
+            return
+        for collection in shape:
+            database[collection].delete_many({})

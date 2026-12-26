@@ -7,6 +7,7 @@ import { KeyLink } from "../keyLink";
 import { Markdown } from "../markdown";
 import type { QuestionThread } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
+import { projectQuery } from "../stores/project";
 import { workspaceHref } from "../workspace";
 import { useAnswer } from "./useAnswer";
 
@@ -25,6 +26,8 @@ export interface ThreadProps {
  */
 export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps) {
 	const { question, thread, tasks, features, notes } = found;
+	const ownText = question.text !== "" ? question.text : question.title;
+	const said = thread[0]?.text === ownText ? thread.slice(1) : thread;
 	const { answering, refused, answer } = useAnswer(ctx, project, refresh);
 	const commentSource = useCommentSource(ctx, project);
 	const [typing, setTyping] = useState<string | null>(null);
@@ -63,7 +66,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 		<article className="flex flex-col gap-4">
 			<header className="flex flex-col gap-2">
 				<div className="flex flex-wrap items-center gap-2 text-sm">
-					<KeyLink kind="question" label={question.key} />
+					<KeyLink kind="question" label={question.key} project={project} />
 					<span className="badge badge-ghost badge-sm">{question.state}</span>
 					{question.blocking && <span className="badge badge-error badge-sm">BLOCKING</span>}
 					{question.escalated && <span className="badge badge-warning badge-sm">ESCALATED</span>}
@@ -78,7 +81,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 
 			{question.text !== "" && <Markdown text={question.text} />}
 
-			<About features={features} task={question.task} tasks={tasks} />
+			<About features={features} project={project} task={question.task} tasks={tasks} />
 
 			{question.answer !== null && question.answer !== "" && (
 				<section
@@ -158,12 +161,12 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 				</p>
 			)}
 
-			<Card count={thread.length} title="Thread">
-				{thread.length === 0 ? (
+			<Card count={said.length} title="Thread">
+				{said.length === 0 ? (
 					<p className="text-sm opacity-70">Nothing has been said yet.</p>
 				) : (
 					<ul className="flex flex-col gap-3">
-						{thread.map((one, index) => (
+						{said.map((one, index) => (
 							<li className="flex flex-col gap-1" key={`${one.at}-${index}`}>
 								<span className="text-xs opacity-70">{one.author}</span>
 								<Markdown text={one.text} />
@@ -281,7 +284,7 @@ export function QuestionThreadView({ ctx, found, project, refresh }: ThreadProps
 			/>
 
 			<footer className="text-xs opacity-60">
-				<a className="link" href={workspaceHref("/ui/p/orch/questions")}>
+				<a className="link" href={workspaceHref(`/ui/p/orch/questions${projectQuery(project)}`)}>
 					All questions
 				</a>
 			</footer>
@@ -295,10 +298,12 @@ function About({
 	tasks,
 	features,
 	task,
+	project,
 }: {
 	readonly tasks: readonly string[];
 	readonly features: readonly string[];
 	readonly task: string | null;
+	readonly project: string;
 }) {
 	if (task === null && tasks.length === 0 && features.length === 0) {
 		return null;
@@ -307,12 +312,12 @@ function About({
 	return (
 		<div className="flex flex-wrap items-center gap-2 text-xs opacity-70">
 			<span>about</span>
-			{task !== null && <KeyLink kind="task" label={task} />}
+			{task !== null && <KeyLink kind="task" label={task} project={project} />}
 			{others.map((one) => (
-				<KeyLink key={`t-${one}`} kind="task" label={one} />
+				<KeyLink key={`t-${one}`} kind="task" label={one} project={project} />
 			))}
 			{features.map((one) => (
-				<KeyLink key={`f-${one}`} kind="feature" label={one} />
+				<KeyLink key={`f-${one}`} kind="feature" label={one} project={project} />
 			))}
 		</div>
 	);

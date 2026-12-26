@@ -7,7 +7,6 @@ import { forgetPluginsList } from "../plugins/list";
 import { onNavigate, routerNavigation } from "../plugins/navigation";
 import { registerGenerated, registerPlugins, shellRegistry } from "../plugins/shell";
 import { BASE } from "../router";
-import { nextPath, safeNext } from "../routes/login";
 import { routeTree } from "../routeTree.gen";
 import { answerConfirmation, confirmations } from "../stores/confirmation";
 import { setGenerated } from "../stores/generated";
@@ -17,6 +16,7 @@ import { preferences } from "../stores/preferences";
 import { session } from "../stores/session";
 import { QuietEventSource, startFakingMatchMedia, stopFakingMatchMedia } from "../test-setup";
 import type { Account } from "./api";
+import { nextPath, safeNext } from "./goOn";
 import { landing } from "./landing";
 import { scopeLabel, scopesInWords } from "./oauth";
 import { resetPeopleForTests, usePeople } from "./store";
@@ -192,6 +192,7 @@ beforeEach(() => {
 	preferences.getState().clear();
 	clear();
 	localStorage.clear();
+	sessionStorage.clear();
 	registerPlugins([]);
 	setGenerated(null, null);
 	plugins.setState({ counts: {}, loaded: true, manifests: [], problems: [], errors: [] });
@@ -313,6 +314,9 @@ describe("signing in to a hub", () => {
 		draw("/ui/login");
 
 		expect(await screen.findByLabelText("Handle or email")).toBeTruthy();
+		const heading = screen.getByRole("heading", { level: 1, name: "udl" });
+		expect(heading.querySelector('svg[role="img"][aria-label="udl"]')).not.toBeNull();
+		expect(heading.textContent?.trim()).toBe("");
 		expect(screen.getByLabelText("Password")).toBeTruthy();
 		expect(screen.getByLabelText("Code or recovery code")).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Use a passkey" })).toBeTruthy();
@@ -320,6 +324,9 @@ describe("signing in to a hub", () => {
 		expect(screen.queryByLabelText("API key")).toBeNull();
 
 		fireEvent.click(screen.getByRole("button", { name: "Sign in as the hub's owner" }));
+		const owner = screen.getByRole("heading", { level: 1, name: "udl" });
+		expect(owner.querySelector('svg[role="img"][aria-label="udl"]')).not.toBeNull();
+		expect(owner.textContent?.trim()).toBe("");
 		expect(screen.getByText("udl web open")).toBeTruthy();
 		expect(screen.getByLabelText("API key")).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Back to signing in" }));
@@ -342,6 +349,8 @@ describe("signing in to a hub", () => {
 		});
 		draw("/ui/login");
 		expect(await screen.findByRole("alert")).toHaveProperty("textContent", "The database is away");
+		const heading = screen.getByRole("heading", { level: 1, name: "udl" });
+		expect(heading.querySelector('svg[role="img"][aria-label="udl"]')).not.toBeNull();
 		expect(screen.queryByText(/isn't paired/)).toBeNull();
 		expect(screen.queryByLabelText("API key")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Try again" }));

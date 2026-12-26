@@ -8,9 +8,11 @@ workspace, and a call is held to the person's role and the workspace they chose.
 """
 
 # System Imports
+import asyncio
 import json
+import sqlite3
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, closing, suppress
 from pathlib import Path
 from typing import Any, Final
 
@@ -27,7 +29,7 @@ from support.api import BASE_URL
 from support.clock import FakeClock
 from support.interfaces import Harness
 from udl.audit.log import AuditLog
-from udl.audit.models import AuditVia, DecidedBy
+from udl.audit.models import AuditEntry, AuditVia, DecidedBy
 from udl.config import APISettings, Settings, WebSettings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
@@ -241,7 +243,7 @@ async def test_an_mcp_call_writes_its_audit_entry(tmp_path: Path) -> None:
 async def test_an_audit_entry_is_written_when_the_caller_is_cancelled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interface: str, where: str
 ) -> None:
-    async with hub_app(tmp_path) as (client, app, _harness, _clock):
+    async with asyncio.timeout(20), hub_app(tmp_path) as (client, app, _harness, _clock):
         services = app.state.workspace_services
         workspace = (
             await services.hub.list_records(
@@ -256,13 +258,13 @@ async def test_an_audit_entry_is_written_when_the_caller_is_cancelled(
         written = anyio.Event()
         original_append = AuditLog.append
 
-        async def hold(self: AuditLog, entry: object) -> object:
-            if getattr(entry, "action", "") != "fake_do_thing":
-                return await original_append(self, entry)  # type: ignore[arg-type]
+        async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+            if entry.action != "fake_do_thing":
+                return await original_append(self, entry)
             if where == "entry":
                 started.set()
                 await release.wait()
-            result = await original_append(self, entry)  # type: ignore[arg-type]
+            result = await original_append(self, entry)
             written.set()
             return result
 
@@ -377,6 +379,67 @@ async def test_an_mcp_call_cancelled_by_notification_after_its_change_still_writ
         assert [entry.action for entry in entries if entry.action == "fake_do_thing"] == [
             "fake_do_thing"
         ]
+
+
+async def test_the_hub_stopping_while_an_mcp_call_is_written_keeps_its_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with asyncio.timeout(20):
+        stack = AsyncExitStack()
+        client, _app, _harness, _clock = await stack.enter_async_context(hub_app(tmp_path))
+        release = anyio.Event()
+        call: asyncio.Task[httpx.Response] | None = None
+        try:
+            started = anyio.Event()
+            original_append = AuditLog.append
+
+            async def hold(self: AuditLog, entry: AuditEntry) -> AuditEntry:
+                if entry.action != "fake_do_thing":
+                    return await original_append(self, entry)
+                started.set()
+                await release.wait()
+                return await original_append(self, entry)
+
+            monkeypatch.setattr(AuditLog, "append", hold)
+            path = "/w/alpha/mcp"
+            session = await mcp_session(client, path, {"X-API-Key": KEY})
+            call = asyncio.create_task(
+                call_tool(
+                    client,
+                    path,
+                    session,
+                    "fake_do_thing",
+                    {"account": "work", "text": "stopping"},
+                )
+            )
+            await started.wait()
+
+            async def release_soon() -> None:
+                await asyncio.sleep(0.1)
+                release.set()
+
+            releaser = asyncio.create_task(release_soon())
+            try:
+                await stack.aclose()
+            finally:
+                await releaser
+            with suppress(BaseException):
+                await call
+        finally:
+            release.set()
+            if call is not None and not call.done():
+                call.cancel()
+                with suppress(BaseException):
+                    await call
+            await stack.aclose()
+        with closing(sqlite3.connect(tmp_path / "workspaces" / "alpha.db")) as raw:
+            actions = [
+                row[0]
+                for row in raw.execute(
+                    "SELECT json_extract(data, '$.action') FROM record_audit_entry ORDER BY seq"
+                )
+            ]
+        assert "fake_do_thing" in actions
 
 
 async def test_an_api_and_an_mcp_call_carry_the_request_origin_and_id(tmp_path: Path) -> None:

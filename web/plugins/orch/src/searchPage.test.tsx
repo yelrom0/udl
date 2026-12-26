@@ -42,7 +42,10 @@ describe("<SearchPage>", () => {
 		render(<SearchPage ctx={fake.ctx} path="search" params={{}} search={{ q: "42.8" }} />);
 
 		await screen.findByText("Nothing says 42.8.");
-		expect(fake.calls).toContainEqual({ name: "orch_search", request: { query: "42.8" } });
+		expect(fake.calls).toContainEqual({
+			name: "orch_search",
+			request: { query: "42.8", project: "udl" },
+		});
 	});
 
 	it("says when nothing says the query", async () => {

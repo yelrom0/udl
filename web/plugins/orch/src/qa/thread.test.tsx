@@ -36,7 +36,7 @@ function found(over: JsonObject = {}): JsonObject {
 }
 
 /** The props the page is drawn with. */
-const props = { ctx: null as never, questionKey: "Q-8" };
+const props = { ctx: null as never, questionKey: "Q-8", search: {} };
 
 /** A page on a fake context, drawn and read. */
 async function draw(
@@ -66,6 +66,36 @@ describe("a question's thread (29.7)", () => {
 		// (And what has been said, with who said it.)
 		expect(screen.getByText("deepseek-b")).toBeTruthy();
 		expect(screen.getByText("It keeps its branch and its worktree.")).toBeTruthy();
+	});
+
+	it("leaves the question's own text out of the thread and its count", async () => {
+		await draw(() =>
+			found({
+				question: {
+					key: "Q-8",
+					project: "udl",
+					title: "Colour question",
+					text: "Which colour?",
+					asked_by: "deepseek-b",
+					to: "humans",
+					state: "open",
+					task: null,
+					options: [],
+					blocking: false,
+					answer: null,
+					answered_by: null,
+					outcome: null,
+					escalated: false,
+				},
+				thread: [message("Which colour?", "deepseek-b"), message("Blue.", "user:claude")],
+			}),
+		);
+
+		const thread = screen.getByRole("region", { name: "Thread" });
+		expect(thread.textContent).toContain("Blue.");
+		expect(thread.textContent).not.toContain("Which colour?");
+		expect(within(thread).getByText("1")).toBeTruthy();
+		expect(screen.getAllByText("Which colour?")).toHaveLength(1);
 	});
 
 	it("offers its options, and answers with the one clicked", async () => {

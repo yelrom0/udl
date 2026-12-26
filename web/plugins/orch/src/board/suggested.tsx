@@ -47,13 +47,25 @@ function Card({
 export function SuggestedPane({
 	suggestions,
 	onQueue,
+	arrived,
+	partErrors,
 }: {
 	readonly suggestions: readonly Suggestion[];
 	readonly onQueue?: ((suggestion: Suggestion) => void) | undefined;
+	readonly arrived?: Readonly<Partial<Record<string, boolean>>>;
+	readonly partErrors?: Readonly<Partial<Record<string, string>>>;
 }) {
 	return (
 		<Section id="suggested" page="board" title="Suggested">
-			{suggestions.length === 0 ? (
+			{partErrors?.suggestions !== undefined && (
+				<p className="text-error text-xs">{partErrors.suggestions}</p>
+			)}
+			{!(arrived?.suggestions ?? true) ? (
+				<output
+					aria-label="Reading the suggestions"
+					className="min-h-24 rounded-xl bg-base-200/50 block"
+				/>
+			) : suggestions.length === 0 ? (
 				<p className="text-xs opacity-60">Nothing is ready to start.</p>
 			) : (
 				suggestions.map((suggestion) => (

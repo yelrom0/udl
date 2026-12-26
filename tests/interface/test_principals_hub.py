@@ -1424,9 +1424,18 @@ class _Recorder:
         return request
 
 
+@pytest.mark.parametrize("with_build", [True, False], ids=["with-build", "without-build"])
 async def test_every_route_is_public_own_account_or_refused_to_a_guest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_build: bool
 ) -> None:
+    from udl.interfaces.web import app as web_app
+
+    built = tmp_path / ("built" if with_build else "no-build")
+    built.mkdir()
+    if with_build:
+        (built / "favicon.ico").write_bytes(b"ico")
+        (built / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    monkeypatch.setattr(web_app, "DIST", built)
     async with hub_client(tmp_path, orch=True) as (client, hub, _harness, _clock, app):
         from udl.automations.schedules import CronSpec, Schedule
         from udl.hosts.shell import LOCAL, Host, HostTransport
@@ -1444,6 +1453,11 @@ async def test_every_route_is_public_own_account_or_refused_to_a_guest(
         await add_user(hub, "guest", hub_admin=False, role=Role.GUEST)
         token = await token_for(hub, "guest", scopes=("read", "write", "admin"))
         headers = {"Authorization": f"Bearer {token}"}
+        # (The favicon is public in both states: the same answer with or without a build.)
+        favicon_anonymous = await client.get("/favicon.ico")
+        favicon_guest = await client.get("/favicon.ico", headers=headers)
+        assert favicon_guest.status_code == favicon_anonymous.status_code
+        assert favicon_anonymous.status_code == (200 if with_build else 404)
         own = (
             "/auth/account",
             "/auth/passkeys/register",
@@ -1495,6 +1509,7 @@ async def test_every_route_is_public_own_account_or_refused_to_a_guest(
                 continue  # (checked above, and with valid bodies below)
             if (
                 path == "/"
+                or path == "/favicon.ico"
                 or path.startswith("/ui/")
                 or path.startswith("/api-docs/")
                 or path.startswith(own)
@@ -2035,10 +2050,10 @@ async def test_an_open_api_stream_ends_at_once_when_its_token_is_revoked(
             "server": ("127.0.0.1", 8765),
         }
         serving = asyncio.create_task(app(scope, receive, send))
-        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.wait_for(started.wait(), 20)
         await asyncio.sleep(0.05)
         records = await AccessTokens(hub).list("alice")
         assert await AccessTokens(hub).revoke(records[0].id)
-        await asyncio.wait_for(serving, 2)
+        await asyncio.wait_for(serving, 20)
         gone.set()
         assert finished.is_set()

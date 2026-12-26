@@ -12,6 +12,7 @@ browser to it. Without a build, /ui/ says to run `make web`.
 import shutil
 import subprocess
 import zipfile
+from compression import zstd as zstd_lib
 from pathlib import Path
 
 # Package Imports
@@ -27,8 +28,20 @@ from udl.interfaces.api.app import create_app
 
 REPO = Path(__file__).resolve().parents[3]
 DIST = REPO / "src" / "udl" / "interfaces" / "web" / "dist"
+PUBLIC = REPO / "web" / "packages" / "shell" / "public"
 
 INDEX = "<!doctype html><html><body><div id='root'></div></body></html>"
+
+# The site's icons, as `make web` copies them from the shell's public folder into dist.
+ICONS = {
+    "favicon.svg": "image/svg+xml",
+    "favicon.ico": "image/vnd.microsoft.icon",
+    "favicon-32.png": "image/png",
+    "apple-touch-icon.png": "image/png",
+    "icon-192.png": "image/png",
+    "icon-512.png": "image/png",
+    "manifest.webmanifest": "application/manifest+json",
+}
 
 # Every /ui response carries these: no script or connection but udl's own, no framing, no
 # sniffing, and no referrer to another site.
@@ -47,6 +60,8 @@ def built(tmp_path: Path) -> Path:
     (dist / "assets").mkdir(parents=True)
     (dist / "index.html").write_text(INDEX)
     (dist / "assets" / "main-abc123.js").write_text("console.log('udl')\n")
+    for name in ICONS:
+        shutil.copyfile(PUBLIC / name, dist / name)
     return dist
 
 
@@ -118,6 +133,49 @@ async def test_a_client_route_answers_the_shell(served: Harness) -> None:
     assert_ui_headers(answer)
 
 
+async def test_the_icons_are_served_with_their_content_types_and_without_a_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dist = built(tmp_path)
+    monkeypatch.setattr("udl.interfaces.web.app.DIST", dist)
+    harness = Harness(tmp_path, api=APISettings(api_key=SecretStr("s3cret")))
+
+    async with client_for(harness) as client:
+        for name, content_type in ICONS.items():
+            answer = await client.get(f"/ui/{name}")
+            assert answer.status_code == 200, name
+            assert answer.headers["Content-Type"].startswith(content_type), name
+            assert_ui_headers(answer)
+
+
+async def test_the_root_favicon_is_the_built_ico_and_needs_no_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dist = built(tmp_path)
+    monkeypatch.setattr("udl.interfaces.web.app.DIST", dist)
+    harness = Harness(tmp_path, api=APISettings(api_key=SecretStr("s3cret")))
+
+    async with client_for(harness) as client:
+        answer = await client.get("/favicon.ico")
+
+    assert answer.status_code == 200
+    assert answer.headers["Content-Type"].startswith("image/")
+    assert answer.content == (dist / "favicon.ico").read_bytes()
+    assert_ui_headers(answer)
+
+
+async def test_the_root_favicon_is_404_without_a_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("udl.interfaces.web.app.DIST", tmp_path / "not-built")
+    harness = Harness(tmp_path, api=APISettings(api_key=SecretStr("s3cret")))
+
+    async with client_for(harness) as client:
+        answer = await client.get("/favicon.ico")
+
+    assert answer.status_code == 404
+
+
 async def test_the_shell_is_not_sent_again_when_it_has_not_changed(served: Harness) -> None:
     # (index.html and the router's routes are not hashed, so the browser asks again on each
     # load: an unchanged page is a 304, and its body is not sent again.)
@@ -162,6 +220,34 @@ async def test_an_asset_is_cached_forever(served: Harness) -> None:
     # (Vite puts a hash of the content in the name, so the file never changes.)
     assert answer.headers["Cache-Control"] == "max-age=31536000, immutable"
     assert_ui_headers(answer)
+
+
+async def test_a_large_file_is_compressed_for_each_encoding_with_its_own_etag(
+    tmp_path: Path, served: Harness
+) -> None:
+    body = "console.log('udl');\n" * 200
+    (tmp_path / "dist" / "big.js").write_text(body)
+
+    async with client_for(served) as client:
+        plain = await client.get("/ui/big.js", headers={"Accept-Encoding": ""})
+        for encoding in ("gzip", "zstd"):
+            first = await client.get("/ui/big.js", headers={"Accept-Encoding": encoding})
+            again = await client.get(
+                "/ui/big.js",
+                headers={"Accept-Encoding": encoding, "If-None-Match": first.headers["etag"]},
+            )
+            assert first.status_code == 200
+            assert first.headers["content-encoding"] == encoding
+            assert "Accept-Encoding" in first.headers["vary"]
+            assert first.headers["etag"].endswith(f'-{encoding}"')
+            if encoding == "zstd":
+                assert zstd_lib.decompress(first.content).decode() == body
+            else:
+                assert first.text == body
+            assert again.status_code == 304
+            assert again.headers["etag"] == first.headers["etag"]
+    assert not plain.headers["etag"].endswith(('-gzip"', '-zstd"'))
+    assert "content-encoding" not in plain.headers
 
 
 async def test_a_missing_asset_is_not_the_shell(served: Harness) -> None:
@@ -301,6 +387,7 @@ async def test_without_a_build_the_shell_says_to_build_it(
         assert_ui_headers(answer)
     # (An inline style would be refused by the CSP, and logged as a violation on every load.)
     assert "style=" not in shell.text
+    assert "font.css" not in shell.text
     assert asset.status_code == 404
 
 
@@ -357,3 +444,12 @@ def test_the_wheel_holds_the_built_ui(tmp_path: Path) -> None:
 
     assert "udl/interfaces/web/dist/index.html" in names
     assert any(name.startswith("udl/interfaces/web/dist/assets/") for name in names)
+    for icon in ICONS:
+        assert f"udl/interfaces/web/dist/{icon}" in names
+
+
+@pytest.mark.skipif(not (DIST / "index.html").is_file(), reason="the UI is not built (make web)")
+def test_inter_s_licence_sits_beside_the_built_fonts() -> None:
+    licence = (PUBLIC.parent / "src" / "fonts" / "inter" / "LICENSE").read_bytes()
+    assert (DIST / "assets" / "LICENSE").read_bytes() == licence
+    assert (DIST / "api-docs" / "LICENSE").read_bytes() == licence

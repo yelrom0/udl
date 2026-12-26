@@ -147,7 +147,9 @@ class GitHubOptions(AccountOptions):
     """The repositories it works in (owner/name, e.g. acme/widgets): its operations and its
     watcher only ever touch these."""
     api_url: Annotated[str, FileOnly()] = DEFAULT_API_URL
-    """Where GitHub's API is (set by the server's own key only: it is not an agent's to change)."""
+    """Where GitHub's API is: it may be given by the server's own key or by a person signed in
+    through the browser when the account is connected, and changed later only by the server's
+    own key; never over MCP or by an automation."""
     app_owner: str | None = Field(
         default=None,
         json_schema_extra=ui_field(

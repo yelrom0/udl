@@ -28,7 +28,14 @@ from udl.errors import DoesNotExist, NotAllowed
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import names
 from udl.plugins.apps.orch import queue as queues
-from udl.plugins.apps.orch.events import ACTION_NEEDED, ActionNeeded
+from udl.plugins.apps.orch.events import (
+    ACTION_DROPPED,
+    ACTION_FINISHED,
+    ACTION_NEEDED,
+    ActionDropped,
+    ActionFinished,
+    ActionNeeded,
+)
 from udl.plugins.apps.orch.models import (
     AFTER,
     OPEN,
@@ -43,6 +50,7 @@ from udl.plugins.apps.orch.records import (
     HumanAction,
     Note,
     NoteRecords,
+    Project,
     ProjectRecords,
     Task,
     TaskRecords,
@@ -57,6 +65,7 @@ __all__ = [
     "finish",
     "for_task",
     "set_action",
+    "take_over_automation",
 ]
 
 log = logging.getLogger(__name__)
@@ -108,6 +117,34 @@ class ActionRecords:
             )
         except Exception:
             log.warning("The %s event could not be published", ACTION_NEEDED.name, exc_info=True)
+
+    async def say_finished(self, action: HumanAction, *, by: str) -> None:
+        """Publish that `action` was finished (45.17): key, project and by, no text."""
+        await self._say_ended(ACTION_FINISHED.name, ActionFinished, action, by=by)
+
+    async def say_dropped(self, action: HumanAction, *, by: str) -> None:
+        """Publish that `action` was dropped (45.17): key, project and by, no text."""
+        await self._say_ended(ACTION_DROPPED.name, ActionDropped, action, by=by)
+
+    async def _say_ended(
+        self,
+        name: str,
+        model: type[ActionFinished] | type[ActionDropped],
+        action: HumanAction,
+        *,
+        by: str,
+    ) -> None:
+        events = self._records.events
+        if events is None:
+            return
+        try:
+            await events.emit(
+                name,
+                model(project=action.project, action=action.key, by=by),
+                dedupe_key=f"{name}:{action.id}",
+            )
+        except Exception:
+            log.warning("The %s event could not be published", name, exc_info=True)
 
     async def action(self, project: str, key: str) -> HumanAction | None:
         """The action called `key` of `project`, or None when there is none."""
@@ -175,6 +212,31 @@ async def set_action(
         assignee=assignee,
     )
     return await actions.save_action(planned)
+
+
+async def take_over_automation(records: AppRecords, action: str) -> HumanAction | None:
+    """Ask the admins of the first project (by name) to take over an automation whose owner
+    can no longer run it: one open To action per automation while it stays open."""
+    projects = sorted(await records.list(Project), key=lambda one: one.name)
+    if not projects:
+        return None
+    title = f"Take over automation {action!r}"
+    open_actions = await records.list(HumanAction, RecordQuery(where={"state": ActionState.OPEN}))
+    if any(one.title == title for one in open_actions):
+        return None
+    return await set_action(
+        ActionRecords(records),
+        project=projects[0].name,
+        title=title,
+        text=(
+            f"The person who saved the automation {action!r} can no longer run it. "
+            "Give it a new owner, or change what it runs as."
+        ),
+        when=ActionWhen.NOW,
+        after=None,
+        task=None,
+        assignee=None,
+    )
 
 
 async def plan_action(
@@ -321,12 +383,21 @@ async def finish(
                         )
                 # (A person's task merges here, with no PR: what waited `after` it is now due.)
                 await become_now(actions, project=project, task=task.key)
-    return await actions.save_action(
+    saved = await actions.save_action(
         action.model_copy(update={"state": ActionState.DONE, "result": result})
     )
+    await actions.say_finished(saved, by=author)
+    return saved
 
 
-async def drop(actions: ActionRecords, *, project: str, key: str, reason: str = "") -> HumanAction:
+async def drop(
+    actions: ActionRecords,
+    *,
+    project: str,
+    key: str,
+    reason: str = "",
+    by: Principal | None = None,
+) -> HumanAction:
     """Drop the action called `key` (it is not going to be done), with `reason`.
 
     Raises DoesNotExist when there is no such action, and NotAllowed when it is not open."""
@@ -339,9 +410,12 @@ async def drop(actions: ActionRecords, *, project: str, key: str, reason: str = 
             f"{key!r} is already {action.state.value}",
             hint="Only an open action is finished or dropped.",
         )
-    return await actions.save_action(
+    saved = await actions.save_action(
         action.model_copy(update={"state": ActionState.DROPPED, "result": reason or None})
     )
+    author = (by.who if by is not None else "") or "human"
+    await actions.say_dropped(saved, by=author)
+    return saved
 
 
 async def for_task(actions: ActionRecords, task: Task, *, assignee: str) -> HumanAction:

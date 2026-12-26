@@ -27,6 +27,7 @@ import asyncio
 import enum
 import logging
 import re
+import sqlite3
 from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -297,6 +298,29 @@ def _record[R: Record](kind: type[R], row: Row[Any]) -> R:
     )
 
 
+class _StoppableConnection(aiosqlite.Connection):
+    """An aiosqlite connection that may be closed after it was stopped.
+
+    aiosqlite's own `close()` then drops the sqlite3 connection without closing it, and waits for
+    a second stop that its ended thread never answers. Here there is one stop, and closing waits
+    for it: the thread closes the sqlite3 connection before it ends."""
+
+    def __init__(self, connector: Callable[[], sqlite3.Connection]) -> None:
+        super().__init__(connector, iter_chunk_size=64)
+        self._stopped: asyncio.Future[object] | None = None
+
+    def stop(self) -> asyncio.Future[object] | None:
+        if self._stopped is None:
+            self._stopped = super().stop()  # pyright: ignore[reportUnknownMemberType] - (untyped aiosqlite)
+        return self._stopped
+
+    async def close(self) -> None:
+        if self._stopped is None:
+            await super().close()
+        elif self._thread.is_alive():
+            await asyncio.shield(self._stopped)
+
+
 # ---------------------------------------------------------------------------------------------
 # The plugin
 # ---------------------------------------------------------------------------------------------
@@ -336,10 +360,10 @@ class SQLAlchemyDatabase(DatabasePlugin):
         if self.url.get_backend_name() != "sqlite":
             return {}
 
-        create: Callable[..., aiosqlite.Connection] = aiosqlite.connect
+        open_database: Callable[..., sqlite3.Connection] = sqlite3.connect
 
         async def connect(database: str | Path, **kwargs: object) -> aiosqlite.Connection:
-            connection = create(database, **kwargs)
+            connection = _StoppableConnection(lambda: open_database(database, **kwargs))
             connection._thread.daemon = True  # pyright: ignore[reportPrivateUsage] - (SQLAlchemy does the same)
             self._aiosqlite_connections.append(connection)
             opening = asyncio.ensure_future(connection)
@@ -355,7 +379,7 @@ class SQLAlchemyDatabase(DatabasePlugin):
                     # open runs in a task of its own, which is never cancelled, and closes the
                     # connection as soon as it has one. Reading the error keeps an abandoned
                     # opening that failed from logging "Task exception was never retrieved".)
-                    connection.stop()  # pyright: ignore[reportUnknownMemberType]
+                    connection.stop()
 
             opening.add_done_callback(opened)
             try:
@@ -363,10 +387,10 @@ class SQLAlchemyDatabase(DatabasePlugin):
             except BaseException:
                 abandoned = True
                 if opening.done():
-                    connection.stop()  # pyright: ignore[reportUnknownMemberType]
+                    connection.stop()
                 raise
             if self._closing:
-                connection.stop()  # pyright: ignore[reportUnknownMemberType]
+                connection.stop()
                 raise DatabaseError(f"The {self.connection.name!r} database is closed")
             self._aiosqlite_connections = [
                 one
@@ -977,27 +1001,81 @@ class SQLAlchemyDatabase(DatabasePlugin):
             row = (await conn.execute(sa.select(table).where(table.c.id == record_id))).first()
         return _record(kind, row) if row is not None else None
 
-    async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
+    def _record_conditions(
+        self, table: Table, kind: type[Record], query: RecordQuery
+    ) -> list[Any] | None:
         where = kind.where(query.where)
+        among = kind.among(query.among)
+        if any(not options for options in among.values()):
+            return None
         before = kind.before(query.before)
+        conditions: list[Any] = []
+        for name, value in where.items():
+            conditions.append(table.c[name] == _column_value(value))
+        for name, options in among.items():
+            values = [_column_value(one) for one in options]
+            if None in values:
+                rest = [one for one in values if one is not None]
+                conditions.append(
+                    sa.or_(table.c[name].is_(None), table.c[name].in_(rest))
+                    if rest
+                    else table.c[name].is_(None)
+                )
+            else:
+                conditions.append(table.c[name].in_(values))
+        for name, value in before.items():
+            conditions.append(table.c[name] < value)
+        if query.since is not None:
+            conditions.append(table.c.created_at >= query.since)
+        if query.until is not None:
+            conditions.append(table.c.created_at < query.until)
+        return conditions
+
+    async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
         table = await self._records_of(kind)
+        conditions = self._record_conditions(table, kind, query)
+        if conditions is None:
+            return []
         field = query.order_field(kind)
         if field is None:
             ordering = [table.c.created_at.desc(), table.c.id.desc()]
         else:
             ordering = [sa.desc(table.c[field]).nulls_last(), table.c.id.desc()]
-        statement = sa.select(table).order_by(*ordering)
-        for name, value in where.items():
-            statement = statement.where(table.c[name] == _column_value(value))
-        for name, value in before.items():
-            statement = statement.where(table.c[name] < value)
-        if query.since is not None:
-            statement = statement.where(table.c.created_at >= query.since)
-        if query.until is not None:
-            statement = statement.where(table.c.created_at < query.until)
+        statement = sa.select(table).where(*conditions).order_by(*ordering)
         statement = statement.offset(query.offset).limit(query.limit)
         async with self._connection() as conn:
             return [_record(kind, row) for row in await conn.execute(statement)]
+
+    async def count_records[R: Record](self, kind: type[R], query: RecordQuery) -> int:
+        table = await self._records_of(kind)
+        conditions = self._record_conditions(table, kind, query)
+        if conditions is None:
+            return 0
+        statement = sa.select(sa.func.count()).select_from(table).where(*conditions)
+        async with self._connection() as conn:
+            value = (await conn.execute(statement)).scalar_one()
+        return int(value)
+
+    async def record_ids(self, kind: type[Record], query: RecordQuery) -> set[UUID]:
+        table = await self._records_of(kind)
+        conditions = self._record_conditions(table, kind, query)
+        if conditions is None:
+            return set()
+        statement = sa.select(table.c.id).where(*conditions)
+        async with self._connection() as conn:
+            return {row[0] for row in await conn.execute(statement)}
+
+    async def oldest_record_at[R: Record](
+        self, kind: type[R], query: RecordQuery, field: str
+    ) -> datetime | None:
+        table = await self._records_of(kind)
+        conditions = self._record_conditions(table, kind, query)
+        if conditions is None:
+            return None
+        statement = sa.select(sa.func.min(table.c[field])).select_from(table).where(*conditions)
+        async with self._connection() as conn:
+            value = (await conn.execute(statement)).scalar_one_or_none()
+        return value if isinstance(value, datetime) else None
 
     async def upsert_record[R: Record](self, record: R) -> R:
         return (await self.upsert_records([record]))[0]

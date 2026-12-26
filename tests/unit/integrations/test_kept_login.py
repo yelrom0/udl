@@ -45,7 +45,7 @@ async def service(harness: Harness, fakes: Fakes) -> AsyncIterator[UDLService]:
         yield found
 
 
-@pytest.mark.parametrize("method", [ConnectMethod.TOKENS, ConnectMethod.OAUTH, ConnectMethod.APP])
+@pytest.mark.parametrize("method", [ConnectMethod.TOKENS, ConnectMethod.OAUTH])
 @pytest.mark.parametrize("bad", BROKEN)
 async def test_an_unreadable_kept_login_asks_to_connect_it_again(
     service: UDLService,
@@ -55,13 +55,11 @@ async def test_an_unreadable_kept_login_asks_to_connect_it_again(
     method: ConnectMethod,
     bad: str,
 ) -> None:
-    if method is ConnectMethod.APP:
-        fakes.plugin.app_model = FakeTokens
-        credentials = FakeTokens(api_key=SecretStr("right"))
-    elif method is ConnectMethod.TOKENS:
-        credentials = FakeTokens(api_key=SecretStr("right"))
-    else:
-        credentials = issued(fakes.server, clock)
+    credentials = (
+        FakeTokens(api_key=SecretStr("right"))
+        if method is ConnectMethod.TOKENS
+        else issued(fakes.server, clock)
+    )
     account = await connected(service, method=method, credentials=credentials)
     assert account.secret_ref is not None
     await service.secrets.set(account.secret_ref, SecretStr(bad))
@@ -105,7 +103,7 @@ async def test_connecting_an_unreadable_login_again_with_a_right_token_works(
     )
 
 
-@pytest.mark.parametrize("method", [ConnectMethod.TOKENS, ConnectMethod.OAUTH, ConnectMethod.APP])
+@pytest.mark.parametrize("method", [ConnectMethod.TOKENS, ConnectMethod.OAUTH])
 @pytest.mark.parametrize("bad", BROKEN)
 async def test_disconnecting_an_unreadable_login_works_and_leaves_no_secret(
     service: UDLService,
@@ -114,13 +112,11 @@ async def test_disconnecting_an_unreadable_login_works_and_leaves_no_secret(
     method: ConnectMethod,
     bad: str,
 ) -> None:
-    if method is ConnectMethod.APP:
-        fakes.plugin.app_model = FakeTokens
-        credentials = FakeTokens(api_key=SecretStr("right"))
-    elif method is ConnectMethod.TOKENS:
-        credentials = FakeTokens(api_key=SecretStr("right"))
-    else:
-        credentials = issued(fakes.server, clock)
+    credentials = (
+        FakeTokens(api_key=SecretStr("right"))
+        if method is ConnectMethod.TOKENS
+        else issued(fakes.server, clock)
+    )
     account = await connected(service, method=method, credentials=credentials)
     assert account.secret_ref is not None
     await service.secrets.set(account.secret_ref, SecretStr(bad))

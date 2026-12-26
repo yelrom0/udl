@@ -197,6 +197,17 @@ class AppRecords:
         """The records of `kind` that match `query` (all of them, when there is none)."""
         return await self._db.list_records(kind, query or RecordQuery())
 
+    async def count[R: Record](self, kind: type[R], query: RecordQuery | None = None) -> int:
+        """How many records of `kind` match `query`, without reading their text."""
+        return await self._db.count_records(kind, query or RecordQuery())
+
+    async def oldest_at[R: Record](
+        self, kind: type[R], query: RecordQuery | None = None, field: str = "at"
+    ) -> datetime | None:
+        """The smallest `field` among the records of `kind` matching `query`, without reading
+        their text; None when none match."""
+        return await self._db.oldest_record_at(kind, query or RecordQuery(), field)
+
     async def delete[R: Record](self, kind: type[R], record_id: UUID) -> bool:
         """Delete the record of `kind` with that id. Returns whether there was one."""
         old = await self._db.get_record(kind, record_id) if kind.kind in _record_hooks else None

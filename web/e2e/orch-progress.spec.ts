@@ -146,7 +146,8 @@ test("the progress page keeps the project, the range and the series in the URL (
 	await gotoWorkspace(page, "/ui/p/orch/progress?project=udl");
 
 	await expect(named(page, "Burn-up")).toBeVisible();
-	await expect(page.getByLabel("Project")).toHaveValue("udl");
+	// (The header's project menu decides; the page has none of its own.)
+	await expect(page.getByLabel("Project")).toHaveCount(0);
 	await page.getByLabel("Range", { exact: true }).selectOption("2w");
 	await expect(page).toHaveURL(/range=2w/);
 	await expect(named(page, "Burn-up")).toBeVisible();

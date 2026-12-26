@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fakeCtx, settle } from "./testing/fake";
 import { Widget } from "./widget";
 
@@ -51,7 +51,28 @@ describe("the dashboard widget", () => {
 		expect((await screen.findByText("2 questions")).textContent).toBe("2 questions");
 	});
 
-	it("says when it cannot read them", async () => {
+	it("does not write the chosen project into the dashboard address", async () => {
+		const replace = vi.spyOn(window.history, "replaceState");
+		const fake = fakeCtx((name) =>
+			name === "orch_list_projects"
+				? {
+						projects: [
+							{ name: "alpha", title: "Alpha" },
+							{ name: "beta", title: "Beta" },
+						],
+					}
+				: INBOX,
+		);
+		try {
+			render(<Widget slot="dashboard" plugin={fake.ctx.plugin} ctx={fake.ctx} />);
+			await settle();
+			expect(replace).not.toHaveBeenCalled();
+		} finally {
+			replace.mockRestore();
+		}
+	});
+
+	it("says when it cannot read them, and never reading beside the error", async () => {
 		const fake = fakeCtx(() => {
 			throw new Error("udl is not answering");
 		});
@@ -62,5 +83,22 @@ describe("the dashboard widget", () => {
 		expect((await screen.findByText("udl is not answering")).textContent).toBe(
 			"udl is not answering",
 		);
+		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
+	});
+
+	it("says nothing waits on a person when there is no project yet", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "orch_list_projects") {
+				return { projects: [] };
+			}
+			throw new Error(`should not be asked: ${name}`);
+		});
+
+		render(<Widget slot="dashboard" plugin={fake.ctx.plugin} ctx={fake.ctx} />);
+		await settle();
+
+		expect(await screen.findByText("Nothing waits on a person.")).toBeTruthy();
+		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
+		expect(screen.queryByRole("alert")).toBeNull();
 	});
 });

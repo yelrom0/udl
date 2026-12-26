@@ -575,8 +575,18 @@ class MongoDBPlugin(DatabasePlugin):
             document = await collection.find_one({"_id": str(record_id)})
         return _model(kind, document) if document else None
 
-    async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
+    def _record_filter[R: Record](self, kind: type[R], query: RecordQuery) -> Document | None:
         found: Document = {name: _stored(value) for name, value in kind.where(query.where).items()}
+        among = kind.among(query.among)
+        if any(not options for options in among.values()):
+            return None
+        for name, options in among.items():
+            condition: Document = {"$in": [_stored(one) for one in options]}
+            if name in found:
+                found.setdefault("$and", []).append({name: found.pop(name)})
+                found["$and"].append({name: condition})
+            else:
+                found[name] = condition
         for name, value in kind.before(query.before).items():
             found[name] = {"$lt": _time(value)}
         made: Document = {}
@@ -586,6 +596,12 @@ class MongoDBPlugin(DatabasePlugin):
             made["$lt"] = _time(query.until)
         if made:
             found["created_at"] = made
+        return found
+
+    async def list_records[R: Record](self, kind: type[R], query: RecordQuery) -> list[R]:
+        found = self._record_filter(kind, query)
+        if found is None:
+            return []
         collection = await self._records_of(kind)
         field = query.order_field(kind)
         order = [("created_at", _DESCENDING)] if field is None else [(field, _DESCENDING)]
@@ -594,6 +610,39 @@ class MongoDBPlugin(DatabasePlugin):
             cursor = cursor.limit(query.limit)
         with self._errors():
             return [_model(kind, document) async for document in cursor]
+
+    async def count_records[R: Record](self, kind: type[R], query: RecordQuery) -> int:
+        found = self._record_filter(kind, query)
+        if found is None:
+            return 0
+        collection = await self._records_of(kind)
+        with self._errors():
+            return int(await collection.count_documents(found))
+
+    async def record_ids(self, kind: type[Record], query: RecordQuery) -> set[UUID]:
+        found = self._record_filter(kind, query)
+        if found is None:
+            return set()
+        collection = await self._records_of(kind)
+        with self._errors():
+            cursor = collection.find(found, {"_id": 1})
+            return {UUID(str(document["_id"])) async for document in cursor}
+
+    async def oldest_record_at[R: Record](
+        self, kind: type[R], query: RecordQuery, field: str
+    ) -> datetime | None:
+        found = self._record_filter(kind, query)
+        if found is None:
+            return None
+        collection = await self._records_of(kind)
+        with self._errors():
+            document = await collection.find_one(
+                found, sort=[(field, _ASCENDING)], projection={field: 1}
+            )
+        if document is None or document.get(field) is None:
+            return None
+        value = document[field]
+        return datetime.fromisoformat(value).astimezone(UTC) if isinstance(value, str) else value
 
     async def upsert_record[R: Record](self, record: R) -> R:
         return (await self.upsert_records([record]))[0]

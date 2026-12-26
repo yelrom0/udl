@@ -67,6 +67,7 @@ __all__ = [
     "QUEUED",
     "READY",
     "REF_MARKS",
+    "REPORT_MAX_BYTES",
     "ROLE",
     "STATE",
     "STATE_MARK",
@@ -78,6 +79,7 @@ __all__ = [
     "AddLinkRequest",
     "AddNoteRequest",
     "AgentLine",
+    "AgentReportInfo",
     "AgentRole",
     "AgentStatus",
     "AnswerRequest",
@@ -93,6 +95,7 @@ __all__ = [
     "DayTask",
     "DeleteProjectRequest",
     "DeleteRepoRequest",
+    "DeleteReportRequest",
     "DropActionRequest",
     "EscalateRequest",
     "Estimate",
@@ -177,6 +180,10 @@ __all__ = [
     "ReorderQueueRequest",
     "ReplyRequest",
     "Repo",
+    "ReportRequest",
+    "ReportText",
+    "Reports",
+    "ReportsRequest",
     "ReviewVerdict",
     "Role",
     "SeriesPoint",
@@ -2335,6 +2342,48 @@ class Inbox(_Model):
     """When this was read (the dispatcher and the watcher's events change it, 28.5)."""
 
 
+class WaitingRequest(_Model):
+    """Asking what waits on the person in this workspace (45.17): no arguments."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", populate_by_name=True, use_attribute_docstrings=True
+    )
+
+
+class WaitingLine(_Model):
+    """One thing that waits on the person, in a workspace (45.17): a question asked of people,
+    an action due, or a pull ready to merge."""
+
+    kind: Literal["question", "action", "merge", "answer"]
+    """Which list it is from: an open question, a To action item, a pull Ready to merge, or a
+    mention answer not yet seen."""
+    key: Key
+    """Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull)."""
+    title: Title
+    """What it is, in a line."""
+    project: Name
+    """The project it is in."""
+    blocking: bool = False
+    """Whether it blocks an agent (a blocking question)."""
+    since: AwareDatetime | None = None
+    """When it began to wait: asked, added, or moved to ready."""
+    task: Key | None = None
+    """The task it is about, when it is about one (an action's or a pull's task)."""
+    owner_kind: OwnerKind | None = None
+    """What an answer's note is on (66.2), when this is an answer line."""
+
+
+class Waiting(_Model):
+    """What waits on the person in this workspace (45.17), across every project they may see:
+    the open questions to people, the actions due, and the pulls ready to merge, by the inbox's
+    own rule for `who=me`. It reads: nothing changes."""
+
+    lines: list[WaitingLine] = Field(default_factory=list[WaitingLine])
+    """The lines, blocking questions first and then newest first."""
+    updated_at: AwareDatetime
+    """When this was read."""
+
+
 class MergeListRequest(_Model):
     """Asking what there is to merge (28.3)."""
 
@@ -2659,6 +2708,8 @@ class ListFeaturesRequest(_Model):
 
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""
+    brief: bool = False
+    """Leave every feature's spec empty (the answer says `brief` too)."""
 
 
 class Features(_Model):
@@ -2670,6 +2721,8 @@ class Features(_Model):
     """The features themselves."""
     totals: Totals = Field(default_factory=Totals)
     """The project's points: what its features' tasks come to (26.8)."""
+    brief: bool = False
+    """Whether the features were sent without their specs."""
 
 
 class GetFeatureRequest(_Model):
@@ -2730,6 +2783,8 @@ class ListTasksRequest(_Model):
     """Only the tasks whose title or spec holds this text."""
     tag: Tag | None = None
     """Only the tasks carrying this tag (29.15)."""
+    brief: bool = False
+    """Leave every task's spec empty (the answer says `brief` too)."""
 
 
 class Tasks(_Model):
@@ -2739,6 +2794,8 @@ class Tasks(_Model):
     """The project they are of."""
     tasks: list[Task] = Field(default_factory=list[Task])
     """The tasks themselves."""
+    brief: bool = False
+    """Whether the tasks were sent without their specs."""
 
 
 class SearchRequest(_Model):
@@ -3189,3 +3246,115 @@ class AddNoteRequest(_Model):
     """The model names this note asks with `@` (from list_mentionable)."""
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""
+
+
+# ---------------------------------------------------------------------------------------------
+# Agent reports (45.33)
+# ---------------------------------------------------------------------------------------------
+
+REPORT_MAX_BYTES: Final = 16 * 1024
+"""What a supervisor's report may be, in UTF-8 bytes."""
+
+
+def _report_size(text: str) -> str:
+    """Refuse a report over `REPORT_MAX_BYTES` bytes."""
+    if len(text.encode("utf-8")) > REPORT_MAX_BYTES:
+        raise ValueError(f"is over {REPORT_MAX_BYTES} bytes (16 KiB)")
+    return text
+
+
+ReportText = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=REPORT_MAX_BYTES),
+    AfterValidator(_report_size),
+]
+"""A report's text: markdown, 1 to 16 KiB."""
+
+
+def _period_ordered(period_from: datetime | None, period_to: datetime | None) -> None:
+    """Refuse a period whose end is before its start."""
+    if period_from is not None and period_to is not None and period_from > period_to:
+        raise ValueError("period_from is after period_to")
+
+
+class AgentReportInfo(_Model):
+    """A supervisor's report as an operation answers it (45.33)."""
+
+    id: UUID
+    """Its id."""
+    project: Name
+    """The project it is about."""
+    author: str = ""
+    """Who wrote it: an agent's name, or `user:<handle>`."""
+    agent: Name | None = None
+    """The agent that wrote it, when an agent did."""
+    session: UUID | None = None
+    """The session the agent wrote it in, when it has one."""
+    text: ReportText
+    """What it says, as markdown."""
+    period_from: AwareDatetime | None = None
+    """The start of the period it covers."""
+    period_to: AwareDatetime | None = None
+    """The end of the period it covers."""
+    at: AwareDatetime
+    """When it was written."""
+
+    @model_validator(mode="after")
+    def _check_period(self) -> Self:
+        _period_ordered(self.period_from, self.period_to)
+        return self
+
+
+class ReportRequest(_Model):
+    """Writing a supervisor's report (45.33)."""
+
+    text: ReportText
+    """What it says, as markdown (1 to 16 KiB)."""
+    period_from: AwareDatetime | None = None
+    """The start of the period it covers."""
+    period_to: AwareDatetime | None = None
+    """The end of the period it covers."""
+    session: UUID | None = None
+    """The agent's session, when it writes from one."""
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+
+    @model_validator(mode="after")
+    def _check_period(self) -> Self:
+        _period_ordered(self.period_from, self.period_to)
+        return self
+
+
+class ReportsRequest(_Model):
+    """Asking for supervisor reports, newest first, in pages (45.33)."""
+
+    project: Name | None = None
+    """The project they are of (None: every project the caller may read)."""
+    limit: Annotated[PositiveInt, Field(le=100)] = 50
+    """How many to list at most (at most 100)."""
+    offset: NonNegativeInt = 0
+    """How many to skip first."""
+    until: AwareDatetime | None = None
+    """Only reports whose `at` is before this time (the end of a local day)."""
+
+
+class Reports(_Model):
+    """Supervisor reports, newest first (45.33)."""
+
+    project: Name | None = None
+    """The project asked for, or None for every project."""
+    reports: list[AgentReportInfo] = Field(default_factory=list[AgentReportInfo])
+    """The page of reports, newest first."""
+    total: NonNegativeInt = 0
+    """How many reports there are in all, before the page."""
+    newer: NonNegativeInt = 0
+    """How many reports are newer than `until` (0 without `until`)."""
+    oldest_at: AwareDatetime | None = None
+    """The oldest report's time, for a date field's first day."""
+
+
+class DeleteReportRequest(_Model):
+    """Deleting a supervisor's report (45.33)."""
+
+    id: UUID
+    """The report's id."""

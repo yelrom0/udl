@@ -17,7 +17,7 @@ export interface SearchState {
  * A search (29.15), read when the store is made — the page makes one per query — and again when
  * a task changes, so what a search found stays true while the page is open.
  */
-export function searchStore(ctx: UIContext, query: string): Loaded<SearchState> {
+export function searchStore(ctx: UIContext, query: string, project = ""): Loaded<SearchState> {
 	const store = createStore<SearchState>(() => ({
 		project: "",
 		query,
@@ -33,7 +33,10 @@ export function searchStore(ctx: UIContext, query: string): Loaded<SearchState> 
 			return;
 		}
 		try {
-			const value = await ctx.call("orch_search", { query });
+			const value = await ctx.call("orch_search", {
+				query,
+				...(project === "" ? {} : { project }),
+			});
 			if (!stopped) {
 				const body = asObject(value);
 				store.setState({

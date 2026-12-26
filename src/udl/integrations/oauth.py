@@ -331,7 +331,10 @@ def _described(answer: httpx.Response, error: str) -> str:
 # The loopback listener
 # ---------------------------------------------------------------------------------------------
 
-_DONE: Final = "<!doctype html><title>udl</title><p>udl has the answer. You can close this tab.</p>"
+_DONE: Final = (
+    '<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>udl</title></head>'
+    "<body><p>udl has the answer. You can close this tab.</p></body></html>"
+)
 
 
 class LoopbackRedirect:
@@ -415,8 +418,9 @@ async def _answer(
 
 def _refused(error: str) -> str:
     return (
-        "<!doctype html><title>udl</title>"
-        f"<p>The authorization was refused ({html.escape(error)}). You can close this tab.</p>"
+        '<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>udl</title></head>'
+        f"<body><p>The authorization was refused ({html.escape(error)}). "
+        "You can close this tab.</p></body></html>"
     )
 
 

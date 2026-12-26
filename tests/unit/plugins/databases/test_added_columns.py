@@ -36,7 +36,7 @@ from udl.config import DBConnectionConfig
 from udl.db.records import RECORD_KINDS, Record, RecordQuery, record_kinds
 from udl.errors import DatabaseError, DuplicateKey
 from udl.plugins.apps.orch.models import AgentRole
-from udl.plugins.apps.orch.records import Agent, NameRewrite
+from udl.plugins.apps.orch.records import Agent, NameRewrite, Task
 from udl.plugins.databases.postgres import PostgresPlugin
 from udl.plugins.databases.sqlalchemy import SQLAlchemyDatabase, record_table
 from udl.plugins.databases.sqlite import SQLitePlugin
@@ -280,6 +280,21 @@ async def test_an_old_agent_table_gets_owner_and_its_agents_are_found(
         owned = agent.model_copy(update={"owner": "bob"})
         await db.upsert_record(owned)
         assert await db.list_records(Agent, RecordQuery(where={"owner": "bob"})) == [owned]
+
+
+async def test_an_old_task_table_gets_state_filled_and_ready_tasks_are_found(
+    database: Database,
+) -> None:
+    task = Task.example().model_copy(update={"state": "ready"})
+    async with database.open() as db:
+        await db.upsert_record(task)
+        await make_old(db, Task, "state", [task])
+
+    async with database.open() as db:
+        assert row_value(database, Task, task.id, "state") == "ready"
+        found = await db.list_records(Task, RecordQuery(where={"state": "ready"}))
+        assert [one.id for one in found] == [task.id]
+        assert await db.get_record(Task, task.id) == task
 
 
 # ---------------------------------------------------------------------------------------------

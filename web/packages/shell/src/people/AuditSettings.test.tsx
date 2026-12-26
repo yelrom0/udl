@@ -23,7 +23,6 @@ const STATUS = {
 		program: true,
 		credential: true,
 		links: true,
-		changed: true,
 	},
 	sets: {},
 };
@@ -67,7 +66,7 @@ describe("the audit log's settings", () => {
 		fireEvent.click(reads);
 		expect(await screen.findByText("Nothing will stop being recorded.")).toBeTruthy();
 		fireEvent.click(screen.getByLabelText(/Changes by a person/));
-		expect(await screen.findByText(/Will no longer be recorded: changes/)).toBeTruthy();
+		expect(await screen.findByText(/Will no longer be recorded: Changes by a person/)).toBeTruthy();
 		expect(bodies).toEqual([]);
 		fireEvent.click(screen.getByRole("button", { name: "Save" }));
 		await waitFor(() => expect(bodies).toContainEqual({ changes: false, reads: true }));
@@ -164,7 +163,7 @@ describe("the audit log's settings", () => {
 			vi.fn(async () =>
 				answer({
 					...STATUS,
-					configured_choices: ["address", "changed"],
+					configured_choices: ["address"],
 					sets: { least, everything },
 				}),
 			),
@@ -178,7 +177,7 @@ describe("the audit log's settings", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Least" }));
 		await waitFor(() => expect(changes.checked).toBe(false));
 		expect(address.checked).toBe(true);
-		expect(screen.getByText(/Will no longer be recorded: changes/)).toBeTruthy();
+		expect(screen.getByText(/Will no longer be recorded: Changes by a person/)).toBeTruthy();
 
 		fireEvent.click(screen.getByRole("button", { name: "Standard" }));
 		expect(changes.checked).toBe(false);

@@ -67,7 +67,35 @@ const DETAILS: readonly (readonly [ChoiceName, string, string])[] = [
 	],
 ];
 
-const CHOICE_NAMES: readonly ChoiceName[] = [...KINDS, ...DETAILS].map(([name]) => name);
+const ALL: readonly (readonly [ChoiceName, string, string])[] = [...KINDS, ...DETAILS];
+const CHOICE_NAMES: readonly ChoiceName[] = ALL.map(([name]) => name);
+
+const NO_CHOICES: Choices = {
+	changes: false,
+	automations: false,
+	ai_changes: false,
+	ai_reads: false,
+	reads: false,
+	sensitive_reads: false,
+	refused: false,
+	streams: false,
+	sign_ins: false,
+	request: false,
+	ai_contents: false,
+	address: false,
+	program: false,
+	credential: false,
+	links: false,
+};
+
+function isChoiceName(name: string): name is ChoiceName {
+	return ALL.some(([key]) => key === name);
+}
+
+function choiceTitle(name: ChoiceName): string {
+	const found = ALL.find(([key]) => key === name);
+	return found ? found[1] : name;
+}
 
 function Toggle({
 	title,
@@ -129,10 +157,6 @@ export function AuditSettings() {
 		void load();
 	}, [load]);
 
-	const configuredNames = status?.configured_choices ?? [];
-	const configured = new Set<string>(configuredNames);
-	const currentChoices: Choices = status?.choices ?? ({} as Choices);
-
 	if (denied) return null;
 	if (status === null || draft === null) {
 		return (
@@ -142,6 +166,10 @@ export function AuditSettings() {
 			</section>
 		);
 	}
+
+	const configuredNames = status.configured_choices ?? [];
+	const configured = new Set<string>(configuredNames);
+	const currentChoices: Choices = status.choices ?? NO_CHOICES;
 
 	const save = async () => {
 		setBusy(true);
@@ -173,8 +201,8 @@ export function AuditSettings() {
 		if (chosen === undefined) return;
 		const next: Choices = { ...chosen };
 		for (const name of configuredNames) {
-			if ((CHOICE_NAMES as readonly string[]).includes(name)) {
-				next[name as ChoiceName] = currentChoices[name as ChoiceName];
+			if (isChoiceName(name)) {
+				next[name] = currentChoices[name];
 			}
 		}
 		setDraft(next);
@@ -186,7 +214,7 @@ export function AuditSettings() {
 	const stopped: string[] = [];
 	if (status.enabled && !draftEnabled) stopped.push("the whole audit log");
 	for (const name of CHOICE_NAMES) {
-		if (currentChoices[name] && !draft[name]) stopped.push(name);
+		if (currentChoices[name] && !draft[name]) stopped.push(choiceTitle(name));
 	}
 	const stoppedText =
 		stopped.length === 0
