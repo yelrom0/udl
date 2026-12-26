@@ -19,6 +19,7 @@ an agent is never offered it, and it refuses an MCP or automation caller itself.
 """
 
 # System Imports
+import asyncio
 import hashlib
 import ipaddress
 import json
@@ -26,7 +27,7 @@ import logging
 import re
 import secrets
 import string
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
@@ -74,6 +75,7 @@ from udl.plugins.integrations.github.client import (
     PullStateFilter,
     new_client,
     repo_name,
+    web_base,
 )
 from udl.plugins.integrations.github.events import (
     EVENT_TYPES,
@@ -286,8 +288,9 @@ class PullInfo(_Model):
     """When GitHub last said it changed."""
 
     @classmethod
-    def of(cls, repo: str, pull: GhPull) -> PullInfo:
+    def of(cls, repo: str, pull: GhPull, *, app_slug: str | None = None) -> PullInfo:
         """`pull`, of `repo`, as udl shows it."""
+        author = pull.user.login or (f"{app_slug}[bot]" if app_slug else "")
         return cls(
             repo=repo,
             number=pull.number,
@@ -298,7 +301,7 @@ class PullInfo(_Model):
             head=pull.head.ref,
             head_sha=pull.head.sha,
             base=pull.base.ref,
-            author=pull.user.login,
+            author=author,
             html_url=pull.html_url,
             updated_at=pull.updated_at,
         )
@@ -702,10 +705,12 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             "default_permissions": permissions,
             "default_events": [],
         }
+        api_url = options.get("api_url")
+        base = web_base(str(api_url) if api_url is not None else None)
         if owner:
-            action = f"https://github.com/organizations/{owner}/settings/apps/new"
+            action = f"{base}/organizations/{owner}/settings/apps/new"
         else:
-            action = "https://github.com/settings/apps/new"
+            action = f"{base}/settings/apps/new"
         return action, manifest
 
     async def finish_app(
@@ -724,20 +729,28 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             AccountIdentity(id=str(credentials.app_id), display=f"{credentials.slug} (GitHub App)"),
         )
 
-    def disconnect_note(self, account: Account, credentials: BaseModel | None) -> str | None:
+    async def disconnect_note(
+        self,
+        account: Account,
+        credentials: BaseModel | None,
+        *,
+        secret_get: Callable[[str], Awaitable[str | None]] | None = None,
+    ) -> str | None:
         """Where the person deletes the app on GitHub: disconnecting only forgets it here."""
+        api_url = account.options.get("api_url")
+        base = web_base(str(api_url) if api_url is not None else None)
         if isinstance(credentials, GitHubAppCredentials):
             owner = account.options.get("app_owner")
             page = (
-                f"https://github.com/organizations/{owner}/settings/apps/{credentials.slug}"
+                f"{base}/organizations/{owner}/settings/apps/{credentials.slug}"
                 if owner
-                else f"https://github.com/settings/apps/{credentials.slug}"
+                else f"{base}/settings/apps/{credentials.slug}"
             )
             return f"udl forgot this app's key. Delete the app itself on GitHub: {page}"
-        return (
-            "udl forgot this account's token. If you added udl's signing key on GitHub, "
-            "delete it too: https://github.com/settings/ssh"
-        )
+        text = "udl forgot this account's token."
+        if secret_get is not None and await secret_get("signing-key") is not None:
+            text += f" If you added udl's signing key on GitHub, delete it too: {base}/settings/ssh"
+        return text
 
     @integration_operation(
         "installations",
@@ -1022,7 +1035,10 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             page=_page(request.page),
             per_page=request.limit,
         )
-        return ItemsPage(items=[PullInfo.of(repo, pull) for pull in pulls], next_page=after)
+        return ItemsPage(
+            items=[PullInfo.of(repo, pull, app_slug=account.options.app_slug) for pull in pulls],
+            next_page=after,
+        )
 
     @integration_operation(
         "get_pull",
@@ -1048,19 +1064,17 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         checks = await client.list_check_runs(repo, pull.head.sha)
         comments = await client.list_comments(repo, request.number)
         review = await client.list_review_comments(repo, request.number)
+        annotations = await asyncio.gather(*(_annotations(client, repo, run) for run in checks))
         return PullDetail(
-            **PullInfo.of(repo, pull).model_dump(),
+            **PullInfo.of(repo, pull, app_slug=account.options.app_slug).model_dump(),
             body=pull.body,
             mergeable=pull.mergeable,
             mergeable_state=pull.mergeable_state,
             head_committed_at=_committed_at(committed),
             head_unverified=_head_unverified(committed),
             checks=[
-                CheckInfo.of(
-                    run,
-                    annotations=await _annotations(client, repo, run),
-                )
-                for run in checks
+                CheckInfo.of(run, annotations=found)
+                for run, found in zip(checks, annotations, strict=True)
             ],
             comments=[CommentInfo.of(note) for note in comments],
             review_comments=[ReviewCommentInfo.on_a_line(note) for note in review],
@@ -1110,7 +1124,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
                 body=request.body,
                 draft=request.draft,
             )
-        return PullInfo.of(repo, found)
+        return PullInfo.of(repo, found, app_slug=account.options.app_slug)
 
     @integration_operation(
         "comment",

@@ -18,7 +18,7 @@ from udl.core.operations import Caller, current_caller
 from udl.core.service import UDLService
 from udl.db.records import RECORD_KINDS, RecordQuery
 from udl.errors import NotAllowed
-from udl.integrations.models import ConnectAccountRequest
+from udl.integrations.models import ConnectAccountRequest, SetAccountRequest
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.integrations.base import ConnectMethod
 from udl.plugins.integrations.github.plugin import GitHubIntegration
@@ -96,6 +96,28 @@ async def test_removing_leaves_no_key_and_removing_twice_is_no_error(service: UD
     assert found.model_dump()["public_key"] is None
     await service.call("github_remove_signing_key", {"account": "github:one"})
     assert not [ref for ref in await service.secrets.list() if "signing-key" in str(ref)]
+
+
+async def test_a_token_account_without_a_key_is_not_told_to_delete_one(
+    service: UDLService,
+) -> None:
+    done = await service.call("disconnect_account", {"account": "github:two"})
+    note = str(done.model_dump().get("notice") or "").lower()
+    assert "signing key" not in note
+
+
+async def test_the_disconnect_note_links_to_the_accounts_own_github(
+    service: UDLService,
+) -> None:
+    await service.call("github_make_signing_key", {"account": "github:one"})
+    await service.set_account(
+        SetAccountRequest(
+            account="github:one", options={"api_url": "https://ghe.example.com/api/v3"}
+        )
+    )
+    done = await service.call("disconnect_account", {"account": "github:one"})
+    note = str(done.model_dump().get("notice") or "")
+    assert "https://ghe.example.com/settings/ssh" in note
 
 
 async def test_disconnecting_deletes_the_key_and_says_to_delete_it_on_github(

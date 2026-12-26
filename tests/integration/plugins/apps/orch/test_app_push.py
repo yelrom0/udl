@@ -436,6 +436,39 @@ async def test_a_branch_set_back_to_an_older_commit_still_arrives_on_the_host(
 
 
 @pytest.mark.anyio
+async def test_a_fetch_prunes_only_deleted_origin_branches(
+    service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appgit, "_token", _token)
+    _use_server(monkeypatch, server)
+    shell = LocalShell(Host.local(str(tmp_path)))
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", str(server.root / "acme" / "widgets.git"), str(checkout))
+    _git(checkout, "config", "user.email", "a@b.test")
+    _git(checkout, "config", "user.name", "A")
+    _git(checkout, "checkout", "-b", "feat/gone")
+    (checkout / "gone.txt").write_text("gone\n")
+    _git(checkout, "add", "gone.txt")
+    _git(checkout, "commit", "-m", "gone")
+    sha = _git(checkout, "rev-parse", "HEAD")
+    _git(checkout, "push", "origin", "feat/gone")
+    _git(checkout, "branch", "feat/local-only")
+    _git(checkout, "update-ref", "refs/remotes/upstream/feat/gone", sha)
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
+    assert _git(checkout, "rev-parse", "refs/remotes/origin/feat/gone") == sha
+
+    bare = server.root / "acme" / "widgets.git"
+    _git(bare, "update-ref", "-d", "refs/heads/feat/gone")
+    await appgit.fetch_to_host(service, _repo(), shell, str(checkout), within=timedelta(minutes=1))
+
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(checkout, "rev-parse", "--verify", "refs/remotes/origin/feat/gone")
+    assert _git(checkout, "rev-parse", "refs/heads/feat/gone") == sha
+    assert _git(checkout, "rev-parse", "refs/heads/feat/local-only") == sha
+    assert _git(checkout, "rev-parse", "refs/remotes/upstream/feat/gone") == sha
+
+
+@pytest.mark.anyio
 async def test_two_pushes_and_a_fetch_of_one_repo_at_once_all_finish(
     service: UDLService, tmp_path: Path, server: _GitServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
