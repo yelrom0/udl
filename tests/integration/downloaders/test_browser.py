@@ -359,7 +359,7 @@ async def test_playwrights_private_attributes_are_the_ones_udl_reads() -> None:
 async def test_ending_one_page_leaves_another_page_working(httpserver: HTTPServer) -> None:
     needs_chromium()
     httpserver.expect_request("/ok.html").respond_with_data(
-        page("<title>ok</title>"), content_type="text/html"
+        "<title>ok</title>", content_type="text/html"
     )
     url = httpserver.url_for("/ok.html")
 
@@ -386,7 +386,7 @@ async def test_ending_one_page_leaves_another_page_working(httpserver: HTTPServe
 async def test_ten_pages_at_once_with_every_second_one_cancelled(httpserver: HTTPServer) -> None:
     needs_chromium()
     httpserver.expect_request("/ok.html").respond_with_data(
-        page("<title>ok</title>"), content_type="text/html"
+        "<title>ok</title>", content_type="text/html"
     )
     url = httpserver.url_for("/ok.html")
     release = asyncio.Event()
