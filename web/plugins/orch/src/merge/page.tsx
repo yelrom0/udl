@@ -9,8 +9,9 @@
 
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { useEffect } from "react";
 import { pageCrumbs } from "../crumbs";
-import { useInbox, usePageProject } from "../hooks";
+import { useInbox, usePageProject, useReading } from "../hooks";
 import { inboxOf } from "../model";
 import { Page, Said } from "../page";
 import { Actions } from "./actions";
@@ -40,6 +41,16 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
 	const { inbox: readInbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
 	const inbox = page.none ? EMPTY_INBOX : readInbox;
 	const shownError = page.none ? null : (page.error ?? error);
+	const reading = useReading(inbox === null && shownError === null);
+	// (A bell line to a pull lands here with its row in view: `#merge-<task>`.)
+	useEffect(() => {
+		const hash = window.location.hash;
+		if (inbox === null || !hash.startsWith("#merge-")) {
+			return;
+		}
+		const found = document.getElementById(decodeURIComponent(hash.slice(1)));
+		found?.scrollIntoView({ block: "center" });
+	}, [inbox]);
 
 	if (shownError !== null) {
 		return (
@@ -53,7 +64,7 @@ export const MergePageView: Component<RouteProps> = ({ ctx, search }) => {
 	if (inbox === null) {
 		return (
 			<Page ctx={ctx} crumbs={pageCrumbs("Ready to merge")} title="Ready to merge">
-				<Said>Reading what waits on a person…</Said>
+				{reading && <Said>Reading what waits on a person…</Said>}
 			</Page>
 		);
 	}
@@ -91,6 +102,7 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 	const { inbox: readInbox, error, refresh } = useInbox(ctx, undefined, page.project, ready);
 	const inbox = page.none ? EMPTY_INBOX : readInbox;
 	const shownError = page.none ? null : (page.error ?? error);
+	const reading = useReading(inbox === null && shownError === null);
 
 	if (shownError !== null) {
 		return (
@@ -104,7 +116,7 @@ export const ActionsPageView: Component<RouteProps> = ({ ctx, search }) => {
 	if (inbox === null) {
 		return (
 			<Page ctx={ctx} crumbs={pageCrumbs("To action")} title="To action">
-				<Said>Reading what waits on a person…</Said>
+				{reading && <Said>Reading what waits on a person…</Said>}
 			</Page>
 		);
 	}

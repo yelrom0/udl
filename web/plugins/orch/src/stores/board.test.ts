@@ -219,12 +219,72 @@ describe("the board, opened on a project", () => {
 			project: "other",
 			brief: true,
 		});
-		// (Every other read follows that project's answer.)
+		// (With the project known, every other read asks for that project too.)
 		expect(fake.calls.find((one) => one.name === "orch_list_tasks")?.request).toEqual({
-			project: "udl",
+			project: "other",
 			brief: true,
 		});
-		expect(store.getState().project).toBe("udl");
+		expect(store.getState().project).toBe("other");
+		stop();
+	});
+
+	it("asks the rest with the features when the project is already known", async () => {
+		let release: (value: JsonValue) => void = () => {};
+		const held = new Promise<JsonValue>((done) => {
+			release = done;
+		});
+		const fake = fakeCtx((name) =>
+			name === "orch_list_features" ? held : (ANSWERS[name] as never),
+		);
+		const { stop } = boardStore(fake.ctx, "udl");
+		await settle();
+		expect(fake.calls.map((one) => one.name).sort()).toEqual([
+			"orch_list_agents",
+			"orch_list_features",
+			"orch_list_tasks",
+			"orch_merge_list",
+			"orch_progress",
+			"orch_suggest",
+		]);
+		release(ANSWERS.orch_list_features as JsonValue);
+		await settle();
+		stop();
+	});
+
+	it("draws the board without waiting for a slow merge list, and says when a part failed", async () => {
+		let failMerge: (why: Error) => void = () => {};
+		const merge = new Promise<JsonValue>((_done, refuse) => {
+			failMerge = refuse;
+		});
+		const fake = fakeCtx((name) => (name === "orch_merge_list" ? merge : (ANSWERS[name] as never)));
+		const { store, stop } = boardStore(fake.ctx, "udl");
+		await settle();
+		expect(store.getState().tasks.map((one) => one.key)).toEqual(["29.2"]);
+		expect(store.getState().features.map((one) => one.key)).toEqual(["29"]);
+		expect(store.getState().suggestions.map((one) => one.task)).toEqual(["29.3"]);
+
+		failMerge(new Error("github did not answer"));
+		await settle();
+		expect(store.getState().tasks.map((one) => one.key)).toEqual(["29.2"]);
+		expect(store.getState().partErrors.merge).toBe("github did not answer");
+		expect(store.getState().error).toBeNull();
+		stop();
+	});
+
+	it("says which parts have arrived, so one still held back is not drawn as empty", async () => {
+		let release: (value: JsonValue) => void = () => {};
+		const held = new Promise<JsonValue>((done) => {
+			release = done;
+		});
+		const fake = fakeCtx((name) => (name === "orch_list_tasks" ? held : (ANSWERS[name] as never)));
+		const { store, stop } = boardStore(fake.ctx, "udl");
+		await settle();
+		expect(store.getState().arrived.features).toBe(true);
+		expect(store.getState().arrived.tasks).toBe(false);
+		expect(store.getState().partErrors).toEqual({});
+		release(ANSWERS.orch_list_tasks as JsonValue);
+		await settle();
+		expect(store.getState().arrived.tasks).toBe(true);
 		stop();
 	});
 });

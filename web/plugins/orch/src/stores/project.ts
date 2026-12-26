@@ -7,7 +7,7 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useSyncExternalStore } from "react";
 import { asArray, asObject, asText, messageOf } from "../json";
-import { scopedKey } from "../workspace";
+import { openWorkspace, scopedKey } from "../workspace";
 
 /** Where the chosen project is kept, per workspace. */
 const KEY = "udl.orch.project";
@@ -32,9 +32,14 @@ export function selectedProject(): string {
 	}
 }
 
-/** Choose a project for this workspace (an empty name forgets the choice). */
-export function chooseProject(name: string): void {
-	const key = scopedKey(KEY);
+/** The key a workspace's chosen project is kept under (`default` keeps the plain key). */
+function projectKey(workspace: string | null): string {
+	return workspace === null || workspace === "default" ? KEY : `${KEY}:${workspace}`;
+}
+
+/** Choose a project for a named workspace (the one a link is about to open, 45.17). */
+export function chooseProjectIn(workspace: string, name: string): void {
+	const key = projectKey(workspace);
 	try {
 		if (name === "") {
 			localStorage.removeItem(key);
@@ -49,6 +54,11 @@ export function chooseProject(name: string): void {
 	for (const listener of listeners) {
 		listener();
 	}
+}
+
+/** Choose a project for this workspace (an empty name forgets the choice). */
+export function chooseProject(name: string): void {
+	chooseProjectIn(openWorkspace(), name);
 }
 
 /** Be told when the chosen project changes; the answer stops it. */
@@ -139,6 +149,7 @@ let listGeneration = 0;
 let listInFlight: Promise<void> | null = null;
 let listRefs = 0;
 let listCtx: UIContext | null = null;
+let listOwner: UIContext | null = null;
 let listEventStop: (() => void) | null = null;
 const listListeners = new Set<() => void>();
 
@@ -210,8 +221,20 @@ export function subscribeProjectList(listener: () => void): () => void {
 }
 
 /** Attach a reader to the shared list, and let it go when the last one leaves. */
+function resetForCtx(ctx: UIContext): void {
+	// (A new page context (another tab, or a test) starts with no list; the same one keeps it.)
+	if (listRefs === 0 && listOwner !== ctx) {
+		listOwner = ctx;
+		listGeneration += 1;
+		listInFlight = null;
+		listState = NO_LIST;
+		projectCount = 0;
+	}
+}
+
 function attachProjectList(ctx: UIContext): () => void {
 	syncProjectWorkspace();
+	resetForCtx(ctx);
 	listRefs += 1;
 	listCtx = ctx;
 	if (listEventStop === null) {
@@ -232,10 +255,6 @@ function attachProjectList(ctx: UIContext): () => void {
 			listEventStop?.();
 			listEventStop = null;
 			listCtx = null;
-			listGeneration += 1;
-			listInFlight = null;
-			listState = NO_LIST;
-			projectCount = 0;
 		}
 	};
 }
@@ -248,6 +267,7 @@ function attachProjectList(ctx: UIContext): () => void {
 export function useProjectList(ctx: UIContext, active = true): ProjectListState {
 	const key = listKey();
 	syncProjectWorkspace();
+	resetForCtx(ctx);
 	const state = useSyncExternalStore(
 		subscribeProjectList,
 		() => listState,

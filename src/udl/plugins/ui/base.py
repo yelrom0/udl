@@ -40,7 +40,7 @@ from udl.errors import PluginError
 
 log = logging.getLogger(__name__)
 
-SDK_VERSION: Final = "1.1.0"
+SDK_VERSION: Final = "1.2.0"
 """The @udl/ui-sdk version the shell provides (`web/packages/sdk/package.json`'s)."""
 
 SCHEMA: Final = (

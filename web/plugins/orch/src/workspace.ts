@@ -13,6 +13,11 @@ export function workspaceFromLocation(): string | null {
 	}
 }
 
+/** The workspace the page is showing (`default` when its address has none). */
+export function openWorkspace(): string {
+	return workspaceFromLocation() ?? "default";
+}
+
 /** `base` for `default` (where what is already stored counts), a workspace-scoped key otherwise. */
 export function scopedKey(base: string): string {
 	const workspace = workspaceFromLocation();
@@ -37,4 +42,10 @@ export function workspaceHref(path: string): string {
 		return path;
 	}
 	return path.replace(/^\/ui(?=\/)/, `/ui/w/${encodeURIComponent(workspace)}`);
+}
+
+/** The page's address for `path` (like `/p/orch/merge`) in a named workspace (a link to another
+ * one, 45.17). */
+export function workspaceHrefIn(workspace: string, path: string): string {
+	return `/ui/w/${encodeURIComponent(workspace)}${path}`;
 }

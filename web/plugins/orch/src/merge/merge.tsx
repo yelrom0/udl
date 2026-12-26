@@ -38,10 +38,13 @@ function Row({
 	busy,
 	failed,
 	onMerge,
+	id,
 }: {
 	readonly row: MergeRow;
 	/** Whether this row may be merged (only `ready` rows are). */
 	readonly mergeable: boolean;
+	/** The element's id, for a link from the bell (45.17). */
+	readonly id?: string;
 	/** Whether a merge is in flight (any row's: only one at a time). */
 	readonly busy: boolean;
 	readonly failed: boolean;
@@ -51,6 +54,7 @@ function Row({
 		<li
 			aria-invalid={failed || undefined}
 			className="flex flex-wrap items-center gap-2 border-base-content/10 border-b py-2 text-sm last:border-b-0"
+			id={id}
 		>
 			<span className="badge badge-ghost badge-sm">{`#${row.number}`}</span>
 			<a className="link inline-flex items-center gap-1" href={row.url}>
@@ -157,6 +161,7 @@ export function Merge({ ctx, merge, project, refresh }: MergeProps) {
 						busy={merging !== null}
 						failed={failed === row.task}
 						key={`${row.task}-${row.number}`}
+						id={`merge-${row.task}`}
 						mergeable={mergeable}
 						onMerge={(found) => {
 							void ask(found);

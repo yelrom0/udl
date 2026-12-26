@@ -3,7 +3,7 @@ import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useState } from "react";
 import type { Entry } from "../contents";
 import { trail } from "../crumbs";
-import { useInbox, usePageProject } from "../hooks";
+import { useInbox, usePageProject, useReading } from "../hooks";
 import { inboxOf } from "../model";
 import { Page, Said } from "../page";
 import { useAnswer } from "../qa/useAnswer";
@@ -65,6 +65,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 		refresh,
 	);
 	const shownError = page.none ? null : (page.error ?? error);
+	const reading = useReading(inbox === null && shownError === null);
 
 	if (shownError !== null) {
 		return (
@@ -78,7 +79,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 	if (inbox === null) {
 		return (
 			<Page ctx={ctx} crumbs={trail()} title="Inbox">
-				<Said>Reading what waits on a person…</Said>
+				{reading && <Said>Reading what waits on a person…</Said>}
 			</Page>
 		);
 	}

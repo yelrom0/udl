@@ -10,7 +10,7 @@
 import { operations } from "@udl/api";
 import type { JsonObject, JsonValue } from "@udl/ui-sdk";
 import { asError } from "../api";
-import { workspaceFetch } from "../workspace";
+import { WORKSPACE_HEADER, workspaceFetch } from "../workspace";
 
 /** An operation's method and path, as the API's own generated list has them. */
 interface Route {
@@ -69,6 +69,7 @@ export async function callOperation(
 	name: string,
 	request: JsonObject = {},
 	fetch: typeof globalThis.fetch = (input, init) => workspaceFetch(input, init),
+	workspace?: string,
 ): Promise<JsonValue> {
 	const route = ROUTES[name];
 	if (route === undefined) {
@@ -92,6 +93,9 @@ export async function callOperation(
 	}
 	if (body !== undefined) {
 		headers["Content-Type"] = "application/json";
+	}
+	if (workspace !== undefined) {
+		headers[WORKSPACE_HEADER] = workspace;
 	}
 	const url = `${filled.path}${sends(method) ? "" : queryOf(filled.rest)}`;
 	const response = await fetch(url, {

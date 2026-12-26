@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { setPerson } from "../stores/person";
 import { preferences } from "../stores/preferences";
 import * as peopleApi from "./api";
 
@@ -117,6 +118,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			return "unknown";
 		}
 		if (!available) {
+			setPerson("key");
 			set({
 				viewer: "key",
 				hubAdmin: false,
@@ -131,6 +133,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 		}
 		try {
 			const account = await peopleApi.getAccount();
+			setPerson(account.user.handle);
 			set({
 				viewer: "person",
 				hubAdmin: account.user.hub_admin,
@@ -143,6 +146,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 			return "person";
 		} catch (error) {
 			if (error instanceof peopleApi.PeopleError && error.status === 401) {
+				setPerson("key");
 				set({
 					viewer: "key",
 					hubAdmin: false,
@@ -161,6 +165,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 	},
 
 	resetViewer: () => {
+		setPerson(null);
 		set({
 			viewer: "unknown",
 			hubAdmin: false,
@@ -175,6 +180,7 @@ export const usePeople = create<PeopleStore>((set, get) => ({
 
 	resetPeople: () => {
 		pendingAuthorize = null;
+		setPerson(null);
 		set({
 			available: null,
 			oauthAvailable: null,

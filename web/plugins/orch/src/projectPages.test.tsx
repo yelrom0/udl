@@ -185,23 +185,29 @@ describe("the pages that work in a project (45.12)", () => {
 });
 
 describe("the bell, the question page and their links (45.12)", () => {
-	it("bell asks with the chosen project", async () => {
+	it("bell asks every workspace for what waits and lists the chosen project's line", async () => {
 		chooseProject("two");
-		const fake = fakeCtx((name, request) => {
+		const fake = fakeCtx((name) => {
 			if (name === "orch_list_projects") {
 				return PROJECTS;
 			}
-			if (name === "orch_inbox") {
-				return emptyInbox(String(request.project));
+			if (name === "orch_waiting") {
+				return {
+					lines: [
+						{ kind: "question", key: "Q-1", title: "In two", project: "two", blocking: true },
+					],
+				};
 			}
 			return {};
 		});
 		const { Bell } = await import("./bell");
 		render(<Bell ctx={fake.ctx} />);
 		await waitFor(() => {
-			expect(fake.calls.some((one) => one.name === "orch_inbox")).toBe(true);
+			expect(fake.calls.some((one) => one.name === "orch_waiting")).toBe(true);
 		});
-		expect(fake.calls.find((one) => one.name === "orch_inbox")?.request.project).toBe("two");
+		expect(fake.calls.find((one) => one.name === "orch_waiting")?.workspace).toBe("default");
+		fireEvent.click(screen.getByLabelText("1 thing waits on you"));
+		expect(screen.getByRole("link", { name: /Q-1.*In two/ })).toBeTruthy();
 	});
 
 	it("a question page whose project changed opens the Q&A list for the new project", async () => {

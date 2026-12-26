@@ -73,6 +73,16 @@ describe("calling an operation by name", () => {
 		expect(new Headers(first?.init?.headers).get("X-UDL-CSRF")).toBe("1");
 	});
 
+	it("puts the workspace header on a call in another workspace, and none without", async () => {
+		const { fetch, asked } = answering({ lines: [] });
+
+		await callOperation("orch_waiting", {}, fetch, "beta");
+		await callOperation("orch_waiting", {}, fetch);
+
+		expect(new Headers(asked[0]?.init?.headers).get("X-UDL-Workspace")).toBe("beta");
+		expect(new Headers(asked[1]?.init?.headers).get("X-UDL-Workspace")).toBeNull();
+	});
+
 	it("answers nothing for a request udl answers with nothing", async () => {
 		const fetch = async (): Promise<Response> => new Response(null, { status: 204 });
 

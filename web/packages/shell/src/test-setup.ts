@@ -13,6 +13,7 @@ import { WIDE_QUERY } from "./layout";
 afterEach(cleanup);
 
 const QUERY = "(prefers-color-scheme: dark)";
+const NARROW_QUERY = "(max-width: 639px)";
 
 export class FakeMediaQueryList extends EventTarget implements MediaQueryList {
 	readonly media: string;
@@ -65,9 +66,12 @@ export function startFakingMatchMedia(): void {
 	mediaLists.clear();
 	listFor(QUERY);
 	listFor(WIDE_QUERY);
+	listFor(NARROW_QUERY);
 	vi.stubGlobal("matchMedia", (given: string) => {
-		if (given !== QUERY && given !== WIDE_QUERY) {
-			throw new Error(`the test only knows ${QUERY} and ${WIDE_QUERY}, not ${given}`);
+		if (given !== QUERY && given !== WIDE_QUERY && given !== NARROW_QUERY) {
+			throw new Error(
+				`the test only knows ${QUERY}, ${WIDE_QUERY} and ${NARROW_QUERY}, not ${given}`,
+			);
 		}
 		return listFor(given);
 	});

@@ -31,3 +31,62 @@ export function onNavigate(handler: (to: string) => void): void {
 export function navigate(to: string): void {
 	go(to);
 }
+
+/** The workspace an address under `/ui` names; no `/ui/w/<name>` is the default workspace. */
+function workspaceOf(pathname: string): string {
+	const match = /^\/ui\/w\/([^/]+)(?:\/|$)/.exec(pathname);
+	if (match === null) {
+		return "default";
+	}
+	const name = match[1] ?? "";
+	try {
+		return decodeURIComponent(name);
+	} catch {
+		return name;
+	}
+}
+
+/**
+ * Plain links inside a page (a plugin's pages use them) move the shell's router instead of
+ * loading the whole page: a click on a same-origin link under the page's base is taken over,
+ * also from a plugin's shadow root. A new tab, a download, a modified click, or a link to
+ * another workspace than the page's is the browser's.
+ */
+export function anchorClicks(history: History, base: string): void {
+	document.addEventListener("click", (event) => {
+		if (
+			event.defaultPrevented ||
+			event.button !== 0 ||
+			event.metaKey ||
+			event.ctrlKey ||
+			event.shiftKey ||
+			event.altKey
+		) {
+			return;
+		}
+		const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+		const anchor = path.find((one) => one instanceof HTMLAnchorElement);
+		if (!(anchor instanceof HTMLAnchorElement)) {
+			return;
+		}
+		if (anchor.target !== "" || anchor.hasAttribute("download")) {
+			return;
+		}
+		const href = anchor.getAttribute("href");
+		if (href === null || href === "" || href.startsWith("#")) {
+			return;
+		}
+		const url = new URL(anchor.href, window.location.href);
+		if (url.origin !== window.location.origin) {
+			return;
+		}
+		if (workspaceOf(url.pathname) !== workspaceOf(base)) {
+			return;
+		}
+		if (!(url.pathname === base || url.pathname.startsWith(`${base}/`))) {
+			return;
+		}
+		event.preventDefault();
+		history.push(`${url.pathname}${url.search}${url.hash}`);
+	});
+}

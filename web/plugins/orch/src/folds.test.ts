@@ -44,6 +44,32 @@ describe("what a reader folded", () => {
 		expect(foldedOf("feature/29")).toEqual(new Set(["notes"]));
 	});
 
+	it("ignores a store that holds a list, nothing, or a page that is not a list of names", () => {
+		for (const bad of ["null", "[]", "7", '"text"']) {
+			localStorage.setItem("udl.orch.folded", bad);
+			expect(foldedOf("feature/29")).toEqual(new Set());
+		}
+		localStorage.setItem(
+			"udl.orch.folded",
+			JSON.stringify({ "feature/29": "notes", "feature/30": [7, "a"] }),
+		);
+		expect(foldedOf("feature/29")).toEqual(new Set());
+		expect(foldedOf("feature/30")).toEqual(new Set(["a"]));
+	});
+
+	it("does nothing when folding what is folded or unfolding what is not", () => {
+		let told = 0;
+		const stop = subscribeFold(() => {
+			told += 1;
+		});
+		fold("feature/29", "notes");
+		fold("feature/29", "notes");
+		unfold("feature/29", "missing");
+		stop();
+		expect(told).toBe(1);
+		expect(foldedOf("feature/29")).toEqual(new Set(["notes"]));
+	});
+
 	it("unfolds a fold it could not write, when the store reads but refuses to write", () => {
 		// (A full disk: reads work, writes throw. A fold the store already holds must still be
 		// unfoldable, and the page's own copy must win over the store's — both ways.)

@@ -7,6 +7,7 @@
  * what udl said about one it refused.
  */
 
+import { createUdlClient } from "@udl/api";
 import { FakeUdl } from "@udl/api/testing";
 import { describe, expect, it, vi } from "vitest";
 import { answerConfirmation, ConfirmationCancelled, confirmations } from "../stores/confirmation";
@@ -147,6 +148,39 @@ describe("an operation's request", () => {
 		});
 
 		expect(named).toEqual([{ id: "list_downloads", body: { limit: 5 }, params: {} }]);
+	});
+
+	it("sends an empty body for udl's own operation with nothing filled in", async () => {
+		const sent: { url: string; method: string | undefined; body: unknown }[] = [];
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			sent.push({
+				url: String(input),
+				method: init?.method,
+				body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+			});
+			return new Response("{}", {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		};
+		const api = createUdlClient({ baseUrl: "http://udl.test", fetch });
+
+		await runOperation(api, operation("list_downloads", { method: null, path: null }), {});
+		expect(sent[0]).toEqual({
+			url: "http://udl.test/downloads",
+			method: "GET",
+			body: undefined,
+		});
+
+		sent.length = 0;
+		await runOperation(api, operation("check_account", { method: null, path: null }), {
+			account: "gmail:work",
+		});
+		expect(sent[0]).toEqual({
+			url: "http://udl.test/accounts/gmail%3Awork/check",
+			method: "POST",
+			body: {},
+		});
 	});
 
 	it("splits a route's path parameters out of the body", () => {

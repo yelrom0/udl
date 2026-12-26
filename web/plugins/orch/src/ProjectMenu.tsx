@@ -8,6 +8,7 @@
 import type { HeaderProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { warmPage } from "./hooks";
 import {
 	chooseProject,
 	loadProjectList,
@@ -77,6 +78,20 @@ export const ProjectMenu: Component<HeaderProps> = ({ ctx }) => {
 			void loadProjectList(ctx, true);
 		}
 	}, [ctx, open]);
+
+	useEffect(() => {
+		const onAsk = (event: Event) => {
+			const detail = (event as CustomEvent<{ plugin?: string; to?: string }>).detail;
+			if (detail.plugin !== "orch") {
+				return;
+			}
+			warmPage(ctx, detail.to ?? "", selected);
+		};
+		window.addEventListener("udl:prefetch", onAsk);
+		return () => {
+			window.removeEventListener("udl:prefetch", onAsk);
+		};
+	}, [ctx, selected]);
 
 	useEffect(() => {
 		if (open && active >= 0) {

@@ -122,7 +122,7 @@ describe("every route the manifest contributes", () => {
 		expect(await screen.findAllByText("udl is not answering")).toHaveLength(2);
 	});
 
-	it("says it is reading the inbox, until it is read", () => {
+	it("says it is reading the inbox, until it is read", async () => {
 		const fake = fakeCtx(() => new Promise(() => {}));
 		const Inbox = pages.inbox;
 		expect(Inbox).toBeDefined();
@@ -132,6 +132,8 @@ describe("every route the manifest contributes", () => {
 
 		render(<Inbox {...{ path: "inbox", params: {}, search: {}, ctx: fake.ctx }} />);
 
+		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
+		await new Promise((resolve) => setTimeout(resolve, 160));
 		expect(screen.getByText("Reading what waits on a person…")).toBeTruthy();
 	});
 

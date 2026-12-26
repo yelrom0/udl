@@ -146,6 +146,81 @@ describe("createUdlClient", () => {
 		expect(udlError.message).toBe("No site 'x'");
 	});
 
+	it("turns a 422's detail into one sentence naming its fields", async () => {
+		const cases: { detail: unknown; message: string }[] = [
+			{
+				detail: [{ loc: ["body", "events"], msg: "Field required" }],
+				message: "events: Field required",
+			},
+			{
+				detail: [
+					{ loc: ["body", "events"], msg: "Field required" },
+					{ loc: ["body", "actions"], msg: "Field required" },
+				],
+				message: "events: Field required; actions: Field required",
+			},
+			{
+				detail: [{ loc: ["body", "filter", "op"], msg: "Field required" }],
+				message: "filter.op: Field required",
+			},
+			{
+				detail: [{ loc: ["body"], msg: "Field required" }],
+				message: "the request: Field required",
+			},
+			{
+				detail: [{ loc: ["body", "events", 0], msg: "Input should be a valid string" }],
+				message: "events[0]: Input should be a valid string",
+			},
+			{ detail: "Something went wrong", message: "Something went wrong" },
+			{
+				detail: [],
+				message: "udl answered with a status it did not explain",
+			},
+			{ detail: "", message: "udl answered with a status it did not explain" },
+			{ detail: 42, message: "udl answered with a status it did not explain" },
+			{ detail: [null], message: "udl answered with a status it did not explain" },
+			{
+				detail: [{ loc: "body", msg: "Field required" }],
+				message: "udl answered with a status it did not explain",
+			},
+			{
+				detail: [{ loc: ["body", "events"], msg: 1 }],
+				message: "udl answered with a status it did not explain",
+			},
+			{
+				detail: [{ loc: ["query", "q"], msg: "Field required" }],
+				message: "query.q: Field required",
+			},
+			{
+				detail: [{ loc: ["body", true], msg: "Field required" }],
+				message: "udl answered with a status it did not explain",
+			},
+			{
+				detail: [{ loc: [], msg: "Field required" }],
+				message: "the request: Field required",
+			},
+		];
+		for (const one of cases) {
+			const fetch: typeof globalThis.fetch = async () =>
+				new Response(JSON.stringify({ detail: one.detail }), {
+					status: 422,
+					headers: { "Content-Type": "application/json" },
+				});
+			const api = createUdlClient({ baseUrl: "http://udl.test", fetch });
+			const error = await api.call("list_sites").catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(UdlError);
+			const udlError = error as UdlError;
+			expect(udlError.status).toBe(422);
+			expect(udlError.info).toEqual({
+				code: "udl_error",
+				message: one.message,
+				hint: null,
+				retry_after: null,
+				tool: null,
+			});
+		}
+	});
+
 	it("makes an ErrorInfo of a status that is not udl's", async () => {
 		const fetch: typeof globalThis.fetch = async () => new Response("<html>", { status: 502 });
 		const api = createUdlClient({ baseUrl: "http://udl.test", fetch });

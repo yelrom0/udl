@@ -227,4 +227,25 @@ describe("the main menu", () => {
 		expect((screen.getByLabelText("Start page") as HTMLSelectElement).value).toBe("");
 		expect(preferences.getState().values.start_page).toEqual({ to: "/gone" });
 	});
+
+	it("asks for a menu entry's page after 80 ms on it, once per five seconds, never on touch", async () => {
+		const heard: string[] = [];
+		const onAsk = (event: Event) => {
+			heard.push((event as CustomEvent<{ to: string }>).detail.to);
+		};
+		window.addEventListener("udl:prefetch", onAsk);
+		draw();
+		const dashboard = await screen.findByRole("link", { name: "Dashboard" });
+		fireEvent.pointerEnter(dashboard, { pointerType: "touch" });
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(heard).toEqual([]);
+		fireEvent.pointerEnter(dashboard, { pointerType: "mouse" });
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(heard).toHaveLength(1);
+		fireEvent.pointerLeave(dashboard);
+		fireEvent.pointerEnter(dashboard, { pointerType: "mouse" });
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(heard).toHaveLength(1);
+		window.removeEventListener("udl:prefetch", onAsk);
+	});
 });
