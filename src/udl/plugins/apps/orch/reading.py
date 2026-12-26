@@ -12,7 +12,9 @@ from pydantic import BaseModel
 
 # Local Imports
 from udl.db.models import JsonObject
+from udl.errors import PluginError, UDLError
 from udl.people.grants import statements_for
+from udl.people.permissions import evaluate_read
 from udl.people.policy import evaluate
 from udl.people.principals import OWNER, PrincipalKind, current_principal
 from udl.people.principals import Principal as PeoplePrincipal
@@ -82,9 +84,20 @@ async def may_use_sign_in(
 
     try:
         filter_ = await readable_filter(principal, "orch.read", service=service)
-    except Exception:  # noqa: BLE001 - (a person gone is no longer allowed)
+    except UDLError, PluginError:  # (a person gone is no longer allowed)
         return False
-    return filter_.allows(sign_in_resource(host, runner, name))
+    resource = sign_in_resource(host, runner, name)
+    if name != "Default":
+        return filter_.allows(resource)
+    # (`Default` is what every agent and guest has always used: a rule that denies it stops
+    # them, but the lack of a named allow does not.)
+    for statements in (filter_.statements, filter_.ceiling):
+        if statements is None:
+            continue
+        decision = evaluate_read(statements, resource)
+        if not decision.allowed and decision.by is not None and decision.by.effect == "deny":
+            return False
+    return True
 
 
 async def sign_in_allowed(
