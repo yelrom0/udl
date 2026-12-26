@@ -12,6 +12,7 @@ from udl.core.models import Deleted as DeletedShape
 from udl.core.operations import project_resource
 from udl.core.service import UDLService
 from udl.errors import DoesNotExist, NotAllowed
+from udl.hosts.shell import Host, HostTransport
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import (
@@ -407,6 +408,9 @@ async def test_list_guards_answers_each_guards_last_result(service: UDLService) 
 async def test_checking_a_guard_image_asks_only_a_machine_with_a_checkout(
     service: UDLService,
 ) -> None:
+    await service.db.upsert_record(
+        Host(name="remote", transport=HostTransport.SSH, ssh="remote", work_dir="/w")
+    )
     await service.call(
         "orch_set_guard",
         {
@@ -420,7 +424,8 @@ async def test_checking_a_guard_image_asks_only_a_machine_with_a_checkout(
             },
         },
     )
-    for host in ("elsewhere", "nowhere"):
+    # (A machine there is with no checkout, and a machine there is not at all.)
+    for host in ("remote", "nowhere"):
         answer = await service.call(
             "orch_check_guard_image",
             {"project": "udl", "name": "box", "host": host},
