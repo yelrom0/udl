@@ -172,7 +172,7 @@ export function OperationCard({
 		if (!isList || kinds.length === 0) {
 			return;
 		}
-		return changesOf().subscribe(kinds, () => {
+		return changesOf()(kinds, () => {
 			void latest.current();
 		});
 	}, [isList, kinds]);

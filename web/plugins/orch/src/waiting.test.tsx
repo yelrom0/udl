@@ -4,7 +4,9 @@ import { Bell } from "./bell";
 import { chooseProjectIn } from "./stores/project";
 import { fakeCtx } from "./testing/fake";
 import {
+	hideWaiting,
 	openWorkspace,
+	showWaiting,
 	sortWaiting,
 	useWaiting,
 	type WaitingLine,
@@ -233,7 +235,7 @@ describe("the waiting read", () => {
 		});
 	});
 
-	it("asks every workspace again every 60 s while visible, and not while hidden", async () => {
+	it("asks every workspace again every ten minutes while visible, and not while hidden", async () => {
 		vi.useFakeTimers();
 		vi.stubGlobal(
 			"fetch",
@@ -247,13 +249,13 @@ describe("the waiting read", () => {
 		const before = fake.calls.filter((one) => one.name === "orch_waiting").length;
 		expect(before).toBeGreaterThan(0);
 		await act(async () => {
-			await vi.advanceTimersByTimeAsync(60_000);
+			await vi.advanceTimersByTimeAsync(600_000);
 		});
 		const after = fake.calls.filter((one) => one.name === "orch_waiting").length;
 		expect(after).toBeGreaterThan(before);
 		Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
 		await act(async () => {
-			await vi.advanceTimersByTimeAsync(60_000);
+			await vi.advanceTimersByTimeAsync(600_000);
 		});
 		expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBe(after);
 		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
@@ -448,5 +450,43 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		});
 		expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 3 });
 		localStorage.clear();
+	});
+});
+
+describe("a page's own action in the waiting read", () => {
+	it("hides a line at once and puts it back when the action was refused", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 })),
+		);
+		const fake = fakeCtx(async (name) => {
+			if (name !== "orch_waiting") {
+				return {};
+			}
+			return {
+				lines: [{ kind: "action", key: "A-1", title: "Buy a domain", project: "p" }],
+			};
+		});
+		function Lines({ ctx }: { readonly ctx: ReturnType<typeof fakeCtx>["ctx"] }) {
+			const waiting = useWaiting(ctx);
+			return (
+				<div data-testid="lines">
+					{waiting.lines.map((one) => `${one.workspace}:${one.key}`).join(",")}
+				</div>
+			);
+		}
+		render(<Lines ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("alpha:A-1");
+		});
+		await act(async () => {
+			hideWaiting("action", "A-1", "alpha");
+		});
+		expect(screen.getByTestId("lines").textContent).toBe("");
+		await act(async () => {
+			showWaiting("action", "A-1", "alpha");
+		});
+		expect(screen.getByTestId("lines").textContent).toBe("alpha:A-1");
 	});
 });

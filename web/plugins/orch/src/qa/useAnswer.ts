@@ -2,6 +2,7 @@ import type { UIContext } from "@udl/ui-sdk";
 import { useEffect, useRef, useState } from "react";
 import { messageOf } from "../json";
 import type { Question } from "../model";
+import { hideWaiting, showWaiting } from "../waiting";
 
 /** What a page that answers questions is given: what is in flight, why one was refused, and the
  * answer itself (29.3, 29.7 — the same handler, so a question behaves the same on both). */
@@ -40,10 +41,12 @@ export function useAnswer(
 		const asked = project;
 		setAnswering((was) => new Set(was).add(question.key));
 		setRefused(null);
+		hideWaiting("question", question.key);
 		void (async () => {
 			try {
 				await ctx.call("orch_answer", { project, key: question.key, answer: choice });
 			} catch (failure) {
+				showWaiting("question", question.key);
 				// (A refusal is udl's, and it says why: the question stays, and the reason does too.)
 				if (liveProject.current === asked) {
 					setRefused(messageOf(failure));

@@ -20,8 +20,8 @@ describe("the page's change source", () => {
 		const changes = changesOf();
 		const tasks: ChangeNotice[] = [];
 		const any: ChangeNotice[] = [];
-		const stopTasks = changes.subscribe(["orch_task"], (change) => tasks.push(change));
-		const stopAny = changes.subscribe(["*"], (change) => any.push(change));
+		const stopTasks = changes(["orch_task"], (change) => tasks.push(change));
+		const stopAny = changes(["*"], (change) => any.push(change));
 
 		publishChange({ workspace: "alpha", kind: "orch_task", resource: "feature:p/1" });
 		publishChange({ workspace: "alpha", kind: "orch_chat", resource: "project:p" });
@@ -37,7 +37,7 @@ describe("the page's change source", () => {
 	it("tells every listener to read again on a reload", () => {
 		const changes = changesOf();
 		const heard: ChangeNotice[] = [];
-		const stop = changes.subscribe(["orch_task"], (change) => heard.push(change));
+		const stop = changes(["orch_task"], (change) => heard.push(change));
 
 		publishChangeReload();
 
@@ -48,10 +48,10 @@ describe("the page's change source", () => {
 	it("ignores a notice that is not a change, and keeps going when a listener throws", () => {
 		const changes = changesOf();
 		const heard: ChangeNotice[] = [];
-		changes.subscribe(["orch_task"], () => {
+		changes(["orch_task"], () => {
 			throw new Error("one plugin's listener broke");
 		});
-		const stop = changes.subscribe(["orch_task"], (change) => heard.push(change));
+		const stop = changes(["orch_task"], (change) => heard.push(change));
 
 		for (const bad of [null, "text", 7, {}, { kind: 1 }, { workspace: "w", kind: "orch_task" }]) {
 			expect(() => publishChange(bad)).not.toThrow();
@@ -66,10 +66,10 @@ describe("the page's change source", () => {
 	it("keeps going when one listener throws on a reload", () => {
 		const changes = changesOf();
 		const heard: ChangeNotice[] = [];
-		changes.subscribe(["orch_task"], () => {
+		changes(["orch_task"], () => {
 			throw new Error("one plugin's listener broke");
 		});
-		const stop = changes.subscribe(["orch_task"], (change) => heard.push(change));
+		const stop = changes(["orch_task"], (change) => heard.push(change));
 
 		expect(() => publishChangeReload()).not.toThrow();
 		expect(heard).toHaveLength(1);

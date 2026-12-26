@@ -110,11 +110,6 @@ export function coalesced(
 	};
 }
 
-/** What a store subscribes with: each pattern, one subscription, its callback. */
-export function on(ctx: UIContext, patterns: readonly string[], heard: () => void): (() => void)[] {
-	return patterns.map((pattern) => ctx.events.subscribe(pattern, heard));
-}
-
 /** Whether `resource` belongs to `project` (project-wide resources, or one outside any project). */
 function inProject(resource: string, project: string): boolean {
 	if (resource === `project:${project}` || resource.startsWith(`feature:${project}/`)) {
@@ -138,7 +133,7 @@ export function onChanges(
 	heard: () => void,
 ): () => void {
 	const here = openWorkspace();
-	return ctx.changes.subscribe(kinds, (change) => {
+	return ctx.changes(kinds, (change) => {
 		if (change.kind === "*") {
 			heard();
 			return;

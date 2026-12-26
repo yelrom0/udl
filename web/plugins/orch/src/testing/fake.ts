@@ -141,14 +141,12 @@ export function fakeCtx(answer: Answer): Fake {
 				};
 			},
 		},
-		changes: {
-			subscribe(kinds, callback) {
-				const listener: ChangeListener = { kinds, heard: callback };
-				changed.add(listener);
-				return () => {
-					changed.delete(listener);
-				};
-			},
+		changes: (kinds, callback) => {
+			const listener: ChangeListener = { kinds, heard: callback };
+			changed.add(listener);
+			return () => {
+				changed.delete(listener);
+			};
 		},
 		theme: { mode: "light", name: "light", tokens: {}, onChange: () => () => {} },
 		stores: {},

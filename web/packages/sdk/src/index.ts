@@ -98,11 +98,13 @@ export type ChangeNotice = {
 	readonly resource: string;
 };
 
-/** The live record changes: `subscribe` to the kinds a page draws. A notice's kind `*` asks
- * for a full read again (the connection came back or lagged). */
-export type ChangesSource = {
-	subscribe(kinds: readonly string[], callback: (change: ChangeNotice) => void): () => void;
-};
+/** The live record changes: call with the kinds a page draws and a callback, and get back the
+ * unsubscribe. A notice's kind `*` asks for a full read again (the connection came back or
+ * lagged). */
+export type ChangesSource = (
+	kinds: readonly string[],
+	callback: (change: ChangeNotice) => void,
+) => () => void;
 
 /**
  * All a plugin gets from the shell. It holds no state of its own: the shell's stores, its

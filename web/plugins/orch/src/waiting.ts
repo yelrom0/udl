@@ -1,7 +1,7 @@
 /**
  * What waits on the person across every workspace they may open (45.17): the bell's own read.
  * Each workspace answers for itself (`orch_waiting`) with its own `X-UDL-Workspace`; the open
- * one is read again on its live events, the others every 60 seconds while the tab is visible
+ * one is read again on its live events, the others every ten minutes while the tab is visible
  * and when it becomes visible again. A workspace without the orchestrator is left out; one
  * that fails says "couldn't be read" and the others still count.
  */
@@ -65,6 +65,36 @@ const KINDS: readonly string[] = [
 ];
 
 const localListeners = new Set<() => void>();
+const localStateListeners = new Set<() => void>();
+
+/** Lines a page's own successful action took away, before the next read confirms it. */
+const hidden = new Set<string>();
+
+function hiddenKey(workspace: string, kind: string, key: string): string {
+	return `${workspace}\u0000${kind}\u0000${key}`;
+}
+
+function notifyHidden(): void {
+	for (const listener of [...localStateListeners]) {
+		listener();
+	}
+}
+
+/** Take a line away at once (a question just answered, a to-do just finished); a refusal calls
+ * `showWaiting` to put it back with its reason. */
+export function hideWaiting(kind: string, key: string, workspace = openWorkspace()): void {
+	if (localStateListeners.size === 0) {
+		return;
+	}
+	hidden.add(hiddenKey(workspace, kind, key));
+	notifyHidden();
+}
+
+/** Put back a line hidden optimistically: the operation was refused. */
+export function showWaiting(kind: string, key: string, workspace = openWorkspace()): void {
+	hidden.delete(hiddenKey(workspace, kind, key));
+	notifyHidden();
+}
 
 /** A page whose own action just finished asks the bell to read again at once, without waiting
  * for the change notice. */
@@ -188,8 +218,13 @@ export function waitingHref(line: WaitingLine): string {
  */
 export function useWaiting(ctx: UIContext): WaitingState {
 	const [state, setState] = useState<WaitingState>(NO_WAITING);
+	const [hiddenTick, setHiddenTick] = useState(0);
 	useEffect(() => {
 		let stopped = false;
+		const bump = (): void => {
+			setHiddenTick((was) => was + 1);
+		};
+		localStateListeners.add(bump);
 		let known: string[] | null = null;
 		const kept = new Map<string, WaitingLine[]>();
 		let failed: string[] = [];
@@ -299,7 +334,7 @@ export function useWaiting(ctx: UIContext): WaitingState {
 		);
 
 		void allReads.ask();
-		const unsubscribe = ctx.changes.subscribe(KINDS, (change) => {
+		const unsubscribe = ctx.changes(KINDS, (change) => {
 			if (change.kind === "*") {
 				pending.clear();
 				void allReads.ask();
@@ -330,7 +365,7 @@ export function useWaiting(ctx: UIContext): WaitingState {
 				void allReads.ask();
 			}
 		};
-		const timer = setInterval(visible, 60_000);
+		const timer = setInterval(visible, 600_000);
 		document.addEventListener("visibilitychange", visible);
 		return () => {
 			stopped = true;
@@ -338,10 +373,18 @@ export function useWaiting(ctx: UIContext): WaitingState {
 			openReads.stop();
 			changeReads.stop();
 			localListeners.delete(local);
+			localStateListeners.delete(bump);
+			if (localStateListeners.size === 0) {
+				hidden.clear();
+			}
 			clearInterval(timer);
 			document.removeEventListener("visibilitychange", visible);
 			unsubscribe();
 		};
 	}, [ctx]);
-	return state;
+	void hiddenTick;
+	const lines = state.lines.filter(
+		(one) => !hidden.has(hiddenKey(one.workspace, one.kind, one.key)),
+	);
+	return lines.length === state.lines.length ? state : { ...state, lines };
 }

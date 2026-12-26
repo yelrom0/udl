@@ -53,14 +53,12 @@ export function publishChangeReload(): void {
 
 /** The page's one change source, as every plugin's `ctx.changes` is. */
 export function changesOf(): ChangesSource {
-	return {
-		subscribe(kinds: readonly string[], callback: (change: ChangeNotice) => void): () => void {
-			const listener: Listener = { kinds: new Set(kinds), heard: callback };
-			listeners.add(listener);
-			return () => {
-				listeners.delete(listener);
-			};
-		},
+	return (kinds, callback) => {
+		const listener: Listener = { kinds: new Set(kinds), heard: callback };
+		listeners.add(listener);
+		return () => {
+			listeners.delete(listener);
+		};
 	};
 }
 

@@ -13,7 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import { Markdown } from "../markdown";
 import type { Action } from "../model";
 import { Comments, useCommentSource } from "../parts/comments";
-import { refreshWaitingNow } from "../waiting";
+import { hideWaiting, refreshWaitingNow, showWaiting } from "../waiting";
 import { workspaceHref } from "../workspace";
 
 /** What the page is given: the actions, the project, and what it does with a finish. */
@@ -166,6 +166,7 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 		setFailed(null);
 		setSaid(null);
 		setDone((was) => new Set([...was, key]));
+		hideWaiting("action", key);
 		try {
 			await ctx.call("orch_finish_action", { project, key, result });
 			refreshWaitingNow();
@@ -176,6 +177,7 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 				next.delete(key);
 				return next;
 			});
+			showWaiting("action", key);
 			setFailed(key);
 			setSaid(failure instanceof Error ? failure.message : String(failure));
 		} finally {
