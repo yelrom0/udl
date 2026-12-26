@@ -92,73 +92,121 @@ export function Breadcrumbs({
 		textOverflow: "ellipsis",
 		whiteSpace: "nowrap",
 	});
+	const linkStyle = (width: string): Record<string, string> => ({
+		...cut(width),
+		color: "inherit",
+		textDecorationLine: "underline",
+		textUnderlineOffset: "2px",
+	});
+	const itemStyle: Record<string, string> = {
+		display: "flex",
+		alignItems: "center",
+		minWidth: "0",
+		flex: "0 1 auto",
+		maxWidth: "100%",
+	};
+	const items: ReactNode[] = [];
+	if (back !== undefined) {
+		items.push(
+			createElement(
+				"li",
+				{ key: "back", style: itemStyle },
+				createElement(
+					"a",
+					{
+						href: back.href,
+						title: back.label,
+						style: linkStyle(narrow ? "100%" : "12rem"),
+					},
+					`← ${back.label}`,
+				),
+			),
+		);
+	}
+	for (const [index, crumb] of crumbs.entries()) {
+		const last = index === crumbs.length - 1;
+		const middle = !last && index > 0;
+		const text = crumb.label;
+		items.push(
+			createElement(
+				"li",
+				{
+					key: `${crumb.label} ${String(index)}`,
+					style: itemStyle,
+				},
+				crumb.href === undefined
+					? createElement(
+							"span",
+							{
+								"aria-current": "page",
+								title: text,
+								style: cut(narrow ? "100%" : "20rem"),
+							},
+							text,
+						)
+					: createElement(
+							"a",
+							{
+								href: crumb.href,
+								title: text,
+								"aria-label": text,
+								style: linkStyle(narrow ? "100%" : "16rem"),
+							},
+							middle && narrow ? "…" : text,
+						),
+			),
+		);
+	}
+	const spaced: ReactNode[] = [];
+	for (const [index, item] of items.entries()) {
+		if (index > 0) {
+			spaced.push(
+				createElement(
+					"span",
+					{
+						key: `separator ${String(index)}`,
+						"aria-hidden": "true",
+						style: {
+							flex: "none",
+							marginLeft: "0.35rem",
+							marginRight: "0.35rem",
+							opacity: 0.6,
+						},
+					},
+					"›",
+				),
+			);
+		}
+		spaced.push(item);
+	}
 	return createElement(
 		"nav",
 		{
 			"aria-label": "Breadcrumb",
-			className: "breadcrumbs text-sm",
-			style: { minWidth: 0, maxWidth: "100%", overflow: "hidden" },
+			style: {
+				minWidth: 0,
+				maxWidth: "100%",
+				overflow: "hidden",
+				fontSize: "0.875rem",
+				lineHeight: "1.25rem",
+				paddingBlock: "0.5rem",
+			},
 		},
 		createElement(
 			"ul",
 			{
-				className: "flex-nowrap",
 				style: {
 					display: "flex",
 					flexWrap: "nowrap",
 					alignItems: "center",
 					minWidth: 0,
 					maxWidth: "100%",
+					listStyle: "none",
+					margin: 0,
+					padding: 0,
 				},
 			},
-			back !== undefined &&
-				createElement(
-					"li",
-					{ style: { minWidth: 0, flex: "0 1 auto", maxWidth: "100%" } },
-					createElement(
-						"a",
-						{
-							className: "link link-hover",
-							href: back.href,
-							title: back.label,
-							style: cut(narrow ? "100%" : "12rem"),
-						},
-						`← ${back.label}`,
-					),
-				),
-			crumbs.map((crumb, index) => {
-				const last = index === crumbs.length - 1;
-				const middle = !last && index > 0;
-				const text = crumb.label;
-				return createElement(
-					"li",
-					{
-						key: `${crumb.label} ${String(index)}`,
-						style: { minWidth: 0, flex: "0 1 auto", maxWidth: "100%" },
-					},
-					crumb.href === undefined
-						? createElement(
-								"span",
-								{
-									"aria-current": "page",
-									title: text,
-									style: cut(narrow ? "100%" : "20rem"),
-								},
-								text,
-							)
-						: createElement(
-								"a",
-								{
-									className: "link link-hover",
-									href: crumb.href,
-									title: text,
-									"aria-label": text,
-									style: cut(narrow ? "100%" : "16rem"),
-								},
-								middle && narrow ? "…" : text,
-							),
-				);
-			}),
+			spaced,
 		),
 	);
 }
