@@ -8,6 +8,8 @@ export interface FallbackListProps {
 	readonly primary: string;
 	readonly value: readonly string[];
 	readonly onChange: (next: readonly string[]) => void;
+	readonly disabled?: boolean;
+	readonly describedBy?: string | undefined;
 }
 
 /** The fallbacks after adding `model`: once, and never the first choice. */
@@ -62,7 +64,14 @@ export function droppedFallback(
  * the first choice left out and no model twice. A model is added from the runner's list, moved
  * by drag or by its up and down buttons, and removed one at a time.
  */
-export function FallbackList({ models, primary, value, onChange }: FallbackListProps) {
+export function FallbackList({
+	models,
+	primary,
+	value,
+	onChange,
+	disabled = false,
+	describedBy,
+}: FallbackListProps) {
 	const [chosen, setChosen] = useState("");
 	const [dragged, setDragged] = useState<string | null>(null);
 	const available = models.filter((one) => one.id !== primary && !value.includes(one.id));
@@ -77,7 +86,7 @@ export function FallbackList({ models, primary, value, onChange }: FallbackListP
 		onChange(movedFallback(value, at, by));
 	};
 	return (
-		<fieldset className="flex flex-col gap-1 text-xs sm:col-span-2">
+		<fieldset aria-describedby={describedBy} className="flex flex-col gap-1 text-xs sm:col-span-2">
 			<legend>Fallback models</legend>
 			{value.length > 0 && (
 				<ol aria-label="Fallbacks in order" className="flex flex-col gap-1">
@@ -85,7 +94,7 @@ export function FallbackList({ models, primary, value, onChange }: FallbackListP
 						<li
 							aria-label={model}
 							className="flex items-center gap-2 rounded-md border border-base-content/10 p-1"
-							draggable
+							draggable={!disabled}
 							key={model}
 							onDragEnd={() => {
 								setDragged(null);
@@ -108,7 +117,7 @@ export function FallbackList({ models, primary, value, onChange }: FallbackListP
 							<button
 								aria-label={`Move ${model} up`}
 								className="btn btn-xs btn-ghost"
-								disabled={at === 0}
+								disabled={disabled || at === 0}
 								onClick={() => {
 									move(at, -1);
 								}}
@@ -125,7 +134,7 @@ export function FallbackList({ models, primary, value, onChange }: FallbackListP
 							<button
 								aria-label={`Move ${model} down`}
 								className="btn btn-xs btn-ghost"
-								disabled={at === value.length - 1}
+								disabled={disabled || at === value.length - 1}
 								onClick={() => {
 									move(at, 1);
 								}}
@@ -154,12 +163,12 @@ export function FallbackList({ models, primary, value, onChange }: FallbackListP
 				</ol>
 			)}
 			<div className="flex flex-wrap items-end gap-2">
-				<label className="flex items-center gap-2 text-xs">
+				<label className="flex flex-col gap-1 text-xs">
 					Add a fallback model
 					<select
 						aria-label="Fallback models"
 						className="select select-bordered select-sm"
-						disabled={available.length === 0}
+						disabled={disabled || available.length === 0}
 						onChange={(event) => {
 							setChosen(event.target.value);
 						}}
@@ -175,7 +184,7 @@ export function FallbackList({ models, primary, value, onChange }: FallbackListP
 				</label>
 				<button
 					className="btn btn-xs btn-outline"
-					disabled={chosen === ""}
+					disabled={disabled || chosen === ""}
 					onClick={add}
 					type="button"
 				>

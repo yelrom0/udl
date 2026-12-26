@@ -690,6 +690,7 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "orch_get_feature": False,
         "orch_set_feature": False,
         "orch_progress": False,
+        "orch_progress_day": False,
         "orch_estimate": False,
         "orch_list_tasks": False,
         "orch_search": False,

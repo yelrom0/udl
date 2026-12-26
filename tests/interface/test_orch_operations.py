@@ -196,7 +196,6 @@ def test_the_cli_sets_and_shows_an_agent_s_fallback_models(with_a_project: Harne
         "orch",
         "agents",
         "set",
-        "--name",
         "boss",
         "--title",
         "Boss",
@@ -369,7 +368,6 @@ def test_the_owner_sets_and_reads_an_agent_over_the_cli(with_a_project: Harness)
         "orch",
         "agents",
         "set",
-        "--name",
         "boss",
         "--title",
         "Boss",
@@ -395,7 +393,7 @@ def test_the_owner_sets_and_reads_an_agent_over_the_cli(with_a_project: Harness)
 
 def test_the_owner_reads_a_queue_over_the_cli(with_a_project: Harness) -> None:
     made = CLI(with_a_project)(
-        "orch", "agents", "set", "--name", "boss", "--title", "Boss", "--runner", "fake", "--json"
+        "orch", "agents", "set", "boss", "--title", "Boss", "--runner", "fake", "--json"
     )
     assert made.exit_code == 0, made.output
     task = CLI(with_a_project)(
@@ -411,7 +409,7 @@ def test_the_owner_reads_a_queue_over_the_cli(with_a_project: Harness) -> None:
     assert [one["key"] for one in json.loads(queue.stdout)["tasks"]] == ["26.1"]
 
 
-AN_AGENT: Final = ("agents", "set", "--name", "boss", "--title", "Boss", "--runner", "fake")
+AN_AGENT: Final = ("agents", "set", "boss", "--title", "Boss", "--runner", "fake")
 A_TASK: Final = ("tasks", "set", "--feature", "26", "--title", "One")
 TAKEN: Final = ("queue", "add", "26.1", "--agent", "boss")
 

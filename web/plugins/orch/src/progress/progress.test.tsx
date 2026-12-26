@@ -358,17 +358,9 @@ describe("the progress page (29.11)", () => {
 
 	it("opens a day's list of what was merged, with links, and says when a day is empty", async () => {
 		const fake = fakeCtx((name, request) => {
-			if (name !== "orch_progress") {
-				return ANSWERS[name] as never;
-			}
-			const base = { ...(ANSWERS.orch_progress as object), project: request.project };
-			if (typeof request.day !== "string") {
-				return base as never;
-			}
-			if (request.day === "2026-11-14") {
-				return {
-					...base,
-					day: {
+			if (name === "orch_progress_day") {
+				if (request.day === "2026-11-14") {
+					return {
 						day: "2026-11-14",
 						points: 5,
 						tasks: [
@@ -389,10 +381,14 @@ describe("the progress page (29.11)", () => {
 								merged_at: "2026-11-14T13:00:00Z",
 							},
 						],
-					},
-				} as never;
+					} as never;
+				}
+				return { day: request.day, points: 0, tasks: [] } as never;
 			}
-			return { ...base, day: { day: request.day, points: 0, tasks: [] } } as never;
+			if (name !== "orch_progress") {
+				return ANSWERS[name] as never;
+			}
+			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
 		});
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
 		await read();
@@ -467,11 +463,11 @@ describe("the progress page (29.11)", () => {
 
 	it("shows the error when a day's list could not be read, with the day named", async () => {
 		const fake = fakeCtx((name, request) => {
+			if (name === "orch_progress_day") {
+				throw new Error("udl is not answering");
+			}
 			if (name !== "orch_progress") {
 				return ANSWERS[name] as never;
-			}
-			if (typeof request.day === "string") {
-				throw new Error("udl is not answering");
 			}
 			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
 		});
@@ -502,21 +498,23 @@ describe("the progress page (29.11)", () => {
 		let answerDay14: ((value: never) => void) | undefined;
 		let answerDay13: ((value: never) => void) | undefined;
 		const fake = fakeCtx((name, request) => {
+			if (name === "orch_progress_day") {
+				if (request.day === "2026-11-14") {
+					return new Promise<never>((done) => {
+						answerDay14 = done;
+					});
+				}
+				if (request.day === "2026-11-13") {
+					return new Promise<never>((done) => {
+						answerDay13 = done;
+					});
+				}
+				return { day: request.day, points: 0, tasks: [] } as never;
+			}
 			if (name !== "orch_progress") {
 				return ANSWERS[name] as never;
 			}
-			const base = { ...(ANSWERS.orch_progress as object), project: request.project };
-			if (request.day === "2026-11-14") {
-				return new Promise<never>((done) => {
-					answerDay14 = done;
-				});
-			}
-			if (request.day === "2026-11-13") {
-				return new Promise<never>((done) => {
-					answerDay13 = done;
-				});
-			}
-			return base as never;
+			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
 		});
 		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
 		await read();
@@ -534,15 +532,9 @@ describe("the progress page (29.11)", () => {
 		});
 		fireEvent.click(svg, { clientX: xOf("2026-11-14") });
 		fireEvent.click(svg, { clientX: 40 });
-		answerDay13?.({
-			project: "udl",
-			day: { day: "2026-11-13", points: 0, tasks: [] },
-		} as never);
+		answerDay13?.({ day: "2026-11-13", points: 0, tasks: [] } as never);
 		await read();
-		answerDay14?.({
-			project: "udl",
-			day: { day: "2026-11-14", points: 0, tasks: [] },
-		} as never);
+		answerDay14?.({ day: "2026-11-14", points: 0, tasks: [] } as never);
 		await read();
 
 		expect(screen.getByLabelText("Merged on 13 Nov")).toBeTruthy();
@@ -551,14 +543,9 @@ describe("the progress page (29.11)", () => {
 
 	it("drops a day's list when the range changes", async () => {
 		const fake = fakeCtx((name, request) => {
-			if (name !== "orch_progress") {
-				return ANSWERS[name] as never;
-			}
-			const base = { ...(ANSWERS.orch_progress as object), project: request.project };
-			if (request.day === "2026-11-14") {
-				return {
-					...base,
-					day: {
+			if (name === "orch_progress_day") {
+				if (request.day === "2026-11-14") {
+					return {
 						day: "2026-11-14",
 						points: 5,
 						tasks: [
@@ -571,10 +558,14 @@ describe("the progress page (29.11)", () => {
 								merged_at: "2026-11-14T12:00:00Z",
 							},
 						],
-					},
-				} as never;
+					} as never;
+				}
+				return { day: request.day, points: 0, tasks: [] } as never;
 			}
-			return base as never;
+			if (name !== "orch_progress") {
+				return ANSWERS[name] as never;
+			}
+			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
 		});
 		const view = (search: Record<string, string>) => (
 			<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={search} />
@@ -605,13 +596,16 @@ describe("the progress page (29.11)", () => {
 	it("drops a day's list when the project changes, even if its answer arrives later", async () => {
 		let answerDay: ((value: never) => void) | undefined;
 		const fake = fakeCtx((name, request) => {
+			if (name === "orch_progress_day") {
+				if (request.day === "2026-11-14") {
+					return new Promise<never>((done) => {
+						answerDay = done;
+					});
+				}
+				return { day: request.day, points: 0, tasks: [] } as never;
+			}
 			if (name !== "orch_progress") {
 				return ANSWERS[name] as never;
-			}
-			if (request.day === "2026-11-14") {
-				return new Promise<never>((done) => {
-					answerDay = done;
-				});
 			}
 			return { ...(ANSWERS.orch_progress as object), project: request.project } as never;
 		});
@@ -635,10 +629,7 @@ describe("the progress page (29.11)", () => {
 		fireEvent.click(svg, { clientX: xOf("2026-11-14") });
 		rerender(view({ project: "other" }));
 		await read();
-		answerDay?.({
-			project: "udl",
-			day: { day: "2026-11-14", points: 0, tasks: [] },
-		} as never);
+		answerDay?.({ day: "2026-11-14", points: 0, tasks: [] } as never);
 		await read();
 
 		expect(screen.queryByLabelText("Merged on 14 Nov")).toBeNull();

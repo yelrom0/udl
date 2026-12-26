@@ -3100,8 +3100,6 @@ class Progress(_Model):
     """The last 20 merged, sized tasks."""
     estimate_ratio: float = 0.0
     """The median of actual ÷ estimated over them (how far the estimates are off)."""
-    day: DayProgress | None = None
-    """The tasks merged on the day asked for (None when no day was asked for)."""
 
 
 class ProgressRequest(_Model):
@@ -3113,8 +3111,15 @@ class ProgressRequest(_Model):
     """The day the series starts (None: thirty days before now; ignored when `all` is true)."""
     all: bool = False
     """Start the series at the earliest task day, not thirty days before now (ignores `since`)."""
-    day: date | None = None
-    """The day whose merged tasks to list (None: none)."""
+
+
+class ProgressDayRequest(_Model):
+    """Asking for the tasks merged on one day of a project (45.5)."""
+
+    project: Name
+    """The project."""
+    day: date
+    """The day whose merged tasks to list."""
 
 
 class Estimate(_Model):
@@ -3406,7 +3411,7 @@ ReportText = Annotated[
 """A report's text: markdown, 1 to 16 KiB."""
 
 
-def _period_ordered(period_from: datetime | None, period_to: datetime | None) -> None:
+def period_ordered(period_from: datetime | None, period_to: datetime | None) -> None:
     """Refuse a period whose end is before its start."""
     if period_from is not None and period_to is not None and period_from > period_to:
         raise ValueError("period_from is after period_to")
@@ -3436,7 +3441,7 @@ class AgentReportInfo(_Model):
 
     @model_validator(mode="after")
     def _check_period(self) -> Self:
-        _period_ordered(self.period_from, self.period_to)
+        period_ordered(self.period_from, self.period_to)
         return self
 
 
@@ -3456,7 +3461,7 @@ class ReportRequest(_Model):
 
     @model_validator(mode="after")
     def _check_period(self) -> Self:
-        _period_ordered(self.period_from, self.period_to)
+        period_ordered(self.period_from, self.period_to)
         return self
 
 

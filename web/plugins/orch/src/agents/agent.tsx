@@ -6,9 +6,10 @@ import { agentCrumbs } from "../crumbs";
 import { counted } from "../format";
 import { useAgent, useReading, useSession } from "../hooks";
 import { asObject, asText, messageOf } from "../json";
-import { type AgentUsage, switchedNote } from "../model";
+import { type AgentUsage, madeByOf, switchedNote } from "../model";
 import { Page, Said } from "../page";
 import { Contents, entryOf, Section } from "../sections";
+import { workspaceHref } from "../workspace";
 import { AgentEditor } from "./editor";
 import { OpenTasks } from "./openTasks";
 import { Queue } from "./queue";
@@ -132,20 +133,39 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 							<span className="text-xs opacity-70">{`Fallbacks: ${agent.fallbacks.join(", ")}`}</span>
 						)}
 						<span className="text-xs opacity-60">{`reports to ${whereOf(agents, agent.name)}`}</span>
+						{agent.made_by !== "" && (
+							<span className="text-xs opacity-60">
+								{"made by "}
+								{madeByOf(agent.made_by).kind === "agent" ? (
+									<a
+										className="link link-hover"
+										href={workspaceHref(
+											`/ui/p/orch/agents/${encodeURIComponent(madeByOf(agent.made_by).name)}`,
+										)}
+									>
+										{madeByOf(agent.made_by).name}
+									</a>
+								) : (
+									madeByOf(agent.made_by).name
+								)}
+							</span>
+						)}
 					</div>
 					<div className="flex flex-wrap gap-2">
-						<button
-							className="btn btn-xs btn-ghost"
-							disabled={busy}
-							onClick={() => {
-								void write(agent.paused ? "orch_resume_agent" : "orch_pause_agent", {
-									name: agent.name,
-								});
-							}}
-							type="button"
-						>
-							{agent.paused ? "Resume" : "Pause"}
-						</button>
+						{info.can_control && (
+							<button
+								className="btn btn-xs btn-ghost"
+								disabled={busy}
+								onClick={() => {
+									void write(agent.paused ? "orch_resume_agent" : "orch_pause_agent", {
+										name: agent.name,
+									});
+								}}
+								type="button"
+							>
+								{agent.paused ? "Resume" : "Pause"}
+							</button>
+						)}
 						{session !== null && (
 							<button
 								className="btn btn-xs btn-ghost"
@@ -158,36 +178,63 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 								Stop its session
 							</button>
 						)}
-						<button
-							className="btn btn-xs btn-ghost"
-							disabled={busy}
-							onClick={() => {
-								setBusy(true);
-								void ctx
-									.call("orch_issue_token", { agent: agent.name })
-									.then((answer) => {
-										setToken(asText(asObject(answer).token));
-									})
-									.catch((failure: unknown) => {
-										ctx.toast(messageOf(failure), "error");
-									})
-									.finally(() => {
-										setBusy(false);
-									});
-							}}
-							type="button"
-						>
-							Issue a token
-						</button>
-						<button
-							className="btn btn-xs btn-ghost"
-							onClick={() => {
-								setEditing(true);
-							}}
-							type="button"
-						>
-							Edit
-						</button>
+						{info.can_control && (
+							<>
+								<button
+									className="btn btn-xs btn-ghost"
+									disabled={busy}
+									onClick={() => {
+										setBusy(true);
+										void ctx
+											.call("orch_issue_token", { agent: agent.name })
+											.then((answer) => {
+												setToken(asText(asObject(answer).token));
+											})
+											.catch((failure: unknown) => {
+												ctx.toast(messageOf(failure), "error");
+											})
+											.finally(() => {
+												setBusy(false);
+											});
+									}}
+									type="button"
+								>
+									Issue a token
+								</button>
+								<button
+									className="btn btn-xs btn-ghost"
+									onClick={() => {
+										setEditing(true);
+									}}
+									type="button"
+								>
+									Edit
+								</button>
+								<button
+									className="btn btn-xs btn-ghost text-error"
+									disabled={busy}
+									onClick={() => {
+										void (async () => {
+											if (!(await ctx.confirm(`Delete ${agent.name}?`, { ok: "Delete" }))) {
+												return;
+											}
+											setBusy(true);
+											try {
+												await ctx.call("orch_delete_agent", { name: agent.name });
+												ctx.navigate(workspaceHref("/ui/p/orch/agents"));
+											} catch (failure) {
+												ctx.toast(messageOf(failure), "error");
+											} finally {
+												setBusy(false);
+											}
+										})();
+									}}
+									type="button"
+								>
+									Delete
+								</button>
+							</>
+						)}
 					</div>
 					{token !== null && (
 						<div className="rounded-lg border border-warning/40 bg-warning/10 p-2 text-xs">
