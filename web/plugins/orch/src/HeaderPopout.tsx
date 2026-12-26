@@ -135,7 +135,7 @@ export function HeaderPopout({ id, label, panelLabel, badge, icon, children }: H
 					aria-label={panelLabel}
 					onClick={onPanelClick}
 					onKeyDown={onPanelKeyDown}
-					className="rounded-box bg-base-200 absolute top-full right-0 z-30 mt-2 flex max-h-[70vh] w-80 max-w-[calc(100vw-1rem)] flex-col overflow-x-hidden overflow-y-auto p-2 shadow max-sm:fixed max-sm:inset-x-2 max-sm:top-14 max-sm:mt-0 max-sm:w-auto"
+					className="rounded-box bg-base-200 absolute top-full right-0 z-30 mt-2 flex max-h-[70vh] w-80 max-w-[calc(100vw-1rem)] flex-col overflow-x-hidden overflow-y-auto p-2 whitespace-normal shadow max-sm:fixed max-sm:inset-x-2 max-sm:top-14 max-sm:mt-0 max-sm:w-auto"
 				>
 					{children}
 				</div>

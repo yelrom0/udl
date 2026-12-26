@@ -81,13 +81,18 @@ test("a to-do can be read, copied and finished from the inbox (45.20)", async ({
 		const theme =
 			(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) ??
 			testInfo.project.name;
-		for (const width of [1280, 360]) {
-			await page.setViewportSize({ width, height: width === 360 ? 800 : 900 });
-			await page.screenshot({
-				path: `${shots}/45.17-final-actions-${width}-${theme}.png`,
-				fullPage: true,
-			});
-		}
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.screenshot({
+			path: `${shots}/45.17-final-actions-1280-${theme}.png`,
+			fullPage: true,
+		});
+		await page.setViewportSize({ width: 360, height: 800 });
+		await page.goto(page.url());
+		await expect(row).toBeVisible();
+		await page.screenshot({
+			path: `${shots}/45.17-final-actions-360-${theme}.png`,
+			fullPage: true,
+		});
 	}
 
 	// (A phone's width: the long command scrolls inside its block, not the page.)
