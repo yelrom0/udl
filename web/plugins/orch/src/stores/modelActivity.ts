@@ -29,8 +29,21 @@ export interface ModelActivityState {
 	readonly refused: boolean;
 }
 
-/** What changes a model's activity: sessions, tasks and chats moving. */
-const WATCHED: readonly string[] = ["orch.session.*", "orch.task.changed", "orch.chat.*"];
+/** What changes a model's activity: sessions, tasks and chats beginning, ending or changing state,
+ * not the lines a runner or chat streams while it answers. */
+const WATCHED: readonly string[] = [
+	"orch.session.started",
+	"orch.session.ended",
+	"orch.session.failed",
+	"orch.task.changed",
+	"orch.chat.started",
+	"orch.chat.ended",
+	"orch.chat.failed",
+	"orch.chat.answered",
+];
+
+/** The shortest gap between two reads this page asks for (ms). */
+const MIN_GAP_MS = 3_000;
 
 /** The rows of an answer's `now` or `recent` list. */
 export function rowsOf(value: JsonValue | undefined): ActivityRow[] {
@@ -125,15 +138,46 @@ export function modelActivityStore(
 			}
 		},
 	);
-	const unsubscribes = on(ctx, WATCHED, () => {
-		void reads.ask();
-	});
-	void reads.ask();
+	let lastRead = 0;
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	const ask = (): void => {
+		if (stopped) {
+			return;
+		}
+		const wait = Math.max(0, MIN_GAP_MS - (Date.now() - lastRead));
+		if (wait === 0) {
+			lastRead = Date.now();
+			void reads.ask();
+			return;
+		}
+		if (timer === null) {
+			timer = setTimeout(() => {
+				timer = null;
+				if (!stopped) {
+					lastRead = Date.now();
+					void reads.ask();
+				}
+			}, wait);
+		}
+	};
+	const unsubscribes = on(ctx, WATCHED, ask);
+	ask();
 	return {
 		store,
-		refresh: () => reads.ask(),
+		refresh: () => {
+			if (timer !== null) {
+				clearTimeout(timer);
+				timer = null;
+			}
+			lastRead = Date.now();
+			return reads.ask();
+		},
 		stop: () => {
 			stopped = true;
+			if (timer !== null) {
+				clearTimeout(timer);
+				timer = null;
+			}
 			reads.stop();
 			for (const unsubscribe of unsubscribes) {
 				unsubscribe();

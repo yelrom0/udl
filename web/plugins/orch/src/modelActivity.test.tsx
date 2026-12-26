@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ModelActivity, ModelsInUse } from "./modelActivity";
+import { modelActivityStore } from "./stores/modelActivity";
 import { fakeCtx } from "./testing/fake";
 
 const ROW = {
@@ -183,6 +184,38 @@ describe("a model's activity page", () => {
 		expect(screen.getByText("other")).toBeTruthy();
 		expect(screen.getByText("chat-9")).toBeTruthy();
 		expect(screen.getByText("1 call")).toBeTruthy();
+	});
+});
+
+describe("a model page's reads", () => {
+	it("ignores runner and chat stream events and reads at most once in a few seconds", async () => {
+		vi.useFakeTimers();
+		try {
+			const fake = fakeCtx(() => ({ now: [], recent: [], total: 0 }));
+			const store = modelActivityStore(fake.ctx, "openrouter", "m", "", "", 0);
+			const reads = () => fake.calls.filter((one) => one.name === "orch_model_activity").length;
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads()).toBe(1);
+
+			fake.emit("orch.session.event", {});
+			fake.emit("orch.chat.event", {});
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads()).toBe(1);
+
+			fake.emit("orch.session.started", {});
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(reads()).toBe(2);
+
+			fake.emit("orch.session.ended", {});
+			fake.emit("orch.chat.answered", {});
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads()).toBe(2);
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(reads()).toBe(3);
+			store.stop();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
