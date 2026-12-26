@@ -27,25 +27,35 @@ function report(n: number, overrides: Partial<Report> = {}): Report {
 
 function setup(reports: Report[], projects = [{ name: "udl", title: "UDL" }]) {
 	const state = { reports: [...reports], projects };
+	const requests: JsonObject[] = [];
 	const fake = fakeCtx((name: string, request: JsonObject): JsonValue => {
 		if (name === "orch_list_projects") {
 			return { projects: state.projects };
 		}
 		if (name === "orch_reports") {
+			requests.push(request);
 			const project = typeof request.project === "string" ? request.project : "";
 			const offset = typeof request.offset === "number" ? request.offset : 0;
 			const limit = typeof request.limit === "number" ? request.limit : 100;
+			const until = typeof request.until === "string" ? request.until : null;
 			const matching =
 				project === "" ? state.reports : state.reports.filter((one) => one.project === project);
+			const cutoff = until === null ? Number.POSITIVE_INFINITY : new Date(until).getTime();
+			const older = matching.filter((one) => new Date(one.at).getTime() < cutoff);
+			const newer = matching.filter((one) => new Date(one.at).getTime() >= cutoff);
+			const times = matching.map((one) => new Date(one.at).getTime());
+			const oldest = times.length === 0 ? null : new Date(Math.min(...times)).toISOString();
 			return {
 				project: project === "" ? null : project,
-				reports: matching.slice(offset, offset + limit),
+				reports: older.slice(offset, offset + limit),
 				total: matching.length,
+				newer: until === null ? 0 : newer.length,
+				oldest_at: oldest,
 			};
 		}
 		return {};
 	});
-	return { fake, state };
+	return { fake, state, requests };
 }
 
 function renderLatest(ctx: ReturnType<typeof fakeCtx>["ctx"]) {
@@ -278,20 +288,102 @@ describe("LatestWidget", () => {
 		expect(screen.queryByText("Latest")).toBeNull();
 	});
 
-	it("jumps to a day in the days menu", async () => {
+	it("jumps to a day with the date field and says how many are newer", async () => {
 		const reports = [
 			report(1, { at: "2026-12-26T12:00:00Z" }),
 			report(2, { at: "2026-12-25T12:00:00Z" }),
 			report(3, { at: "2026-12-24T12:00:00Z" }),
 		];
-		const { fake } = setup(reports);
+		const { fake, requests } = setup(reports);
 		renderLatest(fake.ctx);
 		await waitFor(() => {
 			expect(screen.getByText("Report number 1")).toBeTruthy();
 		});
-		fireEvent.click(screen.getByRole("button", { name: "Days" }));
-		fireEvent.click(screen.getByRole("menuitem", { name: /2026-12-24/ }));
-		expect(screen.getByText("Report number 3")).toBeTruthy();
+		const field = screen.getByLabelText("Go to a day");
+		fireEvent.change(field, { target: { value: "2026-12-24" } });
+		await waitFor(() => {
+			expect(screen.getByText("Report number 3")).toBeTruthy();
+		});
 		expect(screen.getByText("3 of 3")).toBeTruthy();
+		expect(requests.some((one) => typeof one.until === "string")).toBe(true);
+		fireEvent.click(screen.getByRole("button", { name: /Newest/ }));
+		await waitFor(() => {
+			expect(screen.getByText("Report number 1")).toBeTruthy();
+		});
+		expect((field as HTMLInputElement).value).toBe("");
+	});
+
+	it("asks for ten at first and the next ten only near the end", async () => {
+		const reports = Array.from({ length: 48 }, (_, index) => report(index + 1));
+		const { fake, requests } = setup(reports);
+		renderLatest(fake.ctx);
+		await waitFor(() => {
+			expect(screen.getByText("Report number 1")).toBeTruthy();
+		});
+		expect(requests.filter((one) => one.offset === 0 || one.offset === undefined)).toHaveLength(1);
+		expect(requests[0]?.limit).toBe(10);
+		expect(requests.some((one) => one.offset === 10)).toBe(false);
+		for (let step = 0; step < 8; step += 1) {
+			fireEvent.click(screen.getByRole("button", { name: "Older" }));
+		}
+		await waitFor(() => {
+			expect(requests.some((one) => one.offset === 10)).toBe(true);
+		});
+	});
+
+	it("keeps the summary and puts one line above it when a refresh fails", async () => {
+		const { fake } = setup([report(1)]);
+		renderLatest(fake.ctx);
+		await waitFor(() => {
+			expect(screen.getByText("Report number 1")).toBeTruthy();
+		});
+		const original = fake.ctx.call;
+		fake.ctx.call = async (name, request) => {
+			if (name === "orch_reports") {
+				throw new Error("The hub did not answer.");
+			}
+			return original(name, request);
+		};
+		act(() => {
+			window.dispatchEvent(new Event("focus"));
+		});
+		await waitFor(() => {
+			expect(screen.getByRole("alert").textContent).toContain("The hub did not answer.");
+		});
+		expect(screen.getByText("Report number 1")).toBeTruthy();
+	});
+
+	it("moves to the older report on a swipe to the right", async () => {
+		const { fake } = setup([report(1), report(2)]);
+		renderLatest(fake.ctx);
+		await waitFor(() => {
+			expect(screen.getByText("Report number 1")).toBeTruthy();
+		});
+		const section = screen.getByRole("region", { name: "Latest" });
+		fireEvent.touchStart(section, { touches: [{ clientX: 10, clientY: 10 }] });
+		fireEvent.touchEnd(section, { changedTouches: [{ clientX: 100, clientY: 10 }] });
+		expect(screen.getByText("Report number 2")).toBeTruthy();
+	});
+
+	it("shows a visible focus ring on the section", async () => {
+		const { fake } = setup([report(1)]);
+		renderLatest(fake.ctx);
+		await waitFor(() => {
+			expect(screen.getByRole("region", { name: "Latest" })).toBeTruthy();
+		});
+		expect(screen.getByRole("region", { name: "Latest" }).className).toContain(
+			"focus-visible:outline",
+		);
+	});
+
+	it("limits the date field from the oldest report to today", async () => {
+		const { fake } = setup([report(1, { at: "2026-12-20T12:00:00Z" })]);
+		renderLatest(fake.ctx);
+		await waitFor(() => {
+			expect(screen.getByLabelText("Go to a day")).toBeTruthy();
+		});
+		const field = screen.getByLabelText("Go to a day") as HTMLInputElement;
+		expect(field.min).toBe("2026-12-20");
+		expect(field.max).toBe(new Date().toLocaleDateString("en-CA"));
 	});
 });

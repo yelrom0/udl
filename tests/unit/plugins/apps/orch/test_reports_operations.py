@@ -15,6 +15,7 @@ from typing import Any
 
 # Package Imports
 import pytest
+from pydantic import ValidationError
 
 # Local Imports
 from support.engine import settings
@@ -23,19 +24,31 @@ from udl.automations.events import EventRecord
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import NotAllowed
+from udl.errors import DoesNotExist, NotAllowed
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
+from udl.people.policy import Statement
 from udl.people.principals import Principal, PrincipalKind, current_principal
-from udl.people.records import Membership, ProjectRole, Role, User, UserStatus
+from udl.people.records import (
+    CustomRole,
+    Membership,
+    ProjectRole,
+    Role,
+    RoleBinding,
+    User,
+    UserStatus,
+)
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import (
     AgentReportInfo,
     Reports,
+    ReportsRequest,
 )
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     AgentSession,
+    Feature,
+    FeatureRecords,
     Project,
     ProjectMember,
     ProjectRecords,
@@ -307,3 +320,79 @@ def test_the_report_operations_are_offered_with_their_cli_and_rights() -> None:
     assert reports.cli.path == ("orch", "reports")
     assert reports.hints.read_only is True
     assert offered["delete_report"].hints.destructive is True
+
+
+async def test_a_guest_of_one_feature_does_not_read_project_reports(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await _write(service, project="udl", text="About the whole project.")
+    records = AppRecords(service.db)
+    await FeatureRecords(records).save_feature(
+        Feature(project="udl", key="26", title="One feature")
+    )
+    await _active_user(hub, "guest", Role.GUEST)
+    await hub.upsert_record(
+        CustomRole(
+            workspace="acme",
+            name="one-feature",
+            statements=[
+                Statement(effect="allow", permissions=("*",), resources=("feature:udl/26",))
+            ],
+        )
+    )
+    await hub.upsert_record(
+        RoleBinding(
+            workspace="acme",
+            subject="user:guest",
+            role="one-feature",
+            resource="workspace",
+        )
+    )
+    token = current_principal.set(Principal(kind=PrincipalKind.USER, name="guest"))
+    try:
+        listed = await service.call("orch_reports", {})
+        assert isinstance(listed, Reports)
+        assert listed.reports == []
+        assert listed.total == 0
+        with pytest.raises(DoesNotExist):
+            await service.call("orch_reports", {"project": "udl"})
+    finally:
+        current_principal.reset(token)
+
+
+def test_reports_limit_is_at_most_a_hundred() -> None:
+    assert ReportsRequest(limit=100).limit == 100
+    with pytest.raises(ValidationError):
+        ReportsRequest(limit=101)
+
+
+async def test_reports_answer_newer_and_oldest_at_for_an_until_date(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, _ = hub_service
+    when = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    for number in range(3):
+        await _write(
+            service,
+            project="udl",
+            text=f"Report {number}.",
+            period_from=when + timedelta(hours=number),
+            period_to=when + timedelta(hours=number, minutes=30),
+        )
+    # (The report's `at` is stamped by the records' clock; write through the records to fix it.)
+    stored = await ReportRecords(AppRecords(service.db)).reports(projects=frozenset({"udl"}))
+    for number, one in enumerate(sorted(stored, key=lambda item: item.at)):
+        await AppRecords(service.db).save(
+            one.model_copy(update={"at": when + timedelta(hours=number)})
+        )
+
+    answer = await service.call(
+        "orch_reports",
+        {"project": "udl", "until": (when + timedelta(hours=2)).isoformat()},
+    )
+    assert isinstance(answer, Reports)
+    assert answer.total == 3
+    assert answer.newer == 1
+    assert answer.oldest_at == when
+    assert {one.text for one in answer.reports} == {"Report 0.", "Report 1."}

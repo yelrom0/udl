@@ -18,6 +18,7 @@ import pytest
 from pydantic import ValidationError
 
 # Local Imports
+from udl.db.records import RecordQuery
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.records import (
     AgentReport,
@@ -156,3 +157,72 @@ async def test_a_report_can_be_deleted(reports: ReportRecords, projects: Project
     assert await reports.delete(written.id) is True
     assert await reports.get(written.id) is None
     assert await reports.delete(UUID(int=0)) is False
+
+
+async def test_a_page_asks_the_database_for_only_its_page_and_a_count_without_text(
+    reports: ReportRecords,
+    projects: ProjectRecords,
+    records: AppRecords,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    when = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    await reports.records.save_all(
+        [report(f"Report {number}.", at=when + timedelta(seconds=number)) for number in range(25)]
+    )
+    queries: list[RecordQuery] = []
+    counted: list[RecordQuery] = []
+    real_list = records.db.list_records
+    real_count = records.db.count_records
+
+    async def capture_list(kind: type[AgentReport], query: RecordQuery) -> list[AgentReport]:
+        queries.append(query)
+        return await real_list(kind, query)
+
+    async def capture_count(kind: type[AgentReport], query: RecordQuery) -> int:
+        counted.append(query)
+        return await real_count(kind, query)
+
+    monkeypatch.setattr(records.db, "list_records", capture_list)
+    monkeypatch.setattr(records.db, "count_records", capture_count)
+    page = await reports.reports(projects=frozenset({"udl"}), limit=10, offset=0)
+    total = await reports.count(projects=frozenset({"udl"}))
+
+    assert len(page) == 10
+    assert total == 25
+    assert len(queries) == 1
+    assert queries[0].limit == 10
+    assert queries[0].offset == 0
+    assert queries[0].among == {"project": frozenset({"udl"})}
+    assert len(counted) == 1
+    assert counted[0].among == {"project": frozenset({"udl"})}
+
+
+async def test_a_page_of_two_thousand_reports_reads_ten(
+    reports: ReportRecords, projects: ProjectRecords
+) -> None:
+    when = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    await reports.records.save_all(
+        [report(f"Report {number}.", at=when + timedelta(seconds=number)) for number in range(2000)]
+    )
+
+    page = await reports.reports(projects=frozenset({"udl"}), limit=10, offset=0)
+
+    assert len(page) == 10
+    assert await reports.count(projects=frozenset({"udl"})) == 2000
+    oldest = await reports.oldest_at(projects=frozenset({"udl"}))
+    assert oldest == when
+
+
+async def test_reports_can_be_before_a_time_and_count_what_is_newer(
+    reports: ReportRecords, projects: ProjectRecords
+) -> None:
+    when = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    for number in range(3):
+        await reports.add(report(f"Report {number}.", at=when + timedelta(hours=number)))
+
+    until = when + timedelta(hours=2)
+    older = await reports.reports(projects=frozenset({"udl"}), until=until)
+    assert {one.text for one in older} == {"Report 0.", "Report 1."}
+    assert await reports.count(projects=frozenset({"udl"}), until=until) == 2
+    assert await reports.count(projects=frozenset({"udl"})) == 3
+    assert await reports.oldest_at(projects=frozenset({"udl"})) == when
