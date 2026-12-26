@@ -12,6 +12,8 @@ from pydantic import BaseModel, JsonValue, SecretStr
 from pydantic.fields import FieldInfo
 
 # Local Imports
+from udl.people.records import TOKEN_PREFIX
+from udl.people.tokens import PREFIX_LENGTH
 from udl.plugins.secrets.base import SecretRef
 
 MASK: Final = "<secret>"
@@ -25,8 +27,10 @@ def clean_text(text: str) -> str:
 _ONE_TIME: Final = frozenset({"token", "link"})
 HEAD: Final = 256
 
+_PAT_PREFIX_CHARS: Final = PREFIX_LENGTH - len(TOKEN_PREFIX)
 _TOKEN_SHAPES: Final = re.compile(
-    r"udl_(?:pat|oat|ort|agent|chat)_[A-Za-z0-9_-]{8,}"
+    rf"udl_(?:oat|ort|agent|chat)_[A-Za-z0-9_-]{{8,}}"
+    rf"|udl_pat_[A-Za-z0-9_-]{{{_PAT_PREFIX_CHARS + 1},}}"
     r"|github_pat_[A-Za-z0-9_]{20,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|sk-(?:ant-)?[A-Za-z0-9_-]{20,}"

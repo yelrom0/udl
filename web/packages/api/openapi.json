@@ -6143,6 +6143,12 @@
         "additionalProperties": false,
         "description": "A project's features, in their order.",
         "properties": {
+          "brief": {
+            "default": false,
+            "description": "Whether the features were sent without their specs.",
+            "title": "Brief",
+            "type": "boolean"
+          },
           "features": {
             "description": "The features themselves.",
             "items": {
@@ -10380,6 +10386,12 @@
         "additionalProperties": false,
         "description": "Asking for a project's features (all of them, when none is named).",
         "properties": {
+          "brief": {
+            "default": false,
+            "description": "Leave every feature's spec empty (the answer says `brief` too).",
+            "title": "Brief",
+            "type": "boolean"
+          },
           "project": {
             "anyOf": [
               {
@@ -10504,6 +10516,12 @@
             ],
             "description": "Only the tasks of this agent (or `user:<handle>`).",
             "title": "Assignee"
+          },
+          "brief": {
+            "default": false,
+            "description": "Leave every task's spec empty (the answer says `brief` too).",
+            "title": "Brief",
+            "type": "boolean"
           },
           "feature": {
             "anyOf": [
@@ -21338,6 +21356,12 @@
         "additionalProperties": false,
         "description": "A project's tasks, by key.",
         "properties": {
+          "brief": {
+            "default": false,
+            "description": "Whether the tasks were sent without their specs.",
+            "title": "Brief",
+            "type": "boolean"
+          },
           "project": {
             "description": "The project they are of.",
             "title": "Project",

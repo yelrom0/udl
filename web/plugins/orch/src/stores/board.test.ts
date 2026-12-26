@@ -76,6 +76,7 @@ describe("the board store", () => {
 		await settle();
 
 		expect(fake.calls[0]?.name).toBe("orch_list_features");
+		expect(fake.calls[0]?.request).toEqual({ brief: true });
 		expect(fake.calls.map((one) => one.name).sort()).toEqual([
 			"orch_list_agents",
 			"orch_list_features",
@@ -216,10 +217,12 @@ describe("the board, opened on a project", () => {
 
 		expect(fake.calls.find((one) => one.name === "orch_list_features")?.request).toEqual({
 			project: "other",
+			brief: true,
 		});
 		// (Every other read follows that project's answer.)
 		expect(fake.calls.find((one) => one.name === "orch_list_tasks")?.request).toEqual({
 			project: "udl",
+			brief: true,
 		});
 		expect(store.getState().project).toBe("udl");
 		stop();
