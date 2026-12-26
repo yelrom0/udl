@@ -433,7 +433,13 @@ class Integration[S: IntegrationSettings, A: AccountOptions](ABC):
         options (as changed) and who the app is."""
         raise ConfigError(f"{self.name} does not create apps")
 
-    def disconnect_note(self, account: Account, credentials: BaseModel | None) -> str | None:
+    async def disconnect_note(
+        self,
+        account: Account,
+        credentials: BaseModel | None,
+        *,
+        secret_get: Callable[[str], Awaitable[str | None]] | None = None,
+    ) -> str | None:
         """What to tell the person when an account is disconnected (e.g. where its app lives)."""
         return None
 

@@ -73,6 +73,7 @@ describe("the area a page reads", () => {
 			"/pair",
 			"/authorize",
 			"/device",
+			"/another-device",
 			"/security-key/bob",
 		]) {
 			expect(pageArea(path, PAGES, [])).toBeNull();
@@ -80,7 +81,7 @@ describe("the area a page reads", () => {
 	});
 
 	it("opens the OAuth consent and device pages to every signed-in person", () => {
-		for (const path of ["/authorize", "/device"]) {
+		for (const path of ["/authorize", "/device", "/another-device"]) {
 			expect(pageRule(path, PAGES, [])).toEqual({ area: null, needs: "read" });
 		}
 	});

@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccountRouteImport } from './routes/account'
+import { Route as AnotherDeviceRouteImport } from './routes/another-device'
 import { Route as AuthorizeRouteImport } from './routes/authorize'
 import { Route as DatabasesRouteImport } from './routes/databases'
 import { Route as DeviceRouteImport } from './routes/device'
@@ -43,6 +44,11 @@ const IndexRoute = IndexRouteImport.update({
 const AccountRoute = AccountRouteImport.update({
   id: '/account',
   path: '/account',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AnotherDeviceRoute = AnotherDeviceRouteImport.update({
+  id: '/another-device',
+  path: '/another-device',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthorizeRoute = AuthorizeRouteImport.update({
@@ -164,6 +170,7 @@ const AiModelsProviderSplatRoute = AiModelsProviderSplatRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/account': typeof AccountRoute
+  '/another-device': typeof AnotherDeviceRoute
   '/authorize': typeof AuthorizeRoute
   '/databases': typeof DatabasesRoute
   '/device': typeof DeviceRoute
@@ -191,6 +198,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/account': typeof AccountRoute
+  '/another-device': typeof AnotherDeviceRoute
   '/authorize': typeof AuthorizeRoute
   '/databases': typeof DatabasesRoute
   '/device': typeof DeviceRoute
@@ -219,6 +227,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/account': typeof AccountRoute
+  '/another-device': typeof AnotherDeviceRoute
   '/authorize': typeof AuthorizeRoute
   '/databases': typeof DatabasesRoute
   '/device': typeof DeviceRoute
@@ -248,6 +257,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/account'
+    | '/another-device'
     | '/authorize'
     | '/databases'
     | '/device'
@@ -275,6 +285,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/account'
+    | '/another-device'
     | '/authorize'
     | '/databases'
     | '/device'
@@ -302,6 +313,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/account'
+    | '/another-device'
     | '/authorize'
     | '/databases'
     | '/device'
@@ -330,6 +342,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AccountRoute: typeof AccountRoute
+  AnotherDeviceRoute: typeof AnotherDeviceRoute
   AuthorizeRoute: typeof AuthorizeRoute
   DatabasesRoute: typeof DatabasesRoute
   DeviceRoute: typeof DeviceRoute
@@ -369,6 +382,13 @@ declare module '@tanstack/react-router' {
       path: '/account'
       fullPath: '/account'
       preLoaderRoute: typeof AccountRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/another-device': {
+      id: '/another-device'
+      path: '/another-device'
+      fullPath: '/another-device'
+      preLoaderRoute: typeof AnotherDeviceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/authorize': {
@@ -538,6 +558,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AccountRoute: AccountRoute,
+  AnotherDeviceRoute: AnotherDeviceRoute,
   AuthorizeRoute: AuthorizeRoute,
   DatabasesRoute: DatabasesRoute,
   DeviceRoute: DeviceRoute,
