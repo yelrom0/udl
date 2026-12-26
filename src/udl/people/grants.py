@@ -10,12 +10,15 @@ read refuses the call: it never falls back to more.
 """
 
 # System Imports
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Final
 
 # Local Imports
+from udl.clock import Clock, SystemClock
 from udl.core.contracts import PermissionService
 from udl.core.operations import OperationRegistry, Touches
 from udl.db.manager import DBManager
@@ -73,8 +76,107 @@ __all__ = [
     "require_local_run",
     "require_permission",
     "require_permission_anywhere",
+    "restrict_statement",
+    "role_statements",
+    "statements_cache",
     "statements_for",
+    "statements_of_subjects",
 ]
+
+
+_CACHE_TTL: Final = timedelta(seconds=5)
+"""How long one entry in a call's statements cache is good for."""
+
+
+class _CallCache:
+    """What one operation call has already read, by principal and place.
+
+    An object, not a plain dict, because `asyncio.create_task` copies the context: work a call
+    starts shares this object. When the call ends it is emptied and marked closed, and a closed
+    one is neither read nor filled, so a permission taken away counts from the next read even in
+    a task the call left running. An entry also expires after `_CACHE_TTL` (on the service's
+    clock), because some calls run for minutes."""
+
+    def __init__(self, clock: Clock | None = None) -> None:
+        self._clock = clock or SystemClock()
+        self._statements: dict[tuple[object, ...], tuple[tuple[Statement, ...], datetime]] = {}
+        self._ceilings: dict[tuple[object, ...], tuple[tuple[Statement, ...] | None, datetime]] = {}
+        self._closed = False
+
+    def _fresh(self, at: datetime) -> bool:
+        return self._clock.now() - at < _CACHE_TTL
+
+    def get_statements(self, key: tuple[object, ...]) -> tuple[Statement, ...] | None:
+        if self._closed:
+            return None
+        entry = self._statements.get(key)
+        if entry is None:
+            return None
+        value, at = entry
+        if not self._fresh(at):
+            del self._statements[key]
+            return None
+        return value
+
+    def put_statements(self, key: tuple[object, ...], value: tuple[Statement, ...]) -> None:
+        if not self._closed:
+            self._statements[key] = (value, self._clock.now())
+
+    def get_ceiling(self, key: tuple[object, ...]) -> tuple[bool, tuple[Statement, ...] | None]:
+        if self._closed:
+            return False, None
+        entry = self._ceilings.get(key)
+        if entry is None:
+            return False, None
+        value, at = entry
+        if not self._fresh(at):
+            del self._ceilings[key]
+            return False, None
+        return True, value
+
+    def put_ceiling(self, key: tuple[object, ...], value: tuple[Statement, ...] | None) -> None:
+        if not self._closed:
+            self._ceilings[key] = (value, self._clock.now())
+
+    def close(self) -> None:
+        self._closed = True
+        self._statements.clear()
+        self._ceilings.clear()
+
+
+_CALL_CACHE: ContextVar[_CallCache | None] = ContextVar("udl_call_cache", default=None)
+"""The cache of the operation call running in this context (None outside a call)."""
+
+
+@contextmanager
+def statements_cache(clock: Clock | None = None) -> Generator[None]:
+    """Keep what `statements_for` and `ceiling_for` read for one call, on `clock`'s five-second
+    entries; the cache is closed and emptied when the call ends."""
+    cache = _CallCache(clock)
+    token = _CALL_CACHE.set(cache)
+    try:
+        yield
+    finally:
+        cache.close()
+        _CALL_CACHE.reset(token)
+
+
+def _cache_key(
+    principal: Principal,
+    workspace: str | None,
+    hub: DBManager | None,
+    db: DBManager | None,
+    registry: PluginRegistry | None,
+    now: datetime | None,
+) -> tuple[object, ...]:
+    return (
+        principal,
+        workspace,
+        id(hub) if hub is not None else None,
+        id(db) if db is not None else None,
+        id(registry) if registry is not None else None,
+        now,
+    )
 
 
 def _allow(permissions: tuple[str, ...], resources: tuple[str, ...]) -> Statement:
@@ -104,7 +206,7 @@ def _without_hub(statements: Sequence[Statement]) -> tuple[Statement, ...]:
     return tuple(kept)
 
 
-def _restrict_statement(statement: Statement, resource: str) -> Statement | None:
+def restrict_statement(statement: Statement, resource: str) -> Statement | None:
     """`statement` limited to where `resource` also matches; None when nowhere."""
     if resource == WORKSPACE and all(pattern != HUB for pattern in statement.resources):
         return statement
@@ -135,43 +237,84 @@ def _active(expires_at: datetime | None, now: datetime) -> bool:
     return expires_at is None or expires_at > now
 
 
-async def _custom_statements_for_subjects(
-    hub: DBManager,
+async def role_statements(
+    roles: Sequence[str],
+    workspace: str | None,
+    *,
+    hub: DBManager | None,
+    db: DBManager | None,
+    now: datetime | None = None,
+) -> list[Statement]:
+    """The statements of the built-in and the workspace's own roles named in `roles`, with the
+    hub taken out; a custom role that is gone gives nothing."""
+    statements: list[Statement] = []
+    custom_names: list[str] = []
+    for name in roles:
+        if name in BUILT_IN_ROLES:
+            statements.extend(BUILT_IN_ROLES[name])
+        elif name not in custom_names:
+            custom_names.append(name)
+    store = hub if hub is not None else db
+    if custom_names and store is not None and workspace is not None:
+        found = await AppRecords(store).list(
+            CustomRole,
+            RecordQuery(where={"workspace": workspace}, among={"name": frozenset(custom_names)}),
+        )
+        by_name = {role.name: role for role in found}
+        for name in custom_names:
+            role = by_name.get(name)
+            if role is not None:
+                statements.extend(role.statements)
+    return list(_without_hub(statements))
+
+
+async def statements_of_subjects(
+    store: DBManager,
     workspace: str,
     subjects: Sequence[str],
     now: datetime,
 ) -> list[Statement]:
-    """The statements of the active role bindings and access rules of `subjects`."""
-    records = AppRecords(hub)
-    bindings: list[RoleBinding] = []
-    rules: list[AccessRule] = []
-    for subject in subjects:
-        found_bindings = await records.list(
-            RoleBinding, RecordQuery(where={"workspace": workspace, "subject": subject})
+    """The active statements of the role bindings and access rules of `subjects`, read in one
+    query per record kind."""
+    records = AppRecords(store)
+    wanted = frozenset(subjects)
+    bindings = [
+        binding
+        for binding in await records.list(
+            RoleBinding,
+            RecordQuery(where={"workspace": workspace}, among={"subject": wanted}),
         )
-        bindings.extend(binding for binding in found_bindings if _active(binding.expires_at, now))
-        found_rules = await records.list(
-            AccessRule, RecordQuery(where={"workspace": workspace, "subject": subject})
+        if _active(binding.expires_at, now)
+    ]
+    rules = [
+        rule
+        for rule in await records.list(
+            AccessRule,
+            RecordQuery(where={"workspace": workspace}, among={"subject": wanted}),
         )
-        rules.extend(rule for rule in found_rules if _active(rule.expires_at, now))
+        if _active(rule.expires_at, now)
+    ]
+    role_names = sorted(
+        {binding.role for binding in bindings if binding.role not in BUILT_IN_ROLES}
+    )
     roles: dict[str, CustomRole] = {}
-    for name in {binding.role for binding in bindings if binding.role not in BUILT_IN_ROLES}:
+    if role_names:
         found = await records.list(
-            CustomRole, RecordQuery(where={"workspace": workspace, "name": name}, limit=1)
+            CustomRole,
+            RecordQuery(where={"workspace": workspace}, among={"name": frozenset(role_names)}),
         )
-        if found:
-            roles[name] = found[0]
+        roles = {role.name: role for role in found}
     statements: list[Statement] = []
     for binding in bindings:
         if binding.role in BUILT_IN_ROLES:
-            role_statements = BUILT_IN_ROLES[binding.role]
+            role_statements_list: Sequence[Statement] = BUILT_IN_ROLES[binding.role]
         else:
             role = roles.get(binding.role)
             if role is None:
                 continue
-            role_statements = tuple(role.statements)
-        for statement in role_statements:
-            limited = _restrict_statement(statement, binding.resource)
+            role_statements_list = role.statements
+        for statement in role_statements_list:
+            limited = restrict_statement(statement, binding.resource)
             if limited is not None:
                 statements.append(limited)
     for rule in rules:
@@ -188,7 +331,8 @@ async def statements_for(
     registry: PluginRegistry | None = None,
     now: datetime | None = None,
 ) -> tuple[Statement, ...]:
-    """The statements for `principal` in `workspace`, read now.
+    """The statements for `principal` in `workspace`, read now (or handed on from what the
+    current operation call has already read).
 
     The server's owner and a hub admin get everything (the hub itself only for them); a person
     gets their workspace role's statements, what the apps' records give them, and the active
@@ -199,6 +343,27 @@ async def statements_for(
     The last owner of a workspace is never denied by a rule or a custom role. Any other kind
     gets nothing.
     """
+    cache = _CALL_CACHE.get()
+    key = _cache_key(principal, workspace, hub, db, registry, now)
+    if cache is not None:
+        cached = cache.get_statements(key)
+        if cached is not None:
+            return cached
+    found = await _statements_for(principal, workspace, hub=hub, db=db, registry=registry, now=now)
+    if cache is not None:
+        cache.put_statements(key, found)
+    return found
+
+
+async def _statements_for(
+    principal: Principal,
+    workspace: str | None,
+    *,
+    hub: DBManager | None,
+    db: DBManager | None,
+    registry: PluginRegistry | None = None,
+    now: datetime | None = None,
+) -> tuple[Statement, ...]:
     if principal.kind is PrincipalKind.AGENT:
         # (57.4: what an agent holds itself: its access roles and the custom roles, bindings and
         # rules of `agent:<name>` and its groups. Its owner's ceiling is checked beside this.)
@@ -207,17 +372,13 @@ async def statements_for(
         roles = (
             principal.roles if principal.roles is not None else agent_access_roles(principal.role)
         )
-        own_statements: list[Statement] = []
-        for name in roles:
-            own_statements.extend(workspace_statements(name))
+        own_statements = await role_statements(roles, workspace, hub=hub, db=db, now=now)
         store = hub if hub is not None else db
         if store is not None and workspace is not None:
             current = now or utcnow()
             subjects = await _subjects_for(store, workspace, f"agent:{principal.name}")
-            own_statements.extend(
-                await _custom_statements_for_subjects(store, workspace, subjects, current)
-            )
-        return _without_hub(own_statements)
+            own_statements.extend(await statements_of_subjects(store, workspace, subjects, current))
+        return tuple(own_statements)
     if principal.kind is PrincipalKind.CHAT:
         if principal.on_behalf_of is None:
             return ()
@@ -232,10 +393,7 @@ async def statements_for(
         return _without_hub(owner)
     if principal.kind is PrincipalKind.SYSTEM:
         if principal.roles is not None:
-            own_statements = []
-            for name in principal.roles:
-                own_statements.extend(workspace_statements(name))
-            return _without_hub(own_statements)
+            return tuple(await role_statements(principal.roles, workspace, hub=hub, db=db, now=now))
         if principal.on_behalf_of is None:
             return ()
         owner = await statements_for(
@@ -249,10 +407,7 @@ async def statements_for(
         return _without_hub(owner)
     if principal.kind is PrincipalKind.OWNER and principal.roles is not None:
         # (an automation saved by the server's key: the owner's rights, under its access roles)
-        own_statements = []
-        for name in principal.roles:
-            own_statements.extend(workspace_statements(name))
-        return _without_hub(own_statements)
+        return tuple(await role_statements(principal.roles, workspace, hub=hub, db=db, now=now))
     if principal.kind is PrincipalKind.OWNER or principal.is_hub_admin:
         return _everything()
     if principal.kind is not PrincipalKind.USER:
@@ -276,7 +431,7 @@ async def statements_for(
                 continue
             statements.extend(await cls.person_statements(records=records, user=principal.name))
     subjects = await _subjects_for(hub, workspace, f"user:{principal.name}")
-    statements.extend(await _custom_statements_for_subjects(hub, workspace, subjects, current))
+    statements.extend(await statements_of_subjects(hub, workspace, subjects, current))
     if membership.role is Role.OWNER:
         owners = await active_owners(hub, workspace)
         if len(owners) == 1 and owners[0].user == principal.name:
@@ -414,8 +569,6 @@ class ResourceFilter:
         """Whether the caller may see `resource` itself or anything under it in a list."""
         if self.allows(resource):
             return True
-        if self.unrestricted:
-            return True
         if not _has_allowed(self.statements, self.permission, resource):
             return False
         return self.ceiling is None or _has_allowed(self.ceiling, self.permission, resource)
@@ -472,24 +625,46 @@ async def ceiling_for(
 ) -> tuple[Statement, ...] | None:
     """The ceiling an agent or automation is held under (57.4): its owner's statements now, or
     None when the caller has no owner (or is not an agent or automation)."""
-    if principal.kind not in (PrincipalKind.AGENT, PrincipalKind.SYSTEM):
-        return None
-    if principal.on_behalf_of is None:
-        return None
-    owner = principal.on_behalf_of
-    if owner.kind is PrincipalKind.USER and hub is not None:
-        # (32.8: an owner who is disabled or gone is refused, also mid-task.)
-        found = await hub.list_records(User, RecordQuery(where={"handle": owner.name}, limit=1))
-        if not found or found[0].status is not UserStatus.ACTIVE:
-            return ()
-    return await statements_for(
-        principal.on_behalf_of,
-        workspace,
-        hub=hub,
-        db=db,
-        registry=registry,
-        now=now,
-    )
+    cache = _CALL_CACHE.get()
+    key = _cache_key(principal, workspace, hub, db, registry, now)
+    if cache is not None:
+        hit, cached = cache.get_ceiling(key)
+        if hit:
+            return cached
+    found_ceiling: tuple[Statement, ...] | None
+    if (
+        principal.kind not in (PrincipalKind.AGENT, PrincipalKind.SYSTEM)
+        or principal.on_behalf_of is None
+    ):
+        found_ceiling = None
+    else:
+        owner = principal.on_behalf_of
+        if owner.kind is PrincipalKind.USER and hub is not None:
+            # (32.8: an owner who is disabled or gone is refused, also mid-task.)
+            found = await hub.list_records(User, RecordQuery(where={"handle": owner.name}, limit=1))
+            if not found or found[0].status is not UserStatus.ACTIVE:
+                found_ceiling = ()
+            else:
+                found_ceiling = await statements_for(
+                    principal.on_behalf_of,
+                    workspace,
+                    hub=hub,
+                    db=db,
+                    registry=registry,
+                    now=now,
+                )
+        else:
+            found_ceiling = await statements_for(
+                principal.on_behalf_of,
+                workspace,
+                hub=hub,
+                db=db,
+                registry=registry,
+                now=now,
+            )
+    if cache is not None:
+        cache.put_ceiling(key, found_ceiling)
+    return found_ceiling
 
 
 async def readable_for(service: PermissionService, permission: str) -> ResourceFilter:
