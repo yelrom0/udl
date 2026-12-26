@@ -146,6 +146,13 @@ async function draw(
 	}
 	const wrapper = div(root, "udl-plugin");
 	wrapper.dataset.theme = theme;
+	// (Every plugin draws in the shell's font: its own Tailwind base sets the system font on
+	// `:host`, so the wrapper carries the stack and the utility class's variable.)
+	wrapper.style.setProperty(
+		"--font-sans",
+		'"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"',
+	);
+	wrapper.style.fontFamily = "var(--font-sans)";
 	for (const [name, value] of Object.entries(tokens)) {
 		wrapper.style.setProperty(name, value);
 	}
