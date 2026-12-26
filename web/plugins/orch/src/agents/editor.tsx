@@ -97,7 +97,9 @@ export function AgentEditor({
 	const offeredSignIns = once(
 		runners
 			.filter((one) => one.runner === runner && one.host === host)
-			.flatMap((one) => one.sign_ins),
+			.flatMap((one) => one.sign_ins)
+			.map((one) => one.name)
+			.filter((name) => name !== "Default"),
 	);
 	const save = async (): Promise<void> => {
 		setSaving(true);

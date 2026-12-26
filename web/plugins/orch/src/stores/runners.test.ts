@@ -105,40 +105,63 @@ function listed(host: string, runner: string, over: JsonObject = {}): JsonObject
 	};
 }
 
+/** What `list_hosts` answers for these machines. */
+function hosts(...names: string[]): JsonObject {
+	return { hosts: names.map((name) => ({ name })) };
+}
+
 describe("a chat's harnesses (62.19)", () => {
-	it("asks every machine and local, and puts each machine and harness once", async () => {
-		const asked: JsonObject[] = [];
-		const fake = fakeCtx((_name, request) => {
-			asked.push(request);
-			if (request.host === "local") {
-				return { items: [listed("local", "opencode")], problems: [] };
+	it("reads the machines first, then asks each once at the same time", async () => {
+		const asked: { name: string; request: JsonObject }[] = [];
+		const fake = fakeCtx((name, request) => {
+			asked.push({ name, request });
+			if (name === "list_hosts") {
+				return hosts("local", "jeff-wiggle");
 			}
 			return {
-				items: [
-					listed("local", "opencode"),
-					listed("jeff-wiggle", "claude-code"),
-					listed("jeff-wiggle", "codex"),
-				],
+				items: [listed(request.host as string, request.host === "local" ? "opencode" : "codex")],
 				problems: [],
 			};
 		});
 		const loaded = chatRunnersStore(fake.ctx);
 		await settle();
 
-		expect(asked).toEqual([{}, { host: "local" }]);
+		expect(asked).toEqual([
+			{ name: "list_hosts", request: {} },
+			{ name: "orch_list_runners", request: { host: "local" } },
+			{ name: "orch_list_runners", request: { host: "jeff-wiggle" } },
+		]);
 		const state = loaded.store.getState();
 		expect(state.items.map((one) => `${one.host}/${one.runner}`)).toEqual([
 			"local/opencode",
-			"jeff-wiggle/claude-code",
 			"jeff-wiggle/codex",
 		]);
 		expect(state.loaded).toBe(true);
 		expect(state.answered).toBe(true);
 	});
 
+	it("asks local too when the list does not have it", async () => {
+		const asked: JsonObject[] = [];
+		const fake = fakeCtx((name, request) => {
+			if (name === "list_hosts") {
+				return hosts("jeff-wiggle");
+			}
+			asked.push(request);
+			return { items: [listed(request.host as string, "codex")], problems: [] };
+		});
+		const loaded = chatRunnersStore(fake.ctx);
+		await settle();
+
+		expect(asked).toEqual([{ host: "jeff-wiggle" }, { host: "local" }]);
+		expect(loaded.store.getState().items.map((one) => one.host)).toEqual(["jeff-wiggle", "local"]);
+	});
+
 	it("offers what answered while another machine is slow", async () => {
 		let finish: (value: JsonObject) => void = () => {};
-		const fake = fakeCtx((_name, request) => {
+		const fake = fakeCtx((name, request) => {
+			if (name === "list_hosts") {
+				return hosts("local", "jeff-wiggle");
+			}
 			if (request.host === "local") {
 				return { items: [listed("local", "opencode")], problems: [] };
 			}
@@ -163,7 +186,10 @@ describe("a chat's harnesses (62.19)", () => {
 	});
 
 	it("names a machine that could not be asked, and its reason", async () => {
-		const fake = fakeCtx((_name, request) => {
+		const fake = fakeCtx((name, request) => {
+			if (name === "list_hosts") {
+				return hosts("local", "jeff-wiggle");
+			}
 			if (request.host === "local") {
 				return { items: [listed("local", "opencode")], problems: [] };
 			}
@@ -180,7 +206,12 @@ describe("a chat's harnesses (62.19)", () => {
 	});
 
 	it("says every machine answered when nothing is anywhere", async () => {
-		const fake = fakeCtx(() => ({ items: [], problems: [] }));
+		const fake = fakeCtx((name) => {
+			if (name === "list_hosts") {
+				return hosts("local");
+			}
+			return { items: [], problems: [] };
+		});
 		const loaded = chatRunnersStore(fake.ctx);
 		await settle();
 
@@ -191,8 +222,50 @@ describe("a chat's harnesses (62.19)", () => {
 		expect(state.loaded).toBe(true);
 	});
 
-	it("keeps one line when both machines fail the same way", async () => {
-		const fake = fakeCtx(() => {
+	it("reads without a host when list_hosts fails, and local too", async () => {
+		const asked: { name: string; request: JsonObject }[] = [];
+		const fake = fakeCtx((name, request) => {
+			asked.push({ name, request });
+			if (name === "list_hosts") {
+				throw new Error("list_hosts is not there");
+			}
+			const host = typeof request.host === "string" ? request.host : "local";
+			return { items: [listed(host, "opencode")], problems: [] };
+		});
+		const loaded = chatRunnersStore(fake.ctx);
+		await settle();
+
+		expect(asked).toEqual([
+			{ name: "list_hosts", request: {} },
+			{ name: "orch_list_runners", request: {} },
+			{ name: "orch_list_runners", request: { host: "local" } },
+		]);
+		expect(loaded.store.getState().items).toEqual([
+			expect.objectContaining({ host: "local", runner: "opencode" }),
+		]);
+		expect(loaded.store.getState().loaded).toBe(true);
+	});
+
+	it("reads without a host when list_hosts gives no hosts", async () => {
+		const asked: string[] = [];
+		const fake = fakeCtx((name, request) => {
+			asked.push(`${name}:${String(request.host ?? "")}`);
+			if (name === "list_hosts") {
+				return { items: [] };
+			}
+			return { items: [], problems: [] };
+		});
+		chatRunnersStore(fake.ctx);
+		await settle();
+
+		expect(asked).toEqual(["list_hosts:", "orch_list_runners:", "orch_list_runners:local"]);
+	});
+
+	it("keeps one line when every read fails the same way", async () => {
+		const fake = fakeCtx((name) => {
+			if (name === "list_hosts") {
+				throw new Error("no host is up");
+			}
 			throw new Error("no host is up");
 		});
 		const loaded = chatRunnersStore(fake.ctx);
@@ -207,10 +280,15 @@ describe("a chat's harnesses (62.19)", () => {
 	});
 
 	it("keeps one line for a problem both reads name", async () => {
-		const fake = fakeCtx(() => ({
-			items: [listed("local", "opencode")],
-			problems: ["jeff-wiggle: no route to host"],
-		}));
+		const fake = fakeCtx((name) => {
+			if (name === "list_hosts") {
+				return hosts("local", "jeff-wiggle");
+			}
+			return {
+				items: [listed("local", "opencode")],
+				problems: ["jeff-wiggle: no route to host"],
+			};
+		});
 		const loaded = chatRunnersStore(fake.ctx);
 		await settle();
 
@@ -219,40 +297,61 @@ describe("a chat's harnesses (62.19)", () => {
 
 	it("reads again, forgets a stale answer, and says nothing after it stops", async () => {
 		const pending: {
+			name: string;
 			host: string | undefined;
 			resolve: (value: JsonObject) => void;
 			reject: (error: Error) => void;
 		}[] = [];
-		const fake = fakeCtx((_name, request) => {
+		const fake = fakeCtx((name, request) => {
 			return new Promise<JsonObject>((resolve, reject) => {
-				pending.push({ host: request.host as string | undefined, resolve, reject });
+				pending.push({
+					name,
+					host: request.host as string | undefined,
+					resolve,
+					reject,
+				});
 			});
 		});
 		const loaded = chatRunnersStore(fake.ctx);
 		await settle();
-		const first = pending.splice(0);
+		const firstList = pending.splice(0);
+		expect(firstList.map((one) => one.name)).toEqual(["list_hosts"]);
+		firstList[0]?.resolve(hosts("local"));
+		await settle();
+		const firstAsks = pending.splice(0);
+		expect(firstAsks.map((one) => one.host)).toEqual(["local"]);
+
 		void loaded.refresh();
 		await settle();
-		const second = pending.splice(0);
-		expect(first.length).toBe(2);
-		expect(second.length).toBe(2);
+		const secondList = pending.splice(0);
+		expect(secondList.map((one) => one.name)).toEqual(["list_hosts"]);
+		secondList[0]?.resolve(hosts("local", "jeff-wiggle"));
+		await settle();
+		const secondAsks = pending.splice(0);
+		expect(secondAsks.map((one) => one.host)).toEqual(["local", "jeff-wiggle"]);
 
 		// (An old read's answer and its failure are both ignored once a new read began.)
-		first[0]?.reject(new Error("stale failure"));
-		first[1]?.resolve({ items: [listed("old", "codex")], problems: [] });
-		second[0]?.resolve({ items: [listed("jeff-wiggle", "claude-code")], problems: [] });
-		second[1]?.resolve({ items: [], problems: [] });
+		firstAsks[0]?.reject(new Error("stale failure"));
+		secondAsks[0]?.resolve({ items: [listed("local", "opencode")], problems: [] });
+		secondAsks[1]?.resolve({ items: [listed("jeff-wiggle", "claude-code")], problems: [] });
 		await settle();
-		expect(loaded.store.getState().items.map((one) => one.runner)).toEqual(["claude-code"]);
+		expect(loaded.store.getState().items.map((one) => one.runner)).toEqual([
+			"opencode",
+			"claude-code",
+		]);
 		expect(loaded.store.getState().loaded).toBe(true);
 
 		loaded.stop();
 		void loaded.refresh();
 		await settle();
-		const after = pending.splice(0);
-		after[0]?.resolve({ items: [listed("jeff-wiggle", "codex")], problems: [] });
-		after[1]?.reject(new Error("too late"));
+		const afterList = pending.splice(0);
+		expect(afterList.map((one) => one.name)).toEqual(["list_hosts"]);
+		afterList[0]?.resolve(hosts("jeff-wiggle"));
 		await settle();
-		expect(loaded.store.getState().items.map((one) => one.runner)).toEqual(["claude-code"]);
+		expect(pending).toEqual([]);
+		expect(loaded.store.getState().items.map((one) => one.runner)).toEqual([
+			"opencode",
+			"claude-code",
+		]);
 	});
 });

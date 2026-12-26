@@ -602,12 +602,24 @@ describe("an agent's page (29.6)", () => {
 					models: [],
 					sign_ins: [{ name: "Default", default: true, signed_in: false }],
 				},
+				{
+					host: "jeff-wiggle",
+					runner: "opencode",
+					health: { installed: true, signed_in: true, version: "1.0.0" },
+					models: [],
+					sign_ins: [{ name: "Default", default: true, signed_in: false }],
+				},
 			],
 		});
 
 		expect(runners[0]?.signed_in).toBe(true);
-		expect(runners[0]?.sign_ins).toEqual(["Work"]);
+		expect(runners[0]?.sign_ins).toEqual([
+			{ name: "Default", signed_in: false },
+			{ name: "Work", signed_in: true },
+		]);
 		expect(runners[1]?.signed_in).toBe(false);
+		expect(runners[1]?.sign_ins).toEqual([{ name: "Default", signed_in: false }]);
+		expect(runners[2]?.signed_in).toBe(false);
 	});
 
 	it("walks up the tree from an agent to the humans", () => {

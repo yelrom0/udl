@@ -197,9 +197,15 @@ describe("a new chat", () => {
 	it("chooses a sign-in and remembers the last one", async () => {
 		localStorage.clear();
 		const onStart = vi.fn(async () => {});
+		const signIns = [
+			{ name: "Default", signed_in: true },
+			{ name: "Work", signed_in: true },
+			{ name: "Personal", signed_in: true },
+		];
 		const first = render(
-			<NewChat runners={[runner({ sign_ins: ["Work", "Personal"] })]} started onStart={onStart} />,
+			<NewChat runners={[runner({ sign_ins: signIns })]} started onStart={onStart} />,
 		);
+		expect((screen.getByLabelText("Sign-in") as HTMLSelectElement).value).toBe("Default");
 		fireEvent.change(screen.getByLabelText("Sign-in"), { target: { value: "Work" } });
 		fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/work/udl" } });
 		fireEvent.click(screen.getByRole("button", { name: "Start the chat" }));
@@ -207,10 +213,107 @@ describe("a new chat", () => {
 			expect.objectContaining({ sign_in: "Work", directory: "/work/udl" }),
 		);
 		first.unmount();
+		render(<NewChat runners={[runner({ sign_ins: signIns })]} started onStart={onStart} />);
+		expect((screen.getByLabelText("Sign-in") as HTMLSelectElement).value).toBe("Work");
+	});
+
+	it("starts on the first signed-in sign-in, and lists the others disabled (62.19)", async () => {
+		localStorage.clear();
+		const onStart = vi.fn(async () => {});
 		render(
-			<NewChat runners={[runner({ sign_ins: ["Work", "Personal"] })]} started onStart={onStart} />,
+			<NewChat
+				runners={[
+					runner({
+						sign_ins: [
+							{ name: "Default", signed_in: false },
+							{ name: "Work", signed_in: true },
+							{ name: "Personal", signed_in: false },
+						],
+					}),
+				]}
+				started
+				onStart={onStart}
+			/>,
+		);
+
+		expect((screen.getByLabelText("Sign-in") as HTMLSelectElement).value).toBe("Work");
+		const personal = screen.getByRole("option", {
+			name: "Personal (not signed in)",
+		}) as HTMLOptionElement;
+		expect(personal.disabled).toBe(true);
+		const fallback = screen.getByRole("option", {
+			name: "Default (not signed in)",
+		}) as HTMLOptionElement;
+		expect(fallback.disabled).toBe(true);
+		fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/work/udl" } });
+		fireEvent.click(screen.getByRole("button", { name: "Start the chat" }));
+		expect(onStart).toHaveBeenCalledWith(
+			expect.objectContaining({ sign_in: "Work", directory: "/work/udl" }),
+		);
+	});
+
+	it("prefers the remembered sign-in only when it is signed in (62.19)", () => {
+		localStorage.clear();
+		localStorage.setItem("udl.orch.sign-in:local:claude-code", "Personal");
+		const first = render(
+			<NewChat
+				runners={[
+					runner({
+						sign_ins: [
+							{ name: "Default", signed_in: true },
+							{ name: "Work", signed_in: true },
+							{ name: "Personal", signed_in: false },
+						],
+					}),
+				]}
+				started
+				onStart={async () => {}}
+			/>,
+		);
+		expect((screen.getByLabelText("Sign-in") as HTMLSelectElement).value).toBe("Default");
+		first.unmount();
+
+		localStorage.setItem("udl.orch.sign-in:local:claude-code", "Work");
+		render(
+			<NewChat
+				runners={[
+					runner({
+						sign_ins: [
+							{ name: "Default", signed_in: true },
+							{ name: "Work", signed_in: true },
+						],
+					}),
+				]}
+				started
+				onStart={async () => {}}
+			/>,
 		);
 		expect((screen.getByLabelText("Sign-in") as HTMLSelectElement).value).toBe("Work");
+	});
+
+	it("does not offer a sign-in the person may not use (62.19)", () => {
+		localStorage.clear();
+		render(
+			<NewChat
+				runners={[runner({ sign_ins: [{ name: "Work", signed_in: true }] })]}
+				started
+				onStart={async () => {}}
+			/>,
+		);
+
+		expect((screen.getByLabelText("Sign-in") as HTMLSelectElement).value).toBe("Work");
+		expect(screen.queryByRole("option", { name: "Default" })).toBeNull();
+	});
+
+	it("takes Default as today when the answer has no sign-in rows (62.19)", () => {
+		localStorage.clear();
+		localStorage.setItem("udl.orch.sign-in:local:claude-code", "Work");
+		render(<NewChat runners={[runner()]} started onStart={async () => {}} />);
+
+		expect((screen.getByLabelText("Sign-in") as HTMLSelectElement).value).toBe("Default");
+		expect((screen.getByRole("option", { name: "Default" }) as HTMLOptionElement).disabled).toBe(
+			false,
+		);
 	});
 
 	it("picks another harness, and forgets the model of the one before", () => {
@@ -323,15 +426,27 @@ describe("a new chat", () => {
 		expect(screen.queryByText("No harness is installed")).toBeNull();
 	});
 
-	it("names a machine that could not be asked, and its reason (62.19)", () => {
+	it("names a machine that could not be asked, one line per reason (62.19)", () => {
 		render(
 			<NewChat
 				runners={[
 					runner({ host: "local" }),
 					runner({
+						host: "local",
+						runner: "codex",
+						installed: true,
+						problems: ["a doctor warning"],
+					}),
+					runner({
 						host: "jeff-wiggle",
 						installed: false,
 						problems: ["udl could not ask it: no route to host", "its doctor crashed"],
+					}),
+					runner({
+						host: "jeff-wiggle",
+						runner: "codex",
+						installed: false,
+						problems: ["its doctor crashed"],
 					}),
 				]}
 				started
@@ -348,6 +463,8 @@ describe("a new chat", () => {
 		expect(line.textContent).toContain("jeff-wiggle: no route to host");
 		expect(line.textContent).toContain("jeff-wiggle: udl could not ask it: no route to host");
 		expect(line.textContent).toContain("jeff-wiggle: its doctor crashed");
+		expect(line.textContent).not.toContain("a doctor warning");
+		expect(line.textContent?.split("jeff-wiggle: its doctor crashed")).toHaveLength(2);
 	});
 
 	it("takes the default sign-in when this browser keeps nothing (62.12, 62.19)", () => {
@@ -369,7 +486,14 @@ describe("a new chat", () => {
 			<NewChat
 				runners={[
 					runner({ host: "local", runner: "codex", models: [{ id: "gpt-5.5", name: "GPT-5.5" }] }),
-					runner({ host: "jeff-wiggle", sign_ins: ["Work", "Personal"] }),
+					runner({
+						host: "jeff-wiggle",
+						sign_ins: [
+							{ name: "Default", signed_in: true },
+							{ name: "Work", signed_in: true },
+							{ name: "Personal", signed_in: true },
+						],
+					}),
 				]}
 				started
 				onStart={onStart}

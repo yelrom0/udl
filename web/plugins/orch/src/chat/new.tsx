@@ -75,9 +75,22 @@ export function NewChat({ runners, problems = [], started, last = null, onStart 
 	const where = picked?.host ?? (hosts.includes(host) ? host : (hosts[0] ?? "local"));
 	const models = picked?.models ?? [];
 	const signIns = picked?.sign_ins ?? [];
+	const signedInSignIns = signIns.filter((one) => one.signed_in).map((one) => one.name);
 	const remembered = rememberedSignIn(where, picked?.runner ?? "");
-	const signInValue = signIn !== "" && signIns.includes(signIn) ? signIn : remembered;
-	const chosenSignIn = signIns.includes(signInValue) ? signInValue : "Default";
+	const firstSignIn =
+		signIns.length === 0
+			? "Default"
+			: signedInSignIns.includes(remembered)
+				? remembered
+				: signedInSignIns.includes("Default")
+					? "Default"
+					: (signedInSignIns[0] ?? "Default");
+	const chosenSignIn =
+		signIns.length === 0
+			? "Default"
+			: signIn !== "" && signedInSignIns.includes(signIn)
+				? signIn
+				: firstSignIn;
 	const trouble = useMemo(() => {
 		const lines: string[] = [];
 		for (const line of problems) {
@@ -86,6 +99,9 @@ export function NewChat({ runners, problems = [], started, last = null, onStart 
 			}
 		}
 		for (const one of runners) {
+			if (one.installed) {
+				continue;
+			}
 			for (const problem of one.problems) {
 				const line = `${one.host}: ${problem}`;
 				if (!lines.includes(line)) {
@@ -209,12 +225,15 @@ export function NewChat({ runners, problems = [], started, last = null, onStart 
 						setSignIn(event.target.value);
 					}}
 				>
-					<option value="Default">Default</option>
-					{signIns.map((name) => (
-						<option key={name} value={name}>
-							{name}
-						</option>
-					))}
+					{signIns.length === 0 ? (
+						<option value="Default">Default</option>
+					) : (
+						signIns.map((one) => (
+							<option key={one.name} value={one.name} disabled={!one.signed_in}>
+								{one.signed_in ? one.name : `${one.name} (not signed in)`}
+							</option>
+						))
+					)}
 				</select>
 			</label>
 			<label className="flex flex-col gap-1">

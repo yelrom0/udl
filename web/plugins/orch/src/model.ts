@@ -700,6 +700,12 @@ export interface SignInState {
 	readonly agents: readonly string[];
 }
 
+/** One sign-in of a harness, as a chat offers it (62.12, 62.19). */
+export interface RunnerSignIn {
+	readonly name: string;
+	readonly signed_in: boolean;
+}
+
 /** A harness on a host: whether it is there, signed in, and what it can run. */
 export interface Runner {
 	readonly host: string;
@@ -709,8 +715,8 @@ export interface Runner {
 	readonly signed_in: boolean;
 	readonly version: string;
 	readonly models: readonly RunnerModel[];
-	/** The named sign-ins this harness has on this host (62.12). */
-	readonly sign_ins: readonly string[];
+	/** The sign-ins this harness has on this host that the person may use (62.12, 62.19). */
+	readonly sign_ins: readonly RunnerSignIn[];
 	/** What the harness's own doctor says is wrong, or why it could not be asked. */
 	readonly problems: readonly string[];
 }
@@ -1421,15 +1427,21 @@ export function runnersOf(value: JsonValue | undefined): Runner[] {
 			host: asText(one.host),
 			runner: asText(one.runner),
 			installed: asFlag(health.installed),
-			signed_in: asFlag(health.signed_in) || signIns.some((signIn) => asFlag(signIn.signed_in)),
+			signed_in:
+				signIns.length === 0
+					? asFlag(health.signed_in)
+					: signIns.some((signIn) => asFlag(signIn.signed_in)),
 			version: asText(health.version),
 			models: asArray(one.models).map((model) => {
 				const each = asObject(model);
 				return { id: asText(each.id), name: asText(each.name) };
 			}),
 			sign_ins: signIns
-				.map((signIn) => asText(signIn.name))
-				.filter((name) => name !== "" && name !== "Default"),
+				.map((signIn) => ({
+					name: asText(signIn.name),
+					signed_in: asFlag(signIn.signed_in),
+				}))
+				.filter((one) => one.name !== ""),
 			problems: asArray(health.problems).map((problem) => asText(problem)),
 		};
 	});
