@@ -3340,14 +3340,16 @@ async def test_a_device_sign_in_code_expires_after_five_minutes(tmp_path: Path) 
             started["number"],
         )
         await clock.advance(timedelta(minutes=5, seconds=1))
-        for path, body in (
-            ("/auth/device/inspect", {"link": link}),
-            ("/auth/device/approve", {"link": link, "number": number}),
-            ("/auth/device/inspect", {"code": code}),
-            ("/auth/device/approve", {"code": code}),
+        for path, body, status in (
+            ("/auth/device/inspect", {"link": link}, 404),
+            ("/auth/device/approve", {"link": link, "number": number}, 404),
+            ("/auth/device/inspect", {"code": code}, 401),
+            ("/auth/device/approve", {"code": code}, 401),
         ):
             refused = await client.post(path, json=body, headers=write_headers(cookie))
-            assert refused.status_code == 404, (path, refused.text)
+            assert refused.status_code == status, (path, refused.text)
+            if status == 401:
+                assert refused.json()["message"] == "That code is not right"
         assert (await device_status(client, waiting)).status_code == 404
 
 
