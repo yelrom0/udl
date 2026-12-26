@@ -302,7 +302,7 @@ async def test_docker_must_be_asked_with_dots_in_the_version_template(tmp_path: 
         '*) echo "template: bad character U+007B" >&2; exit 1;; esac',
     )
     host = Host.local(str(tmp_path))
-    host = host.model_copy(update={"env": {"PATH": f"{tmp_path}:{os.environ['PATH']}"}})
+    host = host.model_copy(update={"env": {"PATH": str(tmp_path)}})
     chosen = await choose_engine(LocalShell(host), "auto")
     assert chosen.name == "docker"
     engines = await Hosts.containers(LocalShell(host))
@@ -318,7 +318,7 @@ async def test_a_chosen_engine_that_is_missing_is_named_and_the_other_is_not_tak
 
     engine_script(tmp_path, "docker", "echo 24.0")
     host = Host.local(str(tmp_path))
-    host = host.model_copy(update={"env": {"PATH": f"{tmp_path}:{os.environ['PATH']}"}})
+    host = host.model_copy(update={"env": {"PATH": str(tmp_path)}})
     with pytest.raises(NotAllowed, match="podman"):
         await choose_engine(LocalShell(host), "podman")
 
