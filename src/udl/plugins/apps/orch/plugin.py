@@ -186,6 +186,7 @@ from udl.plugins.apps.orch.models import (
     AssignTaskRequest,
     BlockRequest,
     CloseQuestionRequest,
+    DayProgress,
     DeleteProjectRequest,
     DeleteRepoRequest,
     DeleteReportRequest,
@@ -247,6 +248,7 @@ from udl.plugins.apps.orch.models import (
     OwnerKind,
     Principal,
     Progress,
+    ProgressDayRequest,
     ProgressRequest,
     Project,
     ProjectChanged,
@@ -1348,6 +1350,7 @@ _PROJECT_OPERATIONS: Final = (
     "delete_repo",
     "list_features",
     "progress",
+    "progress_day",
     "import_plan",
 )
 """Operations with a project field: that project, else orch's only project, else workspace."""
@@ -1960,6 +1963,12 @@ class Orch(AppPlugin[OrchSettings]):
                 title="A project's progress: its burn-up, pace and forecast",
                 hints=OperationHints(read_only=True),
                 cli=CLISpec(path=("orch", "progress"), arguments=("project",)),
+            ),
+            cls.operation(
+                "progress_day",
+                title="The tasks merged on one day of a project",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "progress-day"), arguments=("project", "day")),
             ),
             cls.operation(
                 "estimate",
@@ -3482,7 +3491,13 @@ class Orch(AppPlugin[OrchSettings]):
         """A project's progress (27.10): its burn-up, its pace, its forecast, each feature's
         points, what a point costs each model, and the tasks merged lately."""
         return await Reporting(self.records, now=self.clock.now()).progress(
-            request.project, since=request.since, all_days=request.all, day=request.day
+            request.project, since=request.since, all_days=request.all
+        )
+
+    async def progress_day(self, request: ProgressDayRequest) -> DayProgress:
+        """The tasks merged on one day of a project (45.5), reading only that day."""
+        return await Reporting(self.records, now=self.clock.now()).day_progress(
+            request.project, request.day
         )
 
     async def estimate(self, request: EstimateRequest) -> Estimate:

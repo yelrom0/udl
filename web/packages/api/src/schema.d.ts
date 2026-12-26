@@ -2981,6 +2981,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/progress_day": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The tasks merged on one day of a project (45.5), reading only that day.
+         * @description The tasks merged on one day of a project (45.5), reading only that day.
+         */
+        post: operations["orch_progress_day"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/promote": {
         parameters: {
             query?: never;
@@ -10414,6 +10434,11 @@ export interface components {
              */
             name: string;
             /**
+             * Public Url
+             * @description The hub's public address, when it has one.
+             */
+            public_url?: string | null;
+            /**
              * Role
              * @description The caller's role in the workspace.
              */
@@ -11568,8 +11593,6 @@ export interface components {
          *     models and the tasks merged lately.
          */
         Progress: {
-            /** @description The tasks merged on the day asked for (None when no day was asked for). */
-            day?: components["schemas"]["DayProgress"] | null;
             /**
              * Estimate Ratio
              * @description The median of actual ÷ estimated over them (how far the estimates are off).
@@ -11620,6 +11643,20 @@ export interface components {
             series?: components["schemas"]["SeriesPoint"][];
         };
         /**
+         * ProgressDayRequest
+         * @description Asking for the tasks merged on one day of a project (45.5).
+         */
+        ProgressDayRequest: {
+            /**
+             * Day
+             * Format: date
+             * @description The day whose merged tasks to list.
+             */
+            day: string;
+            /** @description The project. */
+            project: components["schemas"]["Name"];
+        };
+        /**
          * ProgressRequest
          * @description Asking for a project's progress.
          */
@@ -11630,11 +11667,6 @@ export interface components {
              * @default false
              */
             all: boolean;
-            /**
-             * Day
-             * @description The day whose merged tasks to list (None: none).
-             */
-            day?: string | null;
             /** @description The project. */
             project: components["schemas"]["Name"];
             /**
@@ -28268,6 +28300,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Progress"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_progress_day: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProgressDayRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DayProgress"];
                 };
             };
             /** @description Bad Request */

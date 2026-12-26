@@ -153,6 +153,7 @@ export const operations = {
 	orch_pause_agent: { method: "post", path: "/plugins/orch/pause_agent" },
 	orch_pr_status: { method: "post", path: "/plugins/orch/pr_status" },
 	orch_progress: { method: "post", path: "/plugins/orch/progress" },
+	orch_progress_day: { method: "post", path: "/plugins/orch/progress_day" },
 	orch_promote: { method: "post", path: "/plugins/orch/promote" },
 	orch_promotion: { method: "post", path: "/plugins/orch/promotion" },
 	orch_push: { method: "post", path: "/plugins/orch/push" },

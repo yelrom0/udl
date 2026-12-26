@@ -107,7 +107,6 @@ class Reporting:
         *,
         since: datetime | None = None,
         all_days: bool = False,
-        day: date | None = None,
     ) -> Progress:
         """The project's burn-up, pace, forecast, features, models and recent tasks."""
         await ProjectRecords(self._records).require(project)
@@ -155,7 +154,6 @@ class Reporting:
         else:
             start = since or self._now - timedelta(days=SPAN)
         points = series(cards, since=start, now=self._now)
-        day_progress = self._day(tasks, merged, day) if day is not None else None
         features = await FeatureRecords(self._records).features(project)
         return Progress(
             project=project,
@@ -192,25 +190,40 @@ class Reporting:
             models=self._model_rows(samples, rates, agents),
             recent=self._recent(tasks, history, rests, rates, agents),
             estimate_ratio=self._ratio(tasks, history, rests, rates, agents),
-            day=day_progress,
         )
 
-    def _day(
-        self, tasks: Sequence[Task], merged: Mapping[UUID, datetime | None], day: date
-    ) -> DayProgress:
-        """The tasks merged on `day`, by key (unsized ones have no size and no points)."""
-        merged_tasks = [
-            DayTask(
-                key=task.key,
-                title=task.title,
-                feature=task.feature,
-                size=task.size,
-                points=points_of(task.size) or 0,
-                merged_at=at,
+    async def day_progress(self, project: str, day: date) -> DayProgress:
+        """The tasks merged on `day`, by key (unsized ones have no size and no points).
+
+        Reads only that day's moves and the tasks they name, not the project's whole history.
+        """
+        await ProjectRecords(self._records).require(project)
+        start = datetime.combine(day, datetime.min.time(), tzinfo=self._now.tzinfo)
+        end = start + timedelta(days=1)
+        changes = await self._records.list(
+            StateChange, RecordQuery(before={"at": end}, order_by="at")
+        )
+        last_merge: dict[UUID, datetime] = {}
+        for change in changes:
+            if change.task not in last_merge and change.to_state == MERGED:
+                last_merge[change.task] = change.at
+        merged_tasks: list[DayTask] = []
+        for task_id, at in last_merge.items():
+            if not (start <= at < end):
+                continue
+            task = await self._records.get(Task, task_id)
+            if task is None or task.project != project:
+                continue
+            merged_tasks.append(
+                DayTask(
+                    key=task.key,
+                    title=task.title,
+                    feature=task.feature,
+                    size=task.size,
+                    points=points_of(task.size) or 0,
+                    merged_at=at,
+                )
             )
-            for task in tasks
-            if (at := merged[task.id]) is not None and at.date() == day
-        ]
         merged_tasks.sort(key=lambda one: one.key)
         return DayProgress(
             day=day,

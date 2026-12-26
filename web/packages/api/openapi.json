@@ -10842,6 +10842,18 @@
             "title": "Name",
             "type": "string"
           },
+          "public_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The hub's public address, when it has one.",
+            "title": "Public Url"
+          },
           "role": {
             "anyOf": [
               {
@@ -12809,17 +12821,6 @@
         "additionalProperties": false,
         "description": "A project's progress (27.10): its burn-up, its pace, its forecast, its features, its\nmodels and the tasks merged lately.",
         "properties": {
-          "day": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DayProgress"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The tasks merged on the day asked for (None when no day was asked for)."
-          },
           "estimate_ratio": {
             "default": 0.0,
             "description": "The median of actual \u00f7 estimated over them (how far the estimates are off).",
@@ -12894,6 +12895,28 @@
         "title": "Progress",
         "type": "object"
       },
+      "ProgressDayRequest": {
+        "additionalProperties": false,
+        "description": "Asking for the tasks merged on one day of a project (45.5).",
+        "properties": {
+          "day": {
+            "description": "The day whose merged tasks to list.",
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project."
+          }
+        },
+        "required": [
+          "project",
+          "day"
+        ],
+        "title": "ProgressDayRequest",
+        "type": "object"
+      },
       "ProgressRequest": {
         "additionalProperties": false,
         "description": "Asking for a project's progress.",
@@ -12903,19 +12926,6 @@
             "description": "Start the series at the earliest task day, not thirty days before now (ignores `since`).",
             "title": "All",
             "type": "boolean"
-          },
-          "day": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The day whose merged tasks to list (None: none).",
-            "title": "Day"
           },
           "project": {
             "$ref": "#/components/schemas/Name",
@@ -37544,6 +37554,103 @@
           }
         ],
         "summary": "A project's progress (27.10): its burn-up, its pace, its forecast, each feature's",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/progress_day": {
+      "post": {
+        "description": "The tasks merged on one day of a project (45.5), reading only that day.",
+        "operationId": "orch_progress_day",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProgressDayRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DayProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The tasks merged on one day of a project (45.5), reading only that day.",
         "tags": [
           "orch"
         ]
