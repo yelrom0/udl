@@ -11,6 +11,23 @@ export interface NewChatProps {
 	onStart(request: StartChat): Promise<void>;
 }
 
+/** The sign-in this browser last used for a harness on a machine (62.12). */
+function rememberedSignIn(host: string, runner: string): string {
+	try {
+		return localStorage.getItem(`udl.orch.sign-in:${host}:${runner}`) ?? "Default";
+	} catch {
+		return "Default";
+	}
+}
+
+function rememberSignIn(host: string, runner: string, name: string): void {
+	try {
+		localStorage.setItem(`udl.orch.sign-in:${host}:${runner}`, name);
+	} catch {
+		// (Private mode: the harness remembers its last sign-in on the server.)
+	}
+}
+
 /** The host a runner is on, once each, in the order udl answered. */
 function hostsOf(runners: readonly Runner[]): string[] {
 	const seen: string[] = [];
@@ -32,12 +49,19 @@ export function NewChat({ runners, started, onStart }: NewChatProps) {
 	const [runner, setRunner] = useState("");
 	const [model, setModel] = useState("");
 	const [host, setHost] = useState("");
+	const [signIn, setSignIn] = useState("");
 	const [directory, setDirectory] = useState("");
 	const [starting, setStarting] = useState(false);
 
 	const picked = installed.find((one) => one.runner === runner) ?? installed[0];
 	const where = hostsOf(installed).includes(host) ? host : (picked?.host ?? "local");
-	const models = picked?.models ?? [];
+	const selected =
+		installed.find((one) => one.runner === picked?.runner && one.host === where) ?? picked;
+	const models = selected?.models ?? [];
+	const signIns = selected?.sign_ins ?? [];
+	const remembered = rememberedSignIn(where, selected?.runner ?? "");
+	const signInValue = signIn !== "" && signIns.includes(signIn) ? signIn : remembered;
+	const chosenSignIn = signIns.includes(signInValue) ? signInValue : "Default";
 
 	const start = async (): Promise<void> => {
 		if (picked === undefined) {
@@ -45,11 +69,13 @@ export function NewChat({ runners, started, onStart }: NewChatProps) {
 		}
 		setStarting(true);
 		try {
+			rememberSignIn(where, picked.runner, chosenSignIn);
 			await onStart({
 				runner: picked.runner,
 				host: where,
 				directory: directory.trim(),
 				model: model === "" ? "" : model,
+				...(chosenSignIn === "Default" ? {} : { sign_in: chosenSignIn }),
 			});
 		} finally {
 			setStarting(false);
@@ -78,6 +104,7 @@ export function NewChat({ runners, started, onStart }: NewChatProps) {
 					onChange={(event) => {
 						setRunner(event.target.value);
 						setModel("");
+						setSignIn("");
 					}}
 				>
 					{installed.length === 0 && (
@@ -111,6 +138,24 @@ export function NewChat({ runners, started, onStart }: NewChatProps) {
 				</select>
 			</label>
 			<label className="flex flex-col gap-1">
+				<span className="text-xs opacity-70">Sign-in</span>
+				<select
+					className="select select-bordered select-sm"
+					aria-label="Sign-in"
+					value={chosenSignIn}
+					onChange={(event) => {
+						setSignIn(event.target.value);
+					}}
+				>
+					<option value="Default">Default</option>
+					{signIns.map((name) => (
+						<option key={name} value={name}>
+							{name}
+						</option>
+					))}
+				</select>
+			</label>
+			<label className="flex flex-col gap-1">
 				<span className="text-xs opacity-70">Folder</span>
 				<input
 					className="input input-bordered input-sm font-mono"
@@ -130,6 +175,7 @@ export function NewChat({ runners, started, onStart }: NewChatProps) {
 					value={where}
 					onChange={(event) => {
 						setHost(event.target.value);
+						setSignIn("");
 					}}
 				>
 					{hostsOf(installed).map((one) => (

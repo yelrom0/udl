@@ -39,6 +39,8 @@ export function Context({ chat }: { readonly chat: Chat }) {
 			<span aria-hidden="true">·</span>
 			<span>{chat.host}</span>
 			<span aria-hidden="true">·</span>
+			<span>{`sign-in ${chat.sign_in}`}</span>
+			<span aria-hidden="true">·</span>
 			<span className="truncate font-mono">{chat.directory}</span>
 			<span aria-hidden="true">·</span>
 			<span>{`as ${chat.owner}`}</span>

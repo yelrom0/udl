@@ -521,6 +521,8 @@ export interface Chat {
 	readonly model: string;
 	readonly permission_mode: string;
 	readonly host: string;
+	/** Which sign-in of its harness it uses (62.12). */
+	readonly sign_in: string;
 	readonly directory: string;
 	/** `starting`, `running`, `idle`, `limited`, `failed` or `ended`. */
 	readonly state: string;
@@ -1862,6 +1864,7 @@ export function chatOf(value: JsonValue | undefined): Chat {
 		model: asText(one.model),
 		permission_mode: asText(one.permission_mode, "manual"),
 		host: asText(one.host, "local"),
+		sign_in: asText(one.sign_in) === "" ? "Default" : asText(one.sign_in),
 		directory: asText(one.directory),
 		state: asText(one.state),
 		title: asText(one.title),

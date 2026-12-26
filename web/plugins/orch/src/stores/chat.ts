@@ -32,6 +32,7 @@ export interface ChatState {
 export interface StartChat {
 	readonly runner?: string;
 	readonly provider?: string;
+	readonly sign_in?: string;
 	readonly host: string;
 	readonly directory: string;
 	readonly model: string;
@@ -237,6 +238,7 @@ export function chatStore(ctx: UIContext): ChatStore {
 			const value = await ctx.call("orch_chat_start", {
 				...(request.runner === undefined ? {} : { runner: request.runner }),
 				...(request.provider === undefined ? {} : { provider: request.provider }),
+				...(request.sign_in === undefined ? {} : { sign_in: request.sign_in }),
 				host: request.host,
 				directory: request.directory,
 				model: request.model,

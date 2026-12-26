@@ -184,6 +184,25 @@ describe("a new chat", () => {
 		});
 	});
 
+	it("chooses a sign-in and remembers the last one", async () => {
+		localStorage.clear();
+		const onStart = vi.fn(async () => {});
+		const first = render(
+			<NewChat runners={[runner({ sign_ins: ["Work", "Personal"] })]} started onStart={onStart} />,
+		);
+		fireEvent.change(screen.getByLabelText("Sign-in"), { target: { value: "Work" } });
+		fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/work/udl" } });
+		fireEvent.click(screen.getByRole("button", { name: "Start the chat" }));
+		expect(onStart).toHaveBeenCalledWith(
+			expect.objectContaining({ sign_in: "Work", directory: "/work/udl" }),
+		);
+		first.unmount();
+		render(
+			<NewChat runners={[runner({ sign_ins: ["Work", "Personal"] })]} started onStart={onStart} />,
+		);
+		expect((screen.getByLabelText("Sign-in") as HTMLSelectElement).value).toBe("Work");
+	});
+
 	it("picks another harness, and forgets the model of the one before", () => {
 		render(
 			<NewChat
