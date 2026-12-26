@@ -24,6 +24,7 @@ export interface WaitingLine {
 	readonly blocking: boolean;
 	readonly since: string | null;
 	readonly task: string | null;
+	readonly owner_kind?: string | null;
 }
 
 /** What the bell reads: every line, the workspaces that failed, and the workspaces asked. */
@@ -69,6 +70,7 @@ export function waitingLinesOf(workspace: string, value: JsonValue): WaitingLine
 		if (kind === "" || key === "") {
 			continue;
 		}
+		const ownerKind = asText(one.owner_kind);
 		found.push({
 			workspace,
 			kind,
@@ -78,6 +80,7 @@ export function waitingLinesOf(workspace: string, value: JsonValue): WaitingLine
 			blocking: one.blocking === true,
 			since: typeof one.since === "string" ? one.since : null,
 			task: typeof one.task === "string" && one.task !== "" ? one.task : null,
+			owner_kind: ownerKind === "" ? null : ownerKind,
 		});
 	}
 	return found;
