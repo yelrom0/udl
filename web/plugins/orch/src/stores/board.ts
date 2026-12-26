@@ -29,6 +29,16 @@ export interface BoardState extends Board {
 /** The parts the board draws as they come. */
 export type BoardPart = "features" | "tasks" | "agents" | "suggestions" | "merge" | "progress";
 
+/** No part has arrived yet: each draws its quiet placeholder until its answer comes. */
+export const NO_PART_ARRIVED: Readonly<Record<BoardPart, boolean>> = {
+	features: false,
+	tasks: false,
+	agents: false,
+	suggestions: false,
+	merge: false,
+	progress: false,
+};
+
 /**
  * What moves what the board draws: a pull readied or merged, a link refreshed, and an agent's
  * session starting, ending, failing or running out of quota — which is where its status comes
@@ -63,7 +73,7 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 				error: null,
 				refused: false,
 				partErrors: {},
-				arrived: {},
+				arrived: NO_PART_ARRIVED,
 			},
 	);
 	let stopped = false;

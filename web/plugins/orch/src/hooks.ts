@@ -4,7 +4,7 @@ import { createStore } from "zustand/vanilla";
 import { asArray, asObject, asText } from "./json";
 import { mergeListOf, progressOf, type Session } from "./model";
 import { type AgentState, type AgentsState, agentStore, agentsStore } from "./stores/agents";
-import { type BoardState, boardStore } from "./stores/board";
+import { type BoardState, boardStore, NO_PART_ARRIVED } from "./stores/board";
 import {
 	type ChatState,
 	type ChatStore,
@@ -95,7 +95,7 @@ const NO_BOARD: BoardState = {
 	progress: progressOf(undefined),
 	error: null,
 	partErrors: {},
-	arrived: {},
+	arrived: NO_PART_ARRIVED,
 	refused: false,
 };
 

@@ -280,7 +280,7 @@ describe("the board, opened on a project", () => {
 		const { store, stop } = boardStore(fake.ctx, "udl");
 		await settle();
 		expect(store.getState().arrived.features).toBe(true);
-		expect(store.getState().arrived.tasks).toBeUndefined();
+		expect(store.getState().arrived.tasks).toBe(false);
 		expect(store.getState().partErrors).toEqual({});
 		release(ANSWERS.orch_list_tasks as JsonValue);
 		await settle();
