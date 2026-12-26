@@ -288,9 +288,8 @@ class PullInfo(_Model):
     """When GitHub last said it changed."""
 
     @classmethod
-    def of(cls, repo: str, pull: GhPull, *, app_slug: str | None = None) -> PullInfo:
+    def of(cls, repo: str, pull: GhPull) -> PullInfo:
         """`pull`, of `repo`, as udl shows it."""
-        author = pull.user.login or (f"{app_slug}[bot]" if app_slug else "")
         return cls(
             repo=repo,
             number=pull.number,
@@ -301,7 +300,7 @@ class PullInfo(_Model):
             head=pull.head.ref,
             head_sha=pull.head.sha,
             base=pull.base.ref,
-            author=author,
+            author=pull.user.login,
             html_url=pull.html_url,
             updated_at=pull.updated_at,
         )
@@ -1035,10 +1034,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
             page=_page(request.page),
             per_page=request.limit,
         )
-        return ItemsPage(
-            items=[PullInfo.of(repo, pull, app_slug=account.options.app_slug) for pull in pulls],
-            next_page=after,
-        )
+        return ItemsPage(items=[PullInfo.of(repo, pull) for pull in pulls], next_page=after)
 
     @integration_operation(
         "get_pull",
@@ -1066,7 +1062,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
         review = await client.list_review_comments(repo, request.number)
         annotations = await asyncio.gather(*(_annotations(client, repo, run) for run in checks))
         return PullDetail(
-            **PullInfo.of(repo, pull, app_slug=account.options.app_slug).model_dump(),
+            **PullInfo.of(repo, pull).model_dump(),
             body=pull.body,
             mergeable=pull.mergeable,
             mergeable_state=pull.mergeable_state,
@@ -1124,7 +1120,7 @@ class GitHubIntegration(Integration[GitHubSettings, GitHubOptions]):
                 body=request.body,
                 draft=request.draft,
             )
-        return PullInfo.of(repo, found, app_slug=account.options.app_slug)
+        return PullInfo.of(repo, found)
 
     @integration_operation(
         "comment",
