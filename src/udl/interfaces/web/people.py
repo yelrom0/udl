@@ -1309,40 +1309,50 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
                     "That second-factor code is not valid",
                     hint="Check the code and your device's clock, then try again.",
                 )
-            password = PasswordCredential(
-                user=user.handle,
-                user_id=user.id,
-                hash=await hash_password_off_loop(body.password),
-            )
-            existing_totp = await totp_credential(user)
-            totp = TotpCredential(
-                user=user.handle,
-                user_id=user.id,
-                secret=pending.ref,
-                confirmed=True,
-                last_step=step,
-                recovery_hashes=pending.recovery_hashes,
-            )
-            if existing_totp is not None:
-                totp = existing_totp.model_copy(
-                    update={
-                        "secret": pending.ref,
-                        "confirmed": True,
-                        "last_step": step,
-                        "recovery_hashes": pending.recovery_hashes,
-                    }
+            # Take the pending addition in the same step in which the code is found right:
+            # hashing waits, so two requests at the same moment would both store a password.
+            if password_additions.pop(user.id, None) is not pending:
+                raise DoesNotExist(
+                    "Adding a password has expired",
+                    hint="Start again from the Account page.",
                 )
-            await app.state.service.secrets.set(pending.ref, SecretStr(pending.secret))
             try:
-                await hub.upsert_records([password, totp])
+                password = PasswordCredential(
+                    user=user.handle,
+                    user_id=user.id,
+                    hash=await hash_password_off_loop(body.password),
+                )
+                existing_totp = await totp_credential(user)
+                totp = TotpCredential(
+                    user=user.handle,
+                    user_id=user.id,
+                    secret=pending.ref,
+                    confirmed=True,
+                    last_step=step,
+                    recovery_hashes=pending.recovery_hashes,
+                )
+                if existing_totp is not None:
+                    totp = existing_totp.model_copy(
+                        update={
+                            "secret": pending.ref,
+                            "confirmed": True,
+                            "last_step": step,
+                            "recovery_hashes": pending.recovery_hashes,
+                        }
+                    )
+                await app.state.service.secrets.set(pending.ref, SecretStr(pending.secret))
+                try:
+                    await hub.upsert_records([password, totp])
+                except Exception:
+                    current = None
+                    with contextlib.suppress(Exception):
+                        current = await password_credential(user)
+                    if current is None:
+                        await delete_secret(pending.ref)
+                    raise
             except Exception:
-                current = None
-                with contextlib.suppress(Exception):
-                    current = await password_credential(user)
-                if current is None:
-                    await delete_secret(pending.ref)
+                password_additions[user.id] = pending
                 raise
-            password_additions.pop(user.id, None)
             attempt.succeeded()
             if existing_totp is not None and existing_totp.secret != pending.ref:
                 await delete_secret(existing_totp.secret)

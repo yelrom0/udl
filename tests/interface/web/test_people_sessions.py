@@ -2942,3 +2942,90 @@ async def test_the_audit_log_leaves_out_adding_a_password_when_changes_are_off(
         assert confirmed.status_code == 200, confirmed.text
         entries = await AuditLog(hub, "hub").entries()
     assert not [one for one in entries if one.action == "account.password_added"]
+
+
+async def test_two_password_additions_at_the_same_moment_store_one_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time as clock_time
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        code = totp(secret, at=clock.now())
+
+        def slow_hash(password: str) -> str:
+            clock_time.sleep(0.3)
+            return hash_password(password)
+
+        monkeypatch.setattr("udl.interfaces.web.people.hash_password", slow_hash)
+        first, second = await asyncio.gather(
+            client.post(
+                "/auth/account/password/confirm",
+                json={"password": "a brand new password", "code": code},
+                headers=write_headers(cookie),
+            ),
+            client.post(
+                "/auth/account/password/confirm",
+                json={"password": "another brand new password", "code": code},
+                headers=write_headers(cookie),
+            ),
+        )
+        assert sorted([first.status_code, second.status_code]) == [200, 404], (
+            first.text,
+            second.text,
+        )
+        records = await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id}))
+        assert len(records) == 1
+
+
+async def test_a_password_addition_that_cannot_be_stored_can_be_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        bob, cookie = await passkey_person(client, hub, auth)
+        started = await client.post(
+            "/auth/account/password/setup", json={}, headers=write_headers(cookie)
+        )
+        assert started.status_code == 200, started.text
+        secret = started.json()["secret"]
+        await clock.advance(timedelta(seconds=30))
+        code = totp(secret, at=clock.now())
+        original = hub.upsert_records
+        failed = False
+
+        async def failing(records: list[Record]) -> list[Record]:
+            nonlocal failed
+            if not failed and any(isinstance(record, PasswordCredential) for record in records):
+                failed = True
+                raise RuntimeError("the store failed")
+            return await original(records)
+
+        monkeypatch.setattr(hub, "upsert_records", failing)
+        with pytest.raises(RuntimeError):
+            await client.post(
+                "/auth/account/password/confirm",
+                json={"password": "a brand new password", "code": code},
+                headers=write_headers(cookie),
+            )
+        assert (
+            await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})) == []
+        )
+        assert await hub.list_records(TotpCredential, RecordQuery(where={"user_id": bob.id})) == []
+        retry = await client.post(
+            "/auth/account/password/confirm",
+            json={"password": "a brand new password", "code": code},
+            headers=write_headers(cookie),
+        )
+        assert retry.status_code == 200, retry.text
+        assert (
+            len(await hub.list_records(PasswordCredential, RecordQuery(where={"user_id": bob.id})))
+            == 1
+        )
