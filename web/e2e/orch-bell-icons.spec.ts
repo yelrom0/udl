@@ -131,7 +131,35 @@ test("both icons' pop-outs keep long text inside the window at computer and phon
 
 		await openPopout(page, /5 things wait on you/, "What waits on you");
 		await expectInside(page, "What waits on you");
-		await expect(page.getByText(LONG_TITLE)).toHaveAttribute("title", LONG_TITLE);
+		const longTitle = page.getByText(LONG_TITLE);
+		await expect(longTitle).toHaveAttribute("title", LONG_TITLE);
+		const titleBox = await longTitle.evaluate((element) => {
+			const style = getComputedStyle(element);
+			const rect = element.getBoundingClientRect();
+			return {
+				height: rect.height,
+				lineHeight: Number.parseFloat(style.lineHeight),
+				scrollWidth: element.scrollWidth,
+				clientWidth: element.clientWidth,
+			};
+		});
+		expect(titleBox.height).toBeLessThanOrEqual(titleBox.lineHeight * 2 + 2);
+		expect(titleBox.height).toBeGreaterThan(titleBox.lineHeight * 1.5);
+		expect(titleBox.scrollWidth).toBeLessThanOrEqual(titleBox.clientWidth + 1);
+		const longPath = page.getByText(LONG_PATH);
+		const pathBox = await longPath.evaluate((element) => {
+			const style = getComputedStyle(element);
+			const rect = element.getBoundingClientRect();
+			return {
+				height: rect.height,
+				lineHeight: Number.parseFloat(style.lineHeight),
+				scrollWidth: element.scrollWidth,
+				clientWidth: element.clientWidth,
+			};
+		});
+		expect(pathBox.height).toBeLessThanOrEqual(pathBox.lineHeight * 2 + 2);
+		expect(pathBox.height).toBeGreaterThan(pathBox.lineHeight * 1.5);
+		expect(pathBox.scrollWidth).toBeLessThanOrEqual(pathBox.clientWidth + 1);
 		await expect(page.getByText("broken couldn't be read")).toBeVisible();
 		const shots = process.env.UDL_E2E_SHOTS?.trim();
 		if (shots) {
