@@ -6,6 +6,7 @@ import type { Entry } from "../contents";
 import { featureCrumbs } from "../crumbs";
 import { useFeature, useReading } from "../hooks";
 import { specHeadings } from "../markdown";
+import { type ProgressCount, progressBar, progressWords } from "../model";
 import { Page, Said } from "../page";
 import { Comments, useCommentSource } from "../parts/comments";
 import { Links } from "../parts/links";
@@ -21,9 +22,31 @@ function dayOf(forecast: string): string {
 		: when.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
 
-/** When what is left of the feature is likely done, in words. */
-function likely(forecast: string | null): string {
-	return forecast === null ? "no forecast yet" : `likely ${dayOf(forecast)}`;
+/** When what is left of the feature is likely done, in words (45.19), or null when there is
+ * nothing to say: no tasks, nothing left, or no forecast could be read. */
+function forecastLine(
+	one: ProgressCount,
+	forecast: string | null,
+	progressAnswered: boolean,
+): string | null {
+	if (one.tasks === 0) {
+		return null;
+	}
+	if (forecast !== null) {
+		const likely = `likely ${dayOf(forecast)}`;
+		if (one.unsized === 0) {
+			return likely;
+		}
+		const many = one.unsized === 1 ? "task without a size is" : "tasks without a size are";
+		return `${likely} · ${one.unsized} ${many} not in it`;
+	}
+	if (progressAnswered && one.points > one.merged) {
+		return "No forecast: no agent works on it yet";
+	}
+	if (one.unsized > 0 && one.unsized === one.tasks) {
+		return "No forecast: its tasks have no size yet";
+	}
+	return null;
 }
 
 /**
@@ -33,12 +56,27 @@ function likely(forecast: string | null): string {
  */
 export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 	const key = params.key ?? "";
-	const { info, points, pulls, error, refresh } = useFeature(ctx, key);
+	const { info, points, pulls, progressAnswered, error, refresh } = useFeature(ctx, key);
 	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const feature = info?.feature ?? null;
 	// (Every write names the project: a feature's own answer says which one it is.)
 	const project = feature?.project ?? "";
 	const reading = useReading(info === null && error === null);
+	// (The words and the bar are the feature's own totals; only the forecast is the project's
+	// progress row.)
+	const counts: ProgressCount | null =
+		info === null
+			? null
+			: {
+					tasks: info.totals.tasks,
+					tasks_merged: info.totals.tasks_merged,
+					unsized: info.totals.unsized,
+					points: info.totals.points,
+					merged: info.totals.points_merged,
+				};
+	const bar = counts === null ? null : progressBar(counts);
+	const countsWords = counts === null ? null : progressWords(counts);
+	const words = counts === null ? null : forecastLine(counts, points.forecast, progressAnswered);
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `feature/${key}`;
 	useEffect(() => {
@@ -126,10 +164,16 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 					</div>
 					<div className="flex flex-col gap-4">
 						<Section id="progress" page={page} title="Progress">
-							<p className="text-2xl font-semibold">
-								{`${points.merged} of ${points.points} points`}
-							</p>
-							<p className="text-xs opacity-70">{likely(points.forecast)}</p>
+							{countsWords !== null && <p className="text-2xl font-semibold">{countsWords}</p>}
+							{bar !== null && (
+								<progress
+									aria-label={`${key} merged`}
+									className="progress progress-primary mt-2 h-1.5 w-full"
+									max={bar.max}
+									value={bar.value}
+								/>
+							)}
+							{words !== null && <p className="text-xs opacity-70">{words}</p>}
 						</Section>
 						<Links
 							id="links"

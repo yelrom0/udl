@@ -10,8 +10,11 @@ import {
 	dayProgressOf,
 	type FeatureProgress,
 	type ModelRow,
+	progressBar,
+	progressWords,
 	type RecentTask,
 } from "../model";
+import { ModelLink } from "../modelLink";
 import { Page, Said } from "../page";
 import { SizeChip } from "../sizeChip";
 import { hasProjectChoice } from "../stores/project";
@@ -138,15 +141,19 @@ function Card({
 	);
 }
 
-/** A feature's bar: the points merged, of its points. */
+/** A feature's bar (45.19): by points when every task has a size, else by tasks. */
 function FeatureRow({ feature }: { readonly feature: FeatureProgress }) {
-	const share = feature.points === 0 ? 0 : (feature.merged / feature.points) * 100;
-	const done = feature.points > 0 && feature.merged >= feature.points;
+	const bar = progressBar(feature);
+	const words = progressWords(feature);
+	const done =
+		feature.tasks !== null
+			? feature.tasks > 0 && feature.tasks_merged >= feature.tasks
+			: feature.points > 0 && feature.merged >= feature.points;
 	return (
 		<li className="flex flex-col gap-1">
 			<div className="flex items-baseline gap-2 text-sm">
 				<KeyLink kind="feature" label={feature.key} title={feature.title} />
-				<span className="ml-auto text-xs opacity-70">{`${feature.merged}/${feature.points}`}</span>
+				{words !== null && <span className="ml-auto text-xs opacity-70">{words}</span>}
 				{done ? (
 					<span className="badge badge-success badge-sm">done</span>
 				) : (
@@ -157,12 +164,14 @@ function FeatureRow({ feature }: { readonly feature: FeatureProgress }) {
 					)
 				)}
 			</div>
-			<progress
-				className="progress progress-primary h-1.5"
-				max={100}
-				value={share}
-				aria-label={`${feature.key}: points merged`}
-			/>
+			{bar !== null && (
+				<progress
+					className="progress progress-primary h-1.5"
+					max={bar.max}
+					value={bar.value}
+					aria-label={`${feature.key}: ${feature.unsized > 0 ? "tasks merged" : "points merged"}`}
+				/>
+			)}
 		</li>
 	);
 }
@@ -196,7 +205,9 @@ function ModelRowView({ row }: { readonly row: ModelRow }) {
 	return (
 		<tr>
 			<td>
-				<p className="font-mono text-sm">{row.model}</p>
+				<p className="font-mono text-sm">
+					<ModelLink model={row.model} />
+				</p>
 				<p className="text-xs opacity-60">{`${row.runner} · ${row.tasks} tasks`}</p>
 			</td>
 			<td className="whitespace-nowrap text-right tabular-nums">
@@ -313,7 +324,7 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 	const paceShown = numbers?.pace ?? report?.pace ?? 0;
 	const chosenLabel = shownDay === null ? "" : longDayLabel(new Date(`${shownDay}T00:00:00Z`));
 	const spread =
-		forecast === undefined || forecast.late === "" || forecast.early === ""
+		forecast === undefined || forecast === null || forecast.late === "" || forecast.early === ""
 			? 0
 			: Math.round(
 					Math.abs(Date.parse(forecast.late) - Date.parse(forecast.early)) / 2 / 86_400_000,
@@ -409,8 +420,16 @@ export const ProgressPage: Component<RouteProps> = ({ ctx, search }) => {
 						</Stat>
 						<Stat
 							label="Forecast"
-							note={`±${spread} days${cursorDay === null ? "" : " from today"} · ${Math.round(left)} points left${cursorDay === null ? "" : ` on ${chosenLabel}`}`}
-							value={forecast.likely === "" ? "–" : longDayLabel(new Date(forecast.likely))}
+							note={
+								forecast === null
+									? `no forecast yet · ${Math.round(left)} points left`
+									: `±${spread} days${cursorDay === null ? "" : " from today"} · ${Math.round(left)} points left${cursorDay === null ? "" : ` on ${chosenLabel}`}`
+							}
+							value={
+								forecast === null || forecast.likely === ""
+									? "–"
+									: longDayLabel(new Date(forecast.likely))
+							}
 						/>
 						<Stat
 							label="Pace"

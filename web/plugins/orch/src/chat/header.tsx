@@ -1,5 +1,6 @@
 import type { ChatView } from "../hooks";
 import type { Chat } from "../model";
+import { ModelLink } from "../modelLink";
 
 /** The chats this person has, by the one that is drawn: a way back to a conversation. */
 export function Chats({ chat }: { readonly chat: ChatView }) {
@@ -35,7 +36,7 @@ export function Chats({ chat }: { readonly chat: ChatView }) {
 export function Context({ chat }: { readonly chat: Chat }) {
 	return (
 		<p className="flex flex-wrap items-center gap-1 px-3 py-1 text-xs opacity-70">
-			<span>{chat.model === "" ? chat.runner : chat.model}</span>
+			<span>{chat.model === "" ? chat.runner : <ModelLink model={chat.model} />}</span>
 			<span aria-hidden="true">·</span>
 			<span>{chat.host}</span>
 			<span aria-hidden="true">·</span>

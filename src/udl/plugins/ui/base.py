@@ -68,6 +68,10 @@ POINTS: Final = frozenset(
         "panels",
         # (29.16: what the navbar draws beside the theme switch.)
         "header",
+        # (20.12: what a model has worked on, drawn on its AI page.)
+        "aiModel",
+        # (20.12: the models in use, drawn on the AI page.)
+        "aiModels",
         # (24.7: what a plugin replaces in the page udl generates.)
         "operationViews",
         "resultViews",
@@ -166,6 +170,10 @@ class Contributions(_Frozen):
     """What it opens at the right of the page (29.12)."""
     header: list[HeaderItem] = Field(default_factory=list[HeaderItem])
     """What it draws in the navbar (29.16): orch's bell is the first."""
+    ai_model: list[str] = Field(default_factory=list[str], alias="aiModel")
+    """What it draws on a model's page (20.12): what the model has worked on."""
+    ai_models: list[str] = Field(default_factory=list[str], alias="aiModels")
+    """What it draws in the "In use" part of the AI page (20.12)."""
     operation_views: list[str] = Field(default_factory=list[str], alias="operationViews")
     """The operations whose panel it replaces (a mount of its own)."""
     result_views: list[str] = Field(default_factory=list[str], alias="resultViews")

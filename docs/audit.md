@@ -30,7 +30,7 @@ Kinds (`[audit.record]`):
 | `ai_reads` | an AI's reads | on |
 | `reads` | a person's reads | off |
 | `sensitive_reads` | transcripts, exports, the log itself, somebody else's sessions | on |
-| `refused` | calls that were refused or failed, of the kinds above | on |
+| `refused` | calls that were refused, failed, or found nothing (not found), of the kinds above | on |
 | `streams` | live views opening and closing | on |
 | `sign_ins` | MCP clients connecting (`mcp.connected`) | on |
 
@@ -64,6 +64,10 @@ and the two digests; turning off `request` leaves only who, what, on what and th
 - Every operation that changes something is one entry: who, through what interface, for
   whom, the operation, its target, the outcome and any error.
 - Reads are recorded when `[audit] reads = true` and for sensitive operations.
+- A call that names something not there is recorded as `not_found`; when the thing exists
+  but the caller may not see it, the same "nothing called that here" answer is recorded as
+  `refused`. Before this version, a look-up of something that isn't there reads `refused`;
+  entries are chained by their hashes and are never rewritten.
 - Every call by an AI — an agent, an MCP client such as Claude Code or claude.ai, a
   session udl knows as an AI's, or an AI step of an automation — is recorded whether it
   reads or changes, and whether it succeeds, is refused or fails. `[audit] reads` does not

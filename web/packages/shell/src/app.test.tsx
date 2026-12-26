@@ -598,7 +598,7 @@ describe("the shell", () => {
 				if (path === "/session/preferences") {
 					return Promise.resolve(answer(200, { start_page: { to: "/downloads" } }));
 				}
-				if (path === "/sites" && !signedIn) {
+				if (path === "/session/workspaces" && !signedIn) {
 					return Promise.resolve(answer(401, { message: "Sign in required" }));
 				}
 				return Promise.resolve(answer(200, path === "/downloads" ? { downloads: [] } : EMPTY));

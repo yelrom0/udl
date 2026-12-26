@@ -4,6 +4,7 @@ import { useState } from "react";
 import { pageCrumbs } from "../crumbs";
 import { useAgents, useReading } from "../hooks";
 import type { AgentDetail, AgentInfo, AgentUsage } from "../model";
+import { ModelLink } from "../modelLink";
 import { Page, Said } from "../page";
 import { workspaceHref } from "../workspace";
 import { AgentEditor } from "./editor";
@@ -41,6 +42,7 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
 	const reports = reportsOf(agents, info.agent.name);
 	const left = usage.find((one) => one.agent === info.agent.name) ?? null;
 	const line = left === null ? "" : usageLineOf(left);
+	const currentModel = info.current_model || info.agent.model;
 	return (
 		<li
 			aria-label={info.agent.name}
@@ -97,6 +99,11 @@ function Node({ info, agents, usage, depth, onEdit, refresh, ctx }: NodeProps) {
 					{info.agent.name}
 				</a>
 				<span className="min-w-0 flex-1 truncate text-xs opacity-70">{info.agent.title}</span>
+				{currentModel !== "" && (
+					<span className="text-xs opacity-70">
+						<ModelLink model={currentModel} />
+					</span>
+				)}
 				<span className="badge badge-ghost badge-sm border-base-content/20">{info.agent.role}</span>
 				{info.agent.made_by !== "" && <MadeBy value={info.agent.made_by} />}
 				<span className="text-xs opacity-60">

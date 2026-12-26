@@ -61,6 +61,15 @@ describe("the orchestrator's manifest and its entry", () => {
 		expect(Object.keys(plugin.header ?? {}).sort()).toEqual(["bell", "project"]);
 	});
 
+	it("names a mount for every aiModel and aiModels contribution the manifest declares (20.12)", () => {
+		expect(Object.keys(plugin.aiModel ?? {}).sort()).toEqual(
+			[...manifest.contributes.aiModel].sort(),
+		);
+		expect(Object.keys(plugin.aiModels ?? {}).sort()).toEqual(
+			[...manifest.contributes.aiModels].sort(),
+		);
+	});
+
 	it("names the files its bundle really has", () => {
 		expect(manifest.entry).toBe("index.js");
 		expect(manifest.styles).toEqual(["index.css"]);

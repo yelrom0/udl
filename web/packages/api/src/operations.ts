@@ -157,6 +157,8 @@ export const operations = {
 	orch_mark_answers_seen: { method: "post", path: "/plugins/orch/mark_answers_seen" },
 	orch_merge: { method: "post", path: "/plugins/orch/merge" },
 	orch_merge_list: { method: "post", path: "/plugins/orch/merge_list" },
+	orch_model_activity: { method: "post", path: "/plugins/orch/model_activity" },
+	orch_models_in_use: { method: "post", path: "/plugins/orch/models_in_use" },
 	orch_move_task: { method: "post", path: "/plugins/orch/move_task" },
 	orch_my_task: { method: "post", path: "/plugins/orch/my_task" },
 	orch_pause_agent: { method: "post", path: "/plugins/orch/pause_agent" },

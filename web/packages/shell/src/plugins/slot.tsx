@@ -31,6 +31,8 @@ const RECORDS: {
 	widgets: (spec) => spec.widgets,
 	panels: (spec) => spec.panels,
 	header: (spec) => spec.header,
+	aiModel: (spec) => spec.aiModel,
+	aiModels: (spec) => spec.aiModels,
 	operationViews: (spec) => spec.operationViews,
 	resultViews: (spec) => spec.resultViews,
 	rowActions: (spec) => spec.rowActions,
@@ -59,6 +61,9 @@ export type PluginSlotProps<P extends Point> = {
 	 * one key would draw two. The last one registered wins, as the last manifest to speak does
 	 * for guidance. */
 	readonly replace?: boolean;
+	/** Draw only the contributions of the plugins `allow` accepts (a point whose page a person
+	 * may open without reading the plugin that fills it). */
+	readonly allow?: ((plugin: string) => boolean) | undefined;
 };
 
 /** `contribution`'s mount, from its plugin's bundle (imported once per bundle). */
@@ -262,12 +267,15 @@ export function PluginSlot<P extends Point>({
 	fallback = null,
 	match = "exact",
 	replace = false,
+	allow,
 }: PluginSlotProps<P>) {
 	const { key, of } = keyOf(point, props, lookup);
 	const at = registry.point(point);
 	const found = match === "prefix" ? at.prefixed(key) : at.at(key);
 	const scoped = of === undefined ? found : found.filter((one) => one.plugin.name === of);
-	const chosen = replace ? oneOf(scoped, key) : scoped;
+	const chosen = (replace ? oneOf(scoped, key) : scoped).filter(
+		(one) => allow === undefined || allow(one.plugin.name),
+	);
 
 	if (chosen.length === 0) {
 		return fallback;

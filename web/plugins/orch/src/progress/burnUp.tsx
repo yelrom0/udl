@@ -136,7 +136,7 @@ export function dayAt(drawn: Plotted, x: number): string {
  */
 export function plot(
 	series: readonly SeriesPoint[],
-	forecast: Forecast,
+	forecast: Forecast | null,
 	today: Date,
 	size: { readonly width: number; readonly height: number } = SIZE,
 	baseline = 0,
@@ -148,8 +148,8 @@ export function plot(
 	}
 	const start = dayOf(first.day);
 	const lastDay = dayOf(last.day);
-	const late = forecast.late === "" ? lastDay : dayOf(forecast.late);
-	const likely = forecast.likely === "" ? lastDay : dayOf(forecast.likely);
+	const late = forecast === null || forecast.late === "" ? lastDay : dayOf(forecast.late);
+	const likely = forecast === null || forecast.likely === "" ? lastDay : dayOf(forecast.likely);
 	const end = new Date(Math.max(lastDay.getTime(), late.getTime(), likely.getTime()));
 	const span = Math.max(end.getTime() - start.getTime(), DAY);
 	const wide = size.width - PAD.left - PAD.right;
@@ -190,13 +190,15 @@ export function plot(
 	const mergedToday = baseline + upToToday.reduce((total, one) => total + one.merged, 0);
 	const todayPoint = { x: todayX, y: y(mergedToday) };
 
-	const earlyDay = forecast.early === "" ? todayDay : dayOf(forecast.early);
-	const forecastLine: Point[] = [todayPoint, { x: x(likely), y: y(scopeAtEnd) }];
-	const band: Point[] = [
-		todayPoint,
-		{ x: x(earlyDay), y: y(scopeAtEnd) },
-		{ x: x(late), y: y(scopeAtEnd) },
-	];
+	const earlyDay = forecast === null || forecast.early === "" ? todayDay : dayOf(forecast.early);
+	// (No forecast: no line and no band, and the days end at the series' last — nothing is
+	// invented for work nobody is on.)
+	const forecastLine: Point[] =
+		forecast === null ? [] : [todayPoint, { x: x(likely), y: y(scopeAtEnd) }];
+	const band: Point[] =
+		forecast === null
+			? []
+			: [todayPoint, { x: x(earlyDay), y: y(scopeAtEnd) }, { x: x(late), y: y(scopeAtEnd) }];
 
 	const yTicks: Tick[] = [];
 	for (let value = 0; value <= top; value += step) {
@@ -272,11 +274,14 @@ export function numbersAt(
 	const scopeThen = upTo.at(-1)?.points ?? series[0]?.points ?? report.points;
 	const todayScope = last?.points ?? report.points;
 	const forecast = report.forecast;
-	const likely = forecast.likely === "" ? "" : forecast.likely.slice(0, 10);
+	const likely = forecast === null || forecast.likely === "" ? "" : forecast.likely.slice(0, 10);
 	const pastToday = todayDay !== "" && chosen > todayDay;
 	let total = mergedBy;
 	if (pastToday) {
-		if (likely === "" || chosen >= likely) {
+		if (likely === "") {
+			// (No forecast line to follow: a day to come has no more than what merged by today.)
+			total = mergedBy;
+		} else if (chosen >= likely) {
 			total = todayScope;
 		} else {
 			const start = dayOf(todayDay).getTime();
@@ -320,10 +325,10 @@ function drawn(points: readonly Point[]): string {
 /** A series the burn-up may draw (45.5's three toggles). */
 export type BurnUpSeries = "merged" | "scope" | "forecast";
 
-/** What `<BurnUp>` is given: the series, the forecast, and the day that is today. */
+/** What `<BurnUp>` is given: the series, the forecast (null: none), and the day that is today. */
 export interface BurnUpProps {
 	readonly series: readonly SeriesPoint[];
-	readonly forecast: Forecast;
+	readonly forecast: Forecast | null;
 	readonly today: Date;
 	/** The points merged before the series' first day (what a windowed series cannot hold). */
 	readonly baseline?: number;
@@ -379,9 +384,9 @@ function BurnUpChart({
 	const activeSeriesIndex =
 		active === null ? -1 : series.findIndex((one) => one.day === active.day);
 	const activePoint = activeSeriesIndex >= 0 ? series[activeSeriesIndex] : undefined;
-	const likelyDay = forecast.likely === "" ? null : dayOf(forecast.likely);
-	const earlyDay = forecast.early === "" ? null : dayOf(forecast.early);
-	const lateDay = forecast.late === "" ? null : dayOf(forecast.late);
+	const likelyDay = forecast === null || forecast.likely === "" ? null : dayOf(forecast.likely);
+	const earlyDay = forecast === null || forecast.early === "" ? null : dayOf(forecast.early);
+	const lateDay = forecast === null || forecast.late === "" ? null : dayOf(forecast.late);
 	const range =
 		earlyDay === null || lateDay === null
 			? ""
@@ -552,7 +557,7 @@ function BurnUpChart({
 							{tick.label}
 						</text>
 					))}
-					{shows.has("forecast") && (
+					{shows.has("forecast") && forecast !== null && (
 						<polygon
 							aria-label="likely range"
 							className="fill-primary/15"
@@ -575,7 +580,7 @@ function BurnUpChart({
 							strokeWidth={2}
 						/>
 					)}
-					{shows.has("forecast") && (
+					{shows.has("forecast") && forecast !== null && (
 						<polyline
 							aria-label="forecast"
 							className="fill-none stroke-primary"

@@ -980,7 +980,7 @@ class AgentSession(Record):
     that started it, on its host), so it is not synced; its transcript (SessionEvent) is."""
 
     kind = "orch_agent_session"
-    indexed = ("agent", "task", "state")
+    indexed = ("agent", "task", "state", "model", "switched_from")
     scope = RecordScope.RUNTIME
     sync = SyncRule.NEVER
 
@@ -1224,7 +1224,16 @@ class MentionRun(Record):
     failed or stopped. Its token is its own, read-only on the project."""
 
     kind = "orch_mention_run"
-    indexed = ("note", "asked_by", "owner", "state", "project", "owner_kind", "ended_at")
+    indexed = (
+        "note",
+        "asked_by",
+        "owner",
+        "state",
+        "project",
+        "owner_kind",
+        "ended_at",
+        "model_key",
+    )
     scope = RecordScope.RUNTIME
     sync = SyncRule.NEVER
 
@@ -1240,6 +1249,8 @@ class MentionRun(Record):
     """The key of the item the note is on."""
     model: Mention
     """The model asked."""
+    model_key: str = ""
+    """The model as `provider/name` for finding its runs, filled from `model`."""
     name: str = ""
     """The short name `@` used."""
     state: MentionState = MentionState.WAITING
@@ -1268,6 +1279,13 @@ class MentionRun(Record):
     """The note this answer replies to (the asking note, or its thread's root)."""
     workspace: str | None = None
     """The workspace it runs in, for its token's principal."""
+
+    @model_validator(mode="after")
+    def _model_key_from_model(self) -> Self:
+        self.model_key = (
+            f"{self.model.provider}/{self.model.model}" if self.model.provider else self.model.model
+        )
+        return self
 
     @classmethod
     def example(cls) -> Self:
@@ -1319,7 +1337,7 @@ class Chat(Record):
     harness that can ask stop and ask udl."""
 
     kind = "orch_chat"
-    indexed = ("owner", "state")
+    indexed = ("owner", "state", "model", "provider")
     scope = RecordScope.RUNTIME
     sync = SyncRule.NEVER
 
@@ -3175,6 +3193,14 @@ class MentionTokenRecords:
         return bool(found)
 
 
+_CURRENT_SESSION_STATES = frozenset(
+    state.value for state in SessionState if state not in (SessionState.ENDED, SessionState.WAITING)
+)
+UNENDED_SESSION_STATES = frozenset(
+    state.value for state in SessionState if state is not SessionState.ENDED
+)
+
+
 class SessionRecords:
     """Where orch keeps its agents' sessions and their transcripts: the newest session first,
     the transcript in the order things happened."""
@@ -3198,14 +3224,22 @@ class SessionRecords:
     async def current(self, agent: str) -> AgentSession | None:
         """The session whose turn it is for `agent`: its newest one that is neither ended nor
         set aside, or None when it has none."""
-        for found in await self.sessions(agent):
-            if found.state not in (SessionState.ENDED, SessionState.WAITING):
-                return found
-        return None
+        found = await self._records.list(
+            AgentSession,
+            RecordQuery(
+                where={"agent": agent},
+                among={"state": frozenset(_CURRENT_SESSION_STATES)},
+                limit=1,
+            ),
+        )
+        return found[0] if found else None
 
     async def waiting(self, agent: str) -> list[AgentSession]:
         """The sessions of `agent` that are set aside (`WAITING`), newest first (63.3)."""
-        return [one for one in await self.sessions(agent) if one.state is SessionState.WAITING]
+        return await self._records.list(
+            AgentSession,
+            RecordQuery(where={"agent": agent, "state": SessionState.WAITING}),
+        )
 
     def current_or_waiting_in(self, found: Sequence[AgentSession]) -> AgentSession | None:
         """The session whose turn it is among `found` (newest first), or else the newest set-aside
@@ -3219,18 +3253,28 @@ class SessionRecords:
         return None
 
     async def current_or_waiting(self, agent: str) -> AgentSession | None:
-        """The session whose turn it is, or else the newest set-aside one (63.3), in one read."""
-        return self.current_or_waiting_in(await self.sessions(agent))
+        """The session whose turn it is, or else the newest set-aside one (63.3)."""
+        current = await self.current(agent)
+        if current is not None:
+            return current
+        found = await self._records.list(
+            AgentSession,
+            RecordQuery(where={"agent": agent, "state": SessionState.WAITING}, limit=1),
+        )
+        return found[0] if found else None
 
     async def of_task(self, agent: str, task: str, project: str) -> AgentSession | None:
         """`agent`'s newest session on `task` in `project` that has not ended, or None (63.3).
         A session recorded before projects were kept (empty `project`) belongs to any."""
-        for one in await self.sessions(agent):
-            if (
-                one.task == task
-                and one.project in ("", project)
-                and one.state is not SessionState.ENDED
-            ):
+        found = await self._records.list(
+            AgentSession,
+            RecordQuery(
+                where={"agent": agent, "task": task},
+                among={"state": frozenset(UNENDED_SESSION_STATES)},
+            ),
+        )
+        for one in found:
+            if one.project in ("", project):
                 return one
         return None
 

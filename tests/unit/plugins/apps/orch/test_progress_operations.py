@@ -141,12 +141,12 @@ def test_orch_offers_the_progress_operations() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert [name for name in offered if name in PROGRESS_OPERATIONS] == PROGRESS_OPERATIONS
-    assert offered["progress"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, narrow="orch.review_all", resource=project_resource
-    )
-    assert offered["estimate"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, narrow="orch.review_all", resource=project_resource
-    )
+    assert offered["progress"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
+    ) == OperationHints(read_only=True, narrow="orch.review_all", resource=project_resource)
+    assert offered["estimate"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
+    ) == OperationHints(read_only=True, narrow="orch.review_all", resource=project_resource)
     assert offered["progress"].request is ProgressRequest
     assert offered["progress"].response is Progress
     assert offered["estimate"].request is EstimateRequest
@@ -219,6 +219,7 @@ async def test_the_forecast_is_the_queued_work_at_the_model_s_rate(service: UDLS
     assert found.models[0].tasks == 5
     assert found.models[0].hours_per_point.hours == 2.0
     assert found.models[0].hours_per_point.source == "model"
+    assert found.forecast is not None
     assert found.forecast.likely > datetime.now(UTC)
     assert found.forecast.early <= found.forecast.likely <= found.forecast.late
     assert found.forecast.unsized == 0
@@ -419,7 +420,7 @@ async def test_a_task_that_ran_past_its_estimate_has_nothing_left(service: UDLSe
     found = await service.call("orch_progress", {"project": "solo"})
 
     assert isinstance(found, Progress)
-    assert found.forecast.likely <= datetime.now(UTC) + timedelta(minutes=1)
+    assert found.forecast is None, "nothing is left of it, so there is no forecast to give"
 
 
 async def test_an_imported_merge_is_not_a_recent_task(service: UDLService) -> None:
@@ -681,3 +682,131 @@ async def test_all_ignores_a_since(service: UDLService) -> None:
 
     assert isinstance(found, Progress)
     assert found.series[0].day == (TODAY - timedelta(days=10)).date()
+
+
+# ---------------------------------------------------------------------------------------------
+# True progress (45.19): tasks counted beside the points, and a forecast only when there is one
+# ---------------------------------------------------------------------------------------------
+
+
+async def test_a_feature_carries_its_tasks_and_its_unsized_count(service: UDLService) -> None:
+    await TaskRecords(AppRecords(service.db)).save_task(
+        Task(project="udl", feature="26", key="26.11", title="No size yet")
+    )
+
+    found = await service.call("orch_progress", {"project": "udl"})
+
+    assert isinstance(found, Progress)
+    (feature,) = found.features
+    assert (feature.tasks, feature.tasks_merged, feature.unsized) == (7, 5, 1)
+    # (The old numbers keep their meaning: the points of the sized tasks, merged and not.)
+    assert (feature.points, feature.merged) == (8, 5)
+    assert feature.forecast is not None
+    assert feature.forecast.likely > datetime.now(UTC)
+
+
+async def test_a_feature_with_only_unsized_tasks_has_no_forecast(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    await ProjectRecords(records).save_project(Project(name="bare", title="Bare"))
+    await FeatureRecords(records).save_feature(
+        Feature(project="bare", key="1", title="Bare", order=1)
+    )
+    tasks = TaskRecords(records)
+    for number in (1, 2):
+        await tasks.save_task(
+            Task(project="bare", feature="1", key=f"1.{number}", title=f"Unsized {number}")
+        )
+
+    found = await service.call("orch_progress", {"project": "bare"})
+
+    assert isinstance(found, Progress)
+    (feature,) = found.features
+    assert (feature.tasks, feature.tasks_merged, feature.unsized) == (2, 0, 2)
+    assert (feature.points, feature.merged) == (0, 0)
+    assert feature.forecast is None
+    assert found.forecast is None
+
+
+async def test_no_enabled_agent_has_no_forecast(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    agent = await agents.agent("deepseek-a")
+    assert agent is not None
+    await agents.save_agent(agent.model_copy(update={"enabled": False}))
+
+    found = await service.call("orch_progress", {"project": "udl"})
+
+    assert isinstance(found, Progress)
+    assert found.forecast is None
+    (feature,) = found.features
+    assert feature.forecast is None
+
+
+async def test_an_enabled_agent_without_hours_has_no_forecast(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    await ProjectRecords(records).save_project(Project(name="quiet", title="Quiet"))
+    await FeatureRecords(records).save_feature(
+        Feature(project="quiet", key="1", title="Quiet", order=1)
+    )
+    await AgentRecords(records).save_agent(
+        Agent(name="idle", title="idle", runner="fake", model="m")
+    )
+    await TaskRecords(records).save_task(
+        Task(project="quiet", feature="1", key="1.1", title="Waiting", size="M", assignee="idle")
+    )
+
+    found = await service.call("orch_progress", {"project": "quiet"})
+
+    assert isinstance(found, Progress)
+    assert found.forecast is None
+    assert found.features[0].forecast is None
+
+
+async def test_work_assigned_to_a_switched_off_agent_has_no_forecast(
+    service: UDLService,
+) -> None:
+    records = AppRecords(service.db)
+    await AgentRecords(records).save_agent(
+        Agent(name="off", title="off", runner="fake", model="m", enabled=False)
+    )
+    await TaskRecords(records).save_task(
+        Task(project="udl", feature="26", key="26.12", title="Nobody's", size="M", assignee="off")
+    )
+
+    found = await service.call("orch_progress", {"project": "udl"})
+
+    assert isinstance(found, Progress)
+    assert found.forecast is None
+    (feature,) = found.features
+    assert feature.forecast is None
+
+
+async def test_nothing_left_has_no_forecast(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    await ProjectRecords(records).save_project(Project(name="done", title="Done"))
+    await FeatureRecords(records).save_feature(
+        Feature(project="done", key="1", title="Done", order=1)
+    )
+    tasks = TaskRecords(records)
+    task = await tasks.save_task(
+        Task(project="done", feature="1", key="1.1", title="Merged", size="M")
+    )
+    await tasks.import_task(task.model_copy(update={"state": MERGED}))
+
+    found = await service.call("orch_progress", {"project": "done"})
+
+    assert isinstance(found, Progress)
+    assert found.forecast is None
+    assert found.features[0].forecast is None
+
+
+async def test_the_project_forecast_counts_the_tasks_without_a_size(service: UDLService) -> None:
+    await TaskRecords(AppRecords(service.db)).save_task(
+        Task(project="udl", feature="26", key="26.13", title="No size")
+    )
+
+    found = await service.call("orch_progress", {"project": "udl"})
+
+    assert isinstance(found, Progress)
+    assert found.forecast is not None
+    assert found.forecast.unsized == 1

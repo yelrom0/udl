@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { BoardPage } from "./board/board";
 import { InboxPage } from "./inbox/inbox";
+import { ModelActivity } from "./modelActivity";
 import { clearKept, keptCount } from "./stores/kept";
 import { TaskPage } from "./task/task";
 import { fakeCtx } from "./testing/fake";
@@ -110,6 +111,52 @@ describe("a page kept across visits", () => {
 			),
 		).toBeTruthy();
 		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
+		second.unmount();
+	});
+
+	it("a model's page is kept: Board → model → Board draws it at once, without Reading", async () => {
+		const fake = fakeCtx((name) =>
+			name === "orch_model_activity"
+				? {
+						now: [],
+						recent: [
+							{
+								kind: "task",
+								title: "The UI plugin's skeleton",
+								project: "udl",
+								key: "29.2",
+								agent: "",
+								state: "done",
+								start: "2026-12-26T10:00:00Z",
+								end: "2026-12-26T10:05:00Z",
+								turns: 1,
+								tokens: 10,
+								cost: 0,
+							},
+						],
+						total: 1,
+					}
+				: (ANSWERS[name] as never),
+		);
+		const page = (ctx: typeof fake.ctx) => (
+			<ModelActivity
+				ctx={ctx}
+				provider="openrouter"
+				name="deepseek/deepseek-v4.1"
+				kind=""
+				project=""
+				onFilter={() => {}}
+			/>
+		);
+		const first = render(page(fake.ctx));
+		await waitFor(() => expect(screen.getByText("The UI plugin's skeleton")).toBeTruthy());
+		first.unmount();
+		const real = fake.ctx.call;
+		fake.ctx.call = async (name, request) =>
+			name === "orch_list_projects" ? real(name, request) : new Promise(() => {});
+		const second = render(page(fake.ctx));
+		expect(screen.getByText("The UI plugin's skeleton")).toBeTruthy();
+		expect(screen.queryByText("Reading what it worked on…")).toBeNull();
 		second.unmount();
 	});
 

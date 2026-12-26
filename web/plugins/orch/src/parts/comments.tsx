@@ -1,5 +1,5 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { completed, completing, matching } from "../chat/keys";
 import { aboutLabel, subscribeDraft } from "../chatLink";
 import { useKeys } from "../hooks";
@@ -272,7 +272,7 @@ export function Comments({
 		readonly replyTo: string | null;
 	} | null>(null);
 	const box = useRef<HTMLTextAreaElement>(null);
-	const backFrame = useRef<number | null>(null);
+	const [backTo, setBackTo] = useState<number | null>(null);
 	const currentItem = useRef(item);
 	currentItem.current = item;
 	const markedAnswers = useRef<string | null>(null);
@@ -319,26 +319,15 @@ export function Comments({
 			open.current = false;
 		};
 	}, []);
-	const cancelBack = (): void => {
-		if (backFrame.current !== null) {
-			cancelAnimationFrame(backFrame.current);
-			backFrame.current = null;
-		}
-	};
 	const back = (at: number): void => {
-		cancelBack();
-		backFrame.current = requestAnimationFrame(() => {
-			backFrame.current = null;
-			box.current?.focus();
-			box.current?.setSelectionRange(at, at);
-		});
+		setBackTo(at);
 	};
-	useEffect(
-		() => () => {
-			if (backFrame.current !== null) cancelAnimationFrame(backFrame.current);
-		},
-		[],
-	);
+	useLayoutEffect(() => {
+		if (backTo === null) return;
+		box.current?.focus();
+		box.current?.setSelectionRange(backTo, backTo);
+		setBackTo(null);
+	}, [backTo]);
 
 	const applyDraft = useCallback(
 		(draft: LoadedDraft | null): void => {
@@ -483,7 +472,6 @@ export function Comments({
 	}, [asking, offered]);
 
 	const change = (value: string, next: number): void => {
-		cancelBack();
 		setText(value);
 		setCaret(next);
 		setPicking(true);

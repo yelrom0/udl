@@ -146,6 +146,7 @@ from udl.core.operations import (
     APISpec,
     Caller,
     CLISpec,
+    MissingResource,
     Operation,
     OperationHints,
     OperationRegistry,
@@ -261,6 +262,7 @@ from udl.people.operations import (
 from udl.people.policy import Statement
 from udl.people.principals import Principal, browser_caller, current_principal
 from udl.people.records import AccessRule, Group, GroupMember, RoleBinding
+from udl.people.resources import WORKSPACE
 from udl.people.sessions import require_confirmed
 from udl.plugins.ai.models import (
     AIModelList,
@@ -3256,6 +3258,22 @@ async def guard_operation(
     await _check_permission(service, op, statements, request)
 
 
+def all_missing_resources(on: Sequence[str]) -> bool:
+    """Whether every resource in `on` is a missing one; a request naming none is not missing."""
+    return bool(on) and all(isinstance(one, MissingResource) for one in on)
+
+
+def _missing_place(one: str) -> str:
+    """The resource whose visibility decides whether a missing thing is called not_found: a
+    missing task's project, or the workspace for a missing project or agent."""
+    if isinstance(one, MissingResource):
+        return one.place
+    if one.startswith("feature:"):
+        project = one.removeprefix("feature:").split("/", 1)[0]
+        return f"project:{project}"
+    return WORKSPACE
+
+
 async def _check_permission(
     service: UDLService,
     op: Operation,
@@ -3266,7 +3284,13 @@ async def _check_permission(
     (`request` is None) and on its own resource afterwards."""
     if statements is None:
         return
-    from udl.people.grants import allowed_anywhere, ceiling_for, owner_refusal, permitted
+    from udl.people.grants import (
+        ResourceFilter,
+        allowed_anywhere,
+        ceiling_for,
+        owner_refusal,
+        permitted,
+    )
     from udl.people.permissions import required_permission
     from udl.people.policy import ANYWHERE, WORKSPACE, evaluate
     from udl.people.principals import current_principal
@@ -3349,9 +3373,21 @@ async def _check_permission(
         if specific and (
             permission == read_permission or not all(readable(one) for one in specific)
         ):
+            all_missing = all_missing_resources(specific)
+            if op.hints.resource_exists is not None and request is not None:
+                exists = await op.hints.resource_exists(service, request)
+                all_missing = bool(specific) and (not exists or all_missing)
+
+            def sees_place(place: str) -> bool:
+                if place == WORKSPACE:
+                    return allowed_anywhere(statements, read_permission, ceiling=ceiling)
+                return ResourceFilter(statements, read_permission, ceiling=ceiling).may_see(place)
+
+            hidden = not all_missing or not all(sees_place(_missing_place(one)) for one in specific)
             raise DoesNotExist(
                 f"There is nothing called that here ({op.name})",
                 hint="It may not exist, or you may not see it.",
+                hidden=hidden,
             )
         if not own_ok:
             if who is not None and who.is_agent:

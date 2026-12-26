@@ -37,6 +37,14 @@ describe("the session store", () => {
 		expect(session.getState().state).toBe("signed-in");
 	});
 
+	it("asks a route every signed-in person may read, not one gated by a permission", async () => {
+		vi.spyOn(globalThis, "fetch").mockResolvedValue(answer(200, { workspaces: ["default"] }));
+
+		await check();
+
+		expect(vi.mocked(globalThis.fetch).mock.calls[0]?.[0]).toBe("/session/workspaces");
+	});
+
 	it("is signed out when the API asks for the key", async () => {
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(
 			answer(401, { code: "unauthorized", message: "This udl server needs its API key" }),

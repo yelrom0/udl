@@ -37,6 +37,8 @@
 			{ "id": "project", "title": "Project", "place": "start" },
 			{ "id": "bell", "title": "What waits on you" }
 		],
+		"aiModel": ["activity"],
+		"aiModels": ["inUse"],
 		"operationViews": ["orch_list_runners"],
 		"resultViews": ["orch_import_plan"]
 	},

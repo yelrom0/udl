@@ -34,6 +34,7 @@ import { Route as SitesIndexRouteImport } from './routes/sites/index'
 import { Route as SubscriptionsIndexRouteImport } from './routes/subscriptions/index'
 import { Route as PPluginSplatRouteImport } from './routes/p/$plugin/$'
 import { Route as PanelPluginIdRouteImport } from './routes/panel/$plugin/$id'
+import { Route as AiModelsProviderSplatRouteImport } from './routes/ai/models/$provider/$'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -160,6 +161,11 @@ const PanelPluginIdRoute = PanelPluginIdRouteImport.update({
   path: '/panel/$plugin/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AiModelsProviderSplatRoute = AiModelsProviderSplatRouteImport.update({
+  id: '/ai/models/$provider/$',
+  path: '/ai/models/$provider/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -187,6 +193,7 @@ export interface FileRoutesByFullPath {
   '/subscriptions/': typeof SubscriptionsIndexRoute
   '/p/$plugin/$': typeof PPluginSplatRoute
   '/panel/$plugin/$id': typeof PanelPluginIdRoute
+  '/ai/models/$provider/$': typeof AiModelsProviderSplatRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -214,6 +221,7 @@ export interface FileRoutesByTo {
   '/subscriptions': typeof SubscriptionsIndexRoute
   '/p/$plugin/$': typeof PPluginSplatRoute
   '/panel/$plugin/$id': typeof PanelPluginIdRoute
+  '/ai/models/$provider/$': typeof AiModelsProviderSplatRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -242,6 +250,7 @@ export interface FileRoutesById {
   '/subscriptions/': typeof SubscriptionsIndexRoute
   '/p/$plugin/$': typeof PPluginSplatRoute
   '/panel/$plugin/$id': typeof PanelPluginIdRoute
+  '/ai/models/$provider/$': typeof AiModelsProviderSplatRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -271,6 +280,7 @@ export interface FileRouteTypes {
     | '/subscriptions/'
     | '/p/$plugin/$'
     | '/panel/$plugin/$id'
+    | '/ai/models/$provider/$'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -298,6 +308,7 @@ export interface FileRouteTypes {
     | '/subscriptions'
     | '/p/$plugin/$'
     | '/panel/$plugin/$id'
+    | '/ai/models/$provider/$'
   id:
     | '__root__'
     | '/'
@@ -325,6 +336,7 @@ export interface FileRouteTypes {
     | '/subscriptions/'
     | '/p/$plugin/$'
     | '/panel/$plugin/$id'
+    | '/ai/models/$provider/$'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -353,6 +365,7 @@ export interface RootRouteChildren {
   SubscriptionsIndexRoute: typeof SubscriptionsIndexRoute
   PPluginSplatRoute: typeof PPluginSplatRoute
   PanelPluginIdRoute: typeof PanelPluginIdRoute
+  AiModelsProviderSplatRoute: typeof AiModelsProviderSplatRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -532,6 +545,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PanelPluginIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/ai/models/$provider/$': {
+      id: '/ai/models/$provider/$'
+      path: '/ai/models/$provider/$'
+      fullPath: '/ai/models/$provider/$'
+      preLoaderRoute: typeof AiModelsProviderSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -561,6 +581,7 @@ const rootRouteChildren: RootRouteChildren = {
   SubscriptionsIndexRoute: SubscriptionsIndexRoute,
   PPluginSplatRoute: PPluginSplatRoute,
   PanelPluginIdRoute: PanelPluginIdRoute,
+  AiModelsProviderSplatRoute: AiModelsProviderSplatRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

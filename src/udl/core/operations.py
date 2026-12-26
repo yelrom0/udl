@@ -356,6 +356,21 @@ def host_resource(request: BaseModel) -> str:
     return f"host:{name}" if isinstance(name, str) and name else "workspace"
 
 
+class MissingResource(str):
+    """A resource whose named thing was looked up and is not there (a str, so it is still a
+    resource: the permission check lets the operation answer a plain not found).
+
+    `place` is the resource whose visibility decides whether the caller may be told the thing
+    is missing: a missing task's place is its project, and a missing project's is the workspace."""
+
+    place: str
+
+    def __new__(cls, value: str, *, place: str | None = None) -> Self:
+        instance = super().__new__(cls, value)
+        instance.place = value if place is None else place
+        return instance
+
+
 @dataclass(frozen=True)
 class Touches:
     """The resources a request touches, for the permission check.
@@ -423,6 +438,11 @@ class OperationHints(BaseModel):
     ) = Field(default=None, exclude=True)
     """What a request touches when finding it needs the service (e.g. a session's project and
     agent, a task's feature, a question's task)."""
+    resource_exists: Callable[[PermissionService, BaseModel], Awaitable[bool]] | None = Field(
+        default=None, exclude=True
+    )
+    """Whether the resource a request names is there, asked only when the permission check is
+    about to answer "nothing called that here" (so an allowed call reads nothing extra)."""
 
 
 @dataclass(frozen=True)

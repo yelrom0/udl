@@ -3062,6 +3062,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/model_activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * One model's activity: the open tasks of agents whose current model it is (`now`), and
+         * @description One model's activity: the open tasks of agents whose current model it is (`now`), and
+         *     the recent tasks, chats and comment answers that used it, newest first. Never a
+         *     transcript, a prompt or an answer: only each row's title and its link.
+         */
+        post: operations["orch_model_activity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/models_in_use": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The models in use: every model with an activity row or an agent on it, how many open
+         * @description The models in use: every model with an activity row or an agent on it, how many open
+         *     tasks run on it now, and when it was last used.
+         */
+        post: operations["orch_models_in_use"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/move_task": {
         parameters: {
             query?: never;
@@ -5321,6 +5364,8 @@ export interface components {
             /** @description The project they are of. */
             project: components["schemas"]["Name"];
         };
+        /** @enum {string} */
+        ActivityKind: "task" | "chat" | "comment";
         /**
          * AddLinkRequest
          * @description Linking something to a feature or a task (a question and an action come with 28.x).
@@ -6358,7 +6403,7 @@ export interface components {
          * @description What came of the call.
          * @enum {string}
          */
-        AuditOutcome: "ok" | "refused" | "failed";
+        AuditOutcome: "ok" | "refused" | "not_found" | "failed";
         /**
          * AuditRecordSettings
          * @description The [audit.record] table: choices set in the config file, beating the stored ones.
@@ -8200,10 +8245,10 @@ export interface components {
         };
         /**
          * FeatureProgress
-         * @description One feature's points, and when it is forecast to be done.
+         * @description One feature's tasks and points, and when it is forecast to be done.
          */
         FeatureProgress: {
-            /** @description When what is left of it is done (None: nothing sized is left). */
+            /** @description When what is left of it is done (None: nothing sized is left, or nobody works on it). */
             forecast?: components["schemas"]["ForecastInfo"] | null;
             /**
              * Key
@@ -8221,10 +8266,28 @@ export interface components {
              */
             points: number;
             /**
+             * Tasks
+             * @description How many tasks it has (cancelled ones not counted).
+             * @default 0
+             */
+            tasks: number;
+            /**
+             * Tasks Merged
+             * @description How many of its tasks are merged or done.
+             * @default 0
+             */
+            tasks_merged: number;
+            /**
              * Title
              * @description What it is called.
              */
             title: string;
+            /**
+             * Unsized
+             * @description How many of its tasks have no size yet.
+             * @default 0
+             */
+            unsized: number;
         };
         /** @enum {string} */
         FeatureStatus: "planned" | "active" | "done" | "parked";
@@ -11769,6 +11832,168 @@ export interface components {
          */
         Misfire: "skip" | "once";
         /**
+         * ModelActivity
+         * @description What is running on a model now, and the recent history that used it.
+         */
+        ModelActivity: {
+            /**
+             * Limit
+             * @description How many recent rows one page holds.
+             * @default 50
+             */
+            limit: number;
+            /**
+             * Now
+             * @description The open tasks of agents whose current model it is.
+             */
+            now?: components["schemas"]["ModelActivityRow"][];
+            /**
+             * Offset
+             * @description How many recent rows were skipped.
+             * @default 0
+             */
+            offset: number;
+            /**
+             * Recent
+             * @description Recent tasks, chats and comment answers that used it, newest first.
+             */
+            recent?: components["schemas"]["ModelActivityRow"][];
+            /**
+             * Total
+             * @description How many recent rows match the filters (before limit and offset).
+             * @default 0
+             */
+            total: number;
+        };
+        /**
+         * ModelActivityRequest
+         * @description One model's activity: what runs on it now, and the recent history that used it.
+         */
+        ModelActivityRequest: {
+            /** @description Only rows of this kind (None: all three). */
+            kind?: components["schemas"]["ActivityKind"] | null;
+            /**
+             * Limit
+             * @description How many recent rows to answer (default 50).
+             * @default 50
+             */
+            limit: number;
+            /**
+             * Model
+             * @description The model: its id (`openrouter/deepseek/x`) or its name with `provider`.
+             */
+            model: string;
+            /**
+             * Offset
+             * @description How many recent rows to skip.
+             * @default 0
+             */
+            offset: number;
+            /** @description Only rows of this project (None: every project the caller may read). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Provider
+             * @description Its provider, when the model is given as the provider's own name (`deepseek/x`).
+             */
+            provider?: string | null;
+            /**
+             * Since
+             * @description Only rows that ended (or started) at or after this time.
+             */
+            since?: string | null;
+        };
+        /**
+         * ModelActivityRow
+         * @description One task, chat or comment answer that used a model.
+         */
+        ModelActivityRow: {
+            /**
+             * Agent
+             * @description The agent that ran on the model, or the person a chat belongs to.
+             * @default
+             */
+            agent: string;
+            /**
+             * Cost
+             * @description What it cost, when known.
+             */
+            cost?: string | null;
+            /**
+             * End
+             * @description When it ended, when it has.
+             */
+            end?: string | null;
+            /**
+             * Key
+             * @description Its key: a task's key, a chat's id, or a comment's item key.
+             */
+            key: string;
+            /** @description What it is. */
+            kind: components["schemas"]["ActivityKind"];
+            /**
+             * Project
+             * @description The project it belongs to (empty for a chat).
+             * @default
+             */
+            project: string;
+            /**
+             * Start
+             * @description When it started.
+             */
+            start?: string | null;
+            /**
+             * State
+             * @description Where it is (a task's open state or a session's, or a chat's state).
+             * @default
+             */
+            state: string;
+            /**
+             * Title
+             * @description Its title (a task's title, a chat's title, or a comment's item).
+             * @default
+             */
+            title: string;
+            /**
+             * Tokens
+             * @description Tokens it sent and received together, when known.
+             * @default 0
+             */
+            tokens: number;
+            /**
+             * Turns
+             * @description How many turns it had.
+             * @default 0
+             */
+            turns: number;
+        };
+        /**
+         * ModelInUse
+         * @description One model with activity or an agent on it.
+         */
+        ModelInUse: {
+            /**
+             * Last Used
+             * @description When it was last used, when there is a row for it.
+             */
+            last_used?: string | null;
+            /**
+             * Name
+             * @description Its name within the provider.
+             */
+            name: string;
+            /**
+             * Provider
+             * @description Its provider (empty when the model id has no prefix).
+             */
+            provider: string;
+            /**
+             * Running
+             * @description How many open tasks are on it now.
+             * @default 0
+             */
+            running: number;
+        };
+        /**
          * ModelOutageShape
          * @description One model an agent cannot use now (44.1): what is out, and when it may be back.
          */
@@ -11826,6 +12051,17 @@ export interface components {
              * @description How many merged, sized tasks it is learned from.
              */
             tasks: number;
+        };
+        /**
+         * ModelsInUse
+         * @description Every model with a row or an agent on it, by provider and name.
+         */
+        ModelsInUse: {
+            /**
+             * Models
+             * @description The models, in a stable order.
+             */
+            models?: components["schemas"]["ModelInUse"][];
         };
         /**
          * MoveTaskRequest
@@ -12633,8 +12869,8 @@ export interface components {
              * @description Each feature's points and its own forecast.
              */
             features?: components["schemas"]["FeatureProgress"][];
-            /** @description When the open, sized work is done. */
-            forecast: components["schemas"]["ForecastInfo"];
+            /** @description When the open, sized work is done (None: nothing is left, or nobody works on it). */
+            forecast?: components["schemas"]["ForecastInfo"] | null;
             /**
              * Merged
              * @description The points merged, all of them (not only those the series' days hold).
@@ -17502,8 +17738,9 @@ export interface components {
         };
         /**
          * Totals
-         * @description What a feature's or a project's tasks come to, in points (26.8): the tasks nobody is
-         *     going to do (cancelled) are not counted, and the ones without a size are counted instead.
+         * @description What a feature's or a project's tasks come to, in points (26.8) and in tasks (45.19): the
+         *     tasks nobody is going to do (cancelled) are not counted, and the ones without a size are
+         *     counted instead.
          */
         Totals: {
             /**
@@ -17524,6 +17761,18 @@ export interface components {
              * @default 0
              */
             points_ready: number;
+            /**
+             * Tasks
+             * @description How many tasks it has (cancelled ones not counted).
+             * @default 0
+             */
+            tasks: number;
+            /**
+             * Tasks Merged
+             * @description How many of its tasks are merged or done.
+             * @default 0
+             */
+            tasks_merged: number;
             /**
              * Unsized
              * @description How many of its tasks have no size yet.
@@ -29965,6 +30214,149 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_model_activity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelActivityRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelActivity"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_models_in_use: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelsInUse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
                 };
             };
             /** @description Service Unavailable */

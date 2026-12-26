@@ -19,7 +19,7 @@ import hashlib
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatch
 from glob import escape as escape_glob
@@ -38,6 +38,7 @@ from udl.core.contracts import PermissionService
 from udl.core.models import Deleted
 from udl.core.operations import (
     CLISpec,
+    MissingResource,
     Operation,
     OperationHints,
     Touches,
@@ -85,6 +86,7 @@ from udl.plugins.apps.orch import gate_jobs as gates_jobs
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
 from udl.plugins.apps.orch import merge as merged
+from udl.plugins.apps.orch import model_activity as models_seen
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
@@ -271,7 +273,13 @@ from udl.plugins.apps.orch.models import (
     MergeRow,
     MergerState,
     Message,
+    ModelActivity,
+    ModelActivityRequest,
+    ModelActivityRow,
+    ModelInUse,
     ModelOutageShape,
+    ModelsInUse,
+    ModelsInUseRequest,
     MoveTaskRequest,
     MyTaskNote,
     MyTaskRequest,
@@ -733,6 +741,33 @@ async def _visibility_for(
     return _Visibility(False, statements, visible, read_filter)
 
 
+def _session_task_shown(
+    session: stored.AgentSession,
+    by_task: dict[tuple[str, str], stored.Task],
+    visibility: _Visibility,
+) -> tuple[str, str] | None:
+    """The project and title of the task a session names, as this caller may see it. A session
+    with a project is checked on that project; one without a project finds its task by key only
+    when the key is in one project the caller may read, and only a full reader sees a key that
+    is ambiguous or in no task at all (then the key is the title, never a guessed one)."""
+    if session.project:
+        if not visibility.reads(session.project):
+            return None
+        task = by_task.get((session.project, session.task))
+        if task is not None and not visibility.reads_task(task):
+            return None
+        return session.project, task.title if task is not None else session.task
+    matches = [task for (_, key), task in by_task.items() if key == session.task]
+    if len(matches) == 1:
+        task = matches[0]
+        if not visibility.reads(task.project):
+            return None
+        return task.project, task.title
+    if not visibility.full:
+        return None
+    return "", session.task
+
+
 def _visibility_from(read: ResourceFilter, projects: Sequence[stored.Project]) -> _Visibility:
     """The visibility the already-built `read` filter gives over `projects`: one rights read
     for a list, not one per helper."""
@@ -954,6 +989,13 @@ async def _resolve_project(service: PermissionService, project: object) -> str |
     return projects[0].name if len(projects) == 1 else None
 
 
+async def _project_exists(service: PermissionService, name: str) -> bool:
+    found = await AppRecords(service.db).list(
+        stored.Project, RecordQuery(where={"name": name}, limit=1)
+    )
+    return bool(found)
+
+
 async def _project_resource(service: PermissionService, request: BaseModel) -> str:
     """A request with a `project` field: that project; left empty, the caller's only project;
     else the workspace."""
@@ -961,10 +1003,28 @@ async def _project_resource(service: PermissionService, request: BaseModel) -> s
     return f"project:{name}" if name else WORKSPACE
 
 
+async def _project_resource_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the project a `_project_resource` request names is there."""
+    name = await _resolve_project(service, getattr(request, "project", None))
+    return not name or await _project_exists(service, name)
+
+
 async def _named_project_resource(service: PermissionService, request: BaseModel) -> str:
     """A project named by the request (`get_project`, `delete_project`)."""
     name = getattr(request, "name", None)
     return f"project:{name}" if isinstance(name, str) and name else WORKSPACE
+
+
+async def _named_project_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the project a `_named_project_resource` request names is there."""
+    name = getattr(request, "name", None)
+    return not (isinstance(name, str) and name) or await _project_exists(service, name)
+
+
+async def _request_project_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether a request's own `project` field names a project that is there."""
+    name = getattr(request, "project", None)
+    return not (isinstance(name, str) and name) or await _project_exists(service, name)
 
 
 async def _set_project_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1031,7 +1091,7 @@ async def _task_resource_for(service: PermissionService, project: object, key: o
         task = await _task_lookup(service, name, key)
         if task is not None:
             return _task_resource_of(task)
-    return f"project:{name}"
+    return MissingResource(f"project:{name}")
 
 
 async def _key_task_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1055,6 +1115,24 @@ async def _feature_resource_for(service: PermissionService, project: object, key
     if isinstance(key, str) and key:
         return f"feature:{name}/{key}"
     return f"project:{name}"
+
+
+async def _feature_exists_for(service: PermissionService, project: object, key: object) -> bool:
+    """Whether the feature a `project` and `key` name is there."""
+    name = await _resolve_project(service, project)
+    if not name or not isinstance(key, str) or not key:
+        return True
+    found = await AppRecords(service.db).list(
+        stored.Feature, RecordQuery(where={"project": name, "key": key}, limit=1)
+    )
+    return bool(found)
+
+
+async def _feature_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the feature a request's `project` and `key` name is there."""
+    return await _feature_exists_for(
+        service, getattr(request, "project", None), getattr(request, "key", None)
+    )
 
 
 async def _feature_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1098,7 +1176,9 @@ async def _question_resource_for(service: PermissionService, project: object, ke
         found = await AppRecords(service.db).list(
             stored.Question, RecordQuery(where={"project": name, "key": key}, limit=1)
         )
-        if found and found[0].task:
+        if not found:
+            return MissingResource(f"project:{name}")
+        if found[0].task:
             return await _task_resource_for(service, name, found[0].task)
     return f"project:{name}"
 
@@ -1125,11 +1205,12 @@ async def _action_resource_for(service: PermissionService, project: object, key:
         found = await AppRecords(service.db).list(
             stored.HumanAction, RecordQuery(where={"project": name, "key": key}, limit=1)
         )
-        if found:
-            action = found[0]
-            task = action.task or action.after
-            if task:
-                return await _task_resource_for(service, name, task)
+        if not found:
+            return MissingResource(f"project:{name}")
+        action = found[0]
+        task = action.task or action.after
+        if task:
+            return await _task_resource_for(service, name, task)
     return f"project:{name}"
 
 
@@ -1215,6 +1296,28 @@ async def _agent_resource(service: PermissionService, request: BaseModel) -> str
 
 async def _named_agent_resource(service: PermissionService, request: BaseModel) -> str:
     return _agent_name_resource(request, "name")
+
+
+async def _agent_name_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the agent a request's `name` field names is there."""
+    name = getattr(request, "name", None)
+    if not isinstance(name, str) or not name or name.startswith("user:"):
+        return True
+    found = await AppRecords(service.db).list(
+        stored.Agent, RecordQuery(where={"name": name}, limit=1)
+    )
+    return bool(found)
+
+
+async def _agent_field_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the agent a request's `agent` field names is there."""
+    name = getattr(request, "agent", None)
+    if not isinstance(name, str) or not name or name.startswith("user:"):
+        return True
+    found = await AppRecords(service.db).list(
+        stored.Agent, RecordQuery(where={"name": name}, limit=1)
+    )
+    return bool(found)
 
 
 async def _host_field_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1312,6 +1415,14 @@ async def _list_tasks_resource(service: PermissionService, request: BaseModel) -
     if isinstance(feature, str) and feature:
         return await _feature_resource_for(service, getattr(request, "project", None), feature)
     return await _project_resource(service, request)
+
+
+async def _list_tasks_exists(service: PermissionService, request: BaseModel) -> bool:
+    """Whether the feature or project a task list names is there."""
+    feature = getattr(request, "feature", None)
+    if isinstance(feature, str) and feature:
+        return await _feature_exists_for(service, getattr(request, "project", None), feature)
+    return await _project_resource_exists(service, request)
 
 
 async def _list_questions_resource(service: PermissionService, request: BaseModel) -> str:
@@ -1529,6 +1640,8 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "waiting": _anywhere_resource,
     "search": _filtered_project_resource,
     "list_agents": _filtered_project_resource,
+    "model_activity": _filtered_project_resource,
+    "models_in_use": _anywhere_resource,
     "list_projects": _anywhere_resource,
     "find_links": _anywhere_resource,
     **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
@@ -1567,6 +1680,37 @@ def _orch_resource(name: str) -> ResourceRule:
             f"The orch operation {name} has no resource rule",
             hint="Add it to ORCH_RESOURCES so the permission check knows what it touches.",
         ) from None
+
+
+type ResourceExists = Callable[[PermissionService, BaseModel], Awaitable[bool]]
+
+
+def _orch_exists(name: str) -> ResourceExists | None:
+    """How to ask whether the resource `name` names is there, only when the permission check
+    refuses (None when the resolver looked it up already)."""
+    rule = ORCH_RESOURCES[name]
+    if rule is _project_resource:
+        return _project_resource_exists
+    if rule is _named_project_resource:
+        return _named_project_exists
+    if rule is _feature_resource:
+        return _feature_exists
+    if rule is _list_tasks_resource:
+        return _list_tasks_exists
+    if rule is _agent_resource:
+        return _agent_field_exists
+    if rule is _named_agent_resource:
+        return _agent_name_exists
+    if rule is _filtered_project_resource:
+        return _request_project_exists
+    if rule in (
+        _project_and_agent_resource,
+        _project_and_account_resource,
+        _promote_resource,
+        _reorder_queue_resource,
+    ):
+        return _project_resource_exists
+    return None
 
 
 def _replace_request_guards(
@@ -2296,6 +2440,29 @@ class Orch(AppPlugin[OrchSettings]):
                 cli=CLISpec(path=_AGENTS, options={"project": "--project"}),
             ),
             cls.operation(
+                "models_in_use",
+                title="The models in use",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=("orch", "models")),
+            ),
+            cls.operation(
+                "model_activity",
+                title="One model's activity",
+                hints=OperationHints(read_only=True, filters_itself=True),
+                cli=CLISpec(
+                    path=("orch", "models", "show"),
+                    arguments=("model",),
+                    options={
+                        "provider": "--provider",
+                        "project": "--project",
+                        "kind": "--kind",
+                        "since": "--since",
+                        "limit": "--limit",
+                        "offset": "--offset",
+                    },
+                ),
+            ),
+            cls.operation(
                 "usage",
                 title="What each agent has left",
                 # (Not read-only: a crossing publishes an event and may raise a To action (27.15).)
@@ -2441,6 +2608,7 @@ class Orch(AppPlugin[OrchSettings]):
                 hints=op.hints.model_copy(
                     update={
                         "resource_async": _orch_resource(op.name),
+                        "resource_exists": _orch_exists(op.name),
                         "narrow": _narrow_for(op),
                     }
                 ),
@@ -2573,11 +2741,19 @@ class Orch(AppPlugin[OrchSettings]):
         that work `project`, or the caller's projects; a guest sees only theirs)."""
         service = self._permission_service()
         read = await self._read_filter()
-        if request.project is not None and not read.may_see(f"project:{request.project}"):
-            raise DoesNotExist(
-                f"There is no project called {request.project!r}",
-                hint="List the projects you may read.",
-            )
+        if request.project is not None:
+            project = await stored.ProjectRecords(self.records).project(request.project)
+            if project is None:
+                raise DoesNotExist(
+                    f"There is no project called {request.project!r}",
+                    hint="List the projects you may read.",
+                )
+            if not read.may_see(f"project:{request.project}"):
+                raise DoesNotExist(
+                    f"There is no project called {request.project!r}",
+                    hint="List the projects you may read.",
+                    hidden=True,
+                )
         visibility = await _visibility_for(service)
         full = visibility.full
         statements = visibility.statements
@@ -2649,6 +2825,567 @@ class Orch(AppPlugin[OrchSettings]):
         can_admin = await self._caller_is_free_maker()
         return Agents(items=items, note=note, can_make=can_make, can_admin=can_admin)
 
+    async def models_in_use(self, request: ModelsInUseRequest) -> ModelsInUse:
+        """The models in use: every model with an activity row or an agent on it, how many open
+        tasks run on it now, and when it was last used."""
+        service = self._permission_service()
+        visibility = await _visibility_for(service)
+        newest = 50
+        sessions = await self.records.list(stored.AgentSession, RecordQuery(limit=newest))
+        chats = await self.records.list(stored.Chat, RecordQuery(limit=newest))
+        active = await self.records.list(
+            stored.AgentSession,
+            RecordQuery(among={"state": frozenset(stored.UNENDED_SESSION_STATES)}),
+        )
+        tasks = await self.records.list(stored.Task, RecordQuery(where={"state": IN_PROGRESS}))
+        agents = await stored.AgentRecords(self.records).agents()
+        who = _caller()
+        keys = {one.task for one in sessions if one.task}
+        named = (
+            await self.records.list(stored.Task, RecordQuery(among={"key": frozenset(keys)}))
+            if keys
+            else []
+        )
+        by_task = {(one.project, one.key): one for one in named}
+
+        running: dict[models_seen.ModelRef, int] = {}
+        last_used: dict[models_seen.ModelRef, datetime] = {}
+        window_refs: set[models_seen.ModelRef] = set()
+
+        def touch(ref: models_seen.ModelRef, when: datetime | None = None) -> None:
+            running.setdefault(ref, 0)
+            last = last_used.get(ref)
+            if when is not None and (last is None or when > last):
+                last_used[ref] = when
+
+        for session in sessions:
+            if _session_task_shown(session, by_task, visibility) is None:
+                continue
+            for value in (session.model, session.switched_from):
+                if value:
+                    ref = models_seen.model_ref(value)
+                    window_refs.add(ref)
+                    touch(ref, session.updated_at)
+        for chat in chats:
+            if not _chat_visible(chat, who) or not chat.model:
+                continue
+            ref = models_seen.chat_ref(chat.model, chat.provider)
+            window_refs.add(ref)
+            touch(ref, chat.updated_at)
+
+        by_agent: dict[str, list[stored.AgentSession]] = {}
+        for session in active:
+            by_agent.setdefault(session.agent, []).append(session)
+        sessions_of = stored.SessionRecords(self.records)
+        missing: set[str] = set()
+        for agent in sorted(agents, key=lambda one: one.name):
+            if (
+                not visibility.full
+                and agent.projects
+                and not (visibility.projects & set(agent.projects))
+            ):
+                continue
+            own = sorted(by_agent.get(agent.name, []), key=lambda one: one.created_at, reverse=True)
+            current = sessions_of.current_or_waiting_in(own)
+            model = current.model if current is not None and current.model else agent.model
+            if agent.model:
+                ref_agent = models_seen.model_ref(agent.model)
+                touch(ref_agent)
+                if ref_agent not in window_refs:
+                    missing.add(agent.model)
+            if model:
+                ref_model = models_seen.model_ref(model)
+                touch(ref_model)
+                if current is not None:
+                    touch(ref_model, current.updated_at)
+            if not model:
+                continue
+            ref = models_seen.model_ref(model)
+            assigned = [
+                one
+                for one in tasks
+                if one.assignee == agent.name
+                and one.state == IN_PROGRESS
+                and (not one.project or visibility.reads(one.project))
+                and visibility.reads_task(one)
+            ]
+            if assigned:
+                running[ref] = running.get(ref, 0) + len(assigned)
+
+        known_keys = set(keys)
+        for value in sorted(missing):
+            ref = models_seen.model_ref(value)
+            found_sessions: list[stored.AgentSession] = []
+            for field in ("model", "switched_from"):
+                found_sessions.extend(
+                    await self.records.list(
+                        stored.AgentSession, RecordQuery(where={field: value}, limit=50)
+                    )
+                )
+            new_keys = {one.task for one in found_sessions if one.task} - known_keys
+            if new_keys:
+                named_more = await self.records.list(
+                    stored.Task, RecordQuery(among={"key": frozenset(new_keys)})
+                )
+                known_keys.update(new_keys)
+                for task in named_more:
+                    by_task[(task.project, task.key)] = task
+            for session in found_sessions:
+                if _session_task_shown(session, by_task, visibility) is not None:
+                    touch(ref, session.updated_at)
+            chat_queries = [RecordQuery(where={"model": value}, limit=50)]
+            if (ref.name, ref.provider) != (value, ""):
+                chat_queries.append(
+                    RecordQuery(where={"model": ref.name, "provider": ref.provider}, limit=50)
+                )
+            for query in chat_queries:
+                for chat in await self.records.list(stored.Chat, query):
+                    if (
+                        _chat_visible(chat, who)
+                        and chat.model
+                        and models_seen.chat_ref(chat.model, chat.provider) == ref
+                    ):
+                        touch(ref, chat.updated_at)
+
+        rows = [
+            ModelInUse(
+                provider=ref.provider,
+                name=ref.name,
+                running=running.get(ref, 0),
+                last_used=last_used.get(ref),
+            )
+            for ref in sorted(running, key=lambda one: (one.provider, one.name))
+        ]
+        return ModelsInUse(models=rows)
+
+    async def model_activity(self, request: ModelActivityRequest) -> ModelActivity:
+        """One model's activity: the open tasks of agents whose current model it is (`now`), and
+        the recent tasks, chats and comment answers that used it, newest first. Never a
+        transcript, a prompt or an answer: only each row's title and its link."""
+        service = self._permission_service()
+        if request.project is not None:
+            await self._project_for_read(request.project, await self._read_filter())
+        visibility = await _visibility_for(service)
+        ref = models_seen.model_ref(request.model, request.provider)
+        model_key = f"{ref.provider}/{ref.name}" if ref.provider else ref.name
+        agents = await stored.AgentRecords(self.records).agents()
+        tasks_in_progress = await self.records.list(
+            stored.Task, RecordQuery(where={"state": IN_PROGRESS})
+        )
+        active = await self.records.list(
+            stored.AgentSession,
+            RecordQuery(among={"state": frozenset(stored.UNENDED_SESSION_STATES)}),
+        )
+        who = _caller()
+        in_progress_by_key = {(one.project, one.key): one for one in tasks_in_progress}
+
+        def visible_task(task: stored.Task) -> bool:
+            if request.project is not None and task.project != request.project:
+                return False
+            if task.project and not visibility.reads(task.project):
+                return False
+            return visibility.reads_task(task)
+
+        by_agent: dict[str, list[stored.AgentSession]] = {}
+        for session in active:
+            by_agent.setdefault(session.agent, []).append(session)
+        sessions_of = stored.SessionRecords(self.records)
+        now_rows: list[ModelActivityRow] = []
+        now_keys: set[tuple[str, str]] = set()
+        if request.kind in (None, "task"):
+            for agent in sorted(agents, key=lambda one: one.name):
+                if (
+                    not visibility.full
+                    and agent.projects
+                    and not (visibility.projects & set(agent.projects))
+                ):
+                    continue
+                own = sorted(
+                    by_agent.get(agent.name, []), key=lambda one: one.created_at, reverse=True
+                )
+                current = sessions_of.current_or_waiting_in(own)
+                model = current.model if current is not None and current.model else agent.model
+                if not model or models_seen.model_ref(model) != ref:
+                    continue
+                assigned = [
+                    one
+                    for one in tasks_in_progress
+                    if one.assignee == agent.name and one.state == IN_PROGRESS and visible_task(one)
+                ]
+                assigned_keys = frozenset(one.key for one in assigned)
+                found_sessions = (
+                    await self.records.list(
+                        stored.AgentSession,
+                        RecordQuery(
+                            where={"agent": agent.name},
+                            among={"task": assigned_keys},
+                        ),
+                    )
+                    if assigned_keys
+                    else []
+                )
+                open_sessions: dict[tuple[str, str], stored.AgentSession] = {}
+                match_sessions: dict[tuple[str, str], stored.AgentSession] = {}
+                for task in assigned:
+                    matching_sessions = [
+                        one
+                        for one in found_sessions
+                        if one.task == task.key and one.project in (task.project, "")
+                    ]
+                    opened = next(
+                        (
+                            one
+                            for one in matching_sessions
+                            if one.state in stored.UNENDED_SESSION_STATES
+                        ),
+                        None,
+                    )
+                    if opened is not None:
+                        open_sessions[(task.project, task.key)] = opened
+                    matched = next(
+                        (one for one in matching_sessions if one.state is not SessionState.ENDED),
+                        None,
+                    )
+                    if matched is None and matching_sessions:
+                        matched = matching_sessions[0]
+                    if matched is not None:
+                        match_sessions[(task.project, task.key)] = matched
+                for open_task in await self._open_tasks(
+                    agent, assigned, sessions_by_task=open_sessions
+                ):
+                    task = in_progress_by_key.get((open_task.project, open_task.key))
+                    if task is None or not visible_task(task):
+                        continue
+                    now_keys.add((open_task.project, open_task.key))
+                    match = match_sessions.get((open_task.project, open_task.key))
+                    now_rows.append(
+                        ModelActivityRow(
+                            kind="task",
+                            title=task.title,
+                            project=open_task.project,
+                            key=open_task.key,
+                            agent=agent.name,
+                            state=open_task.state,
+                            start=open_task.since,
+                            turns=match.turns if match is not None else 0,
+                            tokens=(match.tokens_in + match.tokens_out if match is not None else 0),
+                            cost=match.cost if match is not None else None,
+                        )
+                    )
+
+        needed = request.offset + request.limit
+        page_size = max(needed, 50)
+        item_cache: dict[tuple[OwnerKind, str, str], tuple[str, bool] | None] = {}
+
+        def project_ok(project: str) -> bool:
+            if visibility.full:
+                return True
+            if visibility.read_filter is not None:
+                return visibility.read_filter.allows(f"project:{project}")
+            return visibility.reads(project)
+
+        async def task_resource_ok(project: str, key: str) -> bool:
+            task = await stored.TaskRecords(self.records).task(project, key)
+            if task is None:
+                return project_ok(project)
+            if visibility.full:
+                return True
+            if visibility.read_filter is not None:
+                return visibility.read_filter.allows(_task_resource_of(task))
+            return visibility.reads(project)
+
+        async def shown_item(run: stored.MentionRun) -> tuple[str, bool] | None:
+            cache_key = (run.owner_kind, run.project, run.owner_key)
+            if cache_key not in item_cache:
+                found: tuple[str, bool] | None = None
+                if run.owner_kind is OwnerKind.TASK:
+                    task = await stored.TaskRecords(self.records).task(run.project, run.owner_key)
+                    if task is not None:
+                        found = (task.title, visibility.reads_task(task))
+                elif run.owner_kind is OwnerKind.FEATURE:
+                    feature = await stored.FeatureRecords(self.records).feature(
+                        run.project, run.owner_key
+                    )
+                    if feature is not None:
+                        allowed = visibility.full or (
+                            visibility.read_filter.may_see(
+                                _feature_resource_of(run.project, run.owner_key)
+                            )
+                            if visibility.read_filter is not None
+                            else visibility.reads(run.project)
+                        )
+                        found = (feature.title, allowed)
+                elif run.owner_kind is OwnerKind.QUESTION:
+                    question = await stored.QuestionRecords(self.records).question(
+                        run.project, run.owner_key
+                    )
+                    if question is not None:
+                        allowed = (
+                            await task_resource_ok(run.project, question.task)
+                            if question.task
+                            else project_ok(run.project)
+                        )
+                        found = (question.title, allowed)
+                elif run.owner_kind is OwnerKind.ACTION:
+                    action = await acted.ActionRecords(self.records).action(
+                        run.project, run.owner_key
+                    )
+                    if action is not None:
+                        key = action.task or action.after
+                        allowed = (
+                            await task_resource_ok(run.project, key)
+                            if key
+                            else project_ok(run.project)
+                        )
+                        found = (action.title, allowed)
+                item_cache[cache_key] = found
+            return item_cache[cache_key]
+
+        by_task: dict[tuple[str, str], stored.Task] = {}
+        known_keys: set[str] = set()
+        candidates: list[tuple[datetime, ModelActivityRow]] = []
+        source_exhausted = {
+            "model": request.kind not in (None, "task"),
+            "switched": request.kind not in (None, "task"),
+            "chats": request.kind not in (None, "chat") or request.project is not None,
+            "provider_chats": (
+                request.kind not in (None, "chat")
+                or request.project is not None
+                or ref.provider == ""
+            ),
+            "mentions": request.kind not in (None, "comment"),
+        }
+        offsets = dict.fromkeys(source_exhausted, 0)
+        visible_counts = dict.fromkeys(source_exhausted, 0)
+
+        def add_row(created_at: datetime, row: ModelActivityRow) -> bool:
+            if request.since is not None:
+                when = row.end or row.start
+                if when is None or when < request.since:
+                    return False
+            candidates.append((created_at, row))
+            return True
+
+        async def read_sessions(
+            name: str, field: str, value_of: Callable[[stored.AgentSession], str]
+        ) -> None:
+            page = await self.records.list(
+                stored.AgentSession,
+                RecordQuery(
+                    where={field: model_key},
+                    limit=page_size,
+                    offset=offsets[name],
+                ),
+            )
+            if len(page) < page_size:
+                source_exhausted[name] = True
+            offsets[name] += len(page)
+            new_keys = {one.task for one in page if one.task} - known_keys
+            if new_keys:
+                named = await self.records.list(
+                    stored.Task, RecordQuery(among={"key": frozenset(new_keys)})
+                )
+                known_keys.update(new_keys)
+                for task in named:
+                    by_task[(task.project, task.key)] = task
+            for session in page:
+                shown = _session_task_shown(session, by_task, visibility)
+                if shown is None:
+                    continue
+                shown_project, shown_title = shown
+                if request.project is not None and shown_project != request.project:
+                    continue
+                if (shown_project, session.task) in now_keys:
+                    continue
+                value = value_of(session)
+                if not value or models_seen.model_ref(value) != ref:
+                    continue
+                ended = session.state in (
+                    SessionState.ENDED,
+                    SessionState.FAILED,
+                    SessionState.LIMITED,
+                )
+                end = (
+                    (session.switched_at or session.updated_at)
+                    if name == "switched"
+                    else (session.updated_at if ended else None)
+                )
+                row = ModelActivityRow(
+                    kind="task",
+                    title=shown_title,
+                    project=shown_project,
+                    key=session.task,
+                    agent=session.agent,
+                    state=session.state.value,
+                    start=session.created_at,
+                    end=end,
+                    turns=session.turns,
+                    tokens=session.tokens_in + session.tokens_out,
+                    cost=session.cost,
+                )
+                if add_row(session.created_at, row):
+                    visible_counts[name] += 1
+
+        def chat_row(chat: stored.Chat) -> ModelActivityRow | None:
+            if (
+                not _chat_visible(chat, who)
+                or not chat.model
+                or models_seen.chat_ref(chat.model, chat.provider) != ref
+            ):
+                return None
+            ended = chat.state in (SessionState.ENDED, SessionState.FAILED)
+            return ModelActivityRow(
+                kind="chat",
+                title=chat.title,
+                project="",
+                key=str(chat.id),
+                agent=chat.owner,
+                state=chat.state.value,
+                start=chat.created_at,
+                end=chat.updated_at if ended else None,
+                turns=chat.turns,
+                tokens=chat.tokens_in + chat.tokens_out,
+                cost=chat.cost,
+            )
+
+        async def mention_row(run: stored.MentionRun) -> ModelActivityRow | None:
+            if (
+                not run.model.model
+                or models_seen.model_ref(run.model.model, run.model.provider or None) != ref
+                or not visibility.reads(run.project)
+                or (request.project is not None and run.project != request.project)
+            ):
+                return None
+            shown = await shown_item(run)
+            if shown is None or not shown[1]:
+                return None
+            title, _ = shown
+            return ModelActivityRow(
+                kind="comment",
+                title=title,
+                project=run.project,
+                key=run.owner_key,
+                agent=run.asked_by,
+                state=run.state.value,
+                start=run.started_at,
+                end=run.ended_at,
+                turns=1,
+                tokens=(run.tokens_in or 0) + (run.tokens_out or 0),
+                cost=run.cost_usd,
+            )
+
+        while True:
+            progressed = False
+            if not source_exhausted["model"] and visible_counts["model"] < needed:
+                progressed = True
+                await read_sessions("model", "model", lambda one: one.model)
+            if not source_exhausted["switched"] and visible_counts["switched"] < needed:
+                progressed = True
+                await read_sessions("switched", "switched_from", lambda one: one.switched_from)
+            if not source_exhausted["chats"] and visible_counts["chats"] < needed:
+                progressed = True
+                page = await self.records.list(
+                    stored.Chat,
+                    RecordQuery(
+                        where={"model": model_key},
+                        limit=page_size,
+                        offset=offsets["chats"],
+                    ),
+                )
+                if len(page) < page_size:
+                    source_exhausted["chats"] = True
+                offsets["chats"] += len(page)
+                for chat in page:
+                    row = chat_row(chat)
+                    if row is not None and add_row(chat.created_at, row):
+                        visible_counts["chats"] += 1
+            if not source_exhausted["provider_chats"] and visible_counts["provider_chats"] < needed:
+                progressed = True
+                page = await self.records.list(
+                    stored.Chat,
+                    RecordQuery(
+                        where={"model": ref.name, "provider": ref.provider},
+                        limit=page_size,
+                        offset=offsets["provider_chats"],
+                    ),
+                )
+                if len(page) < page_size:
+                    source_exhausted["provider_chats"] = True
+                offsets["provider_chats"] += len(page)
+                for chat in page:
+                    row = chat_row(chat)
+                    if row is not None and add_row(chat.created_at, row):
+                        visible_counts["provider_chats"] += 1
+            if not source_exhausted["mentions"] and visible_counts["mentions"] < needed:
+                progressed = True
+                mention_where = {"model_key": model_key}
+                if request.project is not None:
+                    mention_where["project"] = request.project
+                mention_query = RecordQuery(
+                    where=mention_where,
+                    limit=page_size,
+                    offset=offsets["mentions"],
+                )
+                page = await self.records.list(stored.MentionRun, mention_query)
+                if len(page) < page_size:
+                    source_exhausted["mentions"] = True
+                offsets["mentions"] += len(page)
+                for run in page:
+                    row = await mention_row(run)
+                    if row is not None and add_row(run.created_at, row):
+                        visible_counts["mentions"] += 1
+            if not progressed:
+                break
+
+        if request.kind is not None:
+            candidates = [(at, row) for at, row in candidates if row.kind == request.kind]
+        candidates.sort(key=lambda pair: (pair[0], pair[1].kind, pair[1].key), reverse=True)
+        rows = [row for _, row in candidates]
+        page_rows = rows[request.offset : request.offset + request.limit]
+        all_chats = who is None or who.is_owner or who.is_hub_admin
+        if (
+            not now_keys
+            and visibility.full
+            and request.project is None
+            and request.since is None
+            and request.kind in ("task", "chat")
+            and (request.kind == "task" or all_chats)
+        ):
+            total = 0
+            if request.kind in (None, "task"):
+                total += await self.records.count(
+                    stored.AgentSession, RecordQuery(where={"model": model_key})
+                )
+                total += await self.records.count(
+                    stored.AgentSession, RecordQuery(where={"switched_from": model_key})
+                )
+            if request.kind in (None, "chat"):
+                total += await self.records.count(
+                    stored.Chat, RecordQuery(where={"model": model_key})
+                )
+                if ref.provider != "":
+                    total += await self.records.count(
+                        stored.Chat,
+                        RecordQuery(where={"model": ref.name, "provider": ref.provider}),
+                    )
+        else:
+            if all(source_exhausted.values()):
+                total = len(rows)
+            else:
+                total = (
+                    request.offset + len(page_rows) + (1 if len(page_rows) == request.limit else 0)
+                )
+        now_rows.sort(
+            key=lambda row: (row.start or datetime.min.replace(tzinfo=UTC), row.key), reverse=True
+        )
+        return ModelActivity(
+            now=now_rows,
+            recent=page_rows,
+            total=total,
+            offset=request.offset,
+            limit=request.limit,
+        )
+
     async def get_agent(self, request: GetAgentRequest) -> AgentInfo:
         """One agent, with its queue, its current session and the agents that report to it.
 
@@ -2664,6 +3401,7 @@ class Orch(AppPlugin[OrchSettings]):
                     raise DoesNotExist(
                         f"There is nothing called {request.name!r} here",
                         hint="It may not exist, or you may not see it.",
+                        hidden=True,
                     )
         service = self.service
         lines: dict[str, str] = {}
@@ -3878,7 +4616,11 @@ class Orch(AppPlugin[OrchSettings]):
         return found
 
     async def _open_tasks(
-        self, agent: stored.Agent, tasks: Sequence[stored.Task]
+        self,
+        agent: stored.Agent,
+        tasks: Sequence[stored.Task],
+        *,
+        sessions_by_task: Mapping[tuple[str, str], stored.AgentSession] | None = None,
     ) -> list[OpenTask]:
         """The open tasks of `agent` (63.5): what each is doing, or what it waits for and since
         when, its job and its pull."""
@@ -3889,7 +4631,11 @@ class Orch(AppPlugin[OrchSettings]):
         questions = stored.QuestionRecords(self.records)
         items: list[OpenTask] = []
         for task in tasks:
-            session = await sessions.of_task(agent.name, task.key, task.project)
+            session = (
+                sessions_by_task.get((task.project, task.key))
+                if sessions_by_task is not None
+                else await sessions.of_task(agent.name, task.key, task.project)
+            )
             found_pull = await links.pull_of(task.project, task.key)
             pull = found_pull.url if found_pull is not None else None
             job = await jobs.active(task.project, task.key)
@@ -4187,6 +4933,7 @@ class Orch(AppPlugin[OrchSettings]):
             raise DoesNotExist(
                 f"There is no project called {project!r}",
                 hint="List the projects you may read.",
+                hidden=True,
             )
         return project
 
@@ -4624,12 +5371,13 @@ class Orch(AppPlugin[OrchSettings]):
         """A feature, with its tasks, its links and its notes."""
         read = await self._read_filter()
         project = await self._project_for_read(request.project, read)
+        found = await self._require_feature(project, request.key)
         if not read.may_see(_feature_resource_of(project, request.key)):
             raise DoesNotExist(
                 f"There is no feature {request.key!r} in {project!r}",
                 hint="List the project's features to see its keys.",
+                hidden=True,
             )
-        found = await self._require_feature(project, request.key)
         tasks = [
             one
             for one in await stored.TaskRecords(self.records).tasks(project, feature=found.key)
@@ -4690,9 +5438,13 @@ class Orch(AppPlugin[OrchSettings]):
         if request.feature is not None and not read.may_see(
             _feature_resource_of(project, request.feature)
         ):
+            found_feature = await stored.FeatureRecords(self.records).feature(
+                project, request.feature
+            )
             raise DoesNotExist(
                 f"There is no feature {request.feature!r} in {project!r}",
                 hint="List the project's features to see its keys.",
+                hidden=found_feature is not None,
             )
         found = [
             one
@@ -8384,6 +9136,21 @@ def _name_of(who: Caller | None) -> str:
     return person.name
 
 
+def _chat_visible(chat: stored.Chat, who: Caller | None) -> bool:
+    """Whether `who` may see `chat` in a list: udl's owner, a hub admin, the chat's own token or
+    the person it belongs to (as `chat_list` and `chat_for` decide)."""
+    if who is None or who.is_owner or who.is_hub_admin:
+        return True
+    if who.is_chat and who.chat == chat.id:
+        return True
+    person = _behind(who)
+    if person is not None and person.kind is principals.PrincipalKind.USER:
+        handle = _name_of(person)
+        if handle != "owner" and chat.owner == names.make(handle):
+            return True
+    return False
+
+
 async def chat_for(
     records: AppRecords, chat: UUID, who: principals.Principal | None
 ) -> stored.Chat:
@@ -8402,7 +9169,7 @@ async def chat_for(
         handle = _name_of(person)
         if handle != "owner" and found.owner == names.make(handle):
             return found
-    raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.")
+    raise DoesNotExist(f"There is no chat {chat}", hint="It may have been deleted.", hidden=True)
 
 
 def _principal() -> Principal | None:

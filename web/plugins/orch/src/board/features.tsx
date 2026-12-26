@@ -1,7 +1,16 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useState } from "react";
 import { LinkChip } from "../linkChip";
-import type { Agent, Feature, MergeList, Progress, Task } from "../model";
+import {
+	type Agent,
+	type Feature,
+	type MergeList,
+	type Progress,
+	type ProgressCount,
+	progressBar,
+	progressWords,
+	type Task,
+} from "../model";
 import { Section } from "../sections";
 import { SizeChip } from "../sizeChip";
 import { TagChips } from "../tagChip";
@@ -131,9 +140,15 @@ function FeatureBlock({
 	readonly agents: readonly Agent[];
 	readonly onAssign: ((task: string, agent: string) => void) | undefined;
 }) {
-	const points = progress.features.find((one) => one.key === feature.key);
-	const merged = points?.merged ?? 0;
-	const total = points?.points ?? 0;
+	const points: ProgressCount = progress.features.find((one) => one.key === feature.key) ?? {
+		tasks: null,
+		tasks_merged: 0,
+		unsized: 0,
+		points: 0,
+		merged: 0,
+	};
+	const bar = progressBar(points);
+	const words = progressWords(points);
 	const mine = tasks.filter((task) => task.feature === feature.key);
 	return (
 		<section
@@ -150,16 +165,14 @@ function FeatureBlock({
 							<span className="font-mono">{feature.key}</span> {feature.title}
 						</a>
 					</h2>
-					{progressArrived && (
-						<span className="text-xs opacity-70">{`${merged} of ${total} points`}</span>
-					)}
+					{progressArrived && words !== null && <span className="text-xs opacity-70">{words}</span>}
 				</summary>
-				{progressArrived && total > 0 && (
+				{progressArrived && bar !== null && (
 					<progress
 						aria-label={`${feature.key} merged`}
 						className="progress progress-success mt-2 w-full"
-						max={total}
-						value={merged}
+						max={bar.max}
+						value={bar.value}
 					/>
 				)}
 				<div className="mt-2 flex min-h-12 flex-col gap-2">

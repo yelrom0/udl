@@ -31,8 +31,8 @@ const KINDS: readonly (readonly [ChoiceName, string, string])[] = [
 	],
 	[
 		"refused",
-		"Refused or failed calls",
-		"Without it you can't see calls that were refused or failed.",
+		"Refused, failed or not-found calls",
+		"Without it you can't see calls that were refused, failed, or found nothing.",
 	],
 	["streams", "Live views", "Without it you can't see live views opening and closing."],
 	["sign_ins", "MCP clients connecting", "Without it you can't see which MCP client connected."],

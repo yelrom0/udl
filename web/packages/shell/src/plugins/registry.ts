@@ -10,6 +10,8 @@
 import type {
 	AccountSetupProps,
 	ActionEditorProps,
+	AIModelProps,
+	AIModelsProps,
 	EventViewProps,
 	FieldWidgetProps,
 	FilterEditorProps,
@@ -38,6 +40,10 @@ export interface Points {
 	panels: PanelProps;
 	/** 29.16: what the navbar draws beside the theme switch (orch's bell). */
 	header: HeaderProps;
+	/** 20.12: what a model has worked on, drawn on its AI page. */
+	aiModel: AIModelProps;
+	/** 20.12: the models in use, drawn on the AI page. */
+	aiModels: AIModelsProps;
 	/** 24.7: what replaces part of the page udl generates. */
 	operationViews: OperationViewProps;
 	resultViews: ResultViewProps;
@@ -60,6 +66,8 @@ export const POINTS: readonly Point[] = [
 	"widgets",
 	"panels",
 	"header",
+	"aiModel",
+	"aiModels",
 	"operationViews",
 	"resultViews",
 	"rowActions",
@@ -138,6 +146,8 @@ const KEYS: { [Q in Point]: (props: Points[Q], lookup?: string) => { key: string
 		fieldWidgets: (props) => ({ key: props.field.asked ?? props.field.widget }),
 		panels: (_props, lookup) => ({ key: lookup ?? "" }),
 		header: (_props, lookup) => ({ key: lookup ?? "" }),
+		aiModel: (_props, lookup) => ({ key: lookup ?? "" }),
+		aiModels: (_props, lookup) => ({ key: lookup ?? "" }),
 	};
 
 /** The type of the event an event view is drawn for (its `type`). */
@@ -231,6 +241,8 @@ export class Registry {
 		widgets: new Contributions<WidgetProps>(),
 		panels: new Contributions<PanelProps>(),
 		header: new Contributions<HeaderProps>(),
+		aiModel: new Contributions<AIModelProps>(),
+		aiModels: new Contributions<AIModelsProps>(),
 		operationViews: new Contributions<OperationViewProps>(),
 		resultViews: new Contributions<ResultViewProps>(),
 		rowActions: new Contributions<RowActionsProps>(),

@@ -5,12 +5,26 @@ import { type FeatureInfo, featureInfoOf } from "../model";
 import type { Loaded } from "./inbox";
 import { coalesced, on, orNone } from "./once";
 
-/** A feature's own share of the project's progress (27.10, per Q-8). */
+/** A feature's own share of the project's progress (27.10, per Q-8; 45.19's task counts). */
 export interface FeaturePoints {
 	readonly points: number;
 	readonly merged: number;
+	/** How many tasks it has (null: an older udl sent no task counts). */
+	readonly tasks: number | null;
+	readonly tasks_merged: number;
+	readonly unsized: number;
 	readonly forecast: string | null;
 }
+
+/** A feature's progress before it is read (and when it could not be). */
+const NO_POINTS: FeaturePoints = {
+	points: 0,
+	merged: 0,
+	tasks: null,
+	tasks_merged: 0,
+	unsized: 0,
+	forecast: null,
+};
 
 /** A pull that is open on a task (Q-8: the chip on a feature's task row). */
 export interface OpenPull {
@@ -26,6 +40,8 @@ export interface FeatureState {
 	readonly pace: number;
 	/** The pull open on each task, by its key. */
 	readonly pulls: Readonly<Record<string, OpenPull>>;
+	/** Whether `orch_progress` answered (its forecast is known, even when it gave none). */
+	readonly progressAnswered: boolean;
 	readonly error: string | null;
 	readonly refused: boolean;
 }
@@ -55,9 +71,10 @@ export function featureStore(
 		() =>
 			start ?? {
 				info: null,
-				points: { points: 0, merged: 0, forecast: null },
+				points: NO_POINTS,
 				pace: 0,
 				pulls: {},
+				progressAnswered: false,
 				error: null,
 				refused: false,
 			},
@@ -84,6 +101,7 @@ export function featureStore(
 					points: pointsOf(progress, feature.feature.key),
 					pace: asNumber(asObject(progress).pace),
 					pulls: pullsOf(merge),
+					progressAnswered: progress !== undefined,
 					error: null,
 					refused: false,
 				});
@@ -95,9 +113,10 @@ export function featureStore(
 					isRefusal(error)
 						? {
 								info: null,
-								points: { points: 0, merged: 0, forecast: null },
+								points: NO_POINTS,
 								pace: 0,
 								pulls: {},
+								progressAnswered: false,
 								error: messageOf(error),
 								refused: true,
 							}
@@ -149,8 +168,11 @@ function pointsOf(progress: JsonValue | undefined, key: string): FeaturePoints {
 		return {
 			points: asNumber(row.points),
 			merged: asNumber(row.merged),
+			tasks: typeof row.tasks === "number" ? row.tasks : null,
+			tasks_merged: asNumber(row.tasks_merged),
+			unsized: asNumber(row.unsized),
 			forecast: asText(asObject(row.forecast).likely) || null,
 		};
 	}
-	return { points: 0, merged: 0, forecast: null };
+	return NO_POINTS;
 }

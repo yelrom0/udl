@@ -121,10 +121,11 @@ describe("the chat's panel", () => {
 
 		render(<ChatPanel {...props} />);
 
-		const line = await screen.findByText("claude-opus-5-5");
-		expect(line.parentElement?.textContent).toContain("local");
-		expect(line.parentElement?.textContent).toContain("/work/udl");
-		expect(line.parentElement?.textContent).toContain("as user:claude");
+		const line = await screen.findByRole("link", { name: "claude-opus-5-5" });
+		expect(line.getAttribute("href")).toBe("/ui/ai/models/-/claude-opus-5-5");
+		expect(line.closest("p")?.textContent).toContain("local");
+		expect(line.closest("p")?.textContent).toContain("/work/udl");
+		expect(line.closest("p")?.textContent).toContain("as user:claude");
 	});
 
 	it("draws a tool as one line that opens", async () => {

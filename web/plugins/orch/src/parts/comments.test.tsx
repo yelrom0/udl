@@ -144,6 +144,19 @@ describe("<Comments>", () => {
 		expect(within(keys).getByRole("button", { name: "@26.1" })).toBeTruthy();
 	});
 
+	it("returns focus and the caret to the comment box at once when a mention is picked", async () => {
+		render(<Comments notes={[]} onAdd={async () => {}} item="focus" source={sourceOf()} />);
+		const box = screen.getByRole("textbox", { name: "Comment" });
+		fireEvent.change(box, { target: { value: "Look at @so", selectionStart: 11 } });
+		const model = await screen.findByRole("button", { name: /sonnet/ });
+		model.focus();
+		fireEvent.click(model);
+		expect(document.activeElement).toBe(box);
+		expect(box).toHaveProperty("value", "Look at @sonnet ");
+		expect(box).toHaveProperty("selectionStart", "Look at @sonnet ".length);
+		expect(box).toHaveProperty("selectionEnd", "Look at @sonnet ".length);
+	});
+
 	it("opens the comment chat, inserts an answer at the cursor and adds its mention", async () => {
 		const fake = fakeCtx(chatAnswer());
 		render(

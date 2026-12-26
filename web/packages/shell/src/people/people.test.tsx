@@ -371,7 +371,7 @@ describe("signing in to a hub", () => {
 			if (call.path === "/auth/account") {
 				return answer(200, account());
 			}
-			if (call.path === "/sites" && !signedIn) {
+			if (call.path === "/session/workspaces" && !signedIn) {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -412,7 +412,7 @@ describe("signing in to a hub", () => {
 			if (call.path === "/session/preferences" && call.method === "GET") {
 				return answer(200, { start_page: { to: "/downloads" } });
 			}
-			if (call.path === "/sites" && !signedIn) {
+			if (call.path === "/session/workspaces" && !signedIn) {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -451,7 +451,7 @@ describe("signing in to a hub", () => {
 			if (call.path === "/session/preferences" && call.method === "GET") {
 				return answer(200, { start_page: { to: "/downloads" } });
 			}
-			if (call.path === "/sites" && !signedIn) {
+			if (call.path === "/session/workspaces" && !signedIn) {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -479,7 +479,7 @@ describe("signing in to a hub", () => {
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["events"] }));
 			}
-			if (call.path === "/sites" && !signedIn) {
+			if (call.path === "/session/workspaces" && !signedIn) {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -513,7 +513,7 @@ describe("signing in to a hub", () => {
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: [] }));
 			}
-			if (call.path === "/sites" && !signedIn) {
+			if (call.path === "/session/workspaces" && !signedIn) {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -547,7 +547,7 @@ describe("signing in to a hub", () => {
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["orch"] }));
 			}
-			if (call.path === "/sites" && !signedIn) {
+			if (call.path === "/session/workspaces" && !signedIn) {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -769,7 +769,7 @@ describe("signing in to a hub", () => {
 			if (call.path === "/auth/account") {
 				return answer(200, account());
 			}
-			if (call.path === "/sites" && !signedIn) {
+			if (call.path === "/session/workspaces" && !signedIn) {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -3423,7 +3423,7 @@ describe("the hub's generated pages (32.10)", () => {
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["people"], manages: [] }));
 			}
-			if (call.path === "/sites" && !signedIn) {
+			if (call.path === "/session/workspaces" && !signedIn) {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -3468,7 +3468,7 @@ describe("the hub's generated pages (32.10)", () => {
 			if (call.path === "/auth/account") {
 				return answer(200, account({ reads: ["people"], manages: [] }));
 			}
-			if (call.path === "/sites" && !signedIn) {
+			if (call.path === "/session/workspaces" && !signedIn) {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -5610,8 +5610,10 @@ describe("returning to a next page after signing in", () => {
 					workspace: null,
 				});
 			}
-			if (call.path === "/sites") {
-				return signedIn ? answer(200, EMPTY) : answer(401, { message: "Sign in required" });
+			if (call.path === "/session/workspaces") {
+				return signedIn
+					? answer(200, { workspaces: ["default"] })
+					: answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
 		});
@@ -5656,7 +5658,7 @@ describe("returning to a next page after signing in", () => {
 			if (call.path === "/session/preferences" && call.method === "GET") {
 				return answer(200, { start_page: { to: "/events" } });
 			}
-			if (call.path === "/sites") {
+			if (call.path === "/session/workspaces") {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
@@ -5702,8 +5704,8 @@ describe("returning to a next page after signing in", () => {
 			if (call.path === "/auth/account") {
 				return answer(200, account());
 			}
-			if (call.path === "/sites") {
-				return signedIn ? answer(200, { sites: [] }) : answer(401, { message: "Sign in required" });
+			if (call.path === "/session/workspaces") {
+				return signedIn ? answer(200, EMPTY) : answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);
 		});
@@ -6077,7 +6079,7 @@ describe("signing in with another device", () => {
 			if (call.path === "/auth/methods") {
 				return answer(200, { people: true, oauth: true });
 			}
-			if (call.path === "/sites") {
+			if (call.path === "/session/workspaces") {
 				return answer(401, { message: "Sign in required" });
 			}
 			return answer(200, EMPTY);

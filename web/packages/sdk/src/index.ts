@@ -264,6 +264,28 @@ export type RowActionsProps = {
  * page's own context, so it asks for nothing of its own — and it is drawn on every page. */
 export type HeaderProps = Record<never, never>;
 
+/** What a plugin draws on a model's page (20.12): what the model has worked on. The shell
+ * gives it the model, the filters in the address, and a way to change them. */
+export type AIModelProps = {
+	/** The model's provider (empty when the model has no prefix). */
+	provider: string;
+	/** The model's name within its provider. */
+	name: string;
+	/** Only rows of this kind (empty: every kind). */
+	kind: string;
+	/** Only rows of this project (empty: every project the person may read). */
+	project: string;
+	/** Put new filters in the address (kind and project). */
+	onFilter(filters: { kind: string; project: string }): void;
+};
+
+/** What a plugin draws in the "In use" part of the AI page (20.12): the models in use, with
+ * the address of each model's page given by the shell. */
+export type AIModelsProps = {
+	/** The address of a model's page (provider and name). */
+	modelHref(provider: string, name: string): string;
+};
+
 /** What a UI plugin's entry exports: its contributions, by point. */
 export type UIPluginSpec = {
 	routes?: Record<string, Mount<RouteProps>>;
@@ -277,6 +299,10 @@ export type UIPluginSpec = {
 	panels?: Record<string, Mount<PanelProps>>;
 	/** What it draws in the navbar (29.16), by its key: orch's bell is the first. */
 	header?: Record<string, Mount<HeaderProps>>;
+	/** What it draws on a model's page (20.12), by its key: what the model worked on. */
+	aiModel?: Record<string, Mount<AIModelProps>>;
+	/** What it draws in the "In use" part of the AI page (20.12), by its key. */
+	aiModels?: Record<string, Mount<AIModelsProps>>;
 	/** The operations whose panel it replaces (its manifest's `operationViews`, 24.7). */
 	operationViews?: Record<string, Mount<OperationViewProps>>;
 	/** The operations whose result it draws (its manifest's `resultViews`, a `*` prefix too). */

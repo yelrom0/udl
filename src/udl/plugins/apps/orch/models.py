@@ -1256,8 +1256,9 @@ class Sized(Protocol):
 
 
 class Totals(_Model):
-    """What a feature's or a project's tasks come to, in points (26.8): the tasks nobody is
-    going to do (cancelled) are not counted, and the ones without a size are counted instead."""
+    """What a feature's or a project's tasks come to, in points (26.8) and in tasks (45.19): the
+    tasks nobody is going to do (cancelled) are not counted, and the ones without a size are
+    counted instead."""
 
     points: NonNegativeInt = 0
     """The points of every sized task."""
@@ -1267,14 +1268,22 @@ class Totals(_Model):
     """The points of the tasks whose PRs are green, waiting to be merged."""
     unsized: NonNegativeInt = 0
     """How many of its tasks have no size yet."""
+    tasks: NonNegativeInt = 0
+    """How many tasks it has (cancelled ones not counted)."""
+    tasks_merged: NonNegativeInt = 0
+    """How many of its tasks are merged or done."""
 
     @classmethod
     def of(cls, tasks: Iterable[Sized]) -> Self:
-        """`tasks` counted: what is done, what is ready, and what has no size."""
-        points = merged = ready = unsized = 0
+        """`tasks` counted: what is done, what is ready, what has no size, and how many there
+        are."""
+        points = merged = ready = unsized = count = merged_count = 0
         for one in tasks:
             if one.state == CANCELLED:
                 continue
+            count += 1
+            if one.state in (MERGED, DONE):
+                merged_count += 1
             if one.size is None:
                 unsized += 1
                 continue
@@ -1283,7 +1292,14 @@ class Totals(_Model):
                 merged += POINTS[one.size]
             elif one.state == READY:
                 ready += POINTS[one.size]
-        return cls(points=points, points_merged=merged, points_ready=ready, unsized=unsized)
+        return cls(
+            points=points,
+            points_merged=merged,
+            points_ready=ready,
+            unsized=unsized,
+            tasks=count,
+            tasks_merged=merged_count,
+        )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -3019,7 +3035,7 @@ class ForecastInfo(_Model):
 
 
 class FeatureProgress(_Model):
-    """One feature's points, and when it is forecast to be done."""
+    """One feature's tasks and points, and when it is forecast to be done."""
 
     key: Key
     """The feature's key."""
@@ -3029,8 +3045,14 @@ class FeatureProgress(_Model):
     """Its points, merged and not."""
     merged: int
     """The points merged."""
+    tasks: NonNegativeInt = 0
+    """How many tasks it has (cancelled ones not counted)."""
+    tasks_merged: NonNegativeInt = 0
+    """How many of its tasks are merged or done."""
+    unsized: NonNegativeInt = 0
+    """How many of its tasks have no size yet."""
     forecast: ForecastInfo | None = None
-    """When what is left of it is done (None: nothing sized is left)."""
+    """When what is left of it is done (None: nothing sized is left, or nobody works on it)."""
 
 
 class RecentTask(_Model):
@@ -3090,8 +3112,8 @@ class Progress(_Model):
     """The points merged, all of them (not only those the series' days hold)."""
     pace: float = 0.0
     """The points merged a day over the last seven."""
-    forecast: ForecastInfo
-    """When the open, sized work is done."""
+    forecast: ForecastInfo | None = None
+    """When the open, sized work is done (None: nothing is left, or nobody works on it)."""
     features: list[FeatureProgress] = Field(default_factory=list[FeatureProgress])
     """Each feature's points and its own forecast."""
     models: list[ModelRow] = Field(default_factory=list[ModelRow])
@@ -3386,6 +3408,95 @@ class AddNoteRequest(_Model):
     """The model names this note asks with `@` (from list_mentionable)."""
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""
+
+
+type ActivityKind = Literal["task", "chat", "comment"]
+"""What a row of a model's activity is: a task's session, a chat, or a comment's answer."""
+
+
+class ModelActivityRequest(_Model):
+    """One model's activity: what runs on it now, and the recent history that used it."""
+
+    model: str = Field(min_length=1, max_length=300)
+    """The model: its id (`openrouter/deepseek/x`) or its name with `provider`."""
+    provider: str | None = Field(default=None, max_length=100)
+    """Its provider, when the model is given as the provider's own name (`deepseek/x`)."""
+    project: Name | None = None
+    """Only rows of this project (None: every project the caller may read)."""
+    kind: ActivityKind | None = None
+    """Only rows of this kind (None: all three)."""
+    since: AwareDatetime | None = None
+    """Only rows that ended (or started) at or after this time."""
+    limit: int = Field(default=50, ge=1, le=200)
+    """How many recent rows to answer (default 50)."""
+    offset: int = Field(default=0, ge=0)
+    """How many recent rows to skip."""
+
+
+class ModelActivityRow(_Model):
+    """One task, chat or comment answer that used a model."""
+
+    kind: ActivityKind
+    """What it is."""
+    title: str = ""
+    """Its title (a task's title, a chat's title, or a comment's item)."""
+    project: str = ""
+    """The project it belongs to (empty for a chat)."""
+    key: str
+    """Its key: a task's key, a chat's id, or a comment's item key."""
+    agent: str = ""
+    """The agent that ran on the model, or the person a chat belongs to."""
+    state: str = ""
+    """Where it is (a task's open state or a session's, or a chat's state)."""
+    start: AwareDatetime | None = None
+    """When it started."""
+    end: AwareDatetime | None = None
+    """When it ended, when it has."""
+    turns: NonNegativeInt = 0
+    """How many turns it had."""
+    tokens: NonNegativeInt = 0
+    """Tokens it sent and received together, when known."""
+    cost: Decimal | None = None
+    """What it cost, when known."""
+
+
+class ModelActivity(_Model):
+    """What is running on a model now, and the recent history that used it."""
+
+    now: list[ModelActivityRow] = Field(default_factory=list[ModelActivityRow])
+    """The open tasks of agents whose current model it is."""
+    recent: list[ModelActivityRow] = Field(default_factory=list[ModelActivityRow])
+    """Recent tasks, chats and comment answers that used it, newest first."""
+    total: NonNegativeInt = 0
+    """How many recent rows match the filters (before limit and offset)."""
+    offset: NonNegativeInt = 0
+    """How many recent rows were skipped."""
+    limit: PositiveInt = 50
+    """How many recent rows one page holds."""
+
+
+class ModelsInUseRequest(_Model):
+    """The models in use: those with a row or an agent on them."""
+
+
+class ModelInUse(_Model):
+    """One model with activity or an agent on it."""
+
+    provider: str
+    """Its provider (empty when the model id has no prefix)."""
+    name: str
+    """Its name within the provider."""
+    running: NonNegativeInt = 0
+    """How many open tasks are on it now."""
+    last_used: AwareDatetime | None = None
+    """When it was last used, when there is a row for it."""
+
+
+class ModelsInUse(_Model):
+    """Every model with a row or an agent on it, by provider and name."""
+
+    models: list[ModelInUse] = Field(default_factory=list[ModelInUse])
+    """The models, in a stable order."""
 
 
 class MarkAnswersSeenRequest(_Model):

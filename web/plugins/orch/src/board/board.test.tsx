@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { RouteProps } from "@udl/ui-sdk";
+import type { JsonValue, RouteProps } from "@udl/ui-sdk";
 import { useLayoutEffect } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { fakeCtx, settle } from "../testing/fake";
@@ -804,5 +804,161 @@ describe("the board's contents (29.14)", () => {
 		for (const href of hrefs) {
 			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
 		}
+	});
+});
+
+describe("the board's true progress (45.19)", () => {
+	/** The board with udl's progress row for 29 changed: its words and its bar. */
+	async function drawWith(row: Record<string, unknown>): Promise<HTMLElement> {
+		const answers: Record<string, unknown> = {
+			...ANSWERS,
+			orch_progress: {
+				...(ANSWERS.orch_progress as Record<string, unknown>),
+				features: [{ key: "29", title: "Screens", ...row }],
+			},
+		};
+		const fake = fakeCtx((name) => answers[name] as never);
+		const props: RouteProps & { ctx: typeof fake.ctx } = {
+			path: "board",
+			params: {},
+			search: {},
+			ctx: fake.ctx,
+		};
+		render(<BoardPage {...props} />);
+		await read();
+		return screen.getByRole("region", { name: /29 · Screens/ });
+	}
+
+	/** The feature's bar, as value out of max. */
+	function bar(feature: HTMLElement): { readonly value: number; readonly max: number } | null {
+		const found = within(feature).queryByLabelText("29 merged");
+		if (found === null) {
+			return null;
+		}
+		const one = found as HTMLProgressElement;
+		return { value: one.value, max: one.max };
+	}
+
+	it("says No tasks yet, with no bar, when the feature has no tasks", async () => {
+		const feature = await drawWith({
+			points: 0,
+			merged: 0,
+			tasks: 0,
+			tasks_merged: 0,
+			unsized: 0,
+		});
+
+		expect(within(feature).getByText("No tasks yet")).toBeTruthy();
+		expect(bar(feature)).toBeNull();
+	});
+
+	it("says the points and spans them when every task has a size", async () => {
+		const feature = await drawWith({
+			points: 40,
+			merged: 12,
+			tasks: 40,
+			tasks_merged: 12,
+			unsized: 0,
+		});
+
+		expect(within(feature).getByText("12 of 40 points")).toBeTruthy();
+		expect(bar(feature)).toEqual({ value: 12, max: 40 });
+	});
+
+	it("counts the tasks when none has a size", async () => {
+		const feature = await drawWith({
+			points: 0,
+			merged: 0,
+			tasks: 4,
+			tasks_merged: 1,
+			unsized: 4,
+		});
+
+		expect(within(feature).getByText("1 of 4 tasks")).toBeTruthy();
+		expect(bar(feature)).toEqual({ value: 1, max: 4 });
+	});
+
+	it("counts the tasks and how many have no size when some do", async () => {
+		const feature = await drawWith({
+			points: 5,
+			merged: 3,
+			tasks: 4,
+			tasks_merged: 1,
+			unsized: 3,
+		});
+
+		expect(within(feature).getByText("1 of 4 tasks · 3 without a size")).toBeTruthy();
+		expect(bar(feature)).toEqual({ value: 1, max: 4 });
+	});
+
+	it("says one task in the singular", async () => {
+		const feature = await drawWith({
+			points: 0,
+			merged: 0,
+			tasks: 1,
+			tasks_merged: 0,
+			unsized: 1,
+		});
+
+		expect(within(feature).getByText("0 of 1 task")).toBeTruthy();
+		expect(bar(feature)).toEqual({ value: 0, max: 1 });
+	});
+
+	it("shows the points from an older udl that sent no task counts, with no NaN or undefined", async () => {
+		const feature = await drawWith({ points: 26, merged: 8 });
+
+		expect(within(feature).getByText("8 of 26 points")).toBeTruthy();
+		expect(bar(feature)).toEqual({ value: 8, max: 26 });
+		expect(feature.textContent).not.toContain("NaN");
+		expect(feature.textContent).not.toContain("undefined");
+	});
+
+	it("draws no words or bar before the progress has arrived", async () => {
+		let release: (value: JsonValue) => void = () => {};
+		const fake = fakeCtx((name) => {
+			if (name === "orch_progress") {
+				return new Promise<JsonValue>((done) => {
+					release = done;
+				});
+			}
+			return ANSWERS[name] as never;
+		});
+		const props: RouteProps & { ctx: typeof fake.ctx } = {
+			path: "board",
+			params: {},
+			search: {},
+			ctx: fake.ctx,
+		};
+		render(<BoardPage {...props} />);
+		await read();
+
+		const feature = screen.getByRole("region", { name: /29 · Screens/ });
+		expect(within(feature).getByRole("article", { name: /29\.2/ })).toBeTruthy();
+		expect(within(feature).queryByText("No tasks yet")).toBeNull();
+		expect(bar(feature)).toBeNull();
+		release(ANSWERS.orch_progress as JsonValue);
+		await settle();
+	});
+
+	it("draws no words or bar for a feature the progress doesn't know", async () => {
+		const answers: Record<string, unknown> = {
+			...ANSWERS,
+			orch_progress: { ...(ANSWERS.orch_progress as Record<string, unknown>), features: [] },
+		};
+		const fake = fakeCtx((name) => answers[name] as never);
+		const props: RouteProps & { ctx: typeof fake.ctx } = {
+			path: "board",
+			params: {},
+			search: {},
+			ctx: fake.ctx,
+		};
+		render(<BoardPage {...props} />);
+		await read();
+		await settle();
+
+		const feature = screen.getByRole("region", { name: /29 · Screens/ });
+		expect(within(feature).getByRole("article", { name: /29\.2/ })).toBeTruthy();
+		expect(within(feature).queryByText("No tasks yet")).toBeNull();
+		expect(bar(feature)).toBeNull();
 	});
 });

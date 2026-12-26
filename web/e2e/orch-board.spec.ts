@@ -96,6 +96,33 @@ test("a suggestion dragged onto an agent is assigned to it (29.4)", async ({ pag
 	await expect(named(page, `${task} ${title}`)).toContainText("queued");
 });
 
+test("a feature whose tasks have no sizes counts its tasks, not 0 of 0 points (45.19)", async ({
+	page,
+}, testInfo) => {
+	const feature = `unsized-${run(testInfo)}`;
+	await gotoWorkspace(page, "/ui/");
+	await call(page, "set_project", { name: "udl", title: "udl" });
+	await call(page, "set_feature", { project: "udl", key: feature, title: "Unsized things" });
+	await call(page, "set_task", {
+		project: "udl",
+		key: `${feature}.1`,
+		feature,
+		title: "First unsized",
+	});
+	await call(page, "set_task", {
+		project: "udl",
+		key: `${feature}.2`,
+		feature,
+		title: "Second unsized",
+	});
+
+	await gotoWorkspace(page, "/ui/p/orch/board");
+	const block = named(page, `${feature} · Unsized things`);
+	await expect(block).toBeVisible();
+	await expect(block).toContainText("0 of 2 tasks");
+	await expect(block).not.toContainText("0 of 0 points");
+});
+
 test("the board's filters are in the URL, and the page is given them (29.4)", async ({
 	page,
 }, testInfo) => {

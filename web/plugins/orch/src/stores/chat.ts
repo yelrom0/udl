@@ -88,6 +88,11 @@ function keep(chat: string | null): void {
 	}
 }
 
+/** Remember `chat` as the one this browser opens the chat panel on (20.12's links). */
+export function rememberChat(chat: string | null): void {
+	keep(chat);
+}
+
 /** What moves a chat: its harness's stream, a turn's end, and the chat's own beginning and end. */
 const WATCHED: readonly string[] = [
 	"orch.chat.event",

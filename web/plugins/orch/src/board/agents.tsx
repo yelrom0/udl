@@ -1,5 +1,6 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { type Agent, POINTS, type Progress, switchedNote, type Task } from "../model";
+import { ModelLink } from "../modelLink";
 import { Section } from "../sections";
 import { carry, carrying, drop, reordered, taskOf } from "./drops";
 
@@ -88,7 +89,7 @@ function Column({
 			</div>
 			{(currentModel !== "" || note !== "") && (
 				<p className="flex flex-wrap gap-1 text-xs opacity-70">
-					{currentModel !== "" && <span>{currentModel}</span>}
+					{currentModel !== "" && <ModelLink model={currentModel} />}
 					{note !== "" && <span>{note}</span>}
 				</p>
 			)}

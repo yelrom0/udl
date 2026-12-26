@@ -127,6 +127,14 @@ export type Place = "start" | "end";
  */
 export type Header = HeaderItem[];
 /**
+ * What it draws on a model's page (20.12): what the model has worked on.
+ */
+export type Aimodel = string[];
+/**
+ * What it draws in the "In use" part of the AI page (20.12).
+ */
+export type Aimodels = string[];
+/**
  * The operations whose panel it replaces (a mount of its own).
  */
 export type Operationviews = string[];
@@ -203,6 +211,8 @@ export interface Contributions {
   themes?: Themes;
   panels?: Panels;
   header?: Header;
+  aiModel?: Aimodel;
+  aiModels?: Aimodels;
   operationViews?: Operationviews;
   resultViews?: Resultviews;
   fieldWidgets?: Fieldwidgets;

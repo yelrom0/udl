@@ -1073,10 +1073,16 @@ class HubOperations:
     async def revoke_invite(self, request: RevokeInviteRequest) -> InviteRevoked:
         await self._workspace(request.workspace)
         invite = await self.hub.get_record(Invite, request.invite_id)
-        if invite is None or invite.workspace != request.workspace:
+        if invite is None:
             raise DoesNotExist(
                 "No such invitation for that workspace",
                 hint="List the invitations with `udl users invites`.",
+            )
+        if invite.workspace != request.workspace:
+            raise DoesNotExist(
+                "No such invitation for that workspace",
+                hint="List the invitations with `udl users invites`.",
+                hidden=True,
             )
         from udl.people.permissions import workspace_statements
         from udl.people.roles import ensure_may_change
@@ -1388,6 +1394,7 @@ class HubOperations:
             raise DoesNotExist(
                 "No such personal token for that user",
                 hint="List the user's tokens with `udl tokens --user`.",
+                hidden=True,
             )
         if (
             who.kind is PrincipalKind.USER
@@ -1397,6 +1404,7 @@ class HubOperations:
             raise DoesNotExist(
                 "No such personal token",
                 hint="List your tokens with `udl tokens` (or GET /hub/tokens).",
+                hidden=True,
             )
         owner = await self._user(found.user)
         return TokenRevoked(
@@ -1460,15 +1468,20 @@ class HubOperations:
 
         who = current_principal.get() or OWNER
         grant = await self.hub.get_record(OAuthGrant, request.grant_id)
+        if grant is None:
+            raise DoesNotExist(
+                "No such OAuth grant",
+                hint="List your grants with `udl oauth grants` (or GET /hub/oauth/grants).",
+            )
         if (
-            grant is None
-            or who.kind is not PrincipalKind.USER
+            who.kind is not PrincipalKind.USER
             or who.user_id is None
             or grant.user_id != who.user_id
         ):
             raise DoesNotExist(
                 "No such OAuth grant",
                 hint="List your grants with `udl oauth grants` (or GET /hub/oauth/grants).",
+                hidden=True,
             )
         revoked = await self.hub.delete_record(OAuthGrant, grant.id)
         if revoked:

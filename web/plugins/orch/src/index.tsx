@@ -14,6 +14,7 @@ import { ChatPanel } from "./chat/chat";
 import { ImportReportView } from "./import/report";
 import { LatestWidget } from "./latest";
 import { Machines } from "./machines/machines";
+import { ModelActivity, ModelsInUse } from "./modelActivity";
 import { ProjectMenu } from "./ProjectMenu";
 import { pages } from "./pages";
 import { Widget } from "./widget";
@@ -31,6 +32,8 @@ export default defineUIPlugin({
 	widgets: { orch: react(Widget), latest: react(LatestWidget) },
 	panels: { chat: react(ChatPanel) },
 	header: { bell: react(Bell), project: react(ProjectMenu) },
+	aiModel: { activity: react(ModelActivity) },
+	aiModels: { inUse: react(ModelsInUse) },
 	operationViews: { orch_list_runners: react<OperationViewProps>(Machines) },
 	resultViews: { orch_import_plan: react<ResultViewProps>(ImportReportView) },
 });

@@ -108,24 +108,31 @@ test("the progress page draws the burn-up, and the forecast udl gives (29.11)", 
 	// again.)
 	const { feature, merged } = await seed(page, `${testInfo.project.name}-a`);
 	const answer = (await call(page, "progress", { project: "udl" })) as {
-		forecast: { likely: string };
+		forecast: { likely: string } | null;
 		series: { merged: number }[];
 		features: { key: string }[];
 	};
-	const likely = dayLabel(answer.forecast.likely);
 
 	await gotoWorkspace(page, "/ui/p/orch/progress");
 
 	// (The burn-up: its lines, today, and the forecast's own date on the chart.)
 	await expect(named(page, "The burn-up's lines")).toBeVisible();
-	await expect(
-		page.locator(`.udl-plugin-slot [aria-label="The burn-up's lines"]`).first().getByText(likely),
-	).toBeVisible();
-	// (The four numbers, and the forecast one is the answer's own day.)
-	// (A stat is a fieldset, named by its legend.)
+	// (The four numbers, and the forecast one is the answer's own day — or none at all when
+	// udl gives none (45.19: no enabled agent has worked hours to learn from). A stat is a
+	// fieldset, named by its legend.)
 	const forecast = page.getByRole("group", { name: "Forecast" });
-	await expect(forecast.getByText(likely)).toBeVisible();
-	await expect(forecast.getByText(/points left/)).toBeVisible();
+	if (answer.forecast === null) {
+		await expect(forecast.getByText("–")).toBeVisible();
+		await expect(forecast.getByText(/no forecast yet/)).toBeVisible();
+		await expect(page.locator('.udl-plugin-slot [aria-label="forecast"]')).toHaveCount(0);
+	} else {
+		const likely = dayLabel(answer.forecast.likely);
+		await expect(
+			page.locator(`.udl-plugin-slot [aria-label="The burn-up's lines"]`).first().getByText(likely),
+		).toBeVisible();
+		await expect(forecast.getByText(likely)).toBeVisible();
+		await expect(forecast.getByText(/points left/)).toBeVisible();
+	}
 	// (Each feature's share, and the tasks merged lately.)
 	// (Its own feature's row: the database holds every run's, so the key is what is asked for.)
 	const row = named(page, "By feature").locator("li").filter({ hasText: feature });
@@ -317,7 +324,7 @@ test("the chosen day's numbers sit on their lines, in the past, today and the fo
 			series: { day: string; points: number }[];
 			points?: number;
 			merged?: number;
-			forecast: { unsized?: number };
+			forecast: { unsized?: number } | null;
 		};
 		const today = new Date(`${answer.series.at(-1)?.day ?? ""}T00:00:00Z`);
 		// (More open work, so the scope line is well above the merged line and the forecast runs on.)
@@ -339,7 +346,7 @@ test("the chosen day's numbers sit on their lines, in the past, today and the fo
 					likely: at(4),
 					early: at(2),
 					late: at(6),
-					unsized: answer.forecast.unsized ?? 0,
+					unsized: answer.forecast?.unsized ?? 0,
 				},
 			},
 		});

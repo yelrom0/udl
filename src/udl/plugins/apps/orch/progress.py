@@ -22,9 +22,6 @@ __all__ = ["Card", "Forecast", "Load", "finishes", "pace", "series"]
 PACED: int = 7
 """The days a pace is the points merged over."""
 
-DEFAULT_HOURS: float = 8.0
-"""A day's hours when an agent has not worked in the last seven days (nor its project's agents)."""
-
 
 @dataclass(frozen=True)
 class Card:
@@ -98,19 +95,25 @@ def pace(points: Sequence[Point]) -> float:
     return sum(one.merged for one in last) / PACED if last else 0.0
 
 
-def finishes(loads: Sequence[Load], *, now: datetime) -> Forecast:
+def finishes(loads: Sequence[Load], *, now: datetime) -> Forecast | None:
     """When the last of `loads` is done: each agent's hours at its own day, and the spread's
-    range around that. Never before `now` (a day that has gone by is no forecast)."""
+    range around that. Never before `now` (a day that has gone by is no forecast).
+
+    None when there is no forecast to give: nothing is left (no load has hours to do), or an
+    agent's hours a day is 0 (nobody has worked hours to learn from) — with several loads, one
+    that cannot be told is enough, because the last one decides."""
+    active = [one for one in loads if one.hours > timedelta(0)]
+    if not active or any(one.hours_a_day <= 0 for one in active):
+        return None
 
     def end(load: Load, by: float) -> datetime:
-        hours = max(load.hours.total_seconds() / 3600, 0.0) * by
-        days = hours / load.hours_a_day if load.hours_a_day > 0 else 0.0
-        return now + timedelta(days=days)
+        hours = load.hours.total_seconds() / 3600 * by
+        return now + timedelta(days=hours / load.hours_a_day)
 
-    likely = max(max((end(one, 1.0) for one in loads), default=now), now)
+    likely = max(max((end(one, 1.0) for one in active), default=now), now)
     # (The work is done when the last agent is: `early` is the latest of the low ends, `late` the
     # latest of the high ones. A spread whose low end is slower than the rate (its 25th percentile
     # above 1) cannot finish before the rate, so the range always holds `likely`.)
-    early = max(max((end(one, one.low) for one in loads), default=now), now)
-    late = max(max((end(one, one.high) for one in loads), default=now), now)
+    early = max(max((end(one, one.low) for one in active), default=now), now)
+    late = max(max((end(one, one.high) for one in active), default=now), now)
     return Forecast(likely=likely, early=min(early, likely), late=max(late, likely))
