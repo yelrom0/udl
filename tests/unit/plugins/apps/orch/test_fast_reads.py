@@ -169,7 +169,10 @@ def _count_calls(db: object) -> dict[str, int]:
 async def test_the_three_calls_make_the_same_reads_for_20_and_200_tasks(
     tmp_path: Path, operation: str, body: dict[str, str]
 ) -> None:
-    """45.15: reads do not grow with the number of tasks (at most 16 reads; 66's mentions add one)."""
+    """45.15: reads do not grow with the number of tasks (at most 16 reads).
+
+    66's mentions add one read of their own, the same for 20 and 200 tasks.
+    """
     counts: dict[int, int] = {}
     for count in (20, 200):
         service = await _seeded(tmp_path / str(count), count)
