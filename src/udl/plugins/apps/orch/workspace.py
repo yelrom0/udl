@@ -16,7 +16,7 @@ remade: an agent's uncommitted work is never thrown away by asking where it work
 import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Literal, Protocol, runtime_checkable
@@ -30,12 +30,18 @@ from udl.clock import Clock, pause
 from udl.config import data_dir
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
-from udl.errors import ConfigError, NotAllowed, PluginFailed, ToolUnavailable
+from udl.errors import (
+    ConfigError,
+    DoesNotExist,
+    NotAllowed,
+    PluginFailed,
+    ToolUnavailable,
+)
 from udl.hosts import Host, HostName, HostShell, HostTransport
 from udl.hosts.shell import LocalShell, ResourceLimits, enforces, scope_of, unit_name
 from udl.people.principals import current_principal
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch import job_tmp
+from udl.plugins.apps.orch import appgit, job_tmp
 from udl.plugins.apps.orch.links import pull_ref
 from udl.plugins.apps.orch.models import (
     CANCELLED,
@@ -47,7 +53,9 @@ from udl.plugins.apps.orch.models import (
     render_branch,
 )
 from udl.plugins.apps.orch.reaper import JobLike
-from udl.plugins.apps.orch.records import LinkRecords, Task, TaskRecords
+from udl.plugins.apps.orch.records import LinkRecords, RepoRecords, Task, TaskRecords
+from udl.plugins.apps.orch.sshsig import sign_range
+from udl.plugins.integrations.github import signing
 from udl.process import ProcessResult
 
 __all__ = [
@@ -81,6 +89,8 @@ class RepoLike(Protocol):
     project: str
     name: str
     github: str
+    account: str
+    sign_commits: bool | None
     base_branch: str
     gate: list[str]
     checks: dict[str, list[str]]
@@ -130,6 +140,7 @@ async def prepare(
     shell: HostShell,
     stacked_on: str | None = None,
     tasks: TaskRecords | None = None,
+    service: UDLService | None = None,
 ) -> Worktree:
     """`task`'s worktree on `host`, made off `stacked_on` (or the repo's base branch).
 
@@ -151,8 +162,12 @@ async def prepare(
     path = f"{host.work_dir.rstrip('/')}/{task.project}/{task.key}-{repo.name}"
     found = Worktree(host=host.name, path=path, branch=branch, base=base)
     if await _branch_of(shell, path) == branch:
+        await _configure_signing(shell, checkout, path, signs=await _signs(service, repo))
         return await _saved(found, task=task, tasks=tasks)
-    await _git(shell, ["-C", checkout, "fetch", "origin"])
+    if service is not None and await appgit.is_app_repo(service, repo):
+        await appgit.fetch_to_host(service, repo, shell, checkout, within=GIT)
+    else:
+        await _git(shell, ["-C", checkout, "fetch", "origin"])
     if await _has_branch(shell, checkout, branch):
         raise NotAllowed(
             f"there is already a branch {branch!r} in {repo.github}",
@@ -161,7 +176,38 @@ async def prepare(
     await _git(
         shell, ["-C", checkout, "worktree", "add", path, "-b", branch, _off(stacked_on, base)]
     )
+    await _configure_signing(shell, checkout, path, signs=await _signs(service, repo))
     return await _saved(found, task=task, tasks=tasks)
+
+
+async def _signing_key(service: UDLService | None, repo: RepoLike) -> bytes | None:
+    """The key udl signs this repo's commits with: a service, signing not off, and a key."""
+    if service is None or repo.sign_commits is False:
+        return None
+    try:
+        account = await service.accounts.get(repo.account)
+    except DoesNotExist:
+        return None
+    handle = await service.accounts.handle(account)
+    return await signing.private_half(handle)
+
+
+async def _signs(service: UDLService | None, repo: RepoLike) -> bool:
+    """Whether udl signs this repo's commits: a service, signing not off, and a key."""
+    return await _signing_key(service, repo) is not None
+
+
+async def _configure_signing(shell: HostShell, checkout: str, path: str, *, signs: bool) -> None:
+    """Turn the worktree's own commit signing off when udl signs, or take it away when not."""
+    if signs:
+        await _git(shell, ["-C", checkout, "config", "extensions.worktreeConfig", "true"])
+        await _git(shell, ["-C", path, "config", "--worktree", "commit.gpgsign", "false"])
+    else:
+        with suppress(PluginFailed):
+            await shell.run(
+                ["git", "-C", path, "config", "--worktree", "--unset", "commit.gpgsign"],
+                within=GIT_QUIET,
+            )
 
 
 async def session_folder(agent: str, *, host: Host, shell: HostShell) -> str:
@@ -360,6 +406,7 @@ async def check_push(
     repo: RepoLike,
     shell: HostShell,
     records: AppRecords,
+    service: UDLService | None = None,
 ) -> PushCheck:
     """Check `task` is ready to push: no uncommitted work, no commits on the branch this task did
     not push, and rebase on what it is built on when that has moved (27.5). This is the quick
@@ -382,26 +429,51 @@ async def check_push(
     # refused rather than overwritten, and the lease pinned to origin's tip means the same holds
     # for a push to the branch while the gate runs, 27.5.)
     seen = await _sha_of(shell, path, _pushed(branch))
-    await _git(shell, ["-C", path, "fetch", "origin"])
-    moved = await _sha_of(shell, path, f"origin/{branch}")
+    app_repo = service is not None and await appgit.is_app_repo(service, repo)
+    if app_repo:
+        if service is None:
+            raise NotAllowed("An app repository needs a service")
+        await appgit.fetch_to_host(service, repo, shell, path, within=GIT)
+        moved = await appgit.remote_branch_sha(service, repo, branch, within=GIT) or ""
+    else:
+        await _git(shell, ["-C", path, "fetch", "origin"])
+        moved = await _sha_of(shell, path, f"origin/{branch}")
     if moved and moved != seen and not await _contains(shell, path, moved):
+        rebase = f"git rebase origin/{branch}" if app_repo else f"git pull --rebase origin {branch}"
         raise NotAllowed(
             f"{branch!r} has commits this worktree does not",
-            hint=(
-                f"Someone else pushed to it: `git pull --rebase origin {branch}` in the worktree,"
-                " then push again."
-            ),
+            hint=f"Someone else pushed to it: `{rebase}` in the worktree, then push again.",
         )
     if task.stacked_on:
         base = await _rebase_stacked(task, repo=repo, shell=shell, path=path, records=records)
+        await _sign(task, repo, shell, service, path, branch, base)
         sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
         return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha, base=base)
     onto = await _built_on(task, repo=repo, records=records)
     if not await _contains(shell, path, onto):
         await _rebase(shell, path, onto, key=task.key)
-    sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
     base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
+    await _sign(task, repo, shell, service, path, branch, base)
+    sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
     return PushCheck(path=path, branch=branch, origin_sha=moved, sha=sha, base=base)
+
+
+async def _sign(
+    task: Task,
+    repo: RepoLike,
+    shell: HostShell,
+    service: UDLService | None,
+    path: str,
+    branch: str,
+    base: str,
+) -> None:
+    """Sign the branch's commits with its account's key, when it has one and signing is on."""
+    key = await _signing_key(service, repo)
+    if key is None:
+        return
+    head = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
+    if head != base:
+        await sign_range(shell, path, f"refs/heads/{branch}", base, head, key)
 
 
 async def _rebase_stacked(
@@ -467,6 +539,7 @@ async def check_checks(
     repo: RepoLike,
     shell: HostShell,
     records: AppRecords,
+    service: UDLService | None = None,
 ) -> PushCheck:
     """Check `task` is ready for a named check (63.2): its worktree, its branch, no uncommitted
     work, and the head and base commit the check belongs to."""
@@ -482,8 +555,12 @@ async def check_checks(
             f"{task.key!r} has uncommitted work",
             hint=_summary(dirty),
         )
-    await _git(shell, ["-C", path, "fetch", "origin"])
-    origin_sha = await _sha_of(shell, path, f"origin/{branch}")
+    if service is not None and await appgit.is_app_repo(service, repo):
+        await appgit.fetch_to_host(service, repo, shell, path, within=GIT)
+        origin_sha = await appgit.remote_branch_sha(service, repo, branch, within=GIT) or ""
+    else:
+        await _git(shell, ["-C", path, "fetch", "origin"])
+        origin_sha = await _sha_of(shell, path, f"origin/{branch}")
     onto = await _built_on(task, repo=repo, records=records)
     base = await _git(shell, ["-C", path, "rev-parse", onto], within=GIT_QUIET)
     sha = await _git(shell, ["-C", path, "rev-parse", "HEAD"], within=GIT_QUIET)
@@ -642,38 +719,53 @@ async def finish_push(
     title: str | None,
     body: str | None,
     ran: GateRun,
+    max_mib: int = 512,
 ) -> PushResult:
     """Finish a push after its gate passed: git push with the lease pinned to origin's tip,
     `refs/udl/pushed`, the pull request and its link on the task (27.5)."""
     path, branch = check.path, check.branch
-    await _git(
-        shell,
-        [
-            "-C",
-            path,
-            "push",
-            *_lease(branch, check.origin_sha),
-            "origin",
-            f"{check.sha}:refs/heads/{branch}",
-        ],
-    )
+    if await appgit.is_app_repo(service, repo):
+        await appgit.push_from_host(
+            service,
+            repo,
+            shell,
+            worktree=path,
+            branch=branch,
+            sha=check.sha,
+            base=check.base,
+            origin_sha=check.origin_sha,
+            within=GIT,
+            max_mib=max_mib,
+        )
+    else:
+        await _git(
+            shell,
+            [
+                "-C",
+                path,
+                "push",
+                *_lease(branch, check.origin_sha),
+                "origin",
+                f"{check.sha}:refs/heads/{branch}",
+            ],
+        )
     await _git(
         shell,
         ["-C", path, "update-ref", _pushed(branch), check.sha],
         within=GIT_QUIET,
     )
     first = not await _has_pull(task, records=records)
-    pull = await _as_udl(
-        service,
-        "github_open_pull",
-        {
-            "repo": repo.github,
-            "head": branch,
-            "title": title or (task.title if first else None),
-            "base": repo.base_branch,
-            "body": await _body(task, body, records=records) if body or first else None,
-        },
-    )
+    open_request: dict[str, object] = {
+        "repo": repo.github,
+        "head": branch,
+        "title": title or (task.title if first else None),
+        "base": repo.base_branch,
+        "body": await _body(task, body, records=records) if body or first else None,
+    }
+    account = await RepoRecords(records).account_for(repo.project, repo.github, service=service)
+    if account is not None:
+        open_request["account"] = account
+    pull = await _as_udl(service, "github_open_pull", open_request)
     url = pull.html_url if isinstance(pull, PullLike) else ""
     if url:
         await LinkRecords(records).add(
@@ -720,7 +812,7 @@ async def push(
     a gate the kernel stops at the cap, or one udl stops at its time, pushes nothing and says
     which it was; `cleanup` (the repo's own argv) runs in the worktree after either, and what it
     says is added to the refusal."""
-    check = await check_push(task, repo=repo, shell=shell, records=records)
+    check = await check_push(task, repo=repo, shell=shell, records=records, service=service)
     ran = await run_gate(
         task,
         repo=repo,

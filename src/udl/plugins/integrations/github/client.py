@@ -27,7 +27,8 @@ import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import ClassVar, Final, Literal
+from typing import ClassVar, Final, Literal, Protocol
+from urllib.parse import urlsplit
 
 # Package Imports
 import httpx
@@ -75,6 +76,7 @@ __all__ = [
     "new_client",
     "rate_limit_of",
     "user_agent",
+    "web_base",
 ]
 
 log = logging.getLogger(__name__)
@@ -145,6 +147,17 @@ _OBJECT: Final = TypeAdapter[dict[str, JsonValue]](dict[str, JsonValue])
 _ANY_JSON: Final = TypeAdapter[JsonValue](JsonValue)
 
 
+def web_base(api_url: str | None) -> str:
+    """The web address of the GitHub server an account's API is on (never from a remote)."""
+    api = (api_url or DEFAULT_API_URL).rstrip("/")
+    if api == DEFAULT_API_URL:
+        return "https://github.com"
+    if api.endswith("/api/v3"):
+        return api[: -len("/api/v3")]
+    parts = urlsplit(api)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 def repo_name(repo: str) -> str:
     """`repo` as owner/name, checked. Raises ConfigError for anything else, so a value from
     config (or an agent's request) cannot climb out of /repos/ or reach another endpoint."""
@@ -188,9 +201,11 @@ class GitHubClient:
         token: SecretStr | None,
         http: HttpClientFactory,
         clock: Clock | None = None,
+        app_tokens: AppTokenSource | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._token = token
+        self._app_tokens = app_tokens
         self._http = http
         self._clock = clock or SystemClock()
         self._rate_limit: GhRateLimit | None = None
@@ -367,6 +382,22 @@ class GitHubClient:
         if total > len(runs):
             log.warning("%s: %d check runs, %d read", path, total, len(runs))
         return runs
+
+    async def check_annotations(self, repo: str, run_id: int) -> list[str]:
+        """The messages of a check run's annotations."""
+        path = f"/repos/{repo_name(repo)}/check-runs/{run_id}/annotations"
+        answer, _ = await self._ask("GET", f"{self.base_url}{path}")
+        if not isinstance(answer, list):
+            return []
+        found: list[str] = []
+        for item in answer:
+            if not isinstance(item, dict):
+                continue
+            for key in ("title", "message"):
+                value = item.get(key)
+                if isinstance(value, str) and value:
+                    found.append(value)
+        return found
 
     async def checks_if_changed(
         self, repo: str, sha: str, *, etag: str | None = None, paged: bool = False
@@ -567,8 +598,8 @@ class GitHubClient:
         A GET that failed on a connection, or that GitHub answered with a 5xx, is tried again
         (retries times, backoff apart), then PluginError. Any other method is tried once: it may
         already have been done, and doing it twice is worse than saying it failed. An error that
-        is not retryable (a 401, a 404, a 403 that is not the rate limit) is raised at once.
-        """
+        is not retryable (a 401, a 404, a 403 that is not the rate limit) is raised at once,
+        except that an app account's 401 makes one new installation token and tries once more."""
         query = dict(params) if params is not None else None
         sent = {
             "Accept": ACCEPT,
@@ -576,12 +607,24 @@ class GitHubClient:
             "User-Agent": user_agent(),
         }
         sent.update(headers or {})
-        if self._token is not None:
+        app_repo: str | None = None
+        permissions: Mapping[str, str] = {"metadata": "read"}
+        if self._app_tokens is not None:
+            found = re.search(r"/repos/([^/]+/[^/]+)", url)
+            if found is None:
+                raise ConfigError(f"The GitHub App cannot call {url}: no repository in it")
+            app_repo = found.group(1)
+            permissions = app_permissions(method, url)
+            token = await self._app_tokens.token(None, app_repo, permissions)
+            sent["Authorization"] = f"Bearer {token.get_secret_value()}"
+        elif self._token is not None:
             sent["Authorization"] = f"Bearer {self._token.get_secret_value()}"
         retryable = method in ("GET", "HEAD")
         failed: UDLError | None = None
         status = 0
-        for attempt in range(self.retries + 1 if retryable else 1):
+        tries = 0
+        auth_retried = False
+        while True:
             try:
                 # (udl.http's own factory also retries a connection twice; that is its business,
                 # and this loop adds a wait between its tries.)
@@ -596,9 +639,17 @@ class GitHubClient:
             else:
                 failed = None
                 status = response.status_code
+                if status == 401 and self._app_tokens is not None and not auth_retried:
+                    auth_retried = True
+                    if app_repo is None:
+                        raise ConfigError("The GitHub App's 401 had no repository to retry")
+                    self._app_tokens.invalidate_repo(app_repo)
+                    token = await self._app_tokens.token(None, app_repo, permissions)
+                    sent["Authorization"] = f"Bearer {token.get_secret_value()}"
+                    continue
                 if status < 500:
                     return self._read(response, url), response
-            if attempt == (self.retries if retryable else 0):
+            if not retryable or tries >= self.retries:
                 if failed is not None:
                     # (A connection problem, as udl.http raises it: keep what it means, so the
                     # caller knows trying again later may work.)
@@ -614,8 +665,8 @@ class GitHubClient:
                     f"{self.retries + 1} times",
                     hint="Check github.com's status, then try again.",
                 ) from None
-            await self._clock.sleep(self.backoff[attempt])
-        raise PluginError(f"Could not reach GitHub ({url})")  # pragma: no cover
+            await self._clock.sleep(self.backoff[tries])
+            tries += 1
 
     def _read(self, response: httpx.Response, url: str) -> JsonValue:
         """An answer's body, as plain JSON; None for a 204. Raises what an error status means,
@@ -643,16 +694,20 @@ class GitHubClient:
 
     @staticmethod
     def _next(response: httpx.Response, url: str) -> tuple[str, dict[str, str]] | None:
-        """The URL (and its own query) of the next page in an answer's Link header, or None when
-        it is the last. A link that is not on the API's own host is ignored, with a warning."""
-        link = _link_next(response.headers.get("Link"))
-        if link is None:
-            return None
-        if _host(link) != _host(url):
-            log.warning("%s: ignored a next link on another host (%s)", url, link)
-            return None
-        parts = httpx.URL(link)
-        return str(parts.copy_with(query=None)), dict(parts.params)
+        return next_link(response, url)
+
+
+def next_link(response: httpx.Response, url: str) -> tuple[str, dict[str, str]] | None:
+    """The URL (and its own query) of the next page in an answer's Link header, or None when it
+    is the last. A link on another host is never followed (with a warning)."""
+    link = _link_next(response.headers.get("Link"))
+    if link is None:
+        return None
+    if _host(link) != _host(url):
+        log.warning("%s: ignored a next link on another host (%s)", url, link)
+        return None
+    parts = httpx.URL(link)
+    return str(parts.copy_with(query=None)), dict(parts.params)
 
 
 def rate_limit_of(response: httpx.Response) -> GhRateLimit | None:
@@ -678,9 +733,63 @@ def new_client(
     api_url: str = DEFAULT_API_URL,
     http: HttpClientFactory | None = None,
     clock: Clock | None = None,
+    app_tokens: AppTokenSource | None = None,
 ) -> GitHubClient:
     """A client of GitHub on udl's API client (http: another, for a test's fake)."""
-    return GitHubClient(base_url=api_url, token=token, http=http or api_client, clock=clock)
+    return GitHubClient(
+        base_url=api_url,
+        token=token,
+        http=http or api_client,
+        clock=clock,
+        app_tokens=app_tokens,
+    )
+
+
+class AppTokenSource(Protocol):
+    """What a GitHubClient needs from an app's token source."""
+
+    async def token(
+        self,
+        installation_id: int | None,
+        repo: str | None,
+        permissions: Mapping[str, str] | None = None,
+    ) -> SecretStr: ...
+
+    def invalidate_repo(self, repo: str) -> None: ...
+
+
+def app_permissions(method: str, url: str) -> dict[str, str]:
+    """The permissions an app's call needs: only those the endpoint and method require.
+    An address without a permission here is refused at once rather than asked for with
+    metadata only and failing later with a riddle."""
+    path = url.split("?", 1)[0]
+    found = re.search(r"/repos/[^/]+/[^/]+", path)
+    rest = path[found.end() :] if found is not None else path
+    if method == "GET":
+        if rest == "/user" or (found is not None and rest == ""):
+            return {"metadata": "read"}
+        if rest.startswith("/pulls") or rest.startswith("/issues/"):
+            return {"pull_requests": "read"}
+        if rest.startswith("/commits/") and "/check-runs" in rest:
+            return {"checks": "read"}
+        if "/check-runs/" in rest and rest.endswith("/annotations"):
+            return {"checks": "read"}
+        if rest.startswith("/commits/"):
+            return {"contents": "read"}
+        raise ConfigError(f"The GitHub App has no permission for GET {path}")
+    if method == "POST":
+        if rest.startswith("/actions/runs/") and "/rerun" in rest:
+            return {"actions": "write"}
+        if "/comments" in rest or rest == "/pulls":
+            return {"pull_requests": "write"}
+        raise ConfigError(f"The GitHub App has no permission for POST {path}")
+    if method == "PATCH":
+        if rest.startswith("/pulls/"):
+            return {"pull_requests": "write"}
+        raise ConfigError(f"The GitHub App has no permission for PATCH {path}")
+    if method == "PUT" and "/merge" in rest:
+        return {"pull_requests": "write", "contents": "write"}
+    raise ConfigError(f"The GitHub App has no permission for {method} {path}")
 
 
 # ---------------------------------------------------------------------------------------------

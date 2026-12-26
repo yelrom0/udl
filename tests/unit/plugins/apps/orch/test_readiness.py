@@ -57,6 +57,7 @@ def _pull(
     checks: list[Check] | None = None,
     comments: list[Comment] | None = None,
     committed_at: datetime | None = None,
+    author: str = "",
 ) -> Pull:
     """A pull that is ready, with whatever a test changes."""
     return Pull(
@@ -71,6 +72,7 @@ def _pull(
         comments=[Comment(author=BOT, body=_review("follow-up-all-clear.md"), created_at=AT)]
         if comments is None
         else comments,
+        author=author,
     )
 
 
@@ -459,5 +461,48 @@ def test_the_blockers_are_in_the_order_a_person_would_look_at_them() -> None:
     ]
 
 
+def test_a_failed_check_that_blocks_the_bot_with_no_author_names_the_apps_bot_user() -> None:
+    checks = [
+        Check(
+            name="claude-review",
+            status="completed",
+            conclusion="failure",
+            output="not allowed to create pull requests for this repository",
+        )
+    ]
+    found = readiness(_pull(checks=checks, author=""), bot=BOT, task=_task(), tasks={})
+    assert any("the app's bot user is not named in allowed_bots" in b for b in found.blockers)
+
+
+def test_a_failed_check_that_blocks_the_bot_with_no_author_names_the_apps_slug() -> None:
+    checks = [
+        Check(
+            name="claude-review",
+            status="completed",
+            conclusion="failure",
+            output="not allowed to create pull requests for this repository",
+        )
+    ]
+    found = readiness(
+        _pull(checks=checks, author=""), bot=BOT, task=_task(), tasks={}, app_slug="udl-test"
+    )
+    assert any("add udl-test[bot] to allowed_bots" in b for b in found.blockers)
+
+
 def test_a_review_item_with_no_status_reads_as_open() -> None:
     assert ReviewItem(text="Something").status is ReviewStatus.OPEN
+
+
+def test_a_failed_check_that_blocks_the_bot_names_allowed_bots() -> None:
+    checks = [
+        Check(
+            name="claude-review",
+            status="completed",
+            conclusion="failure",
+            output="Claude Code is not allowed to create pull requests for this repository; add the bot to allowed_bots.",  # noqa: E501
+        )
+    ]
+    found = readiness(_pull(checks=checks), bot=BOT, task=_task(), tasks={})
+    assert found.ready is False
+    assert any("allowed_bots" in blocker for blocker in found.blockers)
+    assert any("claude-review" in blocker for blocker in found.blockers)

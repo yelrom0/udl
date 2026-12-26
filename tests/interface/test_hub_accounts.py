@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 # Package Imports
 import httpx
@@ -29,8 +29,10 @@ from support.accounts import Fakes
 from support.api import BASE_URL
 from support.clock import FakeClock
 from support.engine import registry, settings
+from support.github import BASE, FakeGitHub
 from support.integrations import fake_integration, http_to
-from support.oauth import BASE, FakeAuthorizationServer
+from support.oauth import BASE as OAUTH_BASE
+from support.oauth import FakeAuthorizationServer
 from udl.config import APISettings, AutomationsSettings, WebSettings
 from udl.core.jobs import InstanceLock
 from udl.core.service import UDLService
@@ -41,6 +43,7 @@ from udl.hub.services import WorkspaceServices
 from udl.interfaces.api.app import create_app
 from udl.plugins.databases.sqlite import SQLitePlugin
 from udl.plugins.integrations.base import Account, AccountStatus
+from udl.plugins.integrations.github.plugin import GitHubIntegration
 from udl.plugins.registry import DATABASES, INTEGRATIONS, PluginRegistry
 
 
@@ -100,7 +103,7 @@ class Hub:
         self.settings = hub_config(tmp_path, public_url=public_url, hub_public_url=hub_public_url)
         self.fakes = Fakes(fake_integration("fake"), FakeAuthorizationServer())
         self.registry.register(INTEGRATIONS, self.fakes.plugin)
-        self.http = http_to((BASE, self.fakes.server.app()))
+        self.http = http_to((OAUTH_BASE, self.fakes.server.app()))
         self.calls = 0
         self.app: Any = None
 
@@ -331,3 +334,37 @@ async def test_a_cli_command_on_the_hub_keeps_its_own_listener(hub: Hub) -> None
     async with services:
         service = await services.get("a")
         assert service.accounts.callback_url is None
+
+
+async def test_an_app_begun_in_a_second_workspace_is_stored_there(tmp_path: Path) -> None:
+    """(62.1: GitHub's callback names no workspace; the state remembers the one that began it.)"""
+    fake = FakeGitHub()
+    hub = Hub(tmp_path, public_url="https://udl.example/")
+    hub.registry.register(INTEGRATIONS, GitHubIntegration)
+    hub.http = fake.http()
+    fake.now = hub.clock.now
+    await hub.seed()
+    async with hub.client() as client:
+        begun = await client.post(
+            "/accounts",
+            json={
+                "integration": "github",
+                "name": "work",
+                "method": "app",
+                "options": {"api_url": BASE, "app_name": "udl-test"},
+            },
+            headers={"X-UDL-Workspace": "b"},
+        )
+        assert begun.status_code == 201, begun.text
+        begun_body: dict[str, str] = begun.json()
+        query: dict[str, list[str]] = parse_qs(urlsplit(begun_body["authorization_url"]).query)
+        state = query["state"][0]
+        fake.manifest("code-1", begun.json()["manifest"])
+        page = await client.get(
+            f"/accounts/callback?code=code-1&state={state}&workspace=a",
+            headers={"X-UDL-Workspace": "a"},
+        )
+        assert page.status_code == 200, page.text
+        assert [one.status for one in await hub.accounts("b")] == [AccountStatus.CONNECTED]
+        assert await hub.accounts("a") == []
+        assert await hub.accounts("default") == []

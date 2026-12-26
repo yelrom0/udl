@@ -80,6 +80,9 @@ class OrchSettings(AppSettings):
     """How long one push's gate run gets, in minutes (a test suite on a busy machine is the slow
     one, 27.5)."""
 
+    push_max_mib: PositiveInt = 512
+    """The largest git bundle an app's push may send, in MiB (62.2)."""
+
     wait_minutes: PositiveInt = 60
     """How long `orch_pr_status`'s wait holds, in minutes, before answering with what is still
     running (27.5)."""

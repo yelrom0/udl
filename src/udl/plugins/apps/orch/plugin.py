@@ -5301,7 +5301,13 @@ class Orch(AppPlugin[OrchSettings]):
             waiting = asyncio.ensure_future(asyncio.shield(stop.wait()))
             try:
                 await self.follow(
-                    links, events, service, subs, waiting, happened=self._pull_happened(service)
+                    links,
+                    events,
+                    service,
+                    subs,
+                    waiting,
+                    happened=self._pull_happened(service),
+                    accounts=service,
                 )
             finally:
                 waiting.cancel()
@@ -5325,6 +5331,7 @@ class Orch(AppPlugin[OrchSettings]):
         waiting: asyncio.Future[object],
         *,
         happened: PullHappened | None = None,
+        accounts: UDLService | None = None,
     ) -> None:
         """Handle each event until `waiting` (the app told to stop) ends first. `happened` is
         called for a pull that merged or closed, with the whole service (28.3)."""
@@ -5344,7 +5351,7 @@ class Orch(AppPlugin[OrchSettings]):
                 for found in await links.for_url(url):
                     if found.link_kind != "pull":
                         continue
-                    link = await links.refresh(found, github=service)
+                    link = await links.refresh(found, github=service, service=accounts)
                     if link.state != found.state:
                         # (Its own name: `link.changed` would be read as the whole name, and
                         # this app's is `orch.link.changed`. The key carries what changed, so a
@@ -5399,18 +5406,22 @@ class Orch(AppPlugin[OrchSettings]):
                     self.records,
                     project=found.project,
                     key=task.key,
-                    why=await self._closing_comment(service, url),
+                    why=await self._closing_comment(service, url, found.project),
                     clock=self.clock,
                 )
 
-    async def _closing_comment(self, service: UDLService, url: str) -> str:
+    async def _closing_comment(self, service: UDLService, url: str, project: str) -> str:
         """The last thing said on a pull that was closed without merging ("" when nothing was):
         what its agent is told, as data."""
         ref = pull_ref(url)
         if ref is None:
             return ""
         repo, number = ref
-        detail = await service.call("github_get_pull", {"repo": repo, "number": number})
+        request: dict[str, object] = {"repo": repo, "number": number}
+        account = await self._repo_account(service, project, repo)
+        if account is not None:
+            request["account"] = account
+        detail = await service.call("github_get_pull", request)
         pull = Pull.model_validate(detail.model_dump())
         return pull.comments[-1].body if pull.comments else ""
 
@@ -6479,7 +6490,11 @@ class Orch(AppPlugin[OrchSettings]):
         blockers: list[str] = []
         if task.state not in (MERGED, DONE) and service is not None:
             try:
-                detail = await service.call("github_get_pull", {"repo": repo, "number": number})
+                request: dict[str, object] = {"repo": repo, "number": number}
+                account = await self._repo_account(service, project.name, repo)
+                if account is not None:
+                    request["account"] = account
+                detail = await service.call("github_get_pull", request)
                 pull = Pull.model_validate(detail.model_dump())
                 blockers = (await self._assess(task, pull, project.name)).blockers
             except (DoesNotExist, PluginError, UDLError, ValidationError) as error:
@@ -6654,10 +6669,16 @@ class Orch(AppPlugin[OrchSettings]):
 
         calling = current_principal.set(None)
         try:
-            await service.call(
-                "github_merge_pull",
-                {"repo": repo, "number": number, "sha": pull.head_sha, "confirm": confirm},
-            )
+            merge_request: dict[str, object] = {
+                "repo": repo,
+                "number": number,
+                "sha": pull.head_sha,
+                "confirm": confirm,
+            }
+            account = await self._repo_account(service, project, repo)
+            if account is not None:
+                merge_request["account"] = account
+            await service.call("github_merge_pull", merge_request)
         finally:
             current_principal.reset(calling)
         moved = await self._after_merge(
@@ -6711,6 +6732,7 @@ class Orch(AppPlugin[OrchSettings]):
                 repo=repo,
                 shells=service.hosts,
                 clock=self.clock,
+                service=service,
             )
             if not behind:
                 return
@@ -6906,6 +6928,14 @@ class Orch(AppPlugin[OrchSettings]):
         )
         return changed[0]
 
+    async def _repo_account(
+        self, service: UDLService | None, project: str, github: str
+    ) -> str | None:
+        """The account `project`'s repo for `github` uses, when it is connected."""
+        if service is None:
+            return None
+        return await stored.RepoRecords(self.records).account_for(project, github, service=service)
+
     async def _pull_of(
         self, service: UDLService, project: str, key: str
     ) -> tuple[stored.Task, Pull | None, str]:
@@ -6927,7 +6957,11 @@ class Orch(AppPlugin[OrchSettings]):
 
         calling = current_principal.set(None)
         try:
-            detail = await service.call("github_get_pull", {"repo": repo, "number": number})
+            request: dict[str, object] = {"repo": repo, "number": number}
+            account = await self._repo_account(service, project, repo)
+            if account is not None:
+                request["account"] = account
+            detail = await service.call("github_get_pull", request)
         finally:
             current_principal.reset(calling)
         return task, Pull.model_validate(detail.model_dump()), ""
@@ -6953,7 +6987,27 @@ class Orch(AppPlugin[OrchSettings]):
             tasks=tasks,
             manager=manager,
             approval=approval,
+            app_slug=await self._app_slug(project, task),
         )
+
+    async def _app_slug(self, project: str, task: stored.Task) -> str | None:
+        """The slug of the GitHub app account of `task`'s repo, when it has one."""
+        service = self.service
+        if service is None or task.repo is None:
+            return None
+        records = stored.RepoRecords(self.records)
+        repo = await records.repo(project, task.repo)
+        if repo is None:
+            return None
+        account_ref = await records.account_for(project, repo.github, service=service)
+        if account_ref is None:
+            return None
+        try:
+            account = await service.accounts.get(account_ref)
+        except DoesNotExist:
+            return None
+        slug = account.options.get("app_slug")
+        return slug if isinstance(slug, str) and slug else None
 
     async def _powers_of(self, agent: stored.Agent) -> ManagerPowers:
         """An agent's manager powers, from the same statements its call is checked with (57.4),
@@ -7315,7 +7369,9 @@ class Orch(AppPlugin[OrchSettings]):
                 repo_of=self._repo_of,
                 events=AppEvents(service.bus, self.name, self.event_types()),
             )
-        checked = await space.check_push(task, repo=repo, shell=shell, records=self.records)
+        checked = await space.check_push(
+            task, repo=repo, shell=shell, records=self.records, service=service
+        )
         passed = await gates.passed_gate(
             project=task.project,
             task=task.key,
@@ -7336,6 +7392,7 @@ class Orch(AppPlugin[OrchSettings]):
                     title=request.title,
                     body=request.body,
                     ran=ran,
+                    max_mib=self.settings.push_max_mib,
                 )
                 return result.model_copy(
                     update={"ahead": 0, "job": passed.id, "state": GateState.PASSED}
@@ -7362,6 +7419,7 @@ class Orch(AppPlugin[OrchSettings]):
                 title=request.title,
                 body=request.body,
                 ran=ran,
+                max_mib=self.settings.push_max_mib,
             )
             return result.model_copy(update={"ahead": 0})
         job = await gates.submit(
@@ -7469,7 +7527,9 @@ class Orch(AppPlugin[OrchSettings]):
                 settings=self.settings,
                 repo_of=self._repo_of,
             )
-        checked = await space.check_checks(task, repo=repo, shell=shell, records=self.records)
+        checked = await space.check_checks(
+            task, repo=repo, shell=shell, records=self.records, service=service
+        )
         job = await gates.submit(
             project=task.project,
             task=task.key,

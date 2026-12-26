@@ -64,6 +64,7 @@ class PullDetail(BaseModel):
     state: str = "open"
     head_sha: str = ""
     checks: list[_FakeCheck] = Field(default_factory=list[_FakeCheck])
+    head_unverified: str | None = None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -667,6 +668,28 @@ async def test_a_pull_link_is_refreshed_on_a_github_pr_event() -> None:
     # (udl's github_get_pull has no reviews: `review` is `none` until it does — O-C5.)
     assert refreshed.state.review == "none"
     assert github.calls == [("yelrom0/udl", 33)]
+
+
+async def test_a_pull_link_keeps_why_its_head_is_not_verified() -> None:
+    from udl.plugins.apps.orch.links import refresh_pull
+
+    link = Link(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner="26.2",
+        link_kind="pull",
+        url="https://github.com/yelrom0/udl/pull/33",
+        state=PullState(state="open"),
+    )
+    reason = "GitHub doesn't know the signing key: add its public half to the account."
+    github = FakeGithub(PullDetail(state="open", head_unverified=reason))
+
+    refreshed = await refresh_pull(link, github=github)
+
+    assert refreshed.state.unverified == reason
+
+    verified = await refresh_pull(link, github=FakeGithub(PullDetail(state="open")))
+    assert verified.state.unverified == ""
 
 
 async def test_a_link_that_is_not_a_pull_is_left_alone() -> None:
