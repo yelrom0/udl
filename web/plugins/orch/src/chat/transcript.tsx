@@ -32,7 +32,14 @@ function Tool({
  * the left, and each tool it ran as one line that opens. The person's words are drawn as they
  * typed them (never as markdown: it is their text, not the model's).
  */
-export function Transcript({ chat }: { readonly chat: Chat }) {
+export function Transcript({
+	chat,
+	onPutInComment,
+}: {
+	readonly chat: Chat;
+	/** Put an answer into the comment draft of the item this chat is about (66.4). */
+	readonly onPutInComment?: ((text: string) => void) | undefined;
+}) {
 	const blocks = blocksOf(chat.events);
 	return (
 		<section className="flex flex-col gap-3 p-3" aria-label="Transcript">
@@ -54,7 +61,20 @@ export function Transcript({ chat }: { readonly chat: Chat }) {
 					);
 				}
 				if (block.kind === "text") {
-					return <Markdown compact key={key} text={block.text} />;
+					return (
+						<div key={key} className="flex flex-col gap-1">
+							<Markdown compact text={block.text} />
+							{onPutInComment !== undefined && (
+								<button
+									type="button"
+									className="btn btn-ghost btn-xs self-start"
+									onClick={() => onPutInComment(block.text)}
+								>
+									Put in my comment
+								</button>
+							)}
+						</div>
+					);
 				}
 				if (block.kind === "tool") {
 					return <Tool key={key} name={block.name} summary={block.summary} ok={block.ok} />;

@@ -1,12 +1,14 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { useEffect } from "react";
+import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { featureCrumbs } from "../crumbs";
 import { useFeature, useReading } from "../hooks";
 import { specHeadings } from "../markdown";
 import { Page, Said } from "../page";
+import { Comments, useCommentSource } from "../parts/comments";
 import { Links } from "../parts/links";
-import { Notes } from "../parts/notes";
 import { SpecCard } from "../parts/spec";
 import { Contents, entryOf, Section, specEntry } from "../sections";
 import { Tasks } from "./tasks";
@@ -32,16 +34,22 @@ function likely(forecast: string | null): string {
 export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 	const key = params.key ?? "";
 	const { info, points, pulls, error, refresh } = useFeature(ctx, key);
+	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const feature = info?.feature ?? null;
 	// (Every write names the project: a feature's own answer says which one it is.)
 	const project = feature?.project ?? "";
 	const reading = useReading(info === null && error === null);
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `feature/${key}`;
+	useEffect(() => {
+		if (project === "" || key === "") return;
+		setCurrentAbout(`feature:${project}:${key}`);
+		return () => setCurrentAbout(null);
+	}, [project, key]);
 	const entries: readonly Entry[] = [
 		specEntry(specHeadings(info?.spec ?? "")),
 		entryOf("tasks", "Tasks"),
-		entryOf("notes", "Notes"),
+		entryOf("notes", "Comments"),
 		entryOf("links", "Links"),
 		entryOf("progress", "Progress"),
 	];
@@ -88,10 +96,14 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 							pulls={pulls}
 							tasks={info.tasks}
 						/>
-						<Notes
+						<Comments
+							ctx={ctx}
 							id="notes"
 							page={page}
 							notes={info.notes}
+							item={`feature:${project}:${key}`}
+							project={project}
+							spec={info?.spec ?? ""}
 							onAdd={async (note) => {
 								await ctx.call("orch_add_note", {
 									owner_kind: "feature",
@@ -101,6 +113,15 @@ export const FeaturePage: Component<RouteProps> = ({ ctx, params }) => {
 								});
 								await refresh();
 							}}
+							onRetryMention={async (run) => {
+								await ctx.call("orch_retry_mention", { run });
+								await refresh();
+							}}
+							onStopMention={async (run) => {
+								await ctx.call("orch_stop_mention", { run });
+								await refresh();
+							}}
+							source={commentSource}
 						/>
 					</div>
 					<div className="flex flex-col gap-4">

@@ -20,6 +20,7 @@ from udl.core.service import UDLService
 from udl.people.permissions import BUILT_IN_ROLES, project_statements, required_permission
 from udl.people.policy import ANYWHERE, WORKSPACE, Statement, evaluate
 from udl.plugins.apps.orch import records as stored
+from udl.plugins.apps.orch.models import OwnerKind
 from udl.plugins.apps.orch.plugin import (
     _WORKSPACE_OPERATIONS,  # pyright: ignore[reportPrivateUsage]
     ORCH_RESOURCES,
@@ -62,7 +63,7 @@ def test_every_orch_operation_has_a_resource_rule() -> None:
     ops = Orch.operations()
 
     assert {op.name for op in ops} == set(ORCH_RESOURCES)
-    assert len(ops) == 91
+    assert len(ops) == 96
     for op in ops:
         assert op.hints.resource_async is not None, op.name
 
@@ -255,3 +256,46 @@ async def test_project_roles_keep_the_operations_they_may_do_on_their_project(
         for one in touches.beside:
             decision = evaluate(maintainer, permission, one)
             assert decision.allowed or decision.by is None or decision.by.effect != "deny"
+
+
+async def test_list_mentionable_is_a_project_operation_refused_to_guests_and_outsiders(
+    service: UDLService,
+) -> None:
+    by_name = {op.name: op for op in Orch.operations()}
+    op = by_name["list_mentionable"]
+    resource = await resource_of(op, service, op.request.model_construct())
+    registered = service.operations.get("orch_list_mentionable")
+
+    assert isinstance(resource, str)
+    assert resource == "project:udl"
+    assert not evaluate(BUILT_IN_ROLES["guest"], required_permission(registered), resource).allowed
+    assert not evaluate(
+        project_statements("viewer", "other"), required_permission(registered), resource
+    ).allowed
+    assert evaluate(
+        project_statements("maintainer", "udl"), required_permission(registered), resource
+    ).allowed
+
+
+async def test_stop_and_retry_mention_use_the_run_s_own_project(service: UDLService) -> None:
+    from udl.plugins.apps.orch.models import Mention
+    from udl.plugins.apps.orch.records import MentionRun
+
+    run = await service.db.upsert_record(
+        MentionRun(
+            project="other",
+            note=uuid4(),
+            owner_kind=OwnerKind.TASK,
+            owner=uuid4(),
+            owner_key="1.1",
+            model=Mention(provider="fake", host="fake", model="opus", name="Opus"),
+            name="Opus",
+            asked_by="user:owner",
+        )
+    )
+    by_name = {op.name: op for op in Orch.operations()}
+    for name in ("stop_mention", "retry_mention"):
+        request = by_name[name].request.model_construct(run=run.id)
+        assert await resource_of(by_name[name], service, request) == "project:other"
+        missing = by_name[name].request.model_construct(run=uuid4())
+        assert await resource_of(by_name[name], service, missing) == WORKSPACE

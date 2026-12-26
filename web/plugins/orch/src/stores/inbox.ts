@@ -40,6 +40,8 @@ const WATCHED: readonly string[] = [
 	"orch.agent.model_switched",
 	"orch.question.asked",
 	"orch.question.answered",
+	"orch.note.added",
+	"orch.mention.changed",
 	"orch.question.closed",
 	"orch.action.needed",
 	"orch.action.finished",

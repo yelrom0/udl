@@ -429,7 +429,9 @@ describe("To action (29.8)", () => {
 		const fake = draw();
 
 		render(<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />);
-		fireEvent.change(screen.getByRole("textbox"), { target: { value: "Reviewed it by hand" } });
+		fireEvent.change(screen.getByLabelText("Result for A-1"), {
+			target: { value: "Reviewed it by hand" },
+		});
 		fireEvent.click(screen.getByRole("button", { name: "Done" }));
 
 		await waitFor(() => {
@@ -461,7 +463,9 @@ describe("To action (29.8)", () => {
 		});
 
 		render(<Actions actions={[ACTION]} ctx={fake.ctx} project="udl" refresh={again(fake)} />);
-		fireEvent.change(screen.getByRole("textbox"), { target: { value: "Reviewed it by hand" } });
+		fireEvent.change(screen.getByLabelText("Result for A-1"), {
+			target: { value: "Reviewed it by hand" },
+		});
 		fireEvent.click(screen.getByRole("button", { name: "Done" }));
 
 		await waitFor(() => {
@@ -662,6 +666,7 @@ const ACTION = {
 	task: "29.3",
 	agent: null,
 	assignee: "human",
+	notes: [],
 };
 
 /** Three of them, one per group. */

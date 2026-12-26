@@ -17,6 +17,7 @@ interface Line {
 	readonly blocking?: boolean;
 	readonly since?: string;
 	readonly task?: string;
+	readonly owner_kind?: string;
 }
 
 /** A fake whose workspaces list is `workspaces`, and whose calls answer `byWorkspace`. */
@@ -51,6 +52,7 @@ function withWorkspaces(
 				blocking: one.blocking ?? false,
 				since: one.since ?? null,
 				task: one.task ?? null,
+				owner_kind: one.owner_kind ?? null,
 			})),
 			updated_at: "2026-12-26T00:00:00Z",
 		};
@@ -290,6 +292,36 @@ describe("the bell across workspaces", () => {
 		expect(
 			screen.getAllByRole("link").filter((one) => one.textContent?.includes("Action ")),
 		).toHaveLength(30);
+	});
+
+	it("counts mention answers and links a task's answer to the task", async () => {
+		const fake = withWorkspaces(["alpha"], () => [
+			{
+				kind: "answer",
+				key: "29.1",
+				title: "Opus answered",
+				project: "udl",
+				owner_kind: "task",
+				since: "2026-11-30T00:00:00Z",
+			},
+			{
+				kind: "answer",
+				key: "Q-1",
+				title: "Sonnet answered on Q-1",
+				project: "udl",
+				owner_kind: "question",
+				since: "2026-11-30T00:00:00Z",
+			},
+		]);
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByLabelText("2 things wait on you")).toBeTruthy();
+		});
+		fireEvent.click(screen.getByLabelText("2 things wait on you"));
+		const taskLink = screen.getByRole("link", { name: /29\.1/ });
+		expect(taskLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/tasks/29.1");
+		const questionLink = screen.getByRole("link", { name: /Sonnet answered on Q-1/ });
+		expect(questionLink.getAttribute("href")).toBe("/ui/w/alpha/p/orch/questions/Q-1");
 	});
 });
 

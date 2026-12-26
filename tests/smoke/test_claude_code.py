@@ -42,3 +42,31 @@ async def test_claude_answers_one_prompt(tmp_path: Path) -> None:
     assert any(isinstance(event, TextDelta) and event.text for event in events), events
     assert isinstance(events[-1], TurnEnded)
     assert events[-1].reason is TurnReason.DONE, events[-1]
+
+
+async def test_claude_with_only_udl_tools_answers(tmp_path: Path) -> None:
+    runner = ClaudeCode(
+        ClaudeCodeOptions(models=["haiku"]),
+        shell=LocalShell(Host.local(str(tmp_path))),
+        clock=SystemClock(),
+    )
+    health = await runner.health()
+    if not health.installed:
+        pytest.skip("claude is not installed here")
+    if not health.signed_in:
+        pytest.skip("claude is not signed in here")
+
+    session = await runner.start(
+        SessionSpec(
+            cwd=str(tmp_path),
+            model="haiku",
+            instructions="Answer in one short word.",
+            only_udl_tools=True,
+        )
+    )
+    events: list[AgentEvent] = [event async for event in runner.send(session, "Say hello.")]
+    await runner.stop(session)
+
+    assert any(isinstance(event, TextDelta) and event.text for event in events), events
+    assert isinstance(events[-1], TurnEnded)
+    assert events[-1].reason is TurnReason.DONE, events[-1]

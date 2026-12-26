@@ -410,21 +410,31 @@ async def test_a_unique_rule_old_documents_break_after_filling_is_a_database_err
         def example(cls) -> UniqueOld:
             return cls()
 
-    with raw(mongodb_url) as client:
-        collection = client.get_default_database()["record_test_unique_old_fill"]
-        collection.insert_many(
-            [
-                {"_id": str(uuid4()), "created_at": T0.isoformat(), "updated_at": T0.isoformat()},
-                {"_id": str(uuid4()), "created_at": T0.isoformat(), "updated_at": T0.isoformat()},
-            ]
-        )
-
-    db = MongoDBPlugin(connection(mongodb_url))
     try:
-        with pytest.raises(DatabaseError) as caught:
-            await db.connect()
+        with raw(mongodb_url) as client:
+            collection = client.get_default_database()["record_test_unique_old_fill"]
+            collection.insert_many(
+                [
+                    {
+                        "_id": str(uuid4()),
+                        "created_at": T0.isoformat(),
+                        "updated_at": T0.isoformat(),
+                    },
+                    {
+                        "_id": str(uuid4()),
+                        "created_at": T0.isoformat(),
+                        "updated_at": T0.isoformat(),
+                    },
+                ]
+            )
+
+        db = MongoDBPlugin(connection(mongodb_url))
+        try:
+            with pytest.raises(DatabaseError) as caught:
+                await db.connect()
+        finally:
+            await db.close()
     finally:
-        await db.close()
         RECORD_KINDS.pop("test_unique_old_fill", None)
 
     message = str(caught.value)

@@ -1049,3 +1049,56 @@ async def test_a_session_with_no_cap_asks_for_none(spec: SessionSpec) -> None:
 
     assert shell.stream_limits == [None]
     assert shell.stream_units == [None]
+
+
+async def test_only_udl_tools_switches_off_settings_and_refuses_other_tools(
+    spec: SessionSpec,
+) -> None:
+    shell = FakeShell(
+        _stream({**INIT, "tools": ["Read", "mcp__udl__orch_list_tasks"]}, _said("hi"), _result())
+    )
+    runner = _runner(shell)
+    session = await runner.start(spec.model_copy(update={"only_udl_tools": True}))
+
+    events = await _turn(runner, session, "hello")
+
+    argv = shell.streams[0][0]
+    assert argv[argv.index("--tools") :][:2] == ["--tools", ""]
+    assert argv[argv.index("--setting-sources") :][:2] == ["--setting-sources", ""]
+    assert any(isinstance(event, RunnerFailed) and "Read" in event.message for event in events)
+    assert isinstance(events[-1], TurnEnded)
+    assert events[-1].reason is TurnReason.ERROR
+    assert not any(isinstance(event, TextDelta) for event in events)
+
+
+async def test_only_udl_tools_stops_a_turn_whose_init_lists_no_tools_at_all(
+    spec: SessionSpec,
+) -> None:
+    shell = FakeShell(_stream(INIT, _said("hi"), _result()))
+    runner = _runner(shell)
+    session = await runner.start(spec.model_copy(update={"only_udl_tools": True}))
+
+    events = await _turn(runner, session, "hello")
+
+    assert any(
+        isinstance(event, RunnerFailed) and "did not list" in event.message for event in events
+    )
+    assert isinstance(events[-1], TurnEnded)
+    assert events[-1].reason is TurnReason.ERROR
+    assert not any(isinstance(event, TextDelta) for event in events)
+
+
+async def test_only_udl_tools_accepts_an_init_that_lists_only_udl_mcp_tools(
+    spec: SessionSpec,
+) -> None:
+    shell = FakeShell(
+        _stream({**INIT, "tools": ["mcp__udl__orch_list_tasks"]}, _said("hi"), _result())
+    )
+    runner = _runner(shell)
+    session = await runner.start(spec.model_copy(update={"only_udl_tools": True}))
+
+    events = await _turn(runner, session, "hello")
+
+    assert any(isinstance(event, TextDelta) and event.text == "hi" for event in events)
+    assert isinstance(events[-1], TurnEnded)
+    assert events[-1].reason is TurnReason.DONE

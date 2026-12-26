@@ -124,6 +124,10 @@ export type UIContext = {
 	setNavCount(route: string, count: number | null): void;
 	toast(message: string, kind?: "info" | "success" | "warning" | "error"): void;
 	confirm(question: string, options?: { ok?: string; cancel?: string }): Promise<boolean>;
+	/** Open one of the shell's side panels by its key (66.4: a chat moved from a comment box). */
+	openPanel?(key: string): void;
+	/** Close one of the shell's side panels by its key. */
+	closePanel?(key: string): void;
 	/** The plugin this contribution belongs to. */
 	plugin: PluginIdentity;
 };

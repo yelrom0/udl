@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import type { Entry } from "../contents";
 import { trail } from "../crumbs";
 import { useInbox, usePageProject, useReading } from "../hooks";
-import { inboxOf } from "../model";
+import { KeyLink } from "../keyLink";
+import { inboxOf, type MentionAnswer } from "../model";
 import { Page, Said } from "../page";
 import { useAnswer } from "../qa/useAnswer";
 import { Contents, entryOf, Section } from "../sections";
@@ -20,14 +21,50 @@ import { Pinned, Questions } from "./questions";
  * What the inbox is made of, in its order (29.14's contents list): only what it draws — a
  * blocking question is a section of its own, and the agents' strip says so only when it has one.
  */
-function entriesOf(blocking: boolean, agents: boolean): readonly Entry[] {
+function entriesOf(blocking: boolean, agents: boolean, answers: boolean): readonly Entry[] {
 	return [
 		...(blocking ? [entryOf("questions", "Questions")] : []),
+		...(answers ? [entryOf("answers", "Answers")] : []),
 		...(agents ? [entryOf("agents", "Agents")] : []),
 		entryOf("merge", "Ready to merge"),
 		entryOf("asked", "Asked"),
 		entryOf("actions", "To action"),
 	];
+}
+
+/** Where an answer's item is, when it is a page of the orch plugin. */
+function AnswerItem({ answer }: { readonly answer: MentionAnswer }) {
+	if (answer.owner_kind === "task" || answer.owner_kind === "feature") {
+		return <KeyLink kind={answer.owner_kind} label={answer.owner_key} />;
+	}
+	if (answer.owner_kind === "question") {
+		return <KeyLink kind="question" label={answer.owner_key} />;
+	}
+	return <span className="font-mono">{answer.owner_key}</span>;
+}
+
+/** Answers to this person's mentions, waiting to be seen (66.2). */
+function AnswersCard({
+	answers,
+	now,
+}: {
+	readonly answers: readonly MentionAnswer[];
+	readonly now: number;
+}) {
+	if (answers.length === 0) return null;
+	return (
+		<Section id="answers" page="inbox" title="Answers">
+			<ul className="flex flex-col gap-2">
+				{answers.map((answer) => (
+					<li className="flex flex-wrap items-baseline gap-2 text-sm" key={answer.run}>
+						<span>{`${answer.name} answered on`}</span>
+						<AnswerItem answer={answer} />
+						<span className="text-xs opacity-70">{ago(answer.at, now)}</span>
+					</li>
+				))}
+			</ul>
+		</Section>
+	);
 }
 
 /** What the inbox is for, in a line (29.1's screen). */
@@ -109,7 +146,10 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 					All
 				</button>
 			</div>
-			<Contents entries={entriesOf(blocking.length > 0, inbox.agents.length > 0)} page="inbox" />
+			<Contents
+				entries={entriesOf(blocking.length > 0, inbox.agents.length > 0, inbox.answers.length > 0)}
+				page="inbox"
+			/>
 			{blocking.length > 0 && (
 				<Section id="questions" page="inbox" title="Questions">
 					{blocking.map((question) => (
@@ -127,6 +167,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 				questions={inbox.questions.length}
 				ready={inbox.merge.ready.length}
 			/>
+			<AnswersCard answers={inbox.answers} now={now} />
 			<AgentsStrip agents={inbox.agents} />
 			{refused !== null && (
 				<p className="alert alert-error alert-soft text-sm" role="alert">

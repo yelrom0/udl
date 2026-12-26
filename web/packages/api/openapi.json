@@ -249,6 +249,14 @@
             "title": "Features",
             "type": "array"
           },
+          "notes": {
+            "description": "What was said on it, oldest first (66.1).",
+            "items": {
+              "$ref": "#/components/schemas/NoteInfo"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
           "question": {
             "$ref": "#/components/schemas/Question",
             "description": "The question itself."
@@ -782,6 +790,14 @@
             "title": "Key",
             "type": "string"
           },
+          "notes": {
+            "description": "What was said on it, oldest first (66.1).",
+            "items": {
+              "$ref": "#/components/schemas/NoteInfo"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
           "project": {
             "$ref": "#/components/schemas/Name",
             "description": "The project it belongs to."
@@ -1078,6 +1094,14 @@
         "additionalProperties": false,
         "description": "Writing a note on a feature or a task (appended: a correction is another note).",
         "properties": {
+          "mentions": {
+            "description": "The model names this note asks with `@` (from list_mentionable).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Mentions",
+            "type": "array"
+          },
           "note_kind": {
             "$ref": "#/components/schemas/NoteKind",
             "default": "progress",
@@ -1104,6 +1128,19 @@
               }
             ],
             "description": "The project (None: the only one, while udl has one)."
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note this one replies to (same task or feature; one level deep).",
+            "title": "Reply To"
           },
           "text": {
             "description": "The note, as markdown.",
@@ -1990,6 +2027,22 @@
           "answer"
         ],
         "title": "AnswerRequest",
+        "type": "object"
+      },
+      "AnswersSeen": {
+        "additionalProperties": false,
+        "description": "How many of your answers were marked seen.",
+        "properties": {
+          "marked": {
+            "description": "How many runs were marked seen now.",
+            "title": "Marked",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "marked"
+        ],
+        "title": "AnswersSeen",
         "type": "object"
       },
       "AnyOf-Input": {
@@ -3729,6 +3782,39 @@
         "title": "ChallengeList",
         "type": "object"
       },
+      "ChatAbout": {
+        "additionalProperties": false,
+        "description": "What a chat belongs to (66.3): the item, the note in its thread and a quoted line.",
+        "properties": {
+          "item": {
+            "default": "",
+            "description": "The item it is about, as `task:<project>:<key>` (empty: no item).",
+            "title": "Item",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note in the thread it was opened from, when one was.",
+            "title": "Note"
+          },
+          "quote": {
+            "default": "",
+            "description": "The quoted text, when the chat was opened from a selection.",
+            "title": "Quote",
+            "type": "string"
+          }
+        },
+        "title": "ChatAbout",
+        "type": "object"
+      },
       "ChatDecision": {
         "description": "What a person decided about what a chat's harness asked.",
         "enum": [
@@ -3743,6 +3829,17 @@
         "additionalProperties": false,
         "description": "A chat as an operation answers it: whose it is, where it got to, what it has cost, what it\nlast said, and what its harness is waiting on.",
         "properties": {
+          "about": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatAbout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the chat belongs to: its item, note and quoted text."
+          },
           "cost": {
             "anyOf": [
               {
@@ -3872,6 +3969,12 @@
             "default": "manual",
             "description": "The harness's permission mode.",
             "title": "Permission Mode",
+            "type": "string"
+          },
+          "provider": {
+            "default": "",
+            "description": "The AI provider it uses instead of a harness (empty for a harness).",
+            "title": "Provider",
             "type": "string"
           },
           "runner": {
@@ -9466,6 +9569,14 @@
             "title": "Agents",
             "type": "array"
           },
+          "answers": {
+            "description": "Mention answers this person has not seen yet, newest first (66.2).",
+            "items": {
+              "$ref": "#/components/schemas/MentionAnswer"
+            },
+            "title": "Answers",
+            "type": "array"
+          },
           "auto_merge": {
             "default": false,
             "description": "Whether a merger merges the ready ones by itself (28.7).",
@@ -10457,6 +10568,23 @@
         "title": "ListFeaturesRequest",
         "type": "object"
       },
+      "ListMentionableRequest": {
+        "description": "Which models this person can ask with `@`.",
+        "properties": {
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "ListMentionableRequest",
+        "type": "object"
+      },
       "ListQuestionsRequest": {
         "additionalProperties": false,
         "description": "Asking which questions are waiting, and of whom (28.1).",
@@ -10863,6 +10991,40 @@
         ],
         "type": "string"
       },
+      "MarkAnswersSeenRequest": {
+        "additionalProperties": false,
+        "description": "Marking the answers to your mentions on an item seen (66.2).",
+        "properties": {
+          "owner": {
+            "description": "What they hang on: a task's, feature's, question's or action's key.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Owner",
+            "type": "string"
+          },
+          "owner_kind": {
+            "$ref": "#/components/schemas/OwnerKind",
+            "description": "What the answers hang on."
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project (None: the only one, while udl has one)."
+          }
+        },
+        "required": [
+          "owner_kind",
+          "owner"
+        ],
+        "title": "MarkAnswersSeenRequest",
+        "type": "object"
+      },
       "Me": {
         "additionalProperties": false,
         "description": "The caller: the server's owner, or a person with their workspace, role and scopes.",
@@ -11063,6 +11225,390 @@
           "role"
         ],
         "title": "Membership",
+        "type": "object"
+      },
+      "Mention": {
+        "description": "A model asked in a comment (66.1): a runner's model on its host, or an AI provider's.",
+        "properties": {
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MentionKind",
+            "default": "model"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "runner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "title": "Mention",
+        "type": "object"
+      },
+      "MentionAnswer": {
+        "additionalProperties": false,
+        "description": "An answer to a mention, for the inbox (66.2): one per answered run, newest first.",
+        "properties": {
+          "answer_note": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The reply it wrote.",
+            "title": "Answer Note"
+          },
+          "at": {
+            "description": "When it was answered.",
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "name": {
+            "description": "The model's short name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "note": {
+            "description": "The note that asked.",
+            "format": "uuid",
+            "title": "Note",
+            "type": "string"
+          },
+          "owner_key": {
+            "description": "The key of the item the note is on.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Owner Key",
+            "type": "string"
+          },
+          "owner_kind": {
+            "$ref": "#/components/schemas/OwnerKind",
+            "description": "What the note is about."
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project the note is on."
+          },
+          "run": {
+            "description": "The run.",
+            "format": "uuid",
+            "title": "Run",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run",
+          "note",
+          "project",
+          "owner_kind",
+          "owner_key",
+          "name",
+          "at"
+        ],
+        "title": "MentionAnswer",
+        "type": "object"
+      },
+      "MentionKind": {
+        "description": "What a mention asks: a model (66.1).",
+        "enum": [
+          "model"
+        ],
+        "title": "MentionKind",
+        "type": "string"
+      },
+      "MentionRunInfo": {
+        "additionalProperties": false,
+        "description": "One model asked by a note, and where its answer is (66.2).",
+        "properties": {
+          "answer_note": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The reply it wrote.",
+            "title": "Answer Note"
+          },
+          "answered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it answered.",
+            "title": "Answered At"
+          },
+          "asked_by": {
+            "default": "",
+            "description": "Who wrote the note.",
+            "title": "Asked By",
+            "type": "string"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it cost, when the provider says.",
+            "title": "Cost Usd"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it ended, however it ended.",
+            "title": "Ended At"
+          },
+          "error": {
+            "default": "",
+            "description": "Why it failed, when it did.",
+            "title": "Error",
+            "type": "string"
+          },
+          "id": {
+            "description": "This run's id (what stopping or trying again names).",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Mention",
+            "description": "The model asked."
+          },
+          "name": {
+            "description": "The model's short name (`@name`).",
+            "title": "Name",
+            "type": "string"
+          },
+          "note": {
+            "description": "The note that asked.",
+            "format": "uuid",
+            "title": "Note",
+            "type": "string"
+          },
+          "owner_key": {
+            "description": "The key of the item the note is on.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Owner Key",
+            "type": "string"
+          },
+          "owner_kind": {
+            "$ref": "#/components/schemas/OwnerKind",
+            "description": "What the note is about."
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project the note is on."
+          },
+          "started_at": {
+            "description": "When it was first queued.",
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MentionState",
+            "description": "Where its answer is."
+          },
+          "tokens_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tokens given to the model, when it says.",
+            "title": "Tokens In"
+          },
+          "tokens_out": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tokens the model wrote, when it says.",
+            "title": "Tokens Out"
+          }
+        },
+        "required": [
+          "id",
+          "note",
+          "project",
+          "owner_kind",
+          "owner_key",
+          "model",
+          "name",
+          "state",
+          "started_at"
+        ],
+        "title": "MentionRunInfo",
+        "type": "object"
+      },
+      "MentionState": {
+        "description": "Where a mention's answer is (66.2): waiting its turn, being answered, answered, failed or\nstopped.",
+        "enum": [
+          "waiting",
+          "answering",
+          "answered",
+          "failed",
+          "stopped"
+        ],
+        "title": "MentionState",
+        "type": "string"
+      },
+      "Mentionable": {
+        "description": "A model this person can use here, as `@` offers it (66.1).",
+        "properties": {
+          "costs_money": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Costs Money"
+          },
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MentionKind",
+            "default": "model"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "runner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner"
+          }
+        },
+        "required": [
+          "name",
+          "model"
+        ],
+        "title": "Mentionable",
+        "type": "object"
+      },
+      "MentionableList": {
+        "description": "The models this person can use here, each with its short name and where it runs.",
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/Mentionable"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "not_offered": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Not Offered",
+            "type": "array"
+          }
+        },
+        "title": "MentionableList",
         "type": "object"
       },
       "MergeList": {
@@ -11751,6 +12297,12 @@
         "additionalProperties": false,
         "description": "A note as an operation answers it (the record is orch.records.Note).",
         "properties": {
+          "asked_by": {
+            "default": "",
+            "description": "Who asked the mentions, when there are any.",
+            "title": "Asked By",
+            "type": "string"
+          },
           "at": {
             "description": "When it was written.",
             "format": "date-time",
@@ -11764,9 +12316,51 @@
             "title": "Author",
             "type": "string"
           },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note's id (what a reply names).",
+            "title": "Id"
+          },
+          "mentions": {
+            "description": "The models this note asked with `@` (a choice, never searched from the text).",
+            "items": {
+              "$ref": "#/components/schemas/Mention"
+            },
+            "title": "Mentions",
+            "type": "array"
+          },
           "note_kind": {
             "$ref": "#/components/schemas/NoteKind",
             "description": "What kind of note it is."
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note this one replies to, when it is a reply (one level deep).",
+            "title": "Reply To"
+          },
+          "runs": {
+            "description": "The answer runs for this note's mentions (66.2).",
+            "items": {
+              "$ref": "#/components/schemas/MentionRunInfo"
+            },
+            "title": "Runs",
+            "type": "array"
           },
           "text": {
             "description": "What it says, as markdown.",
@@ -14855,6 +15449,23 @@
         "title": "RetryFetchRequestBody",
         "type": "object"
       },
+      "RetryMentionRequest": {
+        "additionalProperties": false,
+        "description": "Trying a failed or stopped mention again (66.2).",
+        "properties": {
+          "run": {
+            "description": "The run to try again.",
+            "format": "uuid",
+            "title": "Run",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "RetryMentionRequest",
+        "type": "object"
+      },
       "ReviewCommentInfo": {
         "additionalProperties": false,
         "description": "A comment on a line of a pull request's diff.",
@@ -16816,6 +17427,13 @@
             "title": "Chat",
             "type": "string"
           },
+          "draft": {
+            "default": "",
+            "description": "The comment draft as it is now (66.3).",
+            "maxLength": 2000,
+            "title": "Draft",
+            "type": "string"
+          },
           "text": {
             "description": "What to say (the turn's prompt).",
             "maxLength": 2000,
@@ -18101,6 +18719,50 @@
           "on"
         ],
         "title": "SetAutoMergeRequest",
+        "type": "object"
+      },
+      "SetChatAboutRequest": {
+        "additionalProperties": false,
+        "description": "Attaching a chat to an item (66.4): what it is about, as `task:<project>:<key>`.",
+        "properties": {
+          "chat": {
+            "description": "The chat.",
+            "format": "uuid",
+            "title": "Chat",
+            "type": "string"
+          },
+          "item": {
+            "default": "",
+            "description": "The item it is about (empty: detach it).",
+            "maxLength": 2000,
+            "title": "Item",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note in the thread it was opened from, when one was.",
+            "title": "Note"
+          },
+          "quote": {
+            "default": "",
+            "description": "The quoted text, when it was opened from a selection.",
+            "maxLength": 2000,
+            "title": "Quote",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chat"
+        ],
+        "title": "SetChatAboutRequest",
         "type": "object"
       },
       "SetFeatureRequest": {
@@ -19649,11 +20311,29 @@
         "additionalProperties": false,
         "description": "Starting a chat with the caller's own harness (27.11): their runner, their folder, their\nmodel \u2014 and `manual` permissions, so the harness may ask before it acts.",
         "properties": {
+          "about": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatAbout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the chat belongs to (66.3): its item, note and quoted text."
+          },
           "directory": {
             "default": "",
-            "description": "The folder it works in (empty: the folder udl runs in).",
+            "description": "The folder it works in (empty: a harness gets an empty folder of its own).",
             "maxLength": 2000,
             "title": "Directory",
+            "type": "string"
+          },
+          "draft": {
+            "default": "",
+            "description": "The comment draft this turn is given (66.3).",
+            "maxLength": 2000,
+            "title": "Draft",
             "type": "string"
           },
           "host": {
@@ -19670,9 +20350,22 @@
             "title": "Model",
             "type": "string"
           },
+          "provider": {
+            "default": "",
+            "description": "The AI provider to use instead of a harness (66.3).",
+            "title": "Provider",
+            "type": "string"
+          },
           "runner": {
-            "$ref": "#/components/schemas/Name",
-            "description": "The harness (`claude-code`)."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The harness (`claude-code`); none when a provider is named."
           },
           "text": {
             "default": "",
@@ -19689,9 +20382,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "runner"
-        ],
         "title": "StartChatRequest",
         "type": "object"
       },
@@ -19874,6 +20564,23 @@
           "job"
         ],
         "title": "StopGateRequest",
+        "type": "object"
+      },
+      "StopMentionRequest": {
+        "additionalProperties": false,
+        "description": "Stopping a mention's answer (66.2).",
+        "properties": {
+          "run": {
+            "description": "The run to stop.",
+            "format": "uuid",
+            "title": "Run",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "StopMentionRequest",
         "type": "object"
       },
       "StopSessionRequest": {
@@ -21871,7 +22578,7 @@
       },
       "WaitingLine": {
         "additionalProperties": false,
-        "description": "One thing that waits on the person, in a workspace (45.17): a question asked of people,\nan action due, or a pull ready to merge.",
+        "description": "One thing that waits on the person, in a workspace (45.17): a question asked of people,\nan action due, a pull ready to merge, or an unseen answer to a mention (66.2).",
         "properties": {
           "blocking": {
             "default": false,
@@ -21887,14 +22594,26 @@
             "type": "string"
           },
           "kind": {
-            "description": "Which list it is from: an open question, a To action item, or a pull Ready to merge.",
+            "description": "Which list it is from: an open question, a To action item, a pull Ready to merge, or an\nunseen mention answer.",
             "enum": [
               "question",
               "action",
-              "merge"
+              "merge",
+              "answer"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "owner_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OwnerKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What an answered mention's item is (66.2): a task, feature, question or action."
           },
           "project": {
             "$ref": "#/components/schemas/Name",
@@ -32588,7 +33307,7 @@
     },
     "/plugins/orch/add_note": {
       "post": {
-        "description": "Write a note on a feature or a task (appended: a correction is another note), as\nwhoever is calling: an agent's note is the agent's, and a system note is udl's own.",
+        "description": "Write a note on a feature or a task (appended: a correction is another note), as\nwhoever is calling: an agent's note is the agent's, and a system note is udl's own.\n`reply_to` is another note of the same owner, and `mentions` are model names from\n`list_mentionable` (a mention this person cannot use is refused before the note is\nwritten).",
         "operationId": "orch_add_note",
         "requestBody": {
           "content": {
@@ -33066,6 +33785,103 @@
           }
         ],
         "summary": "Say that only a person can do this (28.1): `orch_ask`, blocking.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/chat_about": {
+      "post": {
+        "description": "Attach a chat to an item (a task, feature or question), or detach it with an empty\nitem. What it is about is then given to every turn.",
+        "operationId": "orch_chat_about",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetChatAboutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Attach a chat to an item (a task, feature or question), or detach it with an empty",
         "tags": [
           "orch"
         ]
@@ -36466,6 +37282,103 @@
         ]
       }
     },
+    "/plugins/orch/list_mentionable": {
+      "post": {
+        "description": "The models this person can use here, from the installed harnesses and AI providers:\neach with a short name, where it runs and whether it costs money per use. A name that\ntwo hosts or providers share is told apart by the host (or provider) in it.",
+        "operationId": "orch_list_mentionable",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListMentionableRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MentionableList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The models this person can use here, from the installed harnesses and AI providers:",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/list_projects": {
       "post": {
         "description": "Every project udl knows, by name (a guest sees only the projects they are in).",
@@ -36926,6 +37839,103 @@
           }
         ],
         "summary": "Tests an agent of udl started in its own terminal that udl found (63.8).",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/mark_answers_seen": {
+      "post": {
+        "description": "Mark the answers to your mentions on an item seen: the page calls this once the\nanswer is on screen. Only a person in the browser (or the server's owner) may call it,\nand only their own answers are marked.",
+        "operationId": "orch_mark_answers_seen",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkAnswersSeenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswersSeen"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Mark the answers to your mentions on an item seen: the page calls this once the",
         "tags": [
           "orch"
         ]
@@ -38769,6 +39779,103 @@
           }
         ],
         "summary": "Resume an agent: what it has queued is dispatched again.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/retry_mention": {
+      "post": {
+        "description": "Put a failed or stopped mention run back in the queue, dropping any token it had.\nOnly the person who asked may try a mention again; an answered, waiting or answering\nrun is left as it is.",
+        "operationId": "orch_retry_mention",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryMentionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MentionRunInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Put a failed or stopped mention run back in the queue, dropping any token it had.",
         "tags": [
           "orch"
         ]
@@ -40709,6 +41816,103 @@
           }
         ],
         "summary": "Stop a waiting or running gate job (63.1).",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/stop_mention": {
+      "post": {
+        "description": "Stop a waiting or answering mention's answer: it is marked stopped and its token\nstops working. Anyone who may write in the run's project may stop it (an answer costs\nmoney); an answered, failed or stopped run is left as it is.",
+        "operationId": "orch_stop_mention",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopMentionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MentionRunInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Stop a waiting or answering mention's answer: it is marked stopped and its token",
         "tags": [
           "orch"
         ]
