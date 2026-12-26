@@ -14836,6 +14836,12 @@ export interface components {
              */
             items?: components["schemas"]["RunnerStatus"][];
             /**
+             * May Change
+             * @description Whether the caller may change runners and sign-ins (the page hides controls when false).
+             * @default true
+             */
+            may_change: boolean;
+            /**
              * Problems
              * @description The (host, runner) pairs that could not be asked, and why.
              */

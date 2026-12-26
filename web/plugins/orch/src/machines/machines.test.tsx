@@ -227,6 +227,25 @@ describe("the machines view (29.9)", () => {
 		);
 	});
 
+	it("shows no runner or sign-in buttons to somebody who may not change them", async () => {
+		const readOnly = {
+			...(answer as Record<string, unknown>),
+			may_change: false,
+		} as unknown as JsonValue;
+		const fake = fakeCtx(() => readOnly);
+		render(
+			<Machines ctx={fake.ctx} operation={operation} schema={{}} run={async () => readOnly} />,
+		);
+
+		expect(await screen.findByText("Work")).toBeTruthy();
+		expect(screen.queryByLabelText("New sign-in name for local/claude-code")).toBeNull();
+		expect(
+			screen.queryByRole("button", {
+				name: /Install|Update|Set up|Sign in|Add a sign-in|Rename|Remove|Sign out/,
+			}),
+		).toBeNull();
+	});
+
 	it("reads the list again when asked to", async () => {
 		const fake = fakeCtx(() => answer);
 		const run = vi.fn(async () => answer);

@@ -2062,7 +2062,9 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "runner_login",
                 title="Sign a harness in",
-                hints=OperationHints(admin=True, open_world=True, mcp=False, local=True),
+                hints=OperationHints(
+                    admin=True, open_world=True, mcp=False, browser_only=True, local=True
+                ),
                 cli=CLISpec(
                     path=(*_RUNNERS, "login"),
                     arguments=("host", "runner"),
@@ -2073,7 +2075,9 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "runner_login_reply",
                 title="Answer a sign-in",
-                hints=OperationHints(admin=True, open_world=True, mcp=False, local=True),
+                hints=OperationHints(
+                    admin=True, open_world=True, mcp=False, browser_only=True, local=True
+                ),
                 cli=CLISpec(path=(*_RUNNERS, "login-reply"), arguments=("id", "text")),
                 ui=UISpec(group="Machines", order=4),
             ),
@@ -2087,7 +2091,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "runner_logout",
                 title="Sign a harness out",
-                hints=OperationHints(admin=True, destructive=True, local=True),
+                hints=OperationHints(admin=True, destructive=True, browser_only=True, local=True),
                 cli=CLISpec(
                     path=(*_RUNNERS, "logout"),
                     arguments=("host", "runner", "confirm"),
@@ -2110,7 +2114,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "add_sign_in",
                 title="Add a sign-in",
-                hints=OperationHints(local=True),
+                hints=OperationHints(admin=True, mcp=False, browser_only=True, local=True),
                 cli=CLISpec(
                     path=(*_RUNNERS, "add-sign-in"),
                     arguments=("host", "runner", "name"),
@@ -2120,7 +2124,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "rename_sign_in",
                 title="Rename a sign-in",
-                hints=OperationHints(local=True),
+                hints=OperationHints(admin=True, mcp=False, local=True),
                 cli=CLISpec(
                     path=(*_RUNNERS, "rename-sign-in"),
                     arguments=("host", "runner", "name", "new_name"),
@@ -2130,7 +2134,9 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "remove_sign_in",
                 title="Remove a sign-in",
-                hints=OperationHints(destructive=True, local=True),
+                hints=OperationHints(
+                    admin=True, destructive=True, mcp=False, browser_only=True, local=True
+                ),
                 cli=CLISpec(
                     path=(*_RUNNERS, "remove-sign-in"),
                     arguments=("host", "runner", "name"),
@@ -4208,10 +4214,23 @@ class Orch(AppPlugin[OrchSettings]):
 
     # -- the harnesses (25.11) -----------------------------------------------------------------
 
+    async def _may_change_runners(self) -> bool:
+        """Whether the caller may change runners and sign-ins: `orch.admin` on the workspace,
+        from a signed-in browser (or the server's own key)."""
+        who = principals.current_principal.get()
+        if not principals.browser_caller(who):
+            return False
+        service = self.service
+        if service is None:
+            return self._caller_is_admin_or_owner()
+        found = await readable_for(service, "orch.admin")
+        return found.allows(WORKSPACE)
+
     async def list_runners(self, request: ListRunnersRequest) -> RunnerStatusList:
         """Every harness on every host: its version, whether it is signed in and on which plan,
         what it can run there, and what its own doctor says is wrong."""
-        return await self.harnesses.all(request)
+        listed = await self.harnesses.all(request)
+        return listed.model_copy(update={"may_change": await self._may_change_runners()})
 
     async def runner_install(self, request: InstallRunnerRequest) -> RunnerInstalled:
         """Install or update a harness on a host: only its own fixed argv, and never while a

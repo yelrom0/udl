@@ -91,6 +91,15 @@ function hostTestsOf(value: unknown): HostTest[] {
 	});
 }
 
+/** Whether the caller may change runners and sign-ins (the list's own `may_change`). */
+function mayChangeOf(value: JsonValue | undefined): boolean {
+	const answer = (typeof value === "object" && value !== null ? value : {}) as Record<
+		string,
+		unknown
+	>;
+	return answer.may_change !== false;
+}
+
 /** One harness's line in its host's card. */
 function Harness({
 	host,
@@ -98,12 +107,14 @@ function Harness({
 	act,
 	onSignIn,
 	busy,
+	mayChange,
 }: {
 	readonly host: string;
 	readonly harness: HarnessState;
 	readonly act: Act;
 	readonly onSignIn: (host: string, runner: string, signIn?: string) => void;
 	readonly busy: string | null;
+	readonly mayChange: boolean;
 }) {
 	const key = `${host}/${harness.runner}`;
 	const working = busy === key;
@@ -145,47 +156,50 @@ function Harness({
 				act={act}
 				busy={working}
 				onSignIn={onSignIn}
+				mayChange={mayChange}
 			/>
-			<div className="flex flex-wrap gap-2">
-				{harness.installed ? null : (
+			{mayChange && (
+				<div className="flex flex-wrap gap-2">
+					{harness.installed ? null : (
+						<button
+							type="button"
+							className="btn btn-xs"
+							disabled={working}
+							onClick={() => void act("orch_runner_install", { host, runner: harness.runner })}
+						>
+							Install
+						</button>
+					)}
+					{harness.update === null ? null : (
+						<button
+							type="button"
+							className="btn btn-xs"
+							disabled={working}
+							onClick={() => void act("orch_runner_install", { host, runner: harness.runner })}
+						>
+							Update
+						</button>
+					)}
 					<button
 						type="button"
 						className="btn btn-xs"
 						disabled={working}
-						onClick={() => void act("orch_runner_install", { host, runner: harness.runner })}
+						onClick={() => void act("orch_runner_setup", { host, runner: harness.runner })}
 					>
-						Install
+						Set up
 					</button>
-				)}
-				{harness.update === null ? null : (
-					<button
-						type="button"
-						className="btn btn-xs"
-						disabled={working}
-						onClick={() => void act("orch_runner_install", { host, runner: harness.runner })}
-					>
-						Update
-					</button>
-				)}
-				<button
-					type="button"
-					className="btn btn-xs"
-					disabled={working}
-					onClick={() => void act("orch_runner_setup", { host, runner: harness.runner })}
-				>
-					Set up
-				</button>
-				{harness.signed_in ? null : (
-					<button
-						type="button"
-						className="btn btn-xs btn-primary"
-						disabled={working}
-						onClick={() => onSignIn(host, harness.runner)}
-					>
-						Sign in
-					</button>
-				)}
-			</div>
+					{harness.signed_in ? null : (
+						<button
+							type="button"
+							className="btn btn-xs btn-primary"
+							disabled={working}
+							onClick={() => onSignIn(host, harness.runner)}
+						>
+							Sign in
+						</button>
+					)}
+				</div>
+			)}
 		</li>
 	);
 }
@@ -199,6 +213,7 @@ function SignIns({
 	act,
 	busy,
 	onSignIn,
+	mayChange,
 }: {
 	readonly host: string;
 	readonly runner: string;
@@ -206,6 +221,7 @@ function SignIns({
 	readonly act: Act;
 	readonly busy: boolean;
 	readonly onSignIn: (host: string, runner: string, signIn?: string) => void;
+	readonly mayChange: boolean;
 }) {
 	const [name, setName] = useState("");
 	const [renaming, setRenaming] = useState<string | null>(null);
@@ -228,58 +244,63 @@ function SignIns({
 					{signIn.agents.length === 0 ? null : (
 						<span className="text-base-content/60">used by {signIn.agents.join(", ")}</span>
 					)}
-					{signIn.default ? null : (
-						<>
+					{mayChange && signIn.default
+						? null
+						: mayChange && (
+								<>
+									<button
+										type="button"
+										className="btn btn-ghost btn-xs"
+										disabled={busy}
+										onClick={() => {
+											setRenaming(signIn.name);
+											setNewName(signIn.name);
+										}}
+									>
+										Rename {signIn.name}
+									</button>
+									<button
+										type="button"
+										className="btn btn-ghost btn-xs"
+										disabled={busy}
+										onClick={() =>
+											void act("orch_remove_sign_in", { host, runner, name: signIn.name })
+										}
+									>
+										Remove {signIn.name}
+									</button>
+								</>
+							)}
+					{mayChange &&
+						(signIn.signed_in ? (
 							<button
 								type="button"
 								className="btn btn-ghost btn-xs"
 								disabled={busy}
-								onClick={() => {
-									setRenaming(signIn.name);
-									setNewName(signIn.name);
-								}}
+								onClick={() =>
+									void act("orch_runner_logout", {
+										host,
+										runner,
+										sign_in: signIn.name,
+										confirm: signIn.name === "Default" ? key : `${key}/${signIn.name}`,
+									})
+								}
 							>
-								Rename {signIn.name}
+								Sign out {signIn.name}
 							</button>
+						) : (
 							<button
 								type="button"
 								className="btn btn-ghost btn-xs"
 								disabled={busy}
-								onClick={() => void act("orch_remove_sign_in", { host, runner, name: signIn.name })}
+								onClick={() =>
+									onSignIn(host, runner, signIn.name === "Default" ? undefined : signIn.name)
+								}
 							>
-								Remove {signIn.name}
+								Sign in as {signIn.name}
 							</button>
-						</>
-					)}
-					{signIn.signed_in ? (
-						<button
-							type="button"
-							className="btn btn-ghost btn-xs"
-							disabled={busy}
-							onClick={() =>
-								void act("orch_runner_logout", {
-									host,
-									runner,
-									sign_in: signIn.name,
-									confirm: signIn.name === "Default" ? key : `${key}/${signIn.name}`,
-								})
-							}
-						>
-							Sign out {signIn.name}
-						</button>
-					) : (
-						<button
-							type="button"
-							className="btn btn-ghost btn-xs"
-							disabled={busy}
-							onClick={() =>
-								onSignIn(host, runner, signIn.name === "Default" ? undefined : signIn.name)
-							}
-						>
-							Sign in as {signIn.name}
-						</button>
-					)}
-					{renaming === signIn.name ? (
+						))}
+					{mayChange && renaming === signIn.name ? (
 						<>
 							<input
 								className="input input-bordered input-xs"
@@ -307,26 +328,28 @@ function SignIns({
 					) : null}
 				</div>
 			))}
-			<div className="flex flex-wrap items-center gap-2">
-				<input
-					className="input input-bordered input-xs"
-					aria-label={`New sign-in name for ${key}`}
-					placeholder="Add a sign-in"
-					value={name}
-					onChange={(event) => setName(event.target.value)}
-				/>
-				<button
-					type="button"
-					className="btn btn-xs"
-					disabled={busy || name.trim() === ""}
-					onClick={() => {
-						void act("orch_add_sign_in", { host, runner, name: name.trim() });
-						setName("");
-					}}
-				>
-					Add a sign-in
-				</button>
-			</div>
+			{mayChange && (
+				<div className="flex flex-wrap items-center gap-2">
+					<input
+						className="input input-bordered input-xs"
+						aria-label={`New sign-in name for ${key}`}
+						placeholder="Add a sign-in"
+						value={name}
+						onChange={(event) => setName(event.target.value)}
+					/>
+					<button
+						type="button"
+						className="btn btn-xs"
+						disabled={busy || name.trim() === ""}
+						onClick={() => {
+							void act("orch_add_sign_in", { host, runner, name: name.trim() });
+							setName("");
+						}}
+					>
+						Add a sign-in
+					</button>
+				</div>
+			)}
 		</div>
 	);
 }
@@ -579,6 +602,7 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 
 	const machines: Machine[] = machinesOf(answered);
 	const problems = runnerProblemsOf(answered);
+	const mayChange = mayChangeOf(answered);
 
 	return (
 		<div className="card bg-base-100 shadow-sm" data-machines="">
@@ -614,6 +638,7 @@ export function Machines({ ctx, run }: OperationViewProps & { readonly ctx: UICo
 									harness={harness}
 									act={act}
 									busy={busy}
+									mayChange={mayChange}
 									onSignIn={(host, runner, signIn) =>
 										void act(
 											"orch_runner_login",

@@ -17956,6 +17956,12 @@
             "title": "Items",
             "type": "array"
           },
+          "may_change": {
+            "default": true,
+            "description": "Whether the caller may change runners and sign-ins (the page hides controls when false).",
+            "title": "May Change",
+            "type": "boolean"
+          },
           "problems": {
             "description": "The (host, runner) pairs that could not be asked, and why.",
             "items": {

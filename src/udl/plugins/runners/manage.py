@@ -239,6 +239,8 @@ class RunnerStatusList(_Model):
     """One per (host, runner), by host then runner."""
     problems: list[str] = Field(default_factory=lambda: list[str]())
     """The (host, runner) pairs that could not be asked, and why."""
+    may_change: bool = True
+    """Whether the caller may change runners and sign-ins (the page hides controls when false)."""
 
 
 class InstallRunnerRequest(_Model):
