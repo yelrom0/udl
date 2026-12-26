@@ -215,6 +215,8 @@ UNPROVEN: dict[str, str] = {
     "orch_counter": "internal key counters; no operation returns them",
     "orch_name_rewrite": "the names rewrite's mark; internal to the rewrite, never returned",
     "orch_model_outage": "model outage records; internal to fallback, never listed by an operation",
+    "orch_mention_run": "mention runs are shown with their note's runs; no separate list operation",
+    "orch_mention_token": "mention tokens are stored hashed and never listed or returned",
     "orch_project_member": (
         "project membership records; read by grants, no read-only operation lists them"
     ),

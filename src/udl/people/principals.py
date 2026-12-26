@@ -80,6 +80,8 @@ class Principal(BaseModel):
     on_behalf_of: Principal | None = None
     """Who this caller acts for: an agent's owner, a device's owner, or the user who last saved
     an automation (None when the caller is the person themselves)."""
+    read_only_project: str | None = None
+    """When set, this caller may only read this project (a mention run's own token, 66.2)."""
 
     @property
     def is_owner(self) -> bool:

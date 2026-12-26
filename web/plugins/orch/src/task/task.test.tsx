@@ -285,10 +285,10 @@ describe("a task's page (29.5)", () => {
 		render(<TaskPage ctx={fake.ctx} params={{ key: "29.2" }} path="tasks/$key" search={{}} />);
 		await read();
 
-		fireEvent.change(screen.getByRole("textbox", { name: "Note" }), {
+		fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
 			target: { value: "The bot is happy." },
 		});
-		fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+		fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
 		await settle();
 
 		expect(fake.calls.find((one) => one.name === "orch_add_note")?.request).toEqual({

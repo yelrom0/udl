@@ -50,6 +50,15 @@ export function messageOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+/** udl's error code on a failed call (when it has one), so a page can tell a gone thing from a
+ * passing fault without reading the wording. */
+export function codeOf(error: unknown): string | null {
+	if (typeof error !== "object" || error === null || !("code" in error)) {
+		return null;
+	}
+	return typeof error.code === "string" ? error.code : null;
+}
+
 /** Whether an error is udl refusing what the person may see (401/403/404, not a network error). */
 export function isRefusal(error: unknown): boolean {
 	if (typeof error !== "object" || error === null) {

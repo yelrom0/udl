@@ -106,7 +106,7 @@ describe("a feature's page (29.5)", () => {
 		await read();
 
 		expect(screen.getByRole("list", { name: "Links" }).textContent).toContain("#80");
-		expect(screen.getByRole("list", { name: "Notes" }).textContent).toContain("ok");
+		expect(screen.getByRole("list", { name: "Comments" }).textContent).toContain("ok");
 	});
 
 	it("saves its spec, and reads the feature again", async () => {
@@ -213,7 +213,7 @@ describe("a feature's contents and folding (29.14)", () => {
 			["Spec", "#spec"],
 			["What it does", "#spec-what-it-does"],
 			["Tasks", "#tasks"],
-			["Notes", "#notes"],
+			["Comments", "#notes"],
 			["Links", "#links"],
 			["Progress", "#progress"],
 		]);
@@ -225,22 +225,22 @@ describe("a feature's contents and folding (29.14)", () => {
 
 	it("folds Notes from its header, and unfolds it from the contents", async () => {
 		await draw();
-		const notes = screen.getByRole("region", { name: "Notes" });
-		const header = within(notes).getByRole("button", { name: "Notes" });
+		const notes = screen.getByRole("region", { name: "Comments" });
+		const header = within(notes).getByRole("button", { name: "Comments" });
 		expect(header.getAttribute("aria-expanded")).toBe("true");
 		fireEvent.click(header);
 		await settle();
 		// (The page draws again on a fold, so the section is read again rather than held.)
-		const folded = screen.getByRole("region", { name: "Notes" });
+		const folded = screen.getByRole("region", { name: "Comments" });
 		expect(
-			within(folded).getByRole("button", { name: "Notes" }).getAttribute("aria-expanded"),
+			within(folded).getByRole("button", { name: "Comments" }).getAttribute("aria-expanded"),
 		).toBe("false");
 		expect(within(folded).queryByText("ok")).toBeNull();
 		fireEvent.click(
 			within(screen.getByRole("navigation", { name: "Contents" })).getByRole("link", {
-				name: "Notes",
+				name: "Comments",
 			}),
 		);
-		expect(within(screen.getByRole("region", { name: "Notes" })).getByText("ok")).toBeTruthy();
+		expect(within(screen.getByRole("region", { name: "Comments" })).getByText("ok")).toBeTruthy();
 	});
 });

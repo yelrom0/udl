@@ -8,6 +8,7 @@ import type { JsonObject, JsonValue, Store, Theme, UIContext } from "@udl/ui-sdk
 import { api } from "../api";
 import { ask } from "../stores/confirms";
 import { live } from "../stores/live";
+import { closePanel, openPanel } from "../stores/panels";
 import { person } from "../stores/person";
 import type { UIPluginInfo } from "../stores/plugins";
 import { plugins, setNavCount } from "../stores/plugins";
@@ -127,6 +128,8 @@ export function contextOf({ info, navigate }: ContextOptions): UIContext {
 			say(kind ?? "info", message);
 		},
 		confirm: (question, options) => ask(question, options),
+		openPanel,
+		closePanel,
 		plugin: { name: info.name, version: info.version, baseUrl: info.base_url },
 	};
 }

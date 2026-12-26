@@ -114,6 +114,7 @@ class ScriptedRunner(AgentRunner[ScriptedOptions]):
 
     name: ClassVar[str] = "scripted"
     options_model: ClassVar[type[RunnerOptions]] = ScriptedOptions
+    supports_only_udl_tools: ClassVar[bool] = True
 
     async def health(self) -> RunnerHealth:
         return RunnerHealth(installed=True, signed_in=True, version="scripted-1.0")
@@ -153,6 +154,9 @@ class ScriptedRunner(AgentRunner[ScriptedOptions]):
         for step in steps:
             if "wait" in step:
                 await asyncio.sleep(float(str(step["wait"])))
+                continue
+            if "say" in step:
+                said = str(step["say"])
                 continue
             if "mcp" in step:
                 call = step["mcp"]

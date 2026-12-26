@@ -46,6 +46,11 @@ describe("asError", () => {
 			'udl answered 0: {"message":"Bad","hint":5}',
 		);
 	});
+
+	it("keeps udl's error code so a page can tell a gone thing from a passing fault", () => {
+		const thrown = asError({ code: "does_not_exist", message: "There is no chat" });
+		expect((thrown as Error & { readonly code?: unknown }).code).toBe("does_not_exist");
+	});
 });
 
 describe("isSaid", () => {

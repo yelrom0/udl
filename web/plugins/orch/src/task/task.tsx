@@ -1,5 +1,7 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { useEffect } from "react";
+import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { taskCrumbs } from "../crumbs";
 import { useReading, useTask } from "../hooks";
@@ -7,8 +9,8 @@ import { KeyLink } from "../keyLink";
 import { specHeadings } from "../markdown";
 import { durationOf, isQuestionKey } from "../model";
 import { Page, Said } from "../page";
+import { Comments, useCommentSource } from "../parts/comments";
 import { Links } from "../parts/links";
-import { Notes } from "../parts/notes";
 import { SpecCard } from "../parts/spec";
 import { wrote } from "../parts/writing";
 import { Contents, entryOf, Section, specEntry } from "../sections";
@@ -27,15 +29,21 @@ import { TestsHere } from "./tests";
 export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 	const key = params.key ?? "";
 	const { info, estimate, readiness, session, agents, error, refresh } = useTask(ctx, key);
+	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const task = info?.task ?? null;
 	// (Every write names the project: the task's feature says which one it is.)
 	const project = info?.feature?.project ?? "";
 	const reading = useReading(info === null && error === null);
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `task/${key}`;
+	useEffect(() => {
+		if (project === "" || key === "") return;
+		setCurrentAbout(`task:${project}:${key}`);
+		return () => setCurrentAbout(null);
+	}, [project, key]);
 	const entries: readonly Entry[] = [
 		specEntry(specHeadings(task?.spec ?? "")),
-		entryOf("notes", "Notes"),
+		entryOf("notes", "Comments"),
 		entryOf("state", "State"),
 		entryOf("assignee", "Assignee"),
 		entryOf("needs", "Needs"),
@@ -80,10 +88,14 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								spec={task.spec}
 								title="Spec"
 							/>
-							<Notes
+							<Comments
+								ctx={ctx}
 								id="notes"
 								page={page}
 								notes={info.notes}
+								item={`task:${project}:${key}`}
+								project={project}
+								spec={task.spec}
 								onAdd={async (note) => {
 									await ctx.call("orch_add_note", {
 										owner_kind: "task",
@@ -93,6 +105,15 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 									});
 									await refresh();
 								}}
+								onRetryMention={async (run) => {
+									await ctx.call("orch_retry_mention", { run });
+									await refresh();
+								}}
+								onStopMention={async (run) => {
+									await ctx.call("orch_stop_mention", { run });
+									await refresh();
+								}}
+								source={commentSource}
 							/>
 						</div>
 						<div className="flex flex-col gap-4">

@@ -698,6 +698,10 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "orch_remove_link": False,
         "orch_find_links": False,
         "orch_add_note": False,
+        "orch_mark_answers_seen": False,
+        "orch_list_mentionable": False,
+        "orch_stop_mention": False,
+        "orch_retry_mention": False,
         "orch_import_plan": True,
         "orch_list_agents": False,
         "orch_usage": False,
@@ -713,6 +717,7 @@ def test_every_operation_says_whether_it_is_local() -> None:
         "orch_send": False,
         "orch_chat_start": True,
         "orch_chat_send": True,
+        "orch_chat_about": True,
         "orch_chat_list": False,
         "orch_chat_get": False,
         "orch_chat_stop": False,
@@ -782,6 +787,7 @@ def test_every_local_operation_says_whether_it_needs_local_run() -> None:
         "orch_import_plan": False,
         "orch_chat_start": False,
         "orch_chat_send": False,
+        "orch_chat_about": False,
         "orch_chat_permission": False,
     }
 

@@ -13,6 +13,12 @@ export function workspaceFromLocation(): string | null {
 	}
 }
 
+/** The address prefix of the page (`/ui` or `/ui/w/<name>`). */
+export function basePath(): string {
+	const match = /^(\/ui(?:\/w\/[^/]+)?)(?:\/|$)/.exec(window.location.pathname);
+	return match?.[1] ?? "/ui";
+}
+
 /** The workspace the page is showing (`default` when its address has none). */
 export function openWorkspace(): string {
 	return workspaceFromLocation() ?? "default";
