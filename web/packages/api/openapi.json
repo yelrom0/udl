@@ -2029,6 +2029,22 @@
         "title": "AnswerRequest",
         "type": "object"
       },
+      "AnswersSeen": {
+        "additionalProperties": false,
+        "description": "How many of your answers were marked seen.",
+        "properties": {
+          "marked": {
+            "description": "How many runs were marked seen now.",
+            "title": "Marked",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "marked"
+        ],
+        "title": "AnswersSeen",
+        "type": "object"
+      },
       "AnyOf-Input": {
         "additionalProperties": false,
         "description": "At least one of its filters matches.",
@@ -11558,6 +11574,40 @@
         ],
         "type": "string"
       },
+      "MarkAnswersSeenRequest": {
+        "additionalProperties": false,
+        "description": "Marking the answers to your mentions on an item seen (66.2).",
+        "properties": {
+          "owner": {
+            "description": "What they hang on: a task's, feature's, question's or action's key.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Owner",
+            "type": "string"
+          },
+          "owner_kind": {
+            "$ref": "#/components/schemas/OwnerKind",
+            "description": "What the answers hang on."
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project (None: the only one, while udl has one)."
+          }
+        },
+        "required": [
+          "owner_kind",
+          "owner"
+        ],
+        "title": "MarkAnswersSeenRequest",
+        "type": "object"
+      },
       "Me": {
         "additionalProperties": false,
         "description": "The caller: the server's owner, or a person with their workspace, role and scopes.",
@@ -19295,6 +19345,17 @@
               }
             ],
             "title": "Automations"
+          },
+          "changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed"
           },
           "changes": {
             "anyOf": [
@@ -39190,6 +39251,103 @@
         ]
       }
     },
+    "/plugins/orch/mark_answers_seen": {
+      "post": {
+        "description": "Mark the answers to your mentions on an item seen: the page calls this once the\nanswer is on screen. Only a person in the browser (or the server's owner) may call it,\nand only their own answers are marked.",
+        "operationId": "orch_mark_answers_seen",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkAnswersSeenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswersSeen"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Mark the answers to your mentions on an item seen: the page calls this once the",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/merge": {
       "post": {
         "description": "Merge the pull of the task `key` (28.3), once more against its current head: it must be\nready, `confirm` must say which pull it is (`owner/repo#number`), and the head that was\nchecked is the commit merged, so a pull that changed since is not merged blind.\n\nA person merges, or \u2014 where the project's `merge` is `agent` \u2014 the task's own assignee.\nAfter it the task is `merged` (and `done` at once when a person merged and nothing follows\nthe base), and each task stacked on it is told to rebase and push again. Its worktree is\ntaken away by 27.5's `remove()`, which this PR does not reach (it is in #52, not in\n`main`).",
@@ -41132,7 +41290,7 @@
     },
     "/plugins/orch/retry_mention": {
       "post": {
-        "description": "Put a failed or stopped mention run back in the queue.",
+        "description": "Put a failed or stopped mention run back in the queue, dropping any token it had.\nOnly the person who asked may try a mention again; an answered, waiting or answering\nrun is left as it is.",
         "operationId": "orch_retry_mention",
         "requestBody": {
           "content": {
@@ -41221,7 +41379,7 @@
             "APIKeyHeader": []
           }
         ],
-        "summary": "Put a failed or stopped mention run back in the queue.",
+        "summary": "Put a failed or stopped mention run back in the queue, dropping any token it had.",
         "tags": [
           "orch"
         ]
@@ -43266,7 +43424,7 @@
     },
     "/plugins/orch/stop_mention": {
       "post": {
-        "description": "Stop a mention's answer: it is marked stopped and its token stops working.",
+        "description": "Stop a waiting or answering mention's answer: it is marked stopped and its token\nstops working. Anyone who may write in the run's project may stop it (an answer costs\nmoney); an answered, failed or stopped run is left as it is.",
         "operationId": "orch_stop_mention",
         "requestBody": {
           "content": {
@@ -43355,7 +43513,7 @@
             "APIKeyHeader": []
           }
         ],
-        "summary": "Stop a mention's answer: it is marked stopped and its token stops working.",
+        "summary": "Stop a waiting or answering mention's answer: it is marked stopped and its token",
         "tags": [
           "orch"
         ]
