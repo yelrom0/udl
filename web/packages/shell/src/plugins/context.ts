@@ -13,9 +13,9 @@ import { person } from "../stores/person";
 import type { UIPluginInfo } from "../stores/plugins";
 import { plugins, setNavCount } from "../stores/plugins";
 import { session } from "../stores/session";
-import { cameFrom, lastAddress, recordNavigation, rememberTitle } from "../stores/visited";
 import { shownTheme, theme } from "../stores/theme";
 import { toast as say, toasts } from "../stores/toasts";
+import { cameFrom, lastAddress, recordNavigation, rememberTitle } from "../stores/visited";
 import { callOperation } from "./call";
 import { eventsOf } from "./events";
 

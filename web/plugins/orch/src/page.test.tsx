@@ -66,6 +66,25 @@ describe("<Page>", () => {
 		expect(remember).toHaveBeenCalledWith("Task 1.1");
 	});
 
+	it("names the way back by its path when the page before had no title, and keeps its address when no kept address is there", () => {
+		window.history.replaceState(null, "", "/ui/p/orch/tasks/1.1");
+		const fake = fakeCtx(async () => ({}));
+		fake.ctx.cameFrom = () => ({
+			path: "/p/orch/merge",
+			address: "/ui/p/orch/merge?project=udl",
+			title: "",
+		});
+		fake.ctx.lastAddress = () => null;
+		render(
+			<Page ctx={fake.ctx} crumbs={[{ label: "Task 1.1" }]} title="Task 1.1">
+				<p>its spec</p>
+			</Page>,
+		);
+		expect(screen.getByRole("link", { name: "← /p/orch/merge" }).getAttribute("href")).toBe(
+			"/ui/p/orch/merge?project=udl",
+		);
+	});
+
 	it("draws no arrow when the page before is on the trail", () => {
 		window.history.replaceState(null, "", "/ui/p/orch/tasks/1.1");
 		const fake = fakeCtx(async () => ({}));

@@ -352,6 +352,64 @@ describe("45.17 review: the waiting read across workspaces", () => {
 		expect(waitingCalls).toBe(2);
 	});
 
+	it("drops a workspace whose read is refused and keeps one whose read only failed", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ workspaces: ["alpha", "beta"] }), { status: 200 }),
+			),
+		);
+		let phase = "good";
+		const fake = fakeCtx(async (name, _request) => {
+			if (name !== "orch_waiting") {
+				return {};
+			}
+			const workspace = fake.calls.at(-1)?.workspace;
+			if (phase === "good") {
+				return { lines: [{ kind: "question", key: `Q-${workspace}`, title: "T", project: "p" }] };
+			}
+			if (workspace === "alpha") {
+				throw Object.assign(new Error("not allowed"), { status: 403 });
+			}
+			throw new Error("offline");
+		});
+		render(<Lines ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("alpha:Q-alpha,beta:Q-beta");
+		});
+		phase = "mixed";
+		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+		document.dispatchEvent(new Event("visibilitychange"));
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("beta:Q-beta");
+		});
+	});
+
+	it("does not read the open workspace when the list no longer names it", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["beta"] }), { status: 200 })),
+		);
+		const fake = fakeCtx(async (name) => {
+			if (name !== "orch_waiting") {
+				return {};
+			}
+			return { lines: [{ kind: "question", key: "Q", title: "T", project: "p" }] };
+		});
+		render(<Lines ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.calls.some((one) => one.name === "orch_waiting")).toBe(true);
+		});
+		const before = fake.calls.filter((one) => one.name === "orch_waiting").length;
+		await act(async () => {
+			fake.emit("orch.question.asked");
+		});
+		expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBe(before);
+	});
+
 	it("counts the chosen project's questions, or all of them while none is chosen", async () => {
 		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
 		localStorage.clear();

@@ -20,12 +20,12 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmHost } from "../components/ConfirmHost";
-import { ShellBreadcrumbs } from "../components/ShellBreadcrumbs";
 import { HeaderPoint } from "../components/HeaderPoint";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { PanelButtons, PanelHost } from "../components/PanelHost";
 import { SettingsNav } from "../components/SettingsNav";
+import { ShellBreadcrumbs } from "../components/ShellBreadcrumbs";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { WorkspaceMenu } from "../components/WorkspaceMenu";
 import { loadGeneratedAfterSignIn, needsGeneratedRetry } from "../generated/load";
@@ -40,14 +40,14 @@ import {
 	visiblePages,
 } from "../people/nav";
 import { forgetAuthorizeRequest, rememberAuthorizeRequest, usePeople } from "../people/store";
+import { shellTrail } from "../plugins/trails";
 import { BASE } from "../router";
 import { useLive } from "../stores/live";
-import { clearVisited, recordVisit } from "../stores/visited";
-import { shellTrail } from "../plugins/trails";
 import { useNav, usePlugins } from "../stores/plugins";
 import { preferences, usePreferences } from "../stores/preferences";
 import { check, session, signOut, useSession } from "../stores/session";
 import { applyTheme, useTheme } from "../stores/theme";
+import { clearVisited, recordVisit } from "../stores/visited";
 
 export const Route = createRootRoute({
 	beforeLoad: async ({ location }) => {
@@ -166,13 +166,17 @@ function Layout() {
 			return;
 		}
 		const clean = path.length > 1 ? path.replace(/\/+$/, "") : path;
+		// (The authorization page carries a request in its address; it is never kept.)
+		if (clean === "/authorize" || clean.startsWith("/authorize/")) {
+			return;
+		}
 		const trail = shellTrail(clean);
 		recordVisit({
 			path: window.location.pathname,
 			address: `${window.location.pathname}${window.location.search}${window.location.hash}`,
 			title: trail?.title ?? "",
 		});
-	}, [state, path, location.pathname, location.searchStr]);
+	}, [state, path]);
 
 	useEffect(() => {
 		applyTheme(theme);
