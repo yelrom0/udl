@@ -98,27 +98,31 @@ def test_orch_offers_the_queue_s_operations() -> None:
     assert list(offered)[: len(QUEUE_OPERATIONS)] == QUEUE_OPERATIONS
     # (Reading a queue changes nothing; the ones that move a task are idempotent, and a task
     # that leaves one is not destructive: it is open again.)
-    assert offered["get_queue"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, narrow="orch.review_all", resource=project_resource
-    )
-    assert offered["my_task"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, narrow="orch.work", resource=project_resource
-    )
-    assert offered["assign"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        idempotent=True,
-        permission="decide.assign",
-        narrow="orch.assigns",
-        resource=project_resource,
-    )
-    assert offered["reorder_queue"].hints.model_copy(
-        update={"resource_async": None}
+    assert offered["get_queue"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
+    ) == OperationHints(read_only=True, narrow="orch.review_all", resource=project_resource)
+    assert offered["my_task"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
+    ) == OperationHints(read_only=True, narrow="orch.work", resource=project_resource)
+    assert offered["assign"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
     ) == OperationHints(
         idempotent=True,
         permission="decide.assign",
         narrow="orch.assigns",
         resource=project_resource,
     )
-    assert offered["unassign"].hints.model_copy(update={"resource_async": None}) == OperationHints(
+    assert offered["reorder_queue"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
+    ) == OperationHints(
+        idempotent=True,
+        permission="decide.assign",
+        narrow="orch.assigns",
+        resource=project_resource,
+    )
+    assert offered["unassign"].hints.model_copy(
+        update={"resource_async": None, "resource_exists": None}
+    ) == OperationHints(
         permission="decide.assign", narrow="orch.review_all", resource=project_resource
     )
     # (Every operation's request and answer are its own models, so the API and MCP have schemas.)
