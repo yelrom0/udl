@@ -49,6 +49,11 @@ def _current_unit() -> str:
     return text.split("/")[-1].split(":")[-1] if "/" in text else ""
 
 
+needs_unit = pytest.mark.skipif(
+    not _current_unit(), reason="needs a systemd unit in /proc/self/cgroup"
+)
+
+
 def _record(pid: int, start: int, worktree: Path, unit: str | None = None) -> FoundTest:
     return FoundTest(
         host="local",
@@ -67,6 +72,7 @@ def _record(pid: int, start: int, worktree: Path, unit: str | None = None) -> Fo
     )
 
 
+@needs_unit
 async def test_end_found_ends_a_matching_process_and_refuses_a_reused_pid(tmp_path: Path) -> None:
     process = await asyncio.create_subprocess_exec("sleep", "60", cwd=tmp_path)
     try:
@@ -85,6 +91,7 @@ async def test_end_found_ends_a_matching_process_and_refuses_a_reused_pid(tmp_pa
             await process.wait()
 
 
+@needs_unit
 async def test_end_found_opens_every_pidfd_before_signalling(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -211,6 +218,7 @@ def test_found_unit_is_a_whole_cgroup_segment() -> None:
     assert reaper.segment_in_unit("0::/user.slice/udl-session-a-1.service\n", "udl-session-a-1")
 
 
+@needs_unit
 async def test_end_found_kills_descendants_that_ignore_sigterm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -249,6 +257,7 @@ async def test_end_found_kills_descendants_that_ignore_sigterm(
             await process.wait()
 
 
+@needs_unit
 async def test_ending_a_test_that_ignores_sigterm_does_not_block_the_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -293,6 +302,7 @@ async def test_ending_a_test_that_ignores_sigterm_does_not_block_the_loop(
             await process.wait()
 
 
+@needs_unit
 async def test_end_found_removes_each_reader_once_its_process_ends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

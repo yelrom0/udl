@@ -42,6 +42,7 @@ from udl.plugins.apps.orch.models import (
     READY,
     Actions,
     ActionWhen,
+    Guard,
     Merged,
     MergeList,
     MergeListRequest,
@@ -208,18 +209,28 @@ def test_the_operations_and_their_hints() -> None:
 
     assert offered["merge_list"].hints.model_copy(
         update={"resource_async": None}
-    ) == OperationHints(read_only=True, open_world=True, resource=project_resource)
+    ) == OperationHints(
+        read_only=True,
+        open_world=True,
+        filters_itself=True,
+        narrow="orch.review_all",
+        resource=project_resource,
+    )
     assert offered["merge_list"].request is MergeListRequest
     assert offered["merge_list"].response is MergeList
     # (28.7: not admin — a project's merger may be a reviewer, and the role table cannot know
     # which agent that is, so the operation's own checks decide who may merge.)
     assert offered["merge"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        destructive=True, open_world=True, permission="decide.merge", resource=project_resource
+        destructive=True,
+        open_world=True,
+        permission="decide.merge",
+        narrow="orch.work",
+        resource=project_resource,
     )
     assert offered["merge"].request is MergeRequest
     assert offered["merge"].response is Merged
     assert offered["promotion"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, resource=project_resource
+        read_only=True, narrow="orch.review_all", resource=project_resource
     )
     assert offered["promotion"].request is PromotionRequest
     assert offered["promotion"].response is PromotionList
@@ -968,7 +979,7 @@ async def working(tmp_path: Path, a_repo: Path) -> AsyncIterator[UDLService]:
                 github="yelrom0/udl",
                 account="github:yelrom0",
                 base_branch="main",
-                gate=["true"],
+                guards={"gate": Guard(command=["true"])},
                 checkouts={"local": str(a_repo / "checkout")},
             )
         )

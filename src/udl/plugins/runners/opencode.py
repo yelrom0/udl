@@ -768,6 +768,8 @@ class OpenCode(AgentRunner[OpenCodeOptions]):
     # -- a session --------------------------------------------------------------------------
 
     async def start(self, spec: SessionSpec) -> SessionRef:
+        if spec.only_udl_tools:
+            raise NotAllowed(f"{self.name} cannot switch off its own tools")
         agent = await self._agent(spec)
         metadata: dict[str, object] = {"agent": agent}
         if self.options.task is not None:

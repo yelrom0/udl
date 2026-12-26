@@ -40,6 +40,9 @@ accounts (`/ui/p/gmail`). A UI plugin can take over parts of it:
 - `fieldWidgets: { duration: … }` — a widget for a field that asks for it with
   `x-udl-ui.widget: "duration"`; props `{field, value, onChange}`.
 
+`rowActions` (57.9) is the shell's own for now: an action drawn for a row of a result table or a
+single object's page. UI plugin manifests do not take it yet.
+
 ### Precedence, stated once
 
 **What a UI plugin contributes replaces that part of the generated page, and everything it does not

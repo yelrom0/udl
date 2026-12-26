@@ -1,14 +1,16 @@
 import type { RouteProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
+import { useEffect } from "react";
+import { setCurrentAbout } from "../chatLink";
 import type { Entry } from "../contents";
 import { taskCrumbs } from "../crumbs";
 import { useReading, useTask } from "../hooks";
 import { KeyLink } from "../keyLink";
 import { specHeadings } from "../markdown";
-import { durationOf, isQuestionKey } from "../model";
+import { durationOf, isQuestionKey, type LastPush } from "../model";
 import { Page, Said } from "../page";
+import { Comments, useCommentSource } from "../parts/comments";
 import { Links } from "../parts/links";
-import { Notes } from "../parts/notes";
 import { SpecCard } from "../parts/spec";
 import { wrote } from "../parts/writing";
 import { Contents, entryOf, Section, specEntry } from "../sections";
@@ -27,20 +29,27 @@ import { TestsHere } from "./tests";
 export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 	const key = params.key ?? "";
 	const { info, estimate, readiness, session, agents, error, refresh } = useTask(ctx, key);
+	const commentSource = useCommentSource(ctx, info?.feature?.project ?? "");
 	const task = info?.task ?? null;
 	// (Every write names the project: the task's feature says which one it is.)
 	const project = info?.feature?.project ?? "";
 	const reading = useReading(info === null && error === null);
 	// (What the page is made of, in its order: a spec's own headings under the spec.)
 	const page = `task/${key}`;
+	useEffect(() => {
+		if (project === "" || key === "") return;
+		setCurrentAbout(`task:${project}:${key}`);
+		return () => setCurrentAbout(null);
+	}, [project, key]);
 	const entries: readonly Entry[] = [
 		specEntry(specHeadings(task?.spec ?? "")),
-		entryOf("notes", "Notes"),
+		entryOf("notes", "Comments"),
 		entryOf("state", "State"),
 		entryOf("assignee", "Assignee"),
 		entryOf("needs", "Needs"),
 		entryOf("unblocks", "Unblocks"),
 		entryOf("pull", "Pull"),
+		entryOf("guards", "Guards of the last push"),
 		entryOf("tests", "Tests here"),
 		entryOf("links", "Links"),
 		entryOf("questions", "Questions"),
@@ -80,10 +89,14 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								spec={task.spec}
 								title="Spec"
 							/>
-							<Notes
+							<Comments
+								ctx={ctx}
 								id="notes"
 								page={page}
 								notes={info.notes}
+								item={`task:${project}:${key}`}
+								project={project}
+								spec={task.spec}
 								onAdd={async (note) => {
 									await ctx.call("orch_add_note", {
 										owner_kind: "task",
@@ -93,6 +106,15 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 									});
 									await refresh();
 								}}
+								onRetryMention={async (run) => {
+									await ctx.call("orch_retry_mention", { run });
+									await refresh();
+								}}
+								onStopMention={async (run) => {
+									await ctx.call("orch_stop_mention", { run });
+									await refresh();
+								}}
+								source={commentSource}
 							/>
 						</div>
 						<div className="flex flex-col gap-4">
@@ -160,6 +182,9 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 								name="Unblocks"
 							/>
 							<PullCard id="pull" links={info.links} page={page} readiness={readiness} />
+							<Section id="guards" page={page} title="Guards of the last push">
+								<LastPushCard last={info.last_push} />
+							</Section>
 							<Section id="tests" page={page} title="Tests here">
 								<TestsHere ctx={ctx} project={project} repo={task.repo ?? ""} task={key} />
 							</Section>
@@ -193,3 +218,75 @@ export const TaskPage: Component<RouteProps> = ({ ctx, params }) => {
 		</Page>
 	);
 };
+
+function stateWords(state: string): string {
+	switch (state) {
+		case "passed":
+			return "passed";
+		case "failed":
+			return "failed";
+		case "stopped":
+			return "stopped";
+		case "left_out":
+			return "left out";
+		case "not_run":
+			return "not run";
+		case "running":
+			return "running";
+		case "waiting":
+			return "waiting";
+		default:
+			return state;
+	}
+}
+
+/** The task's newest push: its guard files and each guard, with the failed one's output open. */
+function LastPushCard({ last }: { readonly last: LastPush | null }) {
+	if (last === null) {
+		return <p className="text-sm opacity-70">Nothing pushed yet.</p>;
+	}
+	return (
+		<div className="flex flex-col gap-2 text-sm">
+			{last.guard_files.length > 0 && (
+				<p className="text-xs font-medium">
+					{`Changes its own checks: ${last.guard_files.join(", ")}`}
+				</p>
+			)}
+			{last.guards.length === 0 ? (
+				<p className="opacity-70">No guards ran on the last push.</p>
+			) : (
+				<ul className="flex flex-col gap-1">
+					{last.guards.map((guard) => (
+						<li className="flex flex-col gap-1" key={guard.name}>
+							<div className="flex flex-wrap items-center gap-2">
+								<span className="font-medium">{guard.title || guard.name}</span>
+								<span className="badge badge-sm">{stateWords(guard.state)}</span>
+								{!guard.required && (
+									<span className="badge badge-ghost badge-xs">not required</span>
+								)}
+								{guard.used_again && <span className="badge badge-ghost badge-xs">used again</span>}
+								{guard.exit_code !== null && (
+									<span className="text-xs opacity-70">{`exit ${guard.exit_code}`}</span>
+								)}
+								{guard.seconds !== null && (
+									<span className="text-xs opacity-70">{durationOf(`PT${guard.seconds}S`)}</span>
+								)}
+								{guard.why !== null && guard.why !== "" && (
+									<span className="text-xs opacity-70">{guard.why}</span>
+								)}
+							</div>
+							{guard.output !== "" && (guard.state === "failed" || guard.state === "stopped") && (
+								<details open={guard.state === "failed"}>
+									<summary className="cursor-pointer text-xs opacity-70">Output</summary>
+									<pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-base-300 p-2 text-xs">
+										{guard.output}
+									</pre>
+								</details>
+							)}
+						</li>
+					))}
+				</ul>
+			)}
+		</div>
+	);
+}

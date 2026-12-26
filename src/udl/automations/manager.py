@@ -113,7 +113,17 @@ UPCOMING: Final = 5
 """How many of a schedule's next times get_schedule says."""
 # (A schedule's fields that its request gives as they are.)
 _SCHEDULE_FIELDS: Final = frozenset(
-    {"name", "description", "timezone", "data", "misfire", "misfire_grace", "jitter", "enabled"}
+    {
+        "name",
+        "description",
+        "timezone",
+        "data",
+        "misfire",
+        "misfire_grace",
+        "jitter",
+        "enabled",
+        "access",
+    }
 )
 
 

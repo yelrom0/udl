@@ -170,6 +170,8 @@ class CommandRunner(AgentRunner[CommandRunnerOptions]):
         return [RunnerModel(id=model, name=model) for model in self.options.models]
 
     async def start(self, spec: SessionSpec) -> SessionRef:
+        if spec.only_udl_tools:
+            raise NotAllowed(f"{self.name} cannot switch off its own tools")
         if not self.program:
             raise NotAllowed("The command runner has no argv: set one in [runners.command].")
         for program in self.programs:

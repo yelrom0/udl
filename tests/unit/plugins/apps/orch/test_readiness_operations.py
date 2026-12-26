@@ -145,12 +145,12 @@ def test_readiness_is_read_only_and_ready_changes_things() -> None:
     offered = {op.name: op for op in Orch.operations()}
 
     assert offered["readiness"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        read_only=True, open_world=True, resource=project_resource
+        read_only=True, open_world=True, narrow="orch.review_all", resource=project_resource
     )
     assert offered["readiness"].request is ReadinessRequest
     assert offered["readiness"].response is Readiness
     assert offered["ready"].hints.model_copy(update={"resource_async": None}) == OperationHints(
-        open_world=True, resource=project_resource
+        open_world=True, narrow="orch.work", resource=project_resource
     )
     assert offered["ready"].request is ReadyRequest
     assert offered["ready"].response is Readiness

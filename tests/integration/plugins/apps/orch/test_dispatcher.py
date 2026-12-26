@@ -77,6 +77,7 @@ from udl.plugins.apps.orch.models import (
     QUEUED,
     READY,
     AnswerRequest,
+    Guard,
     HostHealth,
     MergeList,
     MergePolicy,
@@ -1086,7 +1087,7 @@ async def test_a_self_merged_task_s_worktree_goes_through_the_service_it_serves(
             github="yelrom0/udl",
             account="github:yelrom0",
             base_branch="main",
-            gate=["true"],
+            guards={"gate": Guard(command=["true"])},
             checkouts={"local": str(a_repo / "checkout")},
         )
     )
@@ -2066,7 +2067,13 @@ async def test_a_task_with_no_worktree_is_prepared_on_its_agent_s_host(
     asked: list[tuple[str, str, str]] = []
 
     async def counted(
-        task: Task, *, repo: Repo, host: Host, shell: HostShell, stacked_on: str | None
+        task: Task,
+        *,
+        repo: Repo,
+        host: Host,
+        shell: HostShell,
+        stacked_on: str | None,
+        service: UDLService | None = None,
     ) -> space.Worktree:
         asked.append((task.key, repo.name, host.name))
         return space.Worktree(
@@ -2110,7 +2117,13 @@ async def test_a_stacked_tasks_base_is_the_merge_base_not_its_head(
     git("update-ref", "refs/remotes/origin/feat/F-1.1", below_sha, cwd=path)
 
     async def prepared(
-        task: Task, *, repo: Repo, host: Host, shell: HostShell, stacked_on: str | None
+        task: Task,
+        *,
+        repo: Repo,
+        host: Host,
+        shell: HostShell,
+        stacked_on: str | None,
+        service: UDLService | None = None,
     ) -> space.Worktree:
         return space.Worktree(
             host=host.name, path=str(path), branch="feat/F-1.2", base=stacked_on or repo.base_branch
@@ -2159,7 +2172,7 @@ async def test_three_stacked_tasks_get_three_worktrees_each_on_the_one_below(
             github="yelrom0/udl",
             account="github:yelrom0",
             base_branch="main",
-            gate=["true"],
+            guards={"gate": Guard(command=["true"])},
             checkouts={"local": str(checkout)},
         )
     )

@@ -37,8 +37,10 @@ import asyncio
 import functools
 import logging
 import re
+import secrets
 from collections import defaultdict
 from collections.abc import Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, NoReturn, Self
@@ -117,6 +119,8 @@ CREDENTIALS: Final = "credentials"
 """The secret an account's credentials are, under accounts/<its id>."""
 PENDING_FOR: Final = timedelta(minutes=10)
 """How long an OAuth authorization connecting an account is waited for."""
+APP_PENDING_FOR: Final = timedelta(hours=1)
+"""How long a GitHub App manifest creation connecting an account is waited for."""
 CALLBACK_PATH: Final = "/accounts/callback"
 """Where, on udl's server, OAuth authorizations send the browser back to."""
 _ACCOUNT_NAME: Final = re.compile(ACCOUNT_NAME_PATTERN)
@@ -250,6 +254,36 @@ class _Handle[A: AccountOptions](AccountHandle[A]):
     async def credentials(self) -> Credentials:
         return await self._manager.credentials(self.account, self._integration)
 
+    @property
+    def lock(self) -> AbstractAsyncContextManager[None]:
+        return self._manager.lock_for(self.account)
+
+    async def secret_get(self, name: str) -> str | None:
+        return await self._manager.kept_secret(self.account, name)
+
+    async def secret_set(self, name: str, value: str) -> None:
+        await self._manager.keep_secret(self.account, name, value)
+
+    async def secret_delete(self, name: str) -> None:
+        await self._manager.forget_secret(self.account, name)
+
+
+def usual_way(
+    plugin: type[Integration[Any, Any]],
+    *,
+    tokens: bool,
+    existing: Account | AccountInfo | None,
+) -> ConnectMethod:
+    """Which way an account connects when nobody names one."""
+    if tokens:
+        return ConnectMethod.TOKENS
+    if existing is not None and existing.connected_at is not None:
+        return existing.method
+    for way in plugin.connect:
+        if way is not ConnectMethod.APP:
+            return way
+    return plugin.connect[0]
+
 
 def _read_kept[M: BaseModel](model: type[M], text: str) -> M | None:
     """The kept login read as `model`, or None when it cannot be read."""
@@ -266,6 +300,7 @@ class AccountManager:
         self._service = service
         self._locks: defaultdict[UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._flows: dict[str, _Flow] = {}  # (the authorizations waited for, by their state)
+        self._app_flows: dict[str, _AppFlow] = {}  # (the app creations waited for, by state)
         self._listening: dict[UUID, _Listening] = {}  # (by account id)
         # (Account ids removed in this process: a hint that holds for this process only; the
         # check in the database, not this set, is what counts.)
@@ -360,6 +395,34 @@ class AccountManager:
         """Store `account` only if it is still there, answering the stored record or None."""
         return await self._save_existing(account)
 
+    def lock_for(self, account: Account) -> asyncio.Lock:
+        """The lock held while changing an account's kept secrets."""
+        return self._locks[account.id]
+
+    def _check_secret_name(self, name: str) -> None:
+        if name == CREDENTIALS:
+            raise ConfigError("An integration reads its credentials through credentials()")
+
+    async def kept_secret(self, account: Account, name: str) -> str | None:
+        """A secret kept beside an account's credentials, by name."""
+        self._check_secret_name(name)
+        value = await self._service.secrets.get(SecretRef.of("accounts", account.id, name))
+        return None if value is None else value.get_secret_value()
+
+    async def keep_secret(self, account: Account, name: str, value: str) -> None:
+        """Keep a secret beside an account's credentials, by name."""
+        from pydantic import SecretStr
+
+        self._check_secret_name(name)
+        await self._service.secrets.set(
+            SecretRef.of("accounts", account.id, name), SecretStr(value)
+        )
+
+    async def forget_secret(self, account: Account, name: str) -> None:
+        """Forget a secret kept beside an account's credentials, by name."""
+        self._check_secret_name(name)
+        await self._service.secrets.delete(SecretRef.of("accounts", account.id, name))
+
     async def remove(self, account: Account) -> bool:
         """Delete an account and forget its credentials. Returns whether it was there."""
         self._gone.add(account.id)
@@ -446,6 +509,13 @@ class AccountManager:
                 if tokens is None:
                     await self._unreadable(current)
                 return await _resolved(tokens, store)
+            if current.method is ConnectMethod.APP:
+                if integration.app_model is None:
+                    raise ReauthRequired(f"{current.ref} has no app credentials model")
+                app = _read_kept(integration.app_model, kept.get_secret_value())
+                if app is None:
+                    await self._unreadable(current)
+                return await _resolved(app, store)
             tokens = _read_kept(Tokens, kept.get_secret_value())
             if tokens is None:
                 await self._unreadable(current)
@@ -475,6 +545,13 @@ class AccountManager:
         """Set some of an account's options (null takes one away), or whether udl uses it."""
         account = await self.get(request.account)
         plugin = self._service.integrations.plugin(account.integration)
+        _check_filled_options(plugin, request.options)
+        refused = [name for name in request.options if name in plugin.fixed_options]
+        if account.method is ConnectMethod.APP and refused:
+            raise NotAllowed(
+                f"These options are fixed when an app account is created: {', '.join(refused)}",
+                hint="Disconnect it and create a new app to change those.",
+            )
         merged = {**account.options, **request.options}
         given: JsonObject = {name: value for name, value in merged.items() if value is not None}
         options = _options(plugin, account.name, given)
@@ -530,9 +607,11 @@ class AccountManager:
         except DoesNotExist:
             return Disconnected(deleted=False)
         revoked: bool | None = None
+        notice: str | None = None
         credentials = await self._kept(account)
         if credentials is not None:
             integration = await self._service.integrations.get(account.integration)
+            notice = integration.disconnect_note(account, credentials)
             try:
                 revoked = True if await integration.revoke(account, credentials) else None
             except UDLError as e:
@@ -542,6 +621,9 @@ class AccountManager:
             current = await self._service.db.get_record(Account, account.id)
             if current is None:
                 return Disconnected(deleted=False)
+            if current.method is ConnectMethod.APP:
+                integration = await self._service.integrations.get(current.integration)
+                integration.forget_app(credentials)
             await self._forget(current.id)
             await self._service.watchers.forget(current)
             await self.remove(current)
@@ -550,6 +632,7 @@ class AccountManager:
             return Disconnected(
                 deleted=True,
                 revoked=revoked,
+                notice=notice,
                 subscriptions=sorted(
                     found.name
                     for found in subscriptions
@@ -567,6 +650,11 @@ class AccountManager:
         if account.method is ConnectMethod.TOKENS:
             plugin = self._service.integrations.plugin(account.integration)
             return _read_kept(token_model(plugin), kept.get_secret_value())
+        if account.method is ConnectMethod.APP:
+            plugin = self._service.integrations.plugin(account.integration)
+            if plugin.app_model is None:
+                return None
+            return _read_kept(plugin.app_model, kept.get_secret_value())
         return _read_kept(Tokens, kept.get_secret_value())
 
     # -- connecting ----------------------------------------------------------------------------
@@ -578,12 +666,14 @@ class AccountManager:
         integrations = self._service.integrations
         plugin = integrations.plugin(request.integration)
         integration = await integrations.get(request.integration)
-        method = request.method or (
-            ConnectMethod.TOKENS if request.tokens is not None else plugin.connect[0]
+        existing = await self.find(plugin.name, request.name)
+        method = request.method or usual_way(
+            plugin, tokens=request.tokens is not None, existing=existing
         )
         if method not in plugin.connect:
             ways = ", ".join(str(way) for way in plugin.connect)
             raise ConfigError(f"{plugin.name} accounts connect with {ways}, not {method}")
+        _check_options_for_method(plugin, method, request.options or {})
         access = list(dict.fromkeys(request.access)) or list(plugin.access_levels[:1])
         unknown = [level for level in access if level not in plugin.access_levels]
         if unknown:
@@ -591,7 +681,6 @@ class AccountManager:
                 f"{plugin.name} accounts are not connected for {', '.join(unknown)}",
                 hint=f"They are for {', '.join(plugin.access_levels) or 'nothing in particular'}.",
             )
-        existing = await self.find(plugin.name, request.name)
         if existing is not None and existing.connected_at is not None and not request.reconnect:
             raise AlreadyExists(
                 f"{existing.ref} is connected already",
@@ -618,6 +707,15 @@ class AccountManager:
             return await self._authorize(
                 integration, account, access, options, request.return_to, new=existing is None
             )
+        if method is ConnectMethod.APP:
+            return await self._authorize_app(
+                integration,
+                account,
+                access,
+                options,
+                request.return_to,
+                new=existing is None,
+            )
         credentials = _tokens(plugin, request.tokens) if method is ConnectMethod.TOKENS else None
         identity = await integration.identify(
             None
@@ -641,6 +739,9 @@ class AccountManager:
         query. Raises NotAllowed when it answers no authorization this process waits for (its
         state), it expired, or it was refused; the account is then failed."""
         state = callback.get("state", "")
+        app_flow = self._app_flows.pop(state, None)
+        if app_flow is not None:
+            return await self._complete_app(app_flow, callback)
         flow = self._flows.pop(state, None)
         if flow is not None and self.authorization_finished is not None:
             self.authorization_finished(state)
@@ -751,6 +852,94 @@ class AccountManager:
             self._listening[pending.id] = _Listening(task, listener)
         return Connection(account=AccountInfo.of(pending), authorization_url=authorization.url)
 
+    async def _authorize_app(
+        self,
+        integration: Integration[Any, Any],
+        account: Account,
+        access: list[str],
+        options: JsonObject,
+        return_to: str | None,
+        *,
+        new: bool,
+    ) -> Connection:
+        """Start creating an app account in the browser (the service's manifest flow)."""
+        redirect = self.callback_url
+        if redirect is None:
+            raise ConfigError(
+                "Creating an app account needs udl serving HTTP (`udl serve`), so GitHub can "
+                "send the browser back to it"
+            )
+        state = secrets.token_urlsafe(32)
+        until = self._service.clock.now() + APP_PENDING_FOR
+        pending_account = account.model_copy(
+            update={"pending_until": until, "last_error": None, "method": ConnectMethod.APP}
+        )
+        action_url, manifest = await integration.start_app(
+            name=pending_account.name,
+            options=options,
+            callback_url=redirect,
+            setup_url=f"{redirect.split('/accounts/callback')[0]}/ui/accounts",
+        )
+        if new:
+            pending = await self._saved(pending_account)
+        else:
+            stored = await self._save_existing(pending_account)
+            if stored is None:
+                raise DoesNotExist(f"{account.ref} is no longer connected")
+            pending = stored
+        await self._forget(pending.id)
+        flow = _AppFlow(
+            account_id=pending.id,
+            ref=pending.ref,
+            integration=integration.name,
+            access=access,
+            options=options,
+            until=until,
+            return_to=return_to,
+        )
+        self._app_flows[state] = flow
+        if self.authorization_started is not None:
+            self.authorization_started(state, until)
+        separator = "&" if "?" in action_url else "?"
+        url = f"{action_url}{separator}state={state}"
+        return Connection(account=AccountInfo.of(pending), authorization_url=url, manifest=manifest)
+
+    async def _complete_app(self, flow: _AppFlow, callback: Mapping[str, str]) -> Completed:
+        """Finish creating an app account from GitHub's callback (code and state)."""
+        if self.authorization_finished is not None:
+            self.authorization_finished(callback.get("state", ""))
+        if self._service.clock.now() >= flow.until:
+            error = NotAllowed(
+                f"Creating the app for {flow.ref} was not finished within an hour",
+                hint="Start creating it again.",
+            )
+            await self._failed(flow.account_id, error)
+            raise error
+        integration = await self._service.integrations.get(flow.integration)
+        try:
+            credentials, changed, identity = await integration.finish_app(
+                code=callback.get("code", ""), options=flow.options
+            )
+        except UDLError as e:
+            await self._failed(flow.account_id, e)
+            raise
+        account = await self._service.db.get_record(Account, flow.account_id)
+        if account is None:
+            raise NotAllowed(
+                f"{flow.ref} was removed while it was being created",
+                hint="Start creating it again.",
+            )
+        connected = await self._connected(
+            account,
+            ConnectMethod.APP,
+            access=flow.access,
+            options={**flow.options, **changed},
+            identity=identity,
+            credentials=credentials,
+            new=False,
+        )
+        return Completed(connected, flow.return_to)
+
     async def _listen(self, listener: LoopbackRedirect, flow: _Flow) -> Completed:
         """Wait for the answer to `flow`'s authorization on `listener`, then finish it."""
         try:
@@ -770,6 +959,11 @@ class AccountManager:
         for state, flow in list(self._flows.items()):
             if flow.account_id == account_id:
                 del self._flows[state]
+                if self.authorization_finished is not None:
+                    self.authorization_finished(state)
+        for state, app_flow in list(self._app_flows.items()):
+            if app_flow.account_id == account_id:
+                del self._app_flows[state]
                 if self.authorization_finished is not None:
                     self.authorization_finished(state)
         await self._stop_listening(account_id)
@@ -805,6 +999,9 @@ class AccountManager:
                 "connected_at": self._service.clock.now(),
             }
         )
+        if method is ConnectMethod.APP:
+            integration = await self._service.integrations.get(account.integration)
+            integration.forget_app(credentials)
         if credentials is not None:
             saved = await self.keep_credentials(connected, credentials, new=new)
         else:
@@ -935,6 +1132,19 @@ class _Flow:
 
 
 @dataclass(frozen=True)
+class _AppFlow:
+    """A GitHub App manifest creation this process waits for the answer to."""
+
+    account_id: UUID
+    ref: str
+    integration: str
+    access: list[str]
+    options: JsonObject
+    until: datetime
+    return_to: str | None
+
+
+@dataclass(frozen=True)
 class _Listening:
     """A listener this process waits on for an authorization's answer, and what waits."""
 
@@ -1050,6 +1260,55 @@ def _refuse_file_only(
         hint="Set it with the server's own key (on its machine): it widens what udl reaches, so "
         "no API client or AI may change it.",
     )
+
+
+_JSON_OBJECT: Final = TypeAdapter(JsonObject)
+
+
+def _option_hints(plugin: type[Integration[Any, Any]], name: str) -> JsonObject:
+    """What `plugin`'s account option `name` says about how the form shows it."""
+    field = plugin.account_model.model_fields.get(name)
+    extra = None if field is None else field.json_schema_extra
+    if not isinstance(extra, dict):
+        return {}
+    hints = _JSON_OBJECT.validate_python(extra).get("x-udl-ui")
+    if not isinstance(hints, dict):
+        return {}
+    return _JSON_OBJECT.validate_python(hints)
+
+
+def _check_filled_options(plugin: type[Integration[Any, Any]], given: Mapping[str, object]) -> None:
+    """Refuse account options udl fills itself, which nobody gives. Raises ConfigError."""
+    filled = sorted(name for name in given if _option_hints(plugin, name).get("filled") is True)
+    if filled:
+        raise ConfigError(
+            f"These {plugin.name} options are set by udl itself: {', '.join(filled)}",
+            hint="Leave them out.",
+        )
+
+
+def _check_options_for_method(
+    plugin: type[Integration[Any, Any]], method: ConnectMethod, given: Mapping[str, object]
+) -> None:
+    """Refuse account options that cannot be given for `method`: options udl fills itself, and
+    options that are shown only for another way of connecting. Raises ConfigError."""
+    _check_filled_options(plugin, given)
+    not_for: list[str] = []
+    for name in given:
+        ways = _option_hints(plugin, name).get("methods")
+        if isinstance(ways, list) and not any(
+            isinstance(way, str) and way == str(method) for way in ways
+        ):
+            not_for.append(name)
+    if not_for:
+        hint = "Connect the other way, or leave them out."
+        if str(method) == "app" and "repos" in not_for:
+            hint = "Repositories are chosen once the app is installed (Choose the repos)."
+        raise ConfigError(
+            f"These {plugin.name} options are not for connecting with {method}: "
+            f"{', '.join(sorted(not_for))}",
+            hint=hint,
+        )
 
 
 def _options(plugin: type[Integration[Any, Any]], name: str, given: JsonObject) -> JsonObject:

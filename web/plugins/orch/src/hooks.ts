@@ -158,8 +158,8 @@ export function boardKeptKey(project: string): string {
 }
 
 /** The kept key of the progress page. */
-export function progressKeptKey(project: string, since: string): string {
-	return `progress:${project}:${since}`;
+export function progressKeptKey(project: string, range: string): string {
+	return `progress:${project}:${range}`;
 }
 
 /** The kept key of the agents page. */
@@ -282,15 +282,15 @@ function idleProgress(project: string): Loaded<ProgressState> {
 export function useProgress(
 	ctx: UIContext,
 	project: string,
-	since: string,
+	range: string,
 	ready = true,
 ): Refreshable<ProgressState> {
 	const make = useCallback(
 		(one: UIContext, start?: ProgressState) =>
-			ready ? progressStore(one, project, since, start) : idleProgress(project),
-		[project, since, ready],
+			ready ? progressStore(one, project, range, start) : idleProgress(project),
+		[project, range, ready],
 	);
-	return useLoaded(ctx, make, NO_PROGRESS, ready ? progressKeptKey(project, since) : "");
+	return useLoaded(ctx, make, NO_PROGRESS, ready ? progressKeptKey(project, range) : "");
 }
 
 /** What a page that works in a project has: the project, the visible ones, and any refusal. */
@@ -508,7 +508,7 @@ export type ChatView = ChatState & {
 	pick(chat: string): Promise<void>;
 	draft(): Promise<void>;
 	start(request: StartChat): Promise<void>;
-	send(text: string): Promise<void>;
+	send(text: string, draft?: string): Promise<void>;
 	answer(request: string, decision: Decision, message?: string): Promise<void>;
 	end(): Promise<void>;
 };
@@ -547,8 +547,8 @@ export function useChat(ctx: UIContext): ChatView {
 		start: async (request) => {
 			await made.current?.start(request);
 		},
-		send: async (text) => {
-			await made.current?.send(text);
+		send: async (text, draft) => {
+			await made.current?.send(text, draft);
 		},
 		answer: async (request, decision, message) => {
 			await made.current?.answer(request, decision, message);
@@ -603,8 +603,8 @@ export function warmPage(ctx: UIContext, to: string, project: string): void {
 	if (path.endsWith("/board")) {
 		warmKept(ctx, boardKeptKey(project), NO_BOARD, (start) => boardStore(ctx, project, start));
 	} else if (path.endsWith("/progress")) {
-		warmKept(ctx, progressKeptKey(project, ""), NO_PROGRESS, (start) =>
-			progressStore(ctx, project, "", start),
+		warmKept(ctx, progressKeptKey(project, "6w"), NO_PROGRESS, (start) =>
+			progressStore(ctx, project, "6w", start),
 		);
 	} else if (path.endsWith("/inbox") || path.endsWith("/merge") || path.endsWith("/actions")) {
 		warmKept(ctx, inboxKeptKey(undefined, project), NO_INBOX, (start) =>

@@ -49,10 +49,25 @@ export function QuestionPageView({
 		} catch (failure) {
 			if (liveProject.current === asked) {
 				const said = messageOf(failure);
+				const code =
+					typeof failure === "object" &&
+					failure !== null &&
+					"code" in failure &&
+					typeof failure.code === "string"
+						? failure.code
+						: null;
+				const status =
+					typeof failure === "object" &&
+					failure !== null &&
+					"status" in failure &&
+					typeof failure.status === "number"
+						? failure.status
+						: null;
 				if (
 					asked !== "" &&
 					asked !== openedWith.current &&
-					said.includes("There is no question called")
+					code === "does_not_exist" &&
+					status === 404
 				) {
 					ctx.navigate?.(`/p/orch/questions${projectQuery(asked)}`);
 					return;

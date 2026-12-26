@@ -402,6 +402,39 @@ def test_ui_field_orders_a_field_and_gives_it_a_placeholder() -> None:
     }
 
 
+def test_ui_field_names_the_methods_a_field_is_shown_for_and_whether_udl_fills_it() -> None:
+    class Form(UIModel):
+        app_name: str = Field(default="", json_schema_extra=ui_field(methods=("app",)))
+        app_id: int | None = Field(default=None, json_schema_extra=ui_field(filled=True))
+
+    properties = Form.model_json_schema()["properties"]
+    assert isinstance(properties, dict)
+
+    assert properties["app_name"]["x-udl-ui"] == {"methods": ["app"]}
+    assert properties["app_id"]["x-udl-ui"] == {"filled": True}
+
+
+def test_ui_field_methods_must_name_a_way_of_connecting() -> None:
+    with pytest.raises(PluginError, match="at least one"):
+        ui_field(methods=())
+    with pytest.raises(PluginError, match="at least one"):
+        ui_field(methods=("",))
+
+
+def test_hand_written_methods_or_filled_hints_are_checked_too() -> None:
+    class BadMethods(UIModel):
+        field: str = Field(default="", json_schema_extra={"x-udl-ui": {"methods": []}})
+
+    with pytest.raises(PluginError, match="methods"):
+        check_ui_hints(BadMethods)
+
+    class BadFilled(UIModel):
+        field: str = Field(default="", json_schema_extra={"x-udl-ui": {"filled": "yes"}})
+
+    with pytest.raises(PluginError, match="filled"):
+        check_ui_hints(BadFilled)
+
+
 def test_every_widget_a_field_may_name_is_allowed() -> None:
     # (The literal's own arguments, which is what WIDGETS is built from.)
     for named in get_args(Widget):

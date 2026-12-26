@@ -135,6 +135,9 @@ class SessionSpec(_Model):
     own_settings: bool = False
     """It runs as the person would (27.11's chat): their own settings decide, so udl passes no
     settings file, no permission mode and no strict MCP config."""
+    only_udl_tools: bool = False
+    """It may call only udl's MCP tools: every one of the harness's own tools is switched off
+    (66.2). A runner that cannot guarantee that refuses to start such a session."""
     permission_tool: str | None = None
     """The MCP tool the harness asks before it acts, when it may ask (27.11: a person's chat
     points this at udl, so its own permission prompt is udl's)."""
@@ -380,6 +383,8 @@ class AgentRunner[O: RunnerOptions](ABC):
     requires: ClassVar[tuple[Requirement, ...]] = ()
     """What it needs installed (a program, a module), for `udl plugins list`."""
     ui: ClassVar[UIBundle | None] = None  # its UI plugin, if it has one (18.7)
+    supports_only_udl_tools: ClassVar[bool] = False
+    """Whether it can switch off every one of its own tools and leave only udl's MCP tools."""
 
     def __init__(self, options: O, *, shell: HostShell, clock: Clock) -> None:
         self._options = options

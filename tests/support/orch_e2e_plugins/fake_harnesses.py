@@ -68,6 +68,7 @@ class FakeClaudeCode(_FakeHarness):
     """The `claude-code` stand-in, with the aliases the real runner offers."""
 
     name: ClassVar[str] = "claude-code"
+    supports_only_udl_tools: ClassVar[bool] = True
 
     def model_ids(self) -> tuple[str, ...]:
         return ("opus", "sonnet", "haiku")

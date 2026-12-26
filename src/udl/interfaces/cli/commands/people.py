@@ -62,7 +62,6 @@ oauth = typer.Typer(
     invoke_without_command=True,
     rich_markup_mode="markdown",
 )
-
 WorkspaceOption = Annotated[
     str | None,
     typer.Option(
@@ -353,6 +352,9 @@ def set_hub_admin(
 
 
 mark(set_hub_admin, "set_hub_admin")
+
+
+HELPS = {"groups": "Groups of people and agents."}
 
 
 @sessions.callback(invoke_without_command=True)

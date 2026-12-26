@@ -44,18 +44,37 @@ export function given<T>(answer: { data?: T; error?: unknown; response?: Respons
 	throw new Error("udl gave no answer");
 }
 
-/** udl's error as an `Error` the page can show: its message and hint, or what it did answer. */
-export function asError(error: unknown, response?: Response): Error {
-	if (isSaid(error)) {
-		const said =
-			typeof error.hint === "string" ? `${error.message} (${error.hint})` : error.message;
-		return new Error(said);
-	}
-	return new Error(`udl answered ${response?.status ?? 0}: ${JSON.stringify(error)}`);
+/** An error a page gets from udl: what it said, and udl's own code and HTTP status when known. */
+export interface ApiError extends Error {
+	code?: string;
+	status?: number;
 }
 
-/** Whether `value` is udl's error, as it sends one: a message, and a hint when it has one. */
-export function isSaid(value: unknown): value is { message: string; hint?: string | null } {
+/** udl's error as an `Error` the page can show: its message and hint, or what it did answer. */
+export function asError(error: unknown, response?: Response): ApiError {
+	let said: string;
+	let code: string | undefined;
+	if (isSaid(error)) {
+		said = typeof error.hint === "string" ? `${error.message} (${error.hint})` : error.message;
+		code = typeof error.code === "string" ? error.code : undefined;
+	} else {
+		said = `udl answered ${response?.status ?? 0}: ${JSON.stringify(error)}`;
+	}
+	const made: ApiError = new Error(said);
+	if (code !== undefined) {
+		made.code = code;
+	}
+	if (response !== undefined) {
+		made.status = response.status;
+	}
+	return made;
+}
+
+/** Whether `value` is udl's error, as it sends one: a message, a hint when it has one, and its
+ * code when it carries one. */
+export function isSaid(
+	value: unknown,
+): value is { message: string; hint?: string | null; code?: unknown } {
 	if (typeof value !== "object" || value === null || !("message" in value)) {
 		return false;
 	}

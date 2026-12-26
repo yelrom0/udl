@@ -4,6 +4,7 @@ import { AgentPage } from "./agents/agent";
 import { AgentsPage } from "./agents/agents";
 import { BoardPage } from "./board/board";
 import { FeaturePage } from "./feature/feature";
+import { GuardsPage } from "./guards/guards";
 import { InboxPage } from "./inbox/inbox";
 import { ActionsPageView, MergePageView } from "./merge/page";
 import { ProgressPage } from "./progress/progress";
@@ -44,4 +45,5 @@ export const pages: Readonly<Record<string, Component<RouteProps>>> = {
 	"questions/$key": QuestionPage,
 	merge: MergePage,
 	actions: ActionsPage,
+	guards: GuardsPage,
 };

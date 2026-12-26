@@ -13,12 +13,13 @@ it is given are the project's own text.
 """
 
 # System Imports
+import re
 import string
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Final, Literal, Protocol, Self, get_args
+from typing import Annotated, Final, Literal, Protocol, Self, TypeGuard, get_args
 from uuid import UUID
 
 # Package Imports
@@ -31,15 +32,20 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     StringConstraints,
+    TypeAdapter,
     computed_field,
     field_validator,
+    model_validator,
 )
 
-# Local Imports
+from udl.audit.redact import mask_secrets
 from udl.automations.events import EventType
 from udl.core.operations import ui_field
 from udl.db.models import JsonObject
 from udl.db.records import Name
+
+# Local Imports
+from udl.hosts.container import check_image
 
 __all__ = [
     "AFTER",
@@ -80,8 +86,11 @@ __all__ = [
     "BlockRequest",
     "BranchName",
     "BranchPattern",
+    "ChatAbout",
     "ChatPermissionState",
     "CloseQuestionRequest",
+    "DayProgress",
+    "DayTask",
     "DeleteProjectRequest",
     "DeleteRepoRequest",
     "DropActionRequest",
@@ -112,6 +121,7 @@ __all__ = [
     "GetTaskRequest",
     "GitHubAccount",
     "GitHubSlug",
+    "Guard",
     "HealthIssue",
     "HealthKind",
     "HostHealth",
@@ -288,6 +298,155 @@ class NoteKind(StrEnum):
     SYSTEM = "system"
 
 
+class MentionKind(StrEnum):
+    """What a mention asks: a model (66.1)."""
+
+    MODEL = "model"
+
+
+class MentionState(StrEnum):
+    """Where a mention's answer is (66.2): waiting its turn, being answered, answered, failed or
+    stopped."""
+
+    WAITING = "waiting"
+    ANSWERING = "answering"
+    ANSWERED = "answered"
+    FAILED = "failed"
+    STOPPED = "stopped"
+
+
+class Mention(BaseModel):
+    """A model asked in a comment (66.1): a runner's model on its host, or an AI provider's."""
+
+    kind: MentionKind = MentionKind.MODEL
+    """What is asked (for now, a model)."""
+    name: str = ""
+    """The short name `@` used, when it was picked from `list_mentionable`."""
+    runner: str | None = None
+    """The runner it runs on, when it is a harness's model."""
+    provider: str | None = None
+    """The AI provider it belongs to, when it is a provider's model."""
+    host: str | None = None
+    """The host it runs on, when it is a runner's model."""
+    model: str
+    """The model's own name."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", use_attribute_docstrings=True, hide_input_in_errors=True
+    )
+
+
+class MentionRunInfo(_Model):
+    """One model asked by a note, and where its answer is (66.2)."""
+
+    id: UUID
+    """This run's id (what stopping or trying again names)."""
+    note: UUID
+    """The note that asked."""
+    project: Name
+    """The project the note is on."""
+    owner_kind: OwnerKind
+    """What the note is about."""
+    owner_key: Key
+    """The key of the item the note is on."""
+    model: Mention
+    """The model asked."""
+    name: str
+    """The model's short name (`@name`)."""
+    state: MentionState
+    """Where its answer is."""
+    asked_by: str = ""
+    """Who wrote the note."""
+    started_at: AwareDatetime
+    """When it was first queued."""
+    answered_at: AwareDatetime | None = None
+    """When it answered."""
+    ended_at: AwareDatetime | None = None
+    """When it ended, however it ended."""
+    error: str = ""
+    """Why it failed, when it did."""
+    answer_note: UUID | None = None
+    """The reply it wrote."""
+    tokens_in: int | None = None
+    """Tokens given to the model, when it says."""
+    tokens_out: int | None = None
+    """Tokens the model wrote, when it says."""
+    cost_usd: Decimal | None = None
+    """What it cost, when the provider says."""
+
+
+class StopMentionRequest(_Model):
+    """Stopping a mention's answer (66.2)."""
+
+    run: UUID
+    """The run to stop."""
+
+
+class RetryMentionRequest(_Model):
+    """Trying a failed or stopped mention again (66.2)."""
+
+    run: UUID
+    """The run to try again."""
+
+
+class MentionAnswer(_Model):
+    """An answer to a mention, for the inbox (66.2): one per answered run, newest first."""
+
+    run: UUID
+    """The run."""
+    note: UUID
+    """The note that asked."""
+    answer_note: UUID | None = None
+    """The reply it wrote."""
+    project: Name
+    """The project the note is on."""
+    owner_kind: OwnerKind
+    """What the note is about."""
+    owner_key: Key
+    """The key of the item the note is on."""
+    name: str
+    """The model's short name."""
+    at: AwareDatetime
+    """When it was answered."""
+
+
+class Mentionable(BaseModel):
+    """A model this person can use here, as `@` offers it (66.1)."""
+
+    name: str
+    """The short name `@` and `--mention` use (unique on this host: host/model when needed)."""
+    kind: MentionKind = MentionKind.MODEL
+    """What it is."""
+    runner: str | None = None
+    """The runner it runs on, when it is a harness's model."""
+    provider: str | None = None
+    """The AI provider it belongs to, when it is a provider's model."""
+    host: str | None = None
+    """Where it runs (a host, or the provider's service)."""
+    model: str
+    """The model's name."""
+    costs_money: bool | None = None
+    """Whether using it costs money per use; None when udl cannot tell."""
+
+
+class ListMentionableRequest(BaseModel):
+    """Which models this person can ask with `@`."""
+
+    project: Name | None = None
+    """The project (None: the only one, while udl has one)."""
+
+
+class MentionableList(BaseModel):
+    """The models this person can use here, each with its short name and where it runs."""
+
+    models: list[Mentionable] = Field(default_factory=list[Mentionable])
+    """The models, runners first then providers."""
+    not_offered: list[str] = Field(default_factory=list[str])
+    """Why some harness models were not offered here (e.g. a remote host with no hub_url)."""
+
+
 class MergePolicy(StrEnum):
     """Who merges a ready PR (O-D3): a human, or the task's own agent when it is green."""
 
@@ -456,6 +615,228 @@ Gate = Annotated[list[GateArg], AfterValidator(_an_argv)]
 """A gate's argv: a program, then its arguments — at least one, none of them empty."""
 
 
+_SECRET_WORDS: Final = (
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "PASSPHRASE",
+    "APIKEY",
+    "CREDENTIAL",
+)
+_SECRET_WORD_PARTS: Final = {"AUTH", "KEY", "PAT", "PWD", "PASS"}
+_SAFE_ENV_NAMES: Final = {"POSTGRES_HOST_AUTH_METHOD", "POSTGRES_PASSWORD"}
+_LOGIN_IN_URL: Final = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
+
+
+def _looks_like_secret(name: str) -> bool:
+    """Whether an environment name looks like a secret."""
+    upper = name.upper()
+    if any(word in upper for word in _SECRET_WORDS):
+        return True
+    words = "".join(char if char.isalnum() else " " for char in name).upper().split()
+    return any(word in _SECRET_WORD_PARTS for word in words)
+
+
+class Service(_Model):
+    """One helper service a container guard needs (62.6): a database or the like, on the job's
+    own network, ready before the guard starts and gone with it."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", use_attribute_docstrings=True, hide_input_in_errors=True
+    )
+
+    image: str
+    """Its image, by digest (`name@sha256:...`; a tag is looked up once and kept by digest)."""
+    env: dict[str, str] = Field(default_factory=dict)
+    """Plain environment values for it; a name or value that looks like a secret is refused."""
+    port: PositiveInt
+    """The port the service listens on inside the job's network."""
+    ready: Gate
+    """A command run inside the service until it succeeds."""
+    memory: PositiveInt = 1024**3
+    """Its memory limit in bytes (1 GiB when nothing is said)."""
+    args: list[str] = Field(default_factory=list)
+    """More arguments for the server itself, after its image."""
+    in_memory: list[str] = Field(default_factory=list)
+    """Folders kept in memory (absolute paths, optionally path=size; no ':' or ',',
+    at most 2 GiB each)."""
+
+    @model_validator(mode="after")
+    def _check(self) -> Service:
+        check_image(self.image)
+        for entry in self.in_memory:
+            if entry.count("=") > 1:
+                raise ValueError(f"in_memory entry {entry!r} has more than one '='")
+            path, _, size = entry.partition("=")
+            if not path.startswith("/") or ":" in path or "," in path or "\n" in path:
+                raise ValueError(
+                    f"in_memory folder {entry!r} must be an absolute path without ':' or ','"
+                )
+            if size != "":
+                found = re.fullmatch(r"(\d+)([kKmMgG]?)", size)
+                if found is None:
+                    raise ValueError(f"in_memory size {size!r} is not a size like 64m or 2g")
+                amount = (
+                    int(found.group(1))
+                    * {
+                        "": 1,
+                        "k": 1024,
+                        "m": 1024**2,
+                        "g": 1024**3,
+                    }[found.group(2).lower()]
+                )
+                if amount <= 0 or amount > 2 * 1024**3:
+                    raise ValueError(f"in_memory size {size!r} is above 2 GiB")
+        for name, item in self.env.items():
+            if name in {"CI", "HOME", "PATH"}:
+                raise ValueError(f"environment name {name!r} is set by udl itself")
+            if name not in _SAFE_ENV_NAMES and _looks_like_secret(name):
+                raise ValueError(f"environment name {name!r} looks like a secret")
+            if mask_secrets(item) != item or _LOGIN_IN_URL.search(item) is not None:
+                raise ValueError(f"the value of environment name {name!r} looks like a secret")
+        return self
+
+
+class Guard(_Model):
+    """One guard: a command that checks a push or runs on request (62.4)."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", use_attribute_docstrings=True, hide_input_in_errors=True
+    )
+
+    command: Gate
+    """Its argv, as udl runs it."""
+    title: str = ""
+    """A short title for the guard."""
+    on: Literal["push", "request"] = "push"
+    """When it runs: before each push, or only when asked for."""
+    required: bool = True
+    """Whether a failure stops the push."""
+    enabled: bool = True
+    """Whether it is switched on."""
+    paths: list[str] = Field(default_factory=list)
+    """Globs of files it runs for; empty: always."""
+    step: PositiveInt = 1
+    """Its step: starts when the step before has passed; guards of one step run side by side."""
+    within: Annotated[PositiveInt, Field(le=1440)] | None = None
+    """Its time limit in minutes, 1 to 1440 (None: the host's gate limit)."""
+    memory: PositiveInt | None = None
+    """Its memory limit in bytes (None: the host's gate limit)."""
+    env: dict[str, str] = Field(default_factory=dict)
+    """Plain environment values for it; a name or value that looks like a secret is refused."""
+    run_in: Literal["host", "container"] | None = None
+    """Where it runs: the host, or a container (None: the project's or repo's default)."""
+    image: str | None = None
+    """The container image, for a guard that runs in a container."""
+    image_tag: str | None = None
+    """The tag an image digest came from (for asking whether a newer one is out)."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for a guard that runs in a container."""
+    network: Literal["open", "none"] = "open"
+    """A container guard's network: open, or none."""
+    services: dict[str, Service] = Field(default_factory=dict)
+    """Helper services started on the job's own network for this guard (62.6)."""
+
+    @model_validator(mode="after")
+    def _container_needs_an_image(self) -> Guard:
+        if self.run_in == "container":
+            has_image = self.image is not None and self.image.strip() != ""
+            has_file = self.containerfile is not None and self.containerfile.strip() != ""
+            if has_image == has_file:
+                raise ValueError(
+                    "a guard that runs in a container needs an image or a containerfile, "
+                    "exactly one"
+                )
+            if (has_file and (self.containerfile or "").startswith("/")) or (
+                has_file and ".." in (self.containerfile or "").split("/")
+            ):
+                raise ValueError("a containerfile path must be inside the repo")
+        elif self.image is not None or self.containerfile is not None:
+            raise ValueError(
+                "an image or containerfile is only for a guard that runs in a container"
+            )
+        if self.image is not None:
+            check_image(self.image)
+        if self.services and self.run_in == "host":
+            raise ValueError("services are only for a guard that runs in a container")
+        seen_env: dict[str, str] = {}
+        for name in self.services:
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
+                raise ValueError(f"service name {name!r} must match [a-z][a-z0-9-]{{0,30}}")
+            env_name = "".join(c if c.isalnum() else "_" for c in name).upper()
+            if env_name in seen_env:
+                raise ValueError(
+                    f"services {seen_env[env_name]!r} and {name!r} give the same "
+                    f"UDL_SERVICE_{env_name}_ name"
+                )
+            seen_env[env_name] = name
+        return self
+
+    @field_validator("env")
+    @classmethod
+    def _no_secret_env(cls, value: dict[str, str]) -> dict[str, str]:
+        for name, item in value.items():
+            if name in {"CI", "HOME", "PATH"}:
+                raise ValueError(f"environment name {name!r} is set by udl itself")
+            if name not in _SAFE_ENV_NAMES and _looks_like_secret(name):
+                raise ValueError(
+                    f"environment name {name!r} looks like a secret: guards take plain values, "
+                    "not secrets (put a secret in the account's credentials)"
+                )
+            if mask_secrets(item) != item or _LOGIN_IN_URL.search(item) is not None:
+                raise ValueError(
+                    f"the value of environment name {name!r} looks like a secret: guards take "
+                    "plain values, not secrets (put a secret in the account's credentials)"
+                )
+        return value
+
+
+GuardValue = Guard | Literal["off"]
+"""A repo guard: a Guard, or `off` to switch a project's guard off there."""
+
+_GATE: TypeAdapter[Gate] = TypeAdapter(Gate)
+_CHECKS: TypeAdapter[dict[str, Gate]] = TypeAdapter(dict[str, Gate])
+
+
+def is_object_dict(value: object) -> TypeGuard[dict[str, object]]:
+    """Whether `value` is a string-keyed dict (a record's raw fields)."""
+    return isinstance(value, dict)
+
+
+def guards_from_old(data: dict[str, object]) -> dict[str, object]:
+    """Read an old repo's `gate` and `checks` as `guards` (62.4)."""
+    if "guards" in data:
+        if "gate" in data or "checks" in data:
+            copy = dict(data)
+            copy.pop("gate", None)
+            copy.pop("checks", None)
+            return copy
+        return data
+    if "gate" not in data and "checks" not in data:
+        return data
+    copy = dict(data)
+    gate_raw = copy.pop("gate", None)
+    checks_raw = copy.pop("checks", {})
+    gate = _GATE.validate_python(gate_raw if gate_raw is not None else list(DEFAULT_GATE))
+    checks = _CHECKS.validate_python(checks_raw)
+    if "gate" in checks:
+        raise ValueError("`gate` is taken: it is the repo's own gate, set in `gate`")
+    guards: dict[str, Guard] = {
+        "gate": Guard(command=gate, title="gate", on="push", required=True, step=1)
+    }
+    for name, command in checks.items():
+        guards[name] = Guard(command=command, title=name, on="request", required=True, step=1)
+    copy["guards"] = guards
+    return copy
+
+
+def default_repo_guards() -> dict[str, GuardValue]:
+    return {
+        "gate": Guard(command=list(DEFAULT_GATE), title="gate", on="push", required=True, step=1)
+    }
+
+
 def slugify(text: str) -> str:
     """`text` as a branch's tail: lower case, and anything but a letter or digit a dash."""
     slug = "".join(char.lower() if char.isalnum() else "-" for char in text.strip())
@@ -539,10 +920,6 @@ Promotion = Annotated[list[BranchName], AfterValidator(_promotion)]
 """The branches after the repo's base, in order (e.g. ["rc", "main"]); each once."""
 
 
-class _Model(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", use_attribute_docstrings=True)
-
-
 class Project(_Model):
     """A body of work (udl, liively): its repos and its merge policy.
 
@@ -571,6 +948,37 @@ class Project(_Model):
     """The agent that merges them: a reviewer or a manager of this project (28.7)."""
     stack: bool = False
     """Whether a task may start on top of one that is not merged yet (63.4)."""
+    guards: dict[Name, Guard] = Field(default_factory=dict)
+    """Guards for all its repos; a repo's guard of the same name replaces it."""
+    guard_files: list[str] = Field(default_factory=lambda: list(DEFAULT_GUARD_FILES))
+    """Files whose change means a branch changes its own guards."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Project:
+        if self.run_in == "container" and not (self.image or self.containerfile):
+            raise ValueError(
+                "a project whose guards run in a container needs an image or a containerfile"
+            )
+        if self.run_in != "container" and (
+            self.image is not None or self.containerfile is not None
+        ):
+            raise ValueError("an image is only for guards that run in a container")
+        return self
+
+
+DEFAULT_GUARD_FILES: tuple[str, ...] = (
+    "Makefile",
+    "package.json",
+    "pyproject.toml",
+    "Containerfile",
+    ".github/workflows/**",
+)
 
 
 class ProjectChanged(BaseModel):
@@ -614,11 +1022,10 @@ class Repo(_Model):
     """The github account udl reaches it through (25.4)."""
     base_branch: BranchName = "main"
     """The branch PRs go into."""
-    gate: Gate = Field(default_factory=lambda: list(DEFAULT_GATE))
-    """The argv that is its gate (e.g. ["make", "check"]), run before a push."""
-    checks: dict[Name, Gate] = Field(default_factory=dict)
-    """Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
-    `gate` is refused: it is the repo's own gate."""
+    sign_commits: bool | None = None
+    """Whether udl signs the commits it pushes (None: as soon as its account has a signing key)."""
+    guards: dict[Name, GuardValue] = Field(default_factory=default_repo_guards)
+    """Its guards (62.4): name → Guard, or off; the old `gate` and `checks` are read as guards."""
     tests: dict[Name, TestCommand] = Field(default_factory=dict)
     """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
@@ -628,6 +1035,24 @@ class Repo(_Model):
     """Host name → the main checkout's path there (empty: udl does not know where it is yet)."""
     branch_pattern: CheckedBranchPattern = DEFAULT_BRANCH_PATTERN
     """How its task branches are named: {type}/{key}-{slug} (23.1)."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the project's, else host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Repo:
+        if self.run_in == "container" and not (self.image or self.containerfile):
+            raise ValueError(
+                "a repo whose guards run in a container needs an image or a containerfile"
+            )
+        if self.run_in != "container" and (
+            self.image is not None or self.containerfile is not None
+        ):
+            raise ValueError("an image is only for guards that run in a container")
+        return self
 
     def branch(self, *, type: str, key: str, slug: str) -> str:  # noqa: A002 - (as its pattern names it)
         """The branch for a task of this repo: its pattern with `type`, `key` and `slug` in it.
@@ -635,11 +1060,11 @@ class Repo(_Model):
         The slug is slugified (lower case, dashes), so a task's title is a branch's tail."""
         return render_branch(self.branch_pattern, type=type, key=key, slug=slug)
 
-    @field_validator("checks")
+    @model_validator(mode="before")
     @classmethod
-    def _checks_not_named_gate(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
-        if "gate" in value:
-            raise ValueError("`gate` is taken: it is the repo's own gate, set in `gate`")
+    def _read_old_gate_and_checks(cls, value: object) -> object:
+        if is_object_dict(value):
+            return guards_from_old(value)
         return value
 
 
@@ -727,6 +1152,8 @@ class PullState(_Model):
     """How its checks are: pass, fail, pending or none."""
     review: PullReviewWord = "none"
     """How its review is: approved, changes, pending or none."""
+    unverified: str = ""
+    """Why GitHub does not show its head as verified (empty: verified, not said, or unsigned)."""
 
 
 class Link(_Model):
@@ -857,6 +1284,29 @@ class Totals(_Model):
 # ---------------------------------------------------------------------------------------------
 
 
+class NoteInfo(_Model):
+    """A note as an operation answers it (the record is orch.records.Note)."""
+
+    id: UUID | None = None
+    """The note's id (what a reply names)."""
+    note_kind: NoteKind
+    """What kind of note it is."""
+    text: Spec
+    """What it says, as markdown."""
+    author: Text = "udl"
+    """Who wrote it: an agent, `user:<handle>`, or `udl`."""
+    at: AwareDatetime
+    """When it was written."""
+    reply_to: UUID | None = None
+    """The note this one replies to, when it is a reply (one level deep)."""
+    mentions: list[Mention] = Field(default_factory=list[Mention])
+    """The models this note asked with `@` (a choice, never searched from the text)."""
+    asked_by: str = ""
+    """Who asked the mentions, when there are any."""
+    runs: list[MentionRunInfo] = Field(default_factory=list[MentionRunInfo])
+    """The answer runs for this note's mentions (66.2)."""
+
+
 class Action(_Model):
     """Something only a person can do, with a result line (human-comms.md's "To action").
 
@@ -886,6 +1336,8 @@ class Action(_Model):
     """Where it is: open, done or dropped."""
     result: str | None = None
     """What came of it: the result of finishing it, or why it was dropped."""
+    notes: list[NoteInfo] = Field(default_factory=list[NoteInfo])
+    """What was said on it, oldest first (66.1)."""
 
 
 class SetActionRequest(_Model):
@@ -964,6 +1416,17 @@ class QuestionState(StrEnum):
     CLOSED = "closed"
 
 
+class ChatAbout(_Model):
+    """What a chat belongs to (66.3): the item, the note in its thread and a quoted line."""
+
+    item: str = ""
+    """The item it is about, as `task:<project>:<key>` (empty: no item)."""
+    note: UUID | None = None
+    """The note in the thread it was opened from, when one was."""
+    quote: str = ""
+    """The quoted text, when the chat was opened from a selection."""
+
+
 class ChatPermissionState(StrEnum):
     """Where a chat's permission is: waiting for the person, allowed, or denied."""
 
@@ -1040,6 +1503,8 @@ class AQuestion(_Model):
     """The tasks it names (each one the answer is written on)."""
     features: list[Key] = Field(default_factory=list[Key])
     """The features it names (each one the answer is written on)."""
+    notes: list[NoteInfo] = Field(default_factory=list[NoteInfo])
+    """What was said on it, oldest first (66.1)."""
 
 
 class AskRequest(_Model):
@@ -1224,6 +1689,8 @@ class TestCommand(_Model):
 class GateRun(_Model):
     """The gate a push ran: how it ended, and the end of what it printed."""
 
+    image: str | None = None
+    """The image the guard ran in, by digest (None: ran on the host)."""
     exit_code: int
     """Its exit code (0: it passed, which is the only way a push goes on)."""
     output: str
@@ -1717,6 +2184,8 @@ class MergeRow(_Model):
     """When it reached where it is: ready, or merged."""
     followed: list[Key] = Field(default_factory=list[Key])
     """The tasks that needed it (what followed a merge: they rebase and push again)."""
+    guard_files: list[str] = Field(default_factory=list[str])
+    """The guard files this task's push changed (it changes its own checks)."""
 
 
 class AgentRole(StrEnum):
@@ -1947,8 +2416,8 @@ class Inbox(_Model):
     merge, what is being asked, and what only a person can do — with what every agent is doing
     beside them (28.4). It reads: nothing changes."""
 
-    project: Name
-    """The project it is of."""
+    project: Name | None = None
+    """The project it is of, or None when the caller may read none (an empty inbox)."""
     who: Literal["me", "all"]
     """Whose inbox this is: `me` or `all` (the default the server used)."""
     merge: MergeList
@@ -1965,6 +2434,8 @@ class Inbox(_Model):
     """What every agent is doing, by name."""
     hosts: list[HostLine] = Field(default_factory=list[HostLine])
     """The hosts that are in trouble (27.13), with what is wrong: empty when they are well."""
+    answers: list[MentionAnswer] = Field(default_factory=list[MentionAnswer])
+    """Mention answers this person has not seen yet, newest first (66.2)."""
     updated_at: AwareDatetime
     """When this was read (the dispatcher and the watcher's events change it, 28.5)."""
 
@@ -1979,10 +2450,11 @@ class WaitingRequest(_Model):
 
 class WaitingLine(_Model):
     """One thing that waits on the person, in a workspace (45.17): a question asked of people,
-    an action due, or a pull ready to merge."""
+    an action due, a pull ready to merge, or an unseen answer to a mention (66.2)."""
 
-    kind: Literal["question", "action", "merge"]
-    """Which list it is from: an open question, a To action item, or a pull Ready to merge."""
+    kind: Literal["question", "action", "merge", "answer"]
+    """Which list it is from: an open question, a To action item, a pull Ready to merge, or an
+    unseen mention answer."""
     key: Key
     """Its key within its project (`Q-<n>`, `A-<n>`, or the task's key for a pull)."""
     title: Title
@@ -1995,6 +2467,8 @@ class WaitingLine(_Model):
     """When it began to wait: asked, added, or moved to ready."""
     task: Key | None = None
     """The task it is about, when it is about one (an action's or a pull's task)."""
+    owner_kind: OwnerKind | None = None
+    """What an answered mention's item is (66.2): a task, feature, question or action."""
 
 
 class Waiting(_Model):
@@ -2088,20 +2562,9 @@ def as_shape[S: BaseModel](shape: type[S], record: BaseModel) -> S:
 
     The records carry the id and the times; a shape is what an operation answers, and it holds
     only what it says."""
-    return shape.model_validate({name: getattr(record, name) for name in shape.model_fields})
-
-
-class NoteInfo(_Model):
-    """A note as an operation answers it (the record is orch.records.Note)."""
-
-    note_kind: NoteKind
-    """What kind of note it is."""
-    text: Spec
-    """What it says, as markdown."""
-    author: Text = "udl"
-    """Who wrote it: an agent, `user:<handle>`, or `udl`."""
-    at: AwareDatetime
-    """When it was written."""
+    return shape.model_validate(
+        {name: getattr(record, name) for name in shape.model_fields if hasattr(record, name)}
+    )
 
 
 class ListProjectsRequest(_Model):
@@ -2269,6 +2732,103 @@ class DeleteRepoRequest(_Model):
     """Its project's name (None: the only one, while udl has one)."""
     name: Name
     """The repo's name."""
+
+
+class GuardLast(_Model):
+    """The last result of a guard, read once for the list."""
+
+    state: str
+    """Its state: passed, failed, stopped, left out or not run."""
+    when: AwareDatetime | None = None
+    """When it last ran or ended."""
+    seconds: float | None = None
+    """How long it took."""
+    task: Key | None = None
+    """The task whose push ran it."""
+
+
+class Guards(_Model):
+    """A project's or a repo's guards (62.4): name -> Guard, or off on a repo."""
+
+    project: Name
+    """The project they belong to."""
+    repo: Name | None = None
+    """The repo, when they are its guards; None for the project's own."""
+    guards: dict[Name, GuardValue] = Field(default_factory=dict)
+    """The guards by name."""
+    defaults: dict[Name, Guard] = Field(default_factory=dict)
+    """The default guards that fit the repo's checkout (when `list_guards` was asked for them)."""
+    defaults_problem: str | None = None
+    """Why the defaults could not be read, in one line; None when they could."""
+    last: dict[Name, GuardLast] = Field(default_factory=dict)
+    """Each guard's last result, read in one query (no entry: never ran)."""
+    may_change: bool = True
+    """Whether the caller may change guards (the page hides controls when false)."""
+
+
+class ListGuardsRequest(_Model):
+    """List a project's or a repo's guards (62.4)."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guards to list (None: the project's own guards)."""
+    defaults: bool = False
+    """Also answer the default guards that fit the repo's checkout (`Guards.defaults`)."""
+
+
+class CheckGuardImageRequest(_Model):
+    """Ask whether a newer image is out for one container guard (62.6)."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guard to check (None: the project's own guard)."""
+    name: Name
+    """The guard's name."""
+    host: HostName = "local"
+    """The host whose engine looks the image up."""
+
+
+class GuardImageCheck(_Model):
+    """Whether a newer image is out for a guard (62.6): only when somebody asks."""
+
+    name: Name
+    """The guard's name."""
+    image: str | None = None
+    """The image stored on the guard (by digest)."""
+    tag: str | None = None
+    """The tag it came from, if any."""
+    digest: str | None = None
+    """The digest the tag points at now, when asked."""
+    newer: bool = False
+    """Whether the tag points at another digest than the guard's."""
+    problem: str | None = None
+    """Why the newer image could not be looked up, in one line."""
+
+
+class SetGuardRequest(_Model):
+    """Set one guard of a project or a repo (62.4), leaving the others as they are."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guard to set (None: the project's own guard)."""
+    name: Name
+    """The guard's name."""
+    guard: GuardValue
+    """The guard, or `off` to switch a project's guard off on this repo."""
+
+
+class RemoveGuardRequest(_Model):
+    """Remove one guard of a project or a repo (62.4)."""
+
+    project: Name | None = None
+    """Its project's name (None: the only one, while udl has one)."""
+    repo: Name | None = None
+    """The repo whose guard to remove (None: the project's own guard)."""
+    name: Name
+    """The guard's name."""
 
 
 class ListFeaturesRequest(_Model):
@@ -2481,6 +3041,34 @@ class RecentTask(_Model):
     """How long it really took (its working time)."""
 
 
+class DayTask(_Model):
+    """One task merged on a day: what the day's list says it was."""
+
+    key: Key
+    """Its key."""
+    title: Title
+    """What it is called."""
+    feature: Key
+    """The feature it is part of."""
+    size: Size | None = None
+    """How big it was (None: not sized)."""
+    points: NonNegativeInt = 0
+    """What its size is worth."""
+    merged_at: AwareDatetime
+    """When it merged that day."""
+
+
+class DayProgress(_Model):
+    """The tasks merged on the day asked for (45.5): the day's list behind the burn-up's jump."""
+
+    day: date
+    """The day."""
+    points: NonNegativeInt = 0
+    """The points merged that day."""
+    tasks: list[DayTask] = Field(default_factory=list[DayTask])
+    """The tasks merged that day, by key (unsized ones have size None and 0 points)."""
+
+
 class Progress(_Model):
     """A project's progress (27.10): its burn-up, its pace, its forecast, its features, its
     models and the tasks merged lately."""
@@ -2505,6 +3093,8 @@ class Progress(_Model):
     """The last 20 merged, sized tasks."""
     estimate_ratio: float = 0.0
     """The median of actual ÷ estimated over them (how far the estimates are off)."""
+    day: DayProgress | None = None
+    """The tasks merged on the day asked for (None when no day was asked for)."""
 
 
 class ProgressRequest(_Model):
@@ -2513,7 +3103,11 @@ class ProgressRequest(_Model):
     project: Name
     """The project."""
     since: AwareDatetime | None = None
-    """The day the series starts (None: thirty days before now)."""
+    """The day the series starts (None: thirty days before now; ignored when `all` is true)."""
+    all: bool = False
+    """Start the series at the earliest task day, not thirty days before now (ignores `since`)."""
+    day: date | None = None
+    """The day whose merged tasks to list (None: none)."""
 
 
 class Estimate(_Model):
@@ -2548,6 +3142,42 @@ class GetTaskRequest(_Model):
     """The project (None: the only one, while udl has one)."""
 
 
+class PushGuard(_Model):
+    """One guard of a task's last push, as its page shows it."""
+
+    name: Name
+    """Its name."""
+    title: str = ""
+    """What it is called."""
+    state: str = ""
+    """What became of it: passed, failed, stopped, left_out or not_run."""
+    required: bool = True
+    """Whether its failure stopped the push."""
+    exit_code: int | None = None
+    """Its exit code, when it ran to one."""
+    seconds: float | None = None
+    """How long it took."""
+    why: str | None = None
+    """Why it ended as it did."""
+    used_again: bool = False
+    """Whether a result from an earlier push was used again."""
+    output: str = ""
+    """The end of what it printed, for a guard that failed or was stopped."""
+
+
+class LastPush(_Model):
+    """The task's newest push job and its guards (62.4)."""
+
+    job: UUID
+    """The gate job's id."""
+    state: GateState
+    """How the push ended, or where it is."""
+    guard_files: list[str] = Field(default_factory=list[str])
+    """Guard files this push changed."""
+    guards: list[PushGuard] = Field(default_factory=list[PushGuard])
+    """Its guards, in plan order."""
+
+
 class TaskInfo(_Model):
     """A task, with what hangs on it."""
 
@@ -2561,6 +3191,8 @@ class TaskInfo(_Model):
     """Its notes, oldest first."""
     questions: list[JsonObject] = Field(default_factory=list[JsonObject])
     """Its open questions (28.1's record: none yet, so this is empty)."""
+    last_push: LastPush | None = None
+    """Its newest push job and its guards (None: it has not pushed yet)."""
 
 
 class SetTaskRequest(_Model):
@@ -2736,6 +3368,10 @@ class AddNoteRequest(_Model):
     """The note, as markdown."""
     note_kind: NoteKind = NoteKind.PROGRESS
     """What kind of note it is (not `system`: that is udl's own)."""
+    reply_to: UUID | None = None
+    """The note this one replies to (same task or feature; one level deep)."""
+    mentions: list[str] = Field(default_factory=list[str])
+    """The model names this note asks with `@` (from list_mentionable)."""
     project: Name | None = None
     """The project (None: the only one, while udl has one)."""
 

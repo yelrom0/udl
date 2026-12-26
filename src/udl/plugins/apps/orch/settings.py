@@ -80,6 +80,9 @@ class OrchSettings(AppSettings):
     """How long one push's gate run gets, in minutes (a test suite on a busy machine is the slow
     one, 27.5)."""
 
+    push_max_mib: PositiveInt = 512
+    """The largest git bundle an app's push may send, in MiB (62.2)."""
+
     wait_minutes: PositiveInt = 60
     """How long `orch_pr_status`'s wait holds, in minutes, before answering with what is still
     running (27.5)."""
@@ -107,6 +110,13 @@ class OrchSettings(AppSettings):
     chat_permission_minutes: PositiveInt = 10
     """How long a chat's harness waits for a person to answer its permission prompt, in minutes:
     past it, udl does not allow what it asked (a harness is never left waiting forever)."""
+
+    mention_minutes: PositiveInt = 5
+    """How long one mention's answer may take, in minutes (66.2): past it, the run fails."""
+
+    mentions_per_person: PositiveInt = 3
+    """How many mention answers one person may have running at once (66.2): the rest wait their
+    turn."""
 
     gates_per_host: PositiveInt = 1
     """How many gate runs a host runs at once (27.12): a lane per slot, `orch-gate:<host>:<n>`.

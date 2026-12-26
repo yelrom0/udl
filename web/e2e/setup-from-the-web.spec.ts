@@ -131,6 +131,7 @@ test("a person sets udl up from the web alone, and each thing is there", async (
 	await page.getByRole("tab", { name: "accounts" }).click();
 	const connect = page.locator("form").filter({ hasText: "Connect an account" });
 	await connect.getByLabel(/^Name/).fill(account);
+	await connect.getByLabel("How").selectOption("tokens");
 	await connect.getByLabel(/^Token/).fill(github.token);
 	await connect.getByLabel(/Repositories/).fill(github.repo);
 	// (Where GitHub's API is: the harness's fake, never github.com.)

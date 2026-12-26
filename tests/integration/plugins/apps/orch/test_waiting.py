@@ -16,11 +16,10 @@ import pytest
 # Local Imports
 from support.interfaces import Harness
 from udl.plugins.apps.base import AppRecords
-from udl.plugins.apps.orch.models import READY, QuestionState, Waiting
+from udl.plugins.apps.orch.models import READY, OwnerKind, QuestionState, Waiting
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Link,
-    OwnerKind,
     Question,
     QuestionRecords,
     TaskRecords,

@@ -4,6 +4,7 @@
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
+import { usePeople } from "../people/store";
 import { plugins, type UIPluginInfo } from "../stores/plugins";
 import { OWN_NAV, registerOwn, registerPlugin, registerPlugins, shellRegistry, UDL } from "./shell";
 
@@ -37,6 +38,7 @@ const GMAIL: UIPluginInfo = {
 
 beforeEach(() => {
 	shellRegistry.clear();
+	usePeople.setState({ hubAdmin: false });
 	plugins.setState({ manifests: [], problems: [], errors: [], nav: [] });
 });
 
@@ -58,6 +60,40 @@ describe("registering the shell's own pages", () => {
 		registerOwn(shellRegistry);
 
 		expect(shellRegistry.nav).toHaveLength(OWN_NAV.length);
+	});
+
+	it("shows the members' security key action only to a hub admin for an active account", () => {
+		registerOwn(shellRegistry);
+		const [contribution] = shellRegistry.point("rowActions").at("list_users");
+		const operation = {
+			name: "list_users",
+			title: "List users",
+			summary: "",
+			view: "list" as const,
+			hints: {},
+		};
+
+		usePeople.setState({ hubAdmin: false });
+		expect(
+			contribution?.visible?.({
+				operation,
+				row: { handle: "alice", status: "active" },
+			}),
+		).toBe(false);
+
+		usePeople.setState({ hubAdmin: true });
+		expect(
+			contribution?.visible?.({
+				operation,
+				row: { handle: "alice", status: "active" },
+			}),
+		).toBe(true);
+		expect(
+			contribution?.visible?.({
+				operation,
+				row: { handle: "alice", status: "disabled" },
+			}),
+		).toBe(false);
 	});
 });
 

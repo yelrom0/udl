@@ -607,6 +607,11 @@ class Harnesses:
         await runner.logout()
         return RunnerSignedOut(host=request.host, runner=request.runner)
 
+    def attempt_host(self, id_: str) -> str | None:
+        """The host a running sign-in attempt is on, or None when there is no such attempt."""
+        found = self._attempts.get(id_)
+        return found.attempt.host if found is not None else None
+
     def _attempt(self, id_: str) -> _Attempt:
         found = self._attempts.get(id_)
         if found is None:

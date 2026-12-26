@@ -178,9 +178,8 @@ describe("the inbox (29.3)", () => {
 	it("asks without who first, then each click sends its who in a new store", async () => {
 		const fake = fakeCtx((_name, request) => inbox({ who: request.who ?? "me" }));
 		render(<InboxPage path="inbox" params={{}} search={{}} ctx={fake.ctx} />);
-		await waitFor(() => {
-			expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
-		});
+		// (Not "until Reading is gone": it comes only after 150 ms, so it is absent at first too.)
+		await screen.findByRole("region", { name: "Ready to merge" });
 
 		expect(fake.calls.filter((one) => one.name === "orch_inbox").map((one) => one.request)).toEqual(
 			[{ project: "udl" }],
@@ -662,5 +661,39 @@ describe("the inbox's contents (29.14)", () => {
 		for (const href of hrefs) {
 			expect(document.getElementById((href ?? "").slice(1))).not.toBeNull();
 		}
+	});
+
+	it("shows the answers to my mentions that I have not seen yet", async () => {
+		await drawn([
+			inbox({
+				answers: [
+					{
+						run: "r1",
+						note: "n1",
+						answer_note: "n2",
+						project: "udl",
+						owner_kind: "task",
+						owner_key: "66.2",
+						name: "Opus",
+						at: "2026-11-24T01:00:00Z",
+					},
+					{
+						run: "r2",
+						note: "n3",
+						answer_note: "n4",
+						project: "udl",
+						owner_kind: "action",
+						owner_key: "A-1",
+						name: "Sonnet",
+						at: "2026-11-24T01:00:00Z",
+					},
+				],
+			}),
+		]);
+		const section = screen.getByRole("region", { name: "Answers" });
+		expect(section.textContent).toContain("Opus answered on");
+		expect(section.textContent).toContain("66.2");
+		expect(section.textContent).toContain("Sonnet answered on");
+		expect(section.textContent).toContain("A-1");
 	});
 });

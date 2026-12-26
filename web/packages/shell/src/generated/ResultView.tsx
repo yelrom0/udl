@@ -13,11 +13,15 @@
  * plugin or a page sent can run here.
  */
 
-import type { FieldSpec, JsonValue } from "@udl/ui-sdk";
+import type { FieldSpec, GuidedOperation, JsonValue } from "@udl/ui-sdk";
 import { useMemo, useState } from "react";
 import { JsonTree } from "../components/JsonTree";
 import { Paged } from "../components/Paged";
 import { TimeAgo } from "../components/TimeAgo";
+import { usePeople } from "../people/store";
+import type { Registry } from "../plugins/registry";
+import { contributed, shellRegistry } from "../plugins/shell";
+import { PluginSlot } from "../plugins/slot";
 import { type Failure, type ResultShape, type Row, shapeOf } from "./result";
 
 /** How many rows a page holds. */
@@ -32,6 +36,10 @@ export interface ResultViewProps {
 	readonly document?: JsonValue;
 	/** How many rows a page holds (25 by default). */
 	readonly pageSize?: number;
+	/** The operation, when row actions may be contributed for it (57.9). */
+	readonly operation?: GuidedOperation | undefined;
+	/** Where the contributions are (a test's own; the shell's when none is given). */
+	readonly registry?: Registry | undefined;
 }
 
 export function ResultView({
@@ -39,21 +47,63 @@ export function ResultView({
 	value,
 	document = schema,
 	pageSize = PAGE_SIZE,
+	operation,
+	registry = shellRegistry,
 }: ResultViewProps) {
+	usePeople((people) => people.hubAdmin);
 	const shape = useMemo(() => shapeOf(schema, value, document), [schema, value, document]);
+	const rowActions = operation !== undefined && contributed("rowActions", operation.name, registry);
 
 	if (shape.kind === "table") {
-		return <Table shape={shape} pageSize={pageSize} />;
+		return (
+			<Table
+				shape={shape}
+				pageSize={pageSize}
+				operation={rowActions ? operation : undefined}
+				registry={registry}
+			/>
+		);
 	}
 	if (shape.kind === "fields") {
-		return <DescriptionList fields={shape.fields} value={value} />;
+		const row =
+			rowActions && typeof value === "object" && value !== null && !Array.isArray(value)
+				? value
+				: null;
+		const showsActions =
+			row !== null && operation !== undefined && rowActionsFor(operation, row, registry);
+		return (
+			<div>
+				<DescriptionList fields={shape.fields} value={value} />
+				{showsActions && row !== null && operation !== undefined && (
+					<PluginSlot
+						point="rowActions"
+						lookup={operation.name}
+						registry={registry}
+						props={{ operation, row }}
+					/>
+				)}
+			</div>
+		);
 	}
 	return <JsonTree value={value} />;
+}
+
+/** Whether any row-action contribution draws something for this row. */
+function rowActionsFor(operation: GuidedOperation, row: Row, registry: Registry): boolean {
+	return registry
+		.point("rowActions")
+		.at(operation.name)
+		.some(
+			(contribution) =>
+				contribution.visible === undefined || contribution.visible({ operation, row }),
+		);
 }
 
 interface TableProps {
 	readonly shape: Extract<ResultShape, { kind: "table" }>;
 	readonly pageSize: number;
+	readonly operation?: GuidedOperation | undefined;
+	readonly registry?: Registry | undefined;
 }
 
 interface Sort {
@@ -106,7 +156,7 @@ function sorted<T extends KeyedRow>(rows: readonly T[], sort: Sort | null): read
 	});
 }
 
-function Table({ shape, pageSize }: TableProps) {
+function Table({ shape, pageSize, operation, registry = shellRegistry }: TableProps) {
 	const [sort, setSort] = useState<Sort | null>(null);
 	const [page, setPage] = useState(1);
 	// (The key is the row's place in the answer, before any sorting: sorting moves a row with
@@ -121,6 +171,8 @@ function Table({ shape, pageSize }: TableProps) {
 	const current = Math.min(page, pages);
 	const shown = rows.slice((current - 1) * pageSize, current * pageSize);
 	const failures = shape.failures ?? [];
+	const hasActions =
+		operation !== undefined && shape.rows.some((row) => rowActionsFor(operation, row, registry));
 
 	const change = (column: string): void => {
 		setPage(1);
@@ -163,6 +215,7 @@ function Table({ shape, pageSize }: TableProps) {
 								</th>
 							);
 						})}
+						{hasActions && <th scope="col">Actions</th>}
 					</tr>
 				</thead>
 				<tbody>
@@ -173,6 +226,18 @@ function Table({ shape, pageSize }: TableProps) {
 									<Value field={column} value={row[column.name]} />
 								</td>
 							))}
+							{hasActions && operation !== undefined && (
+								<td>
+									{rowActionsFor(operation, row, registry) ? (
+										<PluginSlot
+											point="rowActions"
+											lookup={operation.name}
+											registry={registry}
+											props={{ operation, row }}
+										/>
+									) : null}
+								</td>
+							)}
 						</tr>
 					))}
 				</tbody>

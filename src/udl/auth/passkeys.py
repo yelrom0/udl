@@ -57,6 +57,7 @@ from udl.db.models import JsonObject
 from udl.db.records import RecordQuery
 from udl.errors import (
     ConfigError,
+    DoesNotExist,
     DuplicateKey,
     NotAllowed,
     SecretStoreError,
@@ -316,7 +317,7 @@ class Passkeys:
     async def _require_user(self, user: str) -> User:
         found = await self._hub.list_records(User, RecordQuery(where={"handle": user}, limit=1))
         if not found:
-            raise Unauthorized(f"Unknown user {user!r}")
+            raise DoesNotExist(f"Unknown user {user!r}")
         return found[0]
 
     async def _require_active_user(self, user: str) -> User:
@@ -326,7 +327,10 @@ class Passkeys:
         return found
 
     async def _require_signer(self, user: str) -> User:
-        found = await self._require_user(user)
+        try:
+            found = await self._require_user(user)
+        except DoesNotExist as error:
+            raise Unauthorized(f"Unknown user {user!r}") from error
         if found.status is not UserStatus.ACTIVE:
             raise NotAllowed("Only an active user can sign in with a passkey")
         return found

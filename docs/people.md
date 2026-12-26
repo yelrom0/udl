@@ -41,6 +41,14 @@ A workspace role says what somebody may do in that workspace:
 | `admin` | `*.read`, `*.write`, `*.admin`, `decide.*`, `audit.read`, `analytics.read`, `pages.publish`, `sessions.read`, `local.run`, `mcp.connect` — everything except deleting the workspace, changing its owners, or the hub itself |
 | `member` | `*.read`, `*.write`, `mcp.connect` — read and write in the workspace, and connect MCP clients |
 | `guest` | Nothing from the workspace role; only what a project role gives |
+| `agent-worker` | `orch.work`, `github.pull` — an implementer's own work |
+| `agent-supervisor` | `orch.work`, `github.pull`, `orch.supervise` — a manager's work and passing up or closing its reports' questions |
+| `agent-assigns` | `orch.assigns` — assigning work to its reports |
+| `agent-answers` | `orch.answers` — answering its reports' questions |
+| `agent-reviews` | `orch.review` — reviewing its reports' pulls |
+| `agent-plans` | `orch.plan` — sizing and planning its reports' work |
+| `agent-reviewer` | `orch.work`, `orch.supervise`, `orch.assigns`, `orch.answers`, `orch.review`, `orch.plan`, `orch.review_all` — a reviewer, which may call every non-admin orch operation |
+| `automation-basic` | `*.read`, `*.write`, `decide.answer`, `decide.assign`, `decide.merge`, `decide.done`, `orch.work`, `orch.supervise`, `orch.assigns`, `orch.answers`, `orch.review`, `orch.plan`, `github.pull` — what an automation does by default |
 
 Project roles add access inside one project: `maintainer`, `contributor` or `viewer`. A
 workspace `guest` has only what those give, so without a project role a guest can see almost
@@ -151,6 +159,110 @@ udl tokens rm <token-id>
 A connected program (an MCP client or another OAuth application) is listed under **Account →
 Connected programs** with what it may do and where. Disconnect one there.
 
+## Setting up with your AI
+
+**Account → Set up with your AI** shows a prompt to paste into an AI program. The prompt names
+this udl's address and workspace, what udl is, the steps to take, and the rules for the AI: change
+nothing else on the computer, and never ask for a password, a token or the address from the
+sign-in page in the chat. A Copy button copies the prompt. After Copy (or copying a single step),
+the page checks every five seconds for up to ten minutes, and when it gets focus, and says by name
+when a new program appears under **Connected programs**. Under the prompt, choose your program
+from the list to see its steps one by one — commands with Copy, sentences plain — and its note;
+everything can be done without an AI.
+
+A hub with no public address (`[hub] public_url` not set) shows one sentence and no steps:
+This hub has no public address yet, so programs cannot connect until a hub admin sets [hub] public_url (see docs/hub.md).
+A person who may not connect programs sees the refusal sentence instead. `udl setup` and `udl setup --json` show the same text and steps, and also give
+the address, workspace, check operation and each program's steps and notes.
+
+On a hub, the address is the workspace's `https://hub.example/w/default/mcp` (with the hub's own
+address and workspace). On a standalone udl, the address is `udl mcp` (stdio, no key needed).
+
+For Claude Code (https://docs.claude.com/en/docs/claude-code/mcp):
+
+```sh
+claude mcp add --transport http udl https://hub.example/w/default/mcp
+claude mcp login udl
+```
+
+For claude.ai:
+
+- Open https://claude.ai, then choose Customize → Connectors, "+" Add, and "Add custom connector".
+- Enter https://hub.example/w/default/mcp, check the sign-in method Claude found (OAuth), choose Add, then Connect and sign in.
+
+Claude reaches the hub from the internet, so the hub's address must be reachable from there. On a
+Team or Enterprise plan an owner adds the connector first. Guide:
+https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp.
+
+For Claude Code in the app:
+
+- In Claude Code in the app, open Customize → Connectors, choose Add custom connector, and enter https://hub.example/w/default/mcp.
+- Choose Add, then Connect and sign in.
+
+For Codex (https://developers.openai.com/codex/mcp):
+
+```sh
+codex mcp add udl --url https://hub.example/w/default/mcp
+codex mcp login udl
+```
+
+For OpenCode (its guide, https://opencode.ai/docs/mcp-servers/, also shows adding a remote MCP
+server in its config):
+
+```sh
+opencode mcp add udl --url https://hub.example/w/default/mcp
+opencode mcp auth udl
+```
+
+Run it where the browser is.
+
+For Gemini CLI (https://geminicli.com/docs/tools/mcp-server; add `--scope user` to make the server
+available in every folder):
+
+```sh
+gemini mcp add --transport http udl https://hub.example/w/default/mcp
+```
+
+Start gemini, then run /mcp auth udl and sign in in the browser.
+
+For another MCP program, use its plain streamable HTTP configuration:
+
+```json
+{"mcpServers": {"udl": {"type": "http", "url": "https://hub.example/w/default/mcp"}}}
+```
+
+A program without MCP support can use the `udl` command from its terminal when `udl` is
+installed.
+
+On a standalone udl (no hub), the same programs use stdio instead:
+
+```sh
+claude mcp add udl -- udl mcp
+codex mcp add udl -- udl mcp
+opencode mcp add udl -- udl mcp
+gemini mcp add udl udl mcp
+```
+
+```json
+{"mcpServers": {"udl": {"command": "udl", "args": ["mcp"]}}}
+```
+
+On another computer, use the same add commands as on this computer, then sign in with these
+commands instead of the browser-callback ones:
+
+```sh
+claude mcp login --no-browser udl
+codex mcp login --no-browser udl
+opencode mcp auth udl
+```
+
+Run it where the browser is.
+
+```sh
+udl setup
+udl setup --json
+```
+
 ### Connecting a program on another computer
 
 A program that listens only on this computer (an MCP client such as Claude Code) signs in with a
@@ -197,7 +309,17 @@ People make and revoke their tokens and disconnect programs on the **Account** p
 own machine, the CLI can make and revoke a person's tokens for them; no token, program or agent
 can manage tokens or disconnect programs. Accounts and credentials — password, second factor,
 recovery codes and passkeys — are managed only in the browser, never through the CLI or MCP. A
-hub admin can reset somebody's sign-in, but cannot set their password or add a passkey for them.
+hub admin can reset somebody's sign-in, and can set up a security key for them.
+
+## Setting up a security key for somebody
+
+A hub admin can hand somebody a security key (a YubiKey, for example) and set it up for their
+account. On **Members** (or the hub admin's list of users on the **Hub** page) choose **Set up a
+security key** beside the person. The page asks you to confirm it's you, then asks for the key's
+name ("Bob's YubiKey") and for the key to be held to the computer. Whoever holds the key and knows
+its PIN can sign in as that person, so hand over the PIN too; when they aren't in the same place,
+send a reset link instead (the page has a button for it). The person sees the new key on their
+**Account** page, gets a notice that you added it, and can remove it there.
 
 ## Agents
 

@@ -35,6 +35,7 @@ const RECORDS: {
 	aiModels: (spec) => spec.aiModels,
 	operationViews: (spec) => spec.operationViews,
 	resultViews: (spec) => spec.resultViews,
+	rowActions: (spec) => spec.rowActions,
 	fieldWidgets: (spec) => spec.fieldWidgets,
 };
 

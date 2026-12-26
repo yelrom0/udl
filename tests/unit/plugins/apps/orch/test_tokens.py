@@ -42,7 +42,6 @@ from udl.plugins.apps.orch.records import (
     hash_token,
 )
 from udl.plugins.apps.orch.tokens import (
-    ROLE_OPERATIONS,
     OrchTokens,
     allowed,
     issue_token,
@@ -167,6 +166,7 @@ async def test_a_token_says_which_agent_it_is(agents: AgentRecords, records: App
         kind=PrincipalKind.AGENT,
         name="fake-a",
         role="implementer",
+        roles=("agent-worker",),
         credential=str(issued.id),
         on_behalf_of=OWNER,
     )
@@ -257,12 +257,44 @@ def _ref(agent: str) -> SecretRef:
     return secret_ref(agent)
 
 
+_IMPLEMENTER_OPERATIONS: Final = frozenset(
+    {
+        "orch_my_task",
+        "orch_get_task",
+        "orch_get_feature",
+        "orch_list_tasks",
+        "orch_add_note",
+        "orch_add_link",
+        "orch_ask",
+        "orch_block",
+        "orch_reply",
+        "orch_list_questions",
+        "orch_get_question",
+        "orch_push",
+        "orch_run_checks",
+        "orch_run_test",
+        "orch_pr_status",
+        "orch_gates",
+        "orch_get_gate",
+        "orch_stop_gate",
+        "orch_list_tests",
+        "orch_stop_test",
+        "orch_ready",
+        "orch_merge",
+        "github_get_pull",
+    }
+)
+_MANAGER_OPERATIONS: Final = _IMPLEMENTER_OPERATIONS | frozenset(
+    {"orch_escalate", "orch_close_question"}
+)
+
+
 # ---------------------------------------------------------------------------------------------
 # What a role may call
 # ---------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", sorted(ROLE_OPERATIONS[AgentRole.IMPLEMENTER]))
+@pytest.mark.parametrize("name", sorted(_IMPLEMENTER_OPERATIONS))
 def test_every_operation_an_implementer_may_call_is_named_as_one(name: str) -> None:
     assert name.startswith("orch_") or name == "github_get_pull"
 
@@ -293,7 +325,7 @@ def test_an_implementer_may_not_call_anything_else(name: str) -> None:
 
 
 def test_a_manager_may_do_an_implementers_work() -> None:
-    for name in ROLE_OPERATIONS[AgentRole.MANAGER]:
+    for name in _MANAGER_OPERATIONS:
         assert allowed(AgentRole.MANAGER, name, admin=False)
 
 
@@ -343,7 +375,7 @@ def test_a_power_switches_on_its_operations_and_no_others(
 
 
 def test_a_manager_keeps_an_implementers_work_whatever_its_powers() -> None:
-    for name in ROLE_OPERATIONS[AgentRole.IMPLEMENTER]:
+    for name in _IMPLEMENTER_OPERATIONS:
         assert allowed(AgentRole.MANAGER, name, admin=False, powers=ManagerPowers())
 
 

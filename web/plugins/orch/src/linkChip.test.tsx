@@ -124,6 +124,35 @@ describe("<LinkChip>", () => {
 		expect(document.querySelector(".checks-none")).not.toBeNull();
 	});
 
+	it("says when a pull's head is not verified, with the reason as its title", () => {
+		render(
+			<LinkChip
+				kind="pull"
+				url="https://github.com/yelrom0/udl/pull/9"
+				state={{ checks: "pass", unverified: "GitHub doesn't know the signing key." }}
+			/>,
+		);
+
+		const badge = screen.getByRole("img", {
+			name: "Not verified: GitHub doesn't know the signing key.",
+		});
+		expect(badge.textContent).toBe("Not verified");
+		expect(badge.className).toContain("badge-warning");
+		expect(badge.getAttribute("title")).toBe("GitHub doesn't know the signing key.");
+	});
+
+	it("draws no Not verified badge when the pull's head is verified", () => {
+		render(
+			<LinkChip
+				kind="pull"
+				url="https://github.com/yelrom0/udl/pull/10"
+				state={{ checks: "pass", unverified: "" }}
+			/>,
+		);
+
+		expect(screen.queryByText("Not verified")).toBeNull();
+	});
+
 	it("draws a doc or a URL by its title, or its host when it has none", () => {
 		render(
 			<>

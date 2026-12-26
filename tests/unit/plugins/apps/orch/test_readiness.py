@@ -461,3 +461,18 @@ def test_the_blockers_are_in_the_order_a_person_would_look_at_them() -> None:
 
 def test_a_review_item_with_no_status_reads_as_open() -> None:
     assert ReviewItem(text="Something").status is ReviewStatus.OPEN
+
+
+def test_a_failed_check_that_blocks_the_bot_names_allowed_bots() -> None:
+    checks = [
+        Check(
+            name="claude-review",
+            status="completed",
+            conclusion="failure",
+            output="Claude Code is not allowed to create pull requests for this repository; add the bot to allowed_bots.",  # noqa: E501
+        )
+    ]
+    found = readiness(_pull(checks=checks), bot=BOT, task=_task(), tasks={})
+    assert found.ready is False
+    assert any("allowed_bots" in blocker for blocker in found.blockers)
+    assert any("claude-review" in blocker for blocker in found.blockers)

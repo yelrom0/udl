@@ -55,6 +55,9 @@ class Principal(BaseModel):
     role: str | None = None
     """The agent's role (implementer, manager or reviewer), or a person's role in the workspace;
     an owner has none."""
+    roles: tuple[str, ...] | None = None
+    """The built-in roles an agent (its `access`) or an automation runs with (57.4); None is
+    the old agent shape, read from `role` and its powers."""
     chat: UUID | None = None
     """The chat a chat's token is for (None for an owner and for an agent)."""
     user_id: UUID | None = None
@@ -77,6 +80,8 @@ class Principal(BaseModel):
     on_behalf_of: Principal | None = None
     """Who this caller acts for: an agent's owner, a device's owner, or the user who last saved
     an automation (None when the caller is the person themselves)."""
+    read_only_project: str | None = None
+    """When set, this caller may only read this project (a mention run's own token, 66.2)."""
 
     @property
     def is_owner(self) -> bool:

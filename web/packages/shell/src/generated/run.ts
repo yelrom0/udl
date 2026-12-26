@@ -58,37 +58,43 @@ function needsConfirmation(error: unknown): boolean {
 /** Run `operation` with `values` (its form's), and answer what udl said. */
 async function runOnce(
 	api: UdlApi,
-	operation: GeneratedOperation,
+	operation: GeneratedOperation | string,
 	values: JsonObject,
 ): Promise<unknown> {
 	const { params, body } = requestFor(operation, values);
 	// (A plugin's operation has a route of its own, which the API's schema does not hold: it is
 	// called by that. udl's own are hand-written routes, which the client knows by name.)
-	if (operation.method !== null && operation.path !== null) {
+	if (typeof operation !== "string" && operation.method !== null && operation.path !== null) {
 		// (A body is what its route asks for, even when every field may be left out. The client
 		// makes a read's fields its query, whether the route is the plugin's or the API's.)
 		return api.callAt(operation.method, operation.path, body ?? {}, params);
 	}
-	return api.callNamed(operation.name, body ?? {}, params);
+	const name = typeof operation === "string" ? operation : operation.name;
+	return api.callNamed(name, body ?? {}, params);
 }
 
-/** Run `operation`, asking the signed-in person to confirm it's them when udl asks. */
-export async function runOperation(
-	api: UdlApi,
-	operation: GeneratedOperation,
-	values: JsonObject,
-): Promise<unknown> {
+/** Run `run`, asking the signed-in person to confirm it's them when udl asks. */
+export async function confirming<T>(run: () => Promise<T>): Promise<T> {
 	try {
-		return await runOnce(api, operation, values);
+		return await run();
 	} catch (error) {
 		if (needsConfirmation(error)) {
 			if (await askConfirmation()) {
-				return runOnce(api, operation, values);
+				return run();
 			}
 			throw new ConfirmationCancelled();
 		}
 		throw error;
 	}
+}
+
+/** Run `operation`, asking the signed-in person to confirm it's them when udl asks. */
+export async function runOperation(
+	api: UdlApi,
+	operation: GeneratedOperation | string,
+	values: JsonObject,
+): Promise<unknown> {
+	return confirming(() => runOnce(api, operation, values));
 }
 
 /** `value` as JSON (`null` for anything JSON cannot hold): what a page draws a result from. */

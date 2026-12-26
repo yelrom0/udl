@@ -1392,6 +1392,18 @@ def host_check(console: Console, report: HostCheck) -> None:
         for tool in report.tools:
             table.add_row(escape(tool.name), _yes(tool.found), escape(tool.version or "-"))
         console.print(table)
+    if report.containers:
+        engines = Table("Container engine", "Found", "Rootless", "Socket")
+        for engine in report.containers:
+            engines.add_row(
+                escape(engine.name),
+                _yes(engine.found),
+                _yes(engine.rootless),
+                escape(engine.socket or "-"),
+            )
+        console.print(engines)
+        if report.container_engine is not None:
+            console.print(f"Container engine: {escape(report.container_engine)}")
 
 
 def secrets_status(console: Console, found: SecretsStatus) -> None:

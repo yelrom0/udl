@@ -228,6 +228,79 @@ test("a guest is refused on the consent page and cannot allow the program", asyn
 	await expect(page.getByRole("button", { name: "Allow", exact: true })).toBeDisabled();
 });
 
+test("the account page shows the AI setup, copies it, and lists a new connection without a reload", async ({
+	page,
+	context,
+	playwright,
+}) => {
+	const { url } = hub();
+	const handle = unique("peter");
+	const password = "correct horse battery";
+	await acceptPasswordInvite(page, handle, password);
+	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	await expect(page.getByRole("heading", { name: "Set up with your AI" })).toBeVisible();
+	const prompt = page.getByRole("region", { name: "AI setup prompt" });
+	await expect(prompt).toContainText(`${url}/w/default/mcp`);
+	await expect(prompt).toContainText("`get_me`");
+	await expect(prompt).toContainText(`claude mcp add --transport http udl ${url}/w/default/mcp`);
+	await expect(
+		page.getByText(/appears under Connected programs on their Account page/),
+	).toBeVisible();
+	const program = page.getByLabel("Your program");
+	await expect(program).toHaveValue("claude-code");
+	await program.selectOption("codex");
+	await expect(
+		page.getByLabel("Codex steps").getByText(`codex mcp add udl --url ${url}/w/default/mcp`),
+	).toBeVisible();
+	await program.selectOption("claude-code");
+	await page.getByRole("button", { name: "Copy prompt" }).click();
+	await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+		await prompt.textContent(),
+	);
+	await page.evaluate(() => {
+		window.name = "marker-1";
+	});
+
+	const clientId = await registerClient(playwright, url, { name: "my-laptop" });
+	const { requestId, verifier } = await startAuthorization(playwright, url, clientId, "st-setup");
+	const second = await context.newPage();
+	await second.goto(`${url}/ui/authorize#${requestId}`);
+	await expect(second.getByRole("heading", { name: "Allow my-laptop to connect?" })).toBeVisible();
+	await second.getByRole("button", { name: "Allow", exact: true }).click();
+	await expect(second.getByRole("heading", { name: "Where is my-laptop running?" })).toBeVisible();
+	const [opened] = await Promise.all([
+		second.context().waitForEvent("page"),
+		second.getByRole("link", { name: "Continue to my-laptop" }).click(),
+	]);
+	await opened.waitForURL(/\/ui\/account\?code=/);
+	const code = new URL(opened.url()).searchParams.get("code") ?? "";
+	expect(code).not.toBe("");
+	await opened.close();
+	await second.close();
+	const tokenRequest = await playwright.request.newContext({ baseURL: url });
+	try {
+		const exchanged = await tokenRequest.post("/oauth/token", {
+			form: {
+				grant_type: "authorization_code",
+				code,
+				redirect_uri: `${url}/ui/account`,
+				client_id: clientId,
+				code_verifier: verifier,
+				resource: `${url}/w/default/mcp`,
+			},
+		});
+		const text = await exchanged.text();
+		expect(exchanged.status(), text).toBe(200);
+	} finally {
+		await tokenRequest.dispose();
+	}
+	await page.bringToFront();
+	await expect(page.getByText("my-laptop is connected.")).toBeVisible({ timeout: 10_000 });
+	await expect(section(page, "Connected programs").getByText("my-laptop")).toBeVisible();
+	expect(await page.evaluate(() => window.name)).toBe("marker-1");
+});
+
 test("device page approves and refuses codes from signed out at 360px by keyboard", async ({
 	page,
 	playwright,

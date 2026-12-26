@@ -28,6 +28,7 @@ export function asSize(value: JsonValue | undefined): Size | null {
 export interface PullState {
 	readonly checks?: string;
 	readonly review?: string;
+	readonly unverified?: string;
 }
 
 /** One task in a merge list (28.3). */
@@ -53,6 +54,8 @@ export interface MergeRow {
 	/** The tasks that needed it (what followed a merge: they rebase and push again). */
 	readonly followed: readonly string[];
 	readonly merger: string | null;
+	/** Guard files this task's push changed (it changes its own checks). */
+	readonly guard_files: readonly string[];
 }
 
 /** A project's merge list: ready, coming, held, and what merged lately. */
@@ -98,6 +101,7 @@ export interface QuestionThread {
 	readonly thread: readonly Message[];
 	readonly tasks: readonly string[];
 	readonly features: readonly string[];
+	readonly notes: readonly Note[];
 }
 
 /** What only a person can do (28.2). */
@@ -110,6 +114,7 @@ export interface Action {
 	readonly task: string | null;
 	readonly agent: string | null;
 	readonly assignee: string;
+	readonly notes: readonly Note[];
 }
 
 /** What an agent is doing, in a line (28.4's inbox strip). */
@@ -139,6 +144,7 @@ export interface Inbox {
 	readonly questions: readonly Question[];
 	readonly actions: readonly Action[];
 	readonly agents: readonly AgentLine[];
+	readonly answers: readonly MentionAnswer[];
 	readonly updated_at: string;
 }
 
@@ -192,11 +198,67 @@ export function movesFrom(state: string): readonly string[] {
 }
 
 /** A note on a feature or a task (26.5), as an operation sends it. */
+export interface Mention {
+	readonly kind: string;
+	readonly runner?: string | null;
+	readonly provider?: string | null;
+	readonly host?: string | null;
+	readonly model: string;
+}
+
+export interface Mentionable {
+	readonly name: string;
+	readonly kind: string;
+	readonly runner?: string | null;
+	readonly provider?: string | null;
+	readonly host?: string | null;
+	readonly model: string;
+	readonly costs_money: boolean | null;
+}
+
+/** One model asked by a note, and where its answer is (66.2). */
+export interface MentionRun {
+	readonly id: string;
+	readonly note: string;
+	readonly project: string;
+	readonly owner_kind: string;
+	readonly owner_key: string;
+	readonly model: Mention;
+	readonly name: string;
+	readonly state: string;
+	readonly asked_by: string;
+	readonly started_at: string;
+	readonly answered_at: string | null;
+	readonly ended_at: string | null;
+	readonly error: string;
+	readonly answer_note: string | null;
+	readonly tokens_in: number | null;
+	readonly tokens_out: number | null;
+	readonly cost_usd: string | null;
+}
+
+/** An answer waiting in the inbox (66.2). */
+export interface MentionAnswer {
+	readonly run: string;
+	readonly note: string;
+	readonly answer_note: string | null;
+	readonly project: string;
+	readonly owner_kind: string;
+	readonly owner_key: string;
+	readonly name: string;
+	readonly at: string;
+}
+
 export interface Note {
+	readonly id?: string | null;
 	readonly at: string;
 	readonly author: string;
 	readonly note_kind: string;
 	readonly text: string;
+	readonly reply_to?: string | null;
+	readonly mentions?: readonly Mention[];
+	readonly asked_by?: string;
+	readonly runs?: readonly MentionRun[];
 }
 
 /** A typed pointer from a feature or a task to something else (26.4). */
@@ -234,6 +296,28 @@ export interface TaskInfo {
 	readonly notes: readonly Note[];
 	readonly questions: readonly Question[];
 	readonly unblocks: readonly string[];
+	readonly last_push: LastPush | null;
+}
+
+/** One guard of a task's last push (62.4). */
+export interface PushGuard {
+	readonly name: string;
+	readonly title: string;
+	readonly state: string;
+	readonly required: boolean;
+	readonly exit_code: number | null;
+	readonly seconds: number | null;
+	readonly why: string;
+	readonly used_again: boolean;
+	readonly output: string;
+}
+
+/** A task's newest push job and its guards (62.4). */
+export interface LastPush {
+	readonly job: string;
+	readonly state: string;
+	readonly guard_files: readonly string[];
+	readonly guards: readonly PushGuard[];
 }
 
 /** What a task is expected to take, and what it has taken (27.10). */
@@ -413,6 +497,13 @@ export interface ChatPermission {
 	readonly asked_at: string;
 }
 
+/** What a comment chat belongs to (66.3): the item, the note and a quoted line. */
+export interface ChatAbout {
+	readonly item: string;
+	readonly note: string | null;
+	readonly quote: string;
+}
+
 /** A person's chat with their own harness (27.11), as `orch_chat_get` answers it. */
 export interface Chat {
 	readonly id: string;
@@ -420,6 +511,10 @@ export interface Chat {
 	readonly owner: string;
 	/** The harness it is in (`claude-code`). */
 	readonly runner: string;
+	/** The AI provider it uses instead of a harness (empty for a harness). */
+	readonly provider: string;
+	/** What the chat belongs to (null: no item). */
+	readonly about: ChatAbout | null;
 	/** The model it was asked for (empty: the harness's own default). */
 	readonly model: string;
 	readonly permission_mode: string;
@@ -604,6 +699,7 @@ function mergeRowOf(value: JsonValue, project: string): MergeRow {
 		blockers: asArray(row.blockers).map((one) => asText(one)),
 		followed: asArray(row.followed).map((one) => asText(one)),
 		merger: typeof row.merger === "string" ? row.merger : null,
+		guard_files: asArray(row.guard_files).map((one) => asText(one)),
 	};
 }
 
@@ -672,6 +768,7 @@ export function questionThreadOf(value: JsonValue | undefined): QuestionThread {
 		thread: asArray(one.thread).map(messageOf),
 		tasks: asArray(one.tasks).map((task) => asText(task)),
 		features: asArray(one.features).map((feature) => asText(feature)),
+		notes: asArray(one.notes).map(noteOf),
 	};
 }
 
@@ -693,6 +790,7 @@ function actionOf(value: JsonValue): Action {
 		task: typeof one.task === "string" ? one.task : null,
 		agent: typeof one.agent === "string" ? one.agent : null,
 		assignee: asText(one.assignee),
+		notes: asArray(one.notes).map(noteOf),
 	};
 }
 
@@ -737,7 +835,54 @@ export function inboxOf(value: JsonValue | undefined): Inbox {
 		questions: asArray(inbox.questions).map(questionOf),
 		actions: asArray(inbox.actions).map(actionOf),
 		agents: asArray(inbox.agents).map(agentLineOf),
+		answers: asArray(inbox.answers).map(mentionAnswerOf),
 		updated_at: asText(inbox.updated_at),
+	};
+}
+
+/** An answer waiting in the inbox, as `orch_inbox` sends it. */
+function mentionAnswerOf(value: JsonValue): MentionAnswer {
+	const one = asObject(value);
+	return {
+		run: asText(one.run),
+		note: asText(one.note),
+		answer_note: typeof one.answer_note === "string" ? one.answer_note : null,
+		project: asText(one.project),
+		owner_kind: asText(one.owner_kind),
+		owner_key: asText(one.owner_key),
+		name: asText(one.name),
+		at: asText(one.at),
+	};
+}
+
+/** One mention run, as a note's answer sends it. */
+function mentionRunOf(value: JsonValue): MentionRun {
+	const one = asObject(value);
+	const rawModel = asObject(one.model);
+	return {
+		id: asText(one.id),
+		note: asText(one.note),
+		project: asText(one.project),
+		owner_kind: asText(one.owner_kind),
+		owner_key: asText(one.owner_key),
+		model: {
+			kind: asText(rawModel.kind, "model"),
+			runner: typeof rawModel.runner === "string" ? rawModel.runner : null,
+			provider: typeof rawModel.provider === "string" ? rawModel.provider : null,
+			host: typeof rawModel.host === "string" ? rawModel.host : null,
+			model: asText(rawModel.model),
+		},
+		name: asText(one.name),
+		state: asText(one.state),
+		asked_by: asText(one.asked_by),
+		started_at: asText(one.started_at),
+		answered_at: typeof one.answered_at === "string" ? one.answered_at : null,
+		ended_at: typeof one.ended_at === "string" ? one.ended_at : null,
+		error: asText(one.error),
+		answer_note: typeof one.answer_note === "string" ? one.answer_note : null,
+		tokens_in: typeof one.tokens_in === "number" ? one.tokens_in : null,
+		tokens_out: typeof one.tokens_out === "number" ? one.tokens_out : null,
+		cost_usd: typeof one.cost_usd === "string" ? one.cost_usd : null,
 	};
 }
 
@@ -889,24 +1034,6 @@ export interface RecentTask {
 	readonly actual: string;
 }
 
-/** A project's progress (27.10), as the progress page draws it. */
-export interface ProgressReport {
-	readonly project: string;
-	readonly series: readonly SeriesPoint[];
-	/** The whole scope: every sized task's points, merged or not. */
-	readonly points: number;
-	/** The points merged, all of them (not only those the series' days hold). */
-	readonly merged: number;
-	/** The points merged a day over the last seven. */
-	readonly pace: number;
-	readonly forecast: Forecast;
-	readonly features: readonly FeatureProgress[];
-	readonly models: readonly ModelRow[];
-	readonly recent: readonly RecentTask[];
-	/** The median of actual ÷ estimated over them. */
-	readonly estimate_ratio: number;
-}
-
 /** A forecast, as `orch_progress` sends it, or one that says nothing. */
 function forecastOf(value: JsonValue | undefined): Forecast {
 	const one = asObject(value);
@@ -966,6 +1093,68 @@ function recentTaskOf(value: JsonValue): RecentTask {
 	};
 }
 
+/** One sized task merged on a day, as `orch_progress`'s day list sends it (45.5). */
+export interface DayTask {
+	readonly key: string;
+	readonly title: string;
+	readonly feature: string;
+	readonly size: Size | null;
+	readonly points: number;
+	readonly merged_at: string;
+}
+
+/** The tasks merged on the day asked for (45.5). */
+export interface DayProgress {
+	readonly day: string;
+	readonly points: number;
+	readonly tasks: readonly DayTask[];
+}
+
+/** A project's progress (27.10), as `orch_progress` sends it. */
+export interface ProgressReport {
+	readonly project: string;
+	readonly series: readonly SeriesPoint[];
+	/** The whole scope: every sized task's points, merged or not. */
+	readonly points: number;
+	/** The points merged, all of them (not only those the series' days hold). */
+	readonly merged: number;
+	/** The points merged a day over the last seven. */
+	readonly pace: number;
+	readonly forecast: Forecast;
+	readonly features: readonly FeatureProgress[];
+	readonly models: readonly ModelRow[];
+	readonly recent: readonly RecentTask[];
+	/** The median of actual ÷ estimated over them. */
+	readonly estimate_ratio: number;
+	/** The day's list, when one was asked for (null otherwise). */
+	readonly day: DayProgress | null;
+}
+
+/** One day's task, as `orch_progress` sends it. */
+function dayTaskOf(value: JsonValue): DayTask {
+	const one = asObject(value);
+	return {
+		key: asText(one.key),
+		title: asText(one.title),
+		feature: asText(one.feature),
+		size: asSize(one.size),
+		points: asNumber(one.points),
+		merged_at: asText(one.merged_at),
+	};
+}
+
+/** A day's list, or null when none was asked for. */
+function dayProgressOf(value: JsonValue | undefined): DayProgress | null {
+	if (!isObject(value)) {
+		return null;
+	}
+	return {
+		day: asText(value.day),
+		points: asNumber(value.points),
+		tasks: asArray(value.tasks).map(dayTaskOf),
+	};
+}
+
 /** A project's progress (27.10), as `orch_progress` sends it. */
 export function progressReportOf(value: JsonValue | undefined): ProgressReport {
 	const progress = asObject(value);
@@ -980,6 +1169,7 @@ export function progressReportOf(value: JsonValue | undefined): ProgressReport {
 		models: asArray(progress.models).map(modelRowOf),
 		recent: asArray(progress.recent).map(recentTaskOf),
 		estimate_ratio: asNumber(progress.estimate_ratio),
+		day: dayProgressOf(progress.day),
 	};
 }
 
@@ -1394,10 +1584,24 @@ export function boardOf(
 function noteOf(value: JsonValue): Note {
 	const one = asObject(value);
 	return {
+		id: typeof one.id === "string" ? one.id : null,
 		at: asText(one.at),
 		author: asText(one.author),
 		note_kind: asText(one.note_kind),
 		text: asText(one.text),
+		reply_to: typeof one.reply_to === "string" ? one.reply_to : null,
+		mentions: asArray(one.mentions).map((raw) => {
+			const mention = asObject(raw);
+			return {
+				kind: asText(mention.kind, "model"),
+				runner: typeof mention.runner === "string" ? mention.runner : null,
+				provider: typeof mention.provider === "string" ? mention.provider : null,
+				host: typeof mention.host === "string" ? mention.host : null,
+				model: asText(mention.model),
+			};
+		}),
+		asked_by: asText(one.asked_by),
+		runs: asArray(one.runs).map(mentionRunOf),
 	};
 }
 
@@ -1407,6 +1611,7 @@ function pullStateOf(state: JsonValue): PullState {
 	return {
 		...(typeof one.checks === "string" ? { checks: one.checks } : {}),
 		...(typeof one.review === "string" ? { review: one.review } : {}),
+		...(typeof one.unverified === "string" ? { unverified: one.unverified } : {}),
 	};
 }
 
@@ -1460,6 +1665,35 @@ export function taskInfoOf(value: JsonValue | undefined, unblocks: readonly stri
 		notes: asArray(info.notes).map(noteOf),
 		questions: asArray(info.questions).map(questionOf),
 		unblocks,
+		last_push: lastPushOf(info.last_push),
+	};
+}
+
+function pushGuardOf(value: JsonValue): PushGuard {
+	const one = asObject(value);
+	return {
+		name: asText(one.name),
+		title: asText(one.title),
+		state: asText(one.state),
+		required: one.required !== false,
+		exit_code: typeof one.exit_code === "number" ? one.exit_code : null,
+		seconds: typeof one.seconds === "number" ? one.seconds : null,
+		why: asText(one.why),
+		used_again: one.used_again === true,
+		output: asText(one.output),
+	};
+}
+
+function lastPushOf(value: JsonValue | undefined): LastPush | null {
+	if (value === null || value === undefined) {
+		return null;
+	}
+	const one = asObject(value);
+	return {
+		job: asText(one.job),
+		state: asText(one.state),
+		guard_files: asArray(one.guard_files).map((part) => asText(part)),
+		guards: asArray(one.guards).map(pushGuardOf),
 	};
 }
 
@@ -1563,12 +1797,24 @@ function permissionOf(value: JsonValue | undefined): ChatPermission | null {
 }
 
 /** A chat, as `orch_chat_get` (or `orch_chat_start`) answers it. */
+function chatAboutOf(value: JsonValue | undefined): ChatAbout | null {
+	if (value === undefined || value === null) return null;
+	const one = asObject(value);
+	return {
+		item: asText(one.item),
+		note: typeof one.note === "string" && one.note !== "" ? one.note : null,
+		quote: asText(one.quote),
+	};
+}
+
 export function chatOf(value: JsonValue | undefined): Chat {
 	const one = asObject(value);
 	return {
 		id: asText(one.id),
 		owner: asText(one.owner),
 		runner: asText(one.runner),
+		provider: asText(one.provider),
+		about: chatAboutOf(one.about),
 		model: asText(one.model),
 		permission_mode: asText(one.permission_mode, "manual"),
 		host: asText(one.host, "local"),

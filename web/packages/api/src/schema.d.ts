@@ -264,6 +264,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/bindings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List role bindings, filtered by subject, role or resource.
+         * @description List role bindings, filtered by subject, role or resource.
+         */
+        get: operations["list_bindings"];
+        put?: never;
+        /**
+         * Give a person, agent or group a role, limited to a resource and optionally expiring.
+         * @description Give a person, agent or group a role, limited to a resource and optionally expiring.
+         */
+        post: operations["bind_role"];
+        /**
+         * Take away a role binding.
+         * @description Take away a role binding.
+         */
+        delete: operations["unbind_role"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/browser/cookies": {
         parameters: {
             query?: never;
@@ -805,6 +833,94 @@ export interface paths {
          */
         post: operations["retry_fetch"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a workspace's groups, with their members.
+         * @description List a workspace's groups, with their members.
+         */
+        get: operations["list_groups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/groups/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show a group and its members.
+         * @description Show a group and its members.
+         */
+        get: operations["get_group"];
+        /**
+         * Create a group, or change its title and description.
+         * @description Create a group, or change its title and description.
+         */
+        put: operations["set_group"];
+        post?: never;
+        /**
+         * Delete a group and its memberships; with `force`, also the role bindings naming it.
+         * @description Delete a group and its memberships; with `force`, also the role bindings naming it.
+         */
+        delete: operations["delete_group"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/groups/{name}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group.
+         * @description Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group.
+         */
+        post: operations["add_to_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/groups/{name}/members/{member}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a person or agent from a group.
+         * @description Remove a person or agent from a group.
+         */
+        delete: operations["remove_from_group"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1572,6 +1688,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/integrations/github/installations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The repositories the GitHub App may use (after choosing them on GitHub).
+         * @description The repositories the GitHub App may use (after choosing them on GitHub).
+         */
+        post: operations["github_installations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/integrations/github/list_pulls": {
         parameters: {
             query?: never;
@@ -1587,6 +1723,26 @@ export interface paths {
          *     recently updated first.
          */
         post: operations["github_list_pulls"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/make_signing_key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make a signing key for the account, or replace the one it has.
+         * @description Make a signing key for the account, or replace the one it has.
+         */
+        post: operations["github_make_signing_key"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1635,6 +1791,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/integrations/github/remove_signing_key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove the account's signing key from udl.
+         * @description Remove the account's signing key from udl.
+         */
+        post: operations["github_remove_signing_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/integrations/github/rerun_checks": {
         parameters: {
             query?: never;
@@ -1650,6 +1826,26 @@ export interface paths {
          *     failed (nothing when they all passed).
          */
         post: operations["github_rerun_checks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/signing_key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The public half of the account's signing key, if it has one.
+         * @description The public half of the account's signing key, if it has one.
+         */
+        post: operations["github_signing_key"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1753,6 +1949,9 @@ export interface paths {
          * Write a note on a feature or a task (appended: a correction is another note), as
          * @description Write a note on a feature or a task (appended: a correction is another note), as
          *     whoever is calling: an agent's note is the agent's, and a system note is udl's own.
+         *     `reply_to` is another note of the same owner, and `mentions` are model names from
+         *     `list_mentionable` (a mention this person cannot use is refused before the note is
+         *     written).
          */
         post: operations["orch_add_note"];
         delete?: never;
@@ -1847,6 +2046,27 @@ export interface paths {
          * @description Say that only a person can do this (28.1): `orch_ask`, blocking.
          */
         post: operations["orch_block"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/chat_about": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Attach a chat to an item (a task, feature or question), or detach it with an empty
+         * @description Attach a chat to an item (a task, feature or question), or detach it with an empty
+         *     item. What it is about is then given to every turn.
+         */
+        post: operations["orch_chat_about"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2015,6 +2235,26 @@ export interface paths {
          * @description End a chat: its harness's session ends, and a turn it was in is ended with it.
          */
         post: operations["orch_chat_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/check_guard_image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask the engine whether the guard's tag points at a newer image than it kept.
+         * @description Ask the engine whether the guard's tag points at a newer image than it kept.
+         */
+        post: operations["orch_check_guard_image"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2580,6 +2820,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/list_guards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * List a project's own guards, or a repo's guards (name -> Guard, or off).
+         * @description List a project's own guards, or a repo's guards (name -> Guard, or off).
+         */
+        post: operations["orch_list_guards"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/list_mentionable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The models this person can use here, from the installed harnesses and AI providers:
+         * @description The models this person can use here, from the installed harnesses and AI providers:
+         *     each with a short name, where it runs and whether it costs money per use. A name that
+         *     two hosts or providers share is told apart by the host (or provider) in it.
+         */
+        post: operations["orch_list_mentionable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/list_projects": {
         parameters: {
             query?: never;
@@ -3002,6 +3284,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/remove_guard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove one guard of a project or a repo; removing one that is not there is no error.
+         * @description Remove one guard of a project or a repo; removing one that is not there is no error.
+         */
+        post: operations["orch_remove_guard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/remove_link": {
         parameters: {
             query?: never;
@@ -3082,6 +3384,26 @@ export interface paths {
          * @description Resume an agent: what it has queued is dispatched again.
          */
         post: operations["orch_resume_agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/retry_mention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Put a failed or stopped mention run back in the queue.
+         * @description Put a failed or stopped mention run back in the queue.
+         */
+        post: operations["orch_retry_mention"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3426,6 +3748,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/set_guard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set one guard of a project or a repo, leaving all the other guards as they are.
+         * @description Set one guard of a project or a repo, leaving all the other guards as they are.
+         */
+        post: operations["orch_set_guard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/set_project": {
         parameters: {
             query?: never;
@@ -3529,6 +3871,26 @@ export interface paths {
          * @description Stop a waiting or running gate job (63.1).
          */
         post: operations["orch_stop_gate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/stop_mention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a mention's answer: it is marked stopped and its token stops working.
+         * @description Stop a mention's answer: it is marked stopped and its token stops working.
+         */
+        post: operations["orch_stop_mention"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3659,6 +4021,9 @@ export interface paths {
          *     see: the open questions to people, the actions due, and the pulls ready to merge, by
          *     the inbox's own rule for `who=me`. It reads: nothing changes, and the reads do not grow
          *     with the projects or tasks.
+         *
+         *     (A merge line says "ready" only as far as udl knows: no pull is fetched here, so a pull
+         *     the inbox shows under "coming" — its checks still running — may still be listed here.)
          */
         post: operations["orch_waiting"];
         delete?: never;
@@ -3719,6 +4084,90 @@ export interface paths {
          */
         post: operations["probe_url"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a workspace's roles: the built-in ones, then its own.
+         * @description List a workspace's roles: the built-in ones, then its own.
+         */
+        get: operations["list_roles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/roles/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Create a workspace's own role, or change its title, description and statements.
+         * @description Create a workspace's own role, or change its title, description and statements.
+         */
+        put: operations["set_role"];
+        post?: never;
+        /**
+         * Delete a workspace's own role (it must not be bound).
+         * @description Delete a workspace's own role (it must not be bound).
+         */
+        delete: operations["delete_role"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add a statement for one person, agent or group; a deny needs a reason.
+         * @description Add a statement for one person, agent or group; a deny needs a reason.
+         */
+        put: operations["set_access_rule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rules/{rule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete an access rule.
+         * @description Delete an access rule.
+         */
+        delete: operations["delete_access_rule"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4335,6 +4784,11 @@ export interface components {
              * @description The features it names (each one the answer is written on).
              */
             features?: string[];
+            /**
+             * Notes
+             * @description What was said on it, oldest first (66.1).
+             */
+            notes?: components["schemas"]["NoteInfo"][];
             /** @description The question itself. */
             question: components["schemas"]["Question"];
             /**
@@ -4422,6 +4876,52 @@ export interface components {
              * @default 0
              */
             unseen: number;
+        };
+        /**
+         * AccessRuleDeleted
+         * @description Whether an access rule was deleted.
+         */
+        AccessRuleDeleted: {
+            /**
+             * Deleted
+             * @description True when the rule existed and was deleted.
+             */
+            deleted: boolean;
+        };
+        /**
+         * AccessRuleSummary
+         * @description One statement for one person, agent or group.
+         */
+        AccessRuleSummary: {
+            /**
+             * Created By
+             * @description Who made the rule.
+             * @default
+             */
+            created_by: string;
+            /**
+             * Expires At
+             * @description When the rule stops applying.
+             */
+            expires_at?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description The rule's id.
+             */
+            id: string;
+            /**
+             * Reason
+             * @description Why it exists (required for a deny).
+             * @default
+             */
+            reason: string;
+            /** @description The statement it adds. */
+            statement: components["schemas"]["Statement"];
+            /** @description Who it is for: user:, agent: or group:. */
+            subject: components["schemas"]["RoleSubject"];
+            /** @description The workspace it is in. */
+            workspace: components["schemas"]["WorkspaceName"];
         };
         /**
          * AccountFailure
@@ -4591,6 +5091,11 @@ export interface components {
              * @description Its key within the project (`A-<n>`).
              */
             key: string;
+            /**
+             * Notes
+             * @description What was said on it, oldest first (66.1).
+             */
+            notes?: components["schemas"]["NoteInfo"][];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
             /**
@@ -4630,6 +5135,11 @@ export interface components {
          * @description An action (its secrets hidden: each kept secret shows where the store keeps it).
          */
         ActionInfo: {
+            /**
+             * Access
+             * @description The access roles its runs hold (57.4).
+             */
+            access?: string[];
             /**
              * Created At
              * Format: date-time
@@ -4778,6 +5288,11 @@ export interface components {
          */
         AddNoteRequest: {
             /**
+             * Mentions
+             * @description The model names this note asks with `@` (from list_mentionable).
+             */
+            mentions?: string[];
+            /**
              * @description What kind of note it is (not `system`: that is udl's own).
              * @default progress
              */
@@ -4792,10 +5307,20 @@ export interface components {
             /** @description The project (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
             /**
+             * Reply To
+             * @description The note this one replies to (same task or feature; one level deep).
+             */
+            reply_to?: string | null;
+            /**
              * Text
              * @description The note, as markdown.
              */
             text: string;
+        };
+        /** AddToGroupRequestBody */
+        AddToGroupRequestBody: {
+            /** @description The member to add: `user:<handle>` or `agent:<name>`. */
+            member: components["schemas"]["_GroupMemberInput"];
         };
         /**
          * Agent
@@ -4805,6 +5330,12 @@ export interface components {
          *     ones it works (empty: all of them).
          */
         Agent: {
+            /**
+             * Access
+             * @description The built-in or custom access roles it holds (57.4). None: the old shape, read from
+             *     `role` and `manages`; an empty list gives nothing.
+             */
+            access?: string[] | null;
             /**
              * Brief
              * @description What it is told of itself, as markdown, added to its instructions.
@@ -5848,6 +6379,27 @@ export interface components {
          */
         BatchStatus: "queued" | "running" | "waiting" | "finished" | "cancelled" | "interrupted";
         /**
+         * BindRoleRequest
+         * @description Give a person, agent or group a role, optionally limited to a resource and an expiry.
+         */
+        BindRoleRequest: {
+            /**
+             * Expires At
+             * @description When the binding stops giving anything.
+             */
+            expires_at?: string | null;
+            /**
+             * Resource
+             * @description Where the role applies: workspace, or e.g. project:udl.
+             * @default workspace
+             */
+            resource: string;
+            /** @description The role given. */
+            role: components["schemas"]["RoleName"];
+            /** @description Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`. */
+            subject: components["schemas"]["RoleSubject"];
+        };
+        /**
          * BlockRequest
          * @description Saying that only a person can do this (28.1): `orch_ask`, blocking.
          */
@@ -6088,6 +6640,29 @@ export interface components {
             challenges: components["schemas"]["WaitingChallenge"][];
         };
         /**
+         * ChatAbout
+         * @description What a chat belongs to (66.3): the item, the note in its thread and a quoted line.
+         */
+        ChatAbout: {
+            /**
+             * Item
+             * @description The item it is about, as `task:<project>:<key>` (empty: no item).
+             * @default
+             */
+            item: string;
+            /**
+             * Note
+             * @description The note in the thread it was opened from, when one was.
+             */
+            note?: string | null;
+            /**
+             * Quote
+             * @description The quoted text, when the chat was opened from a selection.
+             * @default
+             */
+            quote: string;
+        };
+        /**
          * ChatDecision
          * @description What a person decided about what a chat's harness asked.
          * @enum {string}
@@ -6099,6 +6674,8 @@ export interface components {
          *     last said, and what its harness is waiting on.
          */
         ChatInfo: {
+            /** @description What the chat belongs to: its item, note and quoted text. */
+            about?: components["schemas"]["ChatAbout"] | null;
             /**
              * Cost
              * @description What its turns cost, when its harness says.
@@ -6170,6 +6747,12 @@ export interface components {
              * @default manual
              */
             permission_mode: string;
+            /**
+             * Provider
+             * @description The AI provider it uses instead of a harness (empty for a harness).
+             * @default
+             */
+            provider: string;
             /** @description The harness it is in. */
             runner: components["schemas"]["Name"];
             /** @description Where it is: starting, running, idle, failed or ended. */
@@ -6271,6 +6854,24 @@ export interface components {
          */
         ChatPermissionState: "pending" | "allowed" | "denied";
         /**
+         * CheckGuardImageRequest
+         * @description Ask whether a newer image is out for one container guard (62.6).
+         */
+        CheckGuardImageRequest: {
+            /**
+             * Host
+             * @description The host whose engine looks the image up.
+             * @default local
+             */
+            host: string;
+            /** @description The guard's name. */
+            name: components["schemas"]["Name"];
+            /** @description Its project's name (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The repo whose guard to check (None: the project's own guard). */
+            repo?: components["schemas"]["Name"] | null;
+        };
+        /**
          * CheckInfo
          * @description One of a commit's checks.
          */
@@ -6285,6 +6886,12 @@ export interface components {
              * @description Its name.
              */
             name: string;
+            /**
+             * Output
+             * @description What the check printed (its output's title and summary) and its annotations.
+             * @default
+             */
+            output: string;
             /**
              * Started At
              * @description When it started (None: GitHub did not say). The earliest of a head's checks is when its
@@ -6459,7 +7066,7 @@ export interface components {
          * @description How an account is connected.
          * @enum {string}
          */
-        ConnectMethod: "oauth" | "tokens" | "none";
+        ConnectMethod: "oauth" | "tokens" | "app" | "none";
         /**
          * Connection
          * @description An account being connected (or connected).
@@ -6473,6 +7080,35 @@ export interface components {
              *     10 minutes. None: it is connected.
              */
             authorization_url?: string | null;
+            /** @description For a GitHub App account: the manifest the browser posts to authorization_url. */
+            manifest?: components["schemas"]["JsonObject"] | null;
+        };
+        /**
+         * ContainerEngineInfo
+         * @description A container engine on a host.
+         */
+        ContainerEngineInfo: {
+            /**
+             * Found
+             * @description Whether the engine answers there.
+             */
+            found: boolean;
+            /**
+             * Name
+             * @description podman or docker.
+             */
+            name: string;
+            /**
+             * Rootless
+             * @description Whether it is rootless.
+             * @default false
+             */
+            rootless: boolean;
+            /**
+             * Socket
+             * @description The socket it uses (Docker's rootful socket is /var/run/docker.sock).
+             */
+            socket?: string | null;
         };
         /**
          * Cookie
@@ -6679,6 +7315,67 @@ export interface components {
             databases: components["schemas"]["DatabaseInfo"][];
         };
         /**
+         * DayProgress
+         * @description The tasks merged on the day asked for (45.5): the day's list behind the burn-up's jump.
+         */
+        DayProgress: {
+            /**
+             * Day
+             * Format: date
+             * @description The day.
+             */
+            day: string;
+            /**
+             * Points
+             * @description The points merged that day.
+             * @default 0
+             */
+            points: number;
+            /**
+             * Tasks
+             * @description The tasks merged that day, by key (unsized ones have size None and 0 points).
+             */
+            tasks?: components["schemas"]["DayTask"][];
+        };
+        /**
+         * DayTask
+         * @description One task merged on a day: what the day's list says it was.
+         */
+        DayTask: {
+            /**
+             * Feature
+             * @description The feature it is part of.
+             */
+            feature: string;
+            /**
+             * Key
+             * @description Its key.
+             */
+            key: string;
+            /**
+             * Merged At
+             * Format: date-time
+             * @description When it merged that day.
+             */
+            merged_at: string;
+            /**
+             * Points
+             * @description What its size is worth.
+             * @default 0
+             */
+            points: number;
+            /**
+             * Size
+             * @description How big it was (None: not sized).
+             */
+            size?: ("S" | "M" | "L" | "XL") | null;
+            /**
+             * Title
+             * @description What it is called.
+             */
+            title: string;
+        };
+        /**
          * DecidedBy
          * @description Who made the decision: a person, an AI, or udl's own rule.
          * @enum {string}
@@ -6738,6 +7435,11 @@ export interface components {
              * @description False when there was nothing to delete.
              */
             deleted: boolean;
+            /**
+             * Notice
+             * @description What to tell the person about what stays at the service (e.g. where to delete an app).
+             */
+            notice?: string | null;
             /**
              * Revoked
              * @description Whether its credentials were given back to the service: None when there was nothing to
@@ -6932,7 +7634,7 @@ export interface components {
          * @description A stable, machine-readable code for each error type.
          * @enum {string}
          */
-        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "audit_answer_withheld" | "duplicate_key" | "conflict" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "unauthorized" | "secret_store_error" | "template_failed" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy" | "confirmation_required";
+        ErrorCode: "udl_error" | "config_error" | "plugin_error" | "plugin_failed" | "over_cap" | "database_error" | "audit_answer_withheld" | "duplicate_key" | "conflict" | "download_error" | "unsupported_url" | "extraction_failed" | "auth_required" | "rate_limited" | "network_error" | "not_found" | "tool_unavailable" | "no_strategy_found" | "cancelled" | "interrupted" | "does_not_exist" | "not_allowed" | "owner_may_not" | "unauthorized" | "secret_store_error" | "template_failed" | "gate_capped" | "reauth_required" | "invalid_filter" | "already_exists" | "action_failed" | "in_use" | "ambiguous_account" | "challenge_required" | "provider_unavailable" | "login_by_hand" | "request_too_large" | "server_busy" | "confirmation_required";
         /**
          * ErrorInfo
          * @description A UDLError as data, for API / MCP responses and --json output.
@@ -8181,6 +8883,11 @@ export interface components {
              */
             exit_code: number;
             /**
+             * Image
+             * @description The image the guard ran in, by digest (None: ran on the host).
+             */
+            image?: string | null;
+            /**
              * Output
              * @description The last of its output (the end, which is where a failure says why).
              */
@@ -8426,6 +9133,44 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
         };
         /**
+         * GitHubInstallation
+         * @description One installation of a GitHub App, with the repositories it may use.
+         */
+        GitHubInstallation: {
+            /**
+             * Account
+             * @description The GitHub account (user or organisation) it is installed on.
+             */
+            account: string;
+            /**
+             * Id
+             * @description The installation's id.
+             */
+            id: number;
+            /**
+             * Repos
+             * @description The repositories (owner/name) it may use.
+             */
+            repos?: string[];
+            /**
+             * Suspended
+             * @description Whether GitHub has suspended it.
+             * @default false
+             */
+            suspended: boolean;
+        };
+        /**
+         * GitHubInstallations
+         * @description The installations of a GitHub App account.
+         */
+        GitHubInstallations: {
+            /**
+             * Installations
+             * @description The installations, own account and organisations.
+             */
+            installations?: components["schemas"]["GitHubInstallation"][];
+        };
+        /**
          * GithubCommentRequest
          * @description Comment on a pull request.
          */
@@ -8473,6 +9218,17 @@ export interface components {
             repo: string;
         };
         /**
+         * GithubInstallationsRequest
+         * @description A request with no fields.
+         */
+        GithubInstallationsRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+        };
+        /**
          * GithubListPullsRequest
          * @description List a repository's pull requests.
          */
@@ -8508,6 +9264,20 @@ export interface components {
              * @default open
              */
             state: components["schemas"]["PullStateFilter"];
+        };
+        /** GithubMakeSigningKeyRequest */
+        GithubMakeSigningKeyRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+            /**
+             * Replace
+             * @description Whether to replace the key the account has.
+             * @default false
+             */
+            replace: boolean;
         };
         /**
          * GithubMergePullRequest
@@ -8590,6 +9360,17 @@ export interface components {
             title?: string | null;
         };
         /**
+         * GithubRemoveSigningKeyRequest
+         * @description A request with no fields.
+         */
+        GithubRemoveSigningKeyRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+        };
+        /**
          * GithubRerunChecksRequest
          * @description Run a pull request's failed checks again.
          */
@@ -8610,7 +9391,320 @@ export interface components {
              */
             repo: string;
         };
+        /**
+         * GithubSigningKeyRequest
+         * @description A request with no fields.
+         */
+        GithubSigningKeyRequest: {
+            /**
+             * Account
+             * @description The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.
+             */
+            account?: string | null;
+        };
         Glob: string;
+        /**
+         * GroupDeleted
+         * @description Whether a group was deleted.
+         */
+        GroupDeleted: {
+            /**
+             * Deleted
+             * @description True when the group existed and was deleted.
+             */
+            deleted: boolean;
+        };
+        /**
+         * GroupList
+         * @description A workspace's groups.
+         */
+        GroupList: {
+            /**
+             * Groups
+             * @description The groups, by name.
+             */
+            groups: components["schemas"]["GroupSummary"][];
+        };
+        /**
+         * GroupMember
+         * @description A person or agent in a group (57.1), named `user:<handle>` or `agent:<name>`.
+         */
+        GroupMember: {
+            /**
+             * Added By
+             * @default
+             */
+            added_by: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at?: string;
+            group: components["schemas"]["GroupName"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id?: string;
+            /** @default people */
+            managed_by: components["schemas"]["GroupProvider"];
+            member: components["schemas"]["GroupMemberName"];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at?: string;
+            workspace: components["schemas"]["WorkspaceName"];
+        };
+        GroupMemberName: string;
+        /**
+         * GroupMemberRemoved
+         * @description Whether a member was removed from a group.
+         */
+        GroupMemberRemoved: {
+            /**
+             * Removed
+             * @description True when they were in the group and were removed.
+             */
+            removed: boolean;
+        };
+        GroupName: string;
+        GroupProvider: string;
+        /**
+         * GroupSummary
+         * @description A group of people and agents in a workspace.
+         */
+        GroupSummary: {
+            /**
+             * Description
+             * @description What it is for.
+             * @default
+             */
+            description: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The group's id.
+             */
+            id: string;
+            /** @description Who manages it: people or `provider:<name>`. */
+            managed_by: components["schemas"]["GroupProvider"];
+            /**
+             * Members
+             * @description Its members: `user:<handle>` or `agent:<name>`.
+             */
+            members?: components["schemas"]["GroupMemberName"][];
+            /** @description Its name, unique in the workspace. */
+            name: components["schemas"]["GroupName"];
+            /**
+             * Title
+             * @description Its title.
+             * @default
+             */
+            title: string;
+            /** @description The workspace it belongs to. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
+         * Guard
+         * @description One guard: a command that checks a push or runs on request (62.4).
+         */
+        Guard: {
+            /**
+             * Command
+             * @description Its argv, as udl runs it.
+             */
+            command: string[];
+            /**
+             * Containerfile
+             * @description A Containerfile path in the repo, for a guard that runs in a container.
+             */
+            containerfile?: string | null;
+            /**
+             * Enabled
+             * @description Whether it is switched on.
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Env
+             * @description Plain environment values for it; a name or value that looks like a secret is refused.
+             */
+            env?: {
+                [key: string]: string;
+            };
+            /**
+             * Image
+             * @description The container image, for a guard that runs in a container.
+             */
+            image?: string | null;
+            /**
+             * Image Tag
+             * @description The tag an image digest came from (for asking whether a newer one is out).
+             */
+            image_tag?: string | null;
+            /**
+             * Memory
+             * @description Its memory limit in bytes (None: the host's gate limit).
+             */
+            memory?: number | null;
+            /**
+             * Network
+             * @description A container guard's network: open, or none.
+             * @default open
+             * @enum {string}
+             */
+            network: "open" | "none";
+            /**
+             * On
+             * @description When it runs: before each push, or only when asked for.
+             * @default push
+             * @enum {string}
+             */
+            on: "push" | "request";
+            /**
+             * Paths
+             * @description Globs of files it runs for; empty: always.
+             */
+            paths?: string[];
+            /**
+             * Required
+             * @description Whether a failure stops the push.
+             * @default true
+             */
+            required: boolean;
+            /**
+             * Run In
+             * @description Where it runs: the host, or a container (None: the project's or repo's default).
+             */
+            run_in?: ("host" | "container") | null;
+            /**
+             * Services
+             * @description Helper services started on the job's own network for this guard (62.6).
+             */
+            services?: {
+                [key: string]: components["schemas"]["Service"];
+            };
+            /**
+             * Step
+             * @description Its step: starts when the step before has passed; guards of one step run side by side.
+             * @default 1
+             */
+            step: number;
+            /**
+             * Title
+             * @description A short title for the guard.
+             * @default
+             */
+            title: string;
+            /**
+             * Within
+             * @description Its time limit in minutes, 1 to 1440 (None: the host's gate limit).
+             */
+            within?: number | null;
+        };
+        /**
+         * GuardImageCheck
+         * @description Whether a newer image is out for a guard (62.6): only when somebody asks.
+         */
+        GuardImageCheck: {
+            /**
+             * Digest
+             * @description The digest the tag points at now, when asked.
+             */
+            digest?: string | null;
+            /**
+             * Image
+             * @description The image stored on the guard (by digest).
+             */
+            image?: string | null;
+            /** @description The guard's name. */
+            name: components["schemas"]["Name"];
+            /**
+             * Newer
+             * @description Whether the tag points at another digest than the guard's.
+             * @default false
+             */
+            newer: boolean;
+            /**
+             * Problem
+             * @description Why the newer image could not be looked up, in one line.
+             */
+            problem?: string | null;
+            /**
+             * Tag
+             * @description The tag it came from, if any.
+             */
+            tag?: string | null;
+        };
+        /**
+         * GuardLast
+         * @description The last result of a guard, read once for the list.
+         */
+        GuardLast: {
+            /**
+             * Seconds
+             * @description How long it took.
+             */
+            seconds?: number | null;
+            /**
+             * State
+             * @description Its state: passed, failed, stopped, left out or not run.
+             */
+            state: string;
+            /**
+             * Task
+             * @description The task whose push ran it.
+             */
+            task?: string | null;
+            /**
+             * When
+             * @description When it last ran or ended.
+             */
+            when?: string | null;
+        };
+        /**
+         * Guards
+         * @description A project's or a repo's guards (62.4): name -> Guard, or off on a repo.
+         */
+        Guards: {
+            /**
+             * Defaults
+             * @description The default guards that fit the repo's checkout (when `list_guards` was asked for them).
+             */
+            defaults?: {
+                [key: string]: components["schemas"]["Guard"];
+            };
+            /**
+             * Defaults Problem
+             * @description Why the defaults could not be read, in one line; None when they could.
+             */
+            defaults_problem?: string | null;
+            /**
+             * Guards
+             * @description The guards by name.
+             */
+            guards?: {
+                [key: string]: components["schemas"]["Guard"] | "off";
+            };
+            /**
+             * Last
+             * @description Each guard's last result, read in one query (no entry: never ran).
+             */
+            last?: {
+                [key: string]: components["schemas"]["GuardLast"];
+            };
+            /**
+             * May Change
+             * @description Whether the caller may change guards (the page hides controls when false).
+             * @default true
+             */
+            may_change: boolean;
+            /** @description The project they belong to. */
+            project: components["schemas"]["Name"];
+            /** @description The repo, when they are its guards; None for the project's own. */
+            repo?: components["schemas"]["Name"] | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -8684,6 +9778,12 @@ export interface components {
          */
         Host: {
             /**
+             * Container Engine
+             * @default auto
+             * @enum {string}
+             */
+            container_engine: "auto" | "podman" | "docker";
+            /**
              * Created At
              * Format: date-time
              */
@@ -8719,6 +9819,16 @@ export interface components {
          * @description What checking a host found: it answered, and what it has.
          */
         HostCheck: {
+            /**
+             * Container Engine
+             * @description The engine udl would choose there.
+             */
+            container_engine?: string | null;
+            /**
+             * Containers
+             * @description The container engines found there.
+             */
+            containers?: components["schemas"]["ContainerEngineInfo"][];
             /**
              * Host
              * @description The host that was checked.
@@ -8831,6 +9941,12 @@ export interface components {
          * @description A host, as it is kept.
          */
         HostInfo: {
+            /**
+             * Container Engine
+             * @description The container engine for guards: auto, podman or docker.
+             * @default auto
+             */
+            container_engine: string;
             /**
              * Enabled
              * @description Whether udl uses it.
@@ -9125,6 +10241,11 @@ export interface components {
              */
             agents?: components["schemas"]["AgentLine"][];
             /**
+             * Answers
+             * @description Mention answers this person has not seen yet, newest first (66.2).
+             */
+            answers?: components["schemas"]["MentionAnswer"][];
+            /**
              * Auto Merge
              * @description Whether a merger merges the ready ones by itself (28.7).
              * @default false
@@ -9142,8 +10263,8 @@ export interface components {
              * @description The agent that merges them (28.7).
              */
             merger?: string | null;
-            /** @description The project it is of. */
-            project: components["schemas"]["Name"];
+            /** @description The project it is of, or None when the caller may read none (an empty inbox). */
+            project?: components["schemas"]["Name"] | null;
             /**
              * Questions
              * @description The open questions, the blocking ones first, each newest first.
@@ -9525,6 +10646,30 @@ export interface components {
              */
             spent_today?: string | null;
         };
+        /**
+         * LastPush
+         * @description The task's newest push job and its guards (62.4).
+         */
+        LastPush: {
+            /**
+             * Guard Files
+             * @description Guard files this push changed.
+             */
+            guard_files?: string[];
+            /**
+             * Guards
+             * @description Its guards, in plan order.
+             */
+            guards?: components["schemas"]["PushGuard"][];
+            /**
+             * Job
+             * Format: uuid
+             * @description The gate job's id.
+             */
+            job: string;
+            /** @description How the push ended, or where it is. */
+            state: components["schemas"]["GateState"];
+        };
         Length: components["schemas"]["Duration-Input"];
         /**
          * Link
@@ -9632,6 +10777,29 @@ export interface components {
              */
             brief: boolean;
             /** @description The project (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+        };
+        /**
+         * ListGuardsRequest
+         * @description List a project's or a repo's guards (62.4).
+         */
+        ListGuardsRequest: {
+            /**
+             * Defaults
+             * @description Also answer the default guards that fit the repo's checkout (`Guards.defaults`).
+             * @default false
+             */
+            defaults: boolean;
+            /** @description Its project's name (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The repo whose guards to list (None: the project's own guards). */
+            repo?: components["schemas"]["Name"] | null;
+        };
+        /**
+         * ListMentionableRequest
+         * @description Which models this person can ask with `@`.
+         */
+        ListMentionableRequest: {
             project?: components["schemas"]["Name"] | null;
         };
         /**
@@ -9962,6 +11130,197 @@ export interface components {
             workspace: components["schemas"]["WorkspaceName"];
         };
         /**
+         * Mention
+         * @description A model asked in a comment (66.1): a runner's model on its host, or an AI provider's.
+         */
+        Mention: {
+            /** Host */
+            host?: string | null;
+            /** @default model */
+            kind: components["schemas"]["MentionKind"];
+            /** Model */
+            model: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Provider */
+            provider?: string | null;
+            /** Runner */
+            runner?: string | null;
+        };
+        /**
+         * MentionAnswer
+         * @description An answer to a mention, for the inbox (66.2): one per answered run, newest first.
+         */
+        MentionAnswer: {
+            /**
+             * Answer Note
+             * @description The reply it wrote.
+             */
+            answer_note?: string | null;
+            /**
+             * At
+             * Format: date-time
+             * @description When it was answered.
+             */
+            at: string;
+            /**
+             * Name
+             * @description The model's short name.
+             */
+            name: string;
+            /**
+             * Note
+             * Format: uuid
+             * @description The note that asked.
+             */
+            note: string;
+            /**
+             * Owner Key
+             * @description The key of the item the note is on.
+             */
+            owner_key: string;
+            /** @description What the note is about. */
+            owner_kind: components["schemas"]["OwnerKind"];
+            /** @description The project the note is on. */
+            project: components["schemas"]["Name"];
+            /**
+             * Run
+             * Format: uuid
+             * @description The run.
+             */
+            run: string;
+        };
+        /**
+         * MentionKind
+         * @description What a mention asks: a model (66.1).
+         * @enum {string}
+         */
+        MentionKind: "model";
+        /**
+         * MentionRunInfo
+         * @description One model asked by a note, and where its answer is (66.2).
+         */
+        MentionRunInfo: {
+            /**
+             * Answer Note
+             * @description The reply it wrote.
+             */
+            answer_note?: string | null;
+            /**
+             * Answered At
+             * @description When it answered.
+             */
+            answered_at?: string | null;
+            /**
+             * Asked By
+             * @description Who wrote the note.
+             * @default
+             */
+            asked_by: string;
+            /**
+             * Cost Usd
+             * @description What it cost, when the provider says.
+             */
+            cost_usd?: string | null;
+            /**
+             * Ended At
+             * @description When it ended, however it ended.
+             */
+            ended_at?: string | null;
+            /**
+             * Error
+             * @description Why it failed, when it did.
+             * @default
+             */
+            error: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description This run's id (what stopping or trying again names).
+             */
+            id: string;
+            /** @description The model asked. */
+            model: components["schemas"]["Mention"];
+            /**
+             * Name
+             * @description The model's short name (`@name`).
+             */
+            name: string;
+            /**
+             * Note
+             * Format: uuid
+             * @description The note that asked.
+             */
+            note: string;
+            /**
+             * Owner Key
+             * @description The key of the item the note is on.
+             */
+            owner_key: string;
+            /** @description What the note is about. */
+            owner_kind: components["schemas"]["OwnerKind"];
+            /** @description The project the note is on. */
+            project: components["schemas"]["Name"];
+            /**
+             * Started At
+             * Format: date-time
+             * @description When it was first queued.
+             */
+            started_at: string;
+            /** @description Where its answer is. */
+            state: components["schemas"]["MentionState"];
+            /**
+             * Tokens In
+             * @description Tokens given to the model, when it says.
+             */
+            tokens_in?: number | null;
+            /**
+             * Tokens Out
+             * @description Tokens the model wrote, when it says.
+             */
+            tokens_out?: number | null;
+        };
+        /**
+         * MentionState
+         * @description Where a mention's answer is (66.2): waiting its turn, being answered, answered, failed or
+         *     stopped.
+         * @enum {string}
+         */
+        MentionState: "waiting" | "answering" | "answered" | "failed" | "stopped";
+        /**
+         * Mentionable
+         * @description A model this person can use here, as `@` offers it (66.1).
+         */
+        Mentionable: {
+            /** Costs Money */
+            costs_money?: boolean | null;
+            /** Host */
+            host?: string | null;
+            /** @default model */
+            kind: components["schemas"]["MentionKind"];
+            /** Model */
+            model: string;
+            /** Name */
+            name: string;
+            /** Provider */
+            provider?: string | null;
+            /** Runner */
+            runner?: string | null;
+        };
+        /**
+         * MentionableList
+         * @description The models this person can use here, each with its short name and where it runs.
+         */
+        MentionableList: {
+            /** Models */
+            models?: components["schemas"]["Mentionable"][];
+            /** Not Offered */
+            not_offered?: string[];
+        };
+        /**
          * MergeList
          * @description What there is to merge (28.3), as a person reads it: the ready ones in merge order (grouped
          *     by repo), the ones still coming (with what they wait on), the held ones, and what merged
@@ -10090,6 +11449,11 @@ export interface components {
              * @description The tasks that needed it (what followed a merge: they rebase and push again).
              */
             followed?: string[];
+            /**
+             * Guard Files
+             * @description The guard files this task's push changed (it changes its own checks).
+             */
+            guard_files?: string[];
             /**
              * Hold
              * @description Whether it is held: built now, merged later.
@@ -10574,6 +11938,12 @@ export interface components {
          */
         NoteInfo: {
             /**
+             * Asked By
+             * @description Who asked the mentions, when there are any.
+             * @default
+             */
+            asked_by: string;
+            /**
              * At
              * Format: date-time
              * @description When it was written.
@@ -10585,8 +11955,28 @@ export interface components {
              * @default udl
              */
             author: string;
+            /**
+             * Id
+             * @description The note's id (what a reply names).
+             */
+            id?: string | null;
+            /**
+             * Mentions
+             * @description The models this note asked with `@` (a choice, never searched from the text).
+             */
+            mentions?: components["schemas"]["Mention"][];
             /** @description What kind of note it is. */
             note_kind: components["schemas"]["NoteKind"];
+            /**
+             * Reply To
+             * @description The note this one replies to, when it is a reply (one level deep).
+             */
+            reply_to?: string | null;
+            /**
+             * Runs
+             * @description The answer runs for this note's mentions (66.2).
+             */
+            runs?: components["schemas"]["MentionRunInfo"][];
             /**
              * Text
              * @description What it says, as markdown.
@@ -11216,6 +12606,8 @@ export interface components {
          *     models and the tasks merged lately.
          */
         Progress: {
+            /** @description The tasks merged on the day asked for (None when no day was asked for). */
+            day?: components["schemas"]["DayProgress"] | null;
             /**
              * Estimate Ratio
              * @description The median of actual ÷ estimated over them (how far the estimates are off).
@@ -11270,11 +12662,22 @@ export interface components {
          * @description Asking for a project's progress.
          */
         ProgressRequest: {
+            /**
+             * All
+             * @description Start the series at the earliest task day, not thirty days before now (ignores `since`).
+             * @default false
+             */
+            all: boolean;
+            /**
+             * Day
+             * @description The day whose merged tasks to list (None: none).
+             */
+            day?: string | null;
             /** @description The project. */
             project: components["schemas"]["Name"];
             /**
              * Since
-             * @description The day the series starts (None: thirty days before now).
+             * @description The day the series starts (None: thirty days before now; ignored when `all` is true).
              */
             since?: string | null;
         };
@@ -11295,11 +12698,33 @@ export interface components {
              */
             auto_merge: boolean;
             /**
+             * Containerfile
+             * @description A Containerfile path in the repo, for its guards that run in a container.
+             */
+            containerfile?: string | null;
+            /**
              * Description
              * @description What it is, in a line or two.
              * @default
              */
             description: string;
+            /**
+             * Guard Files
+             * @description Files whose change means a branch changes its own guards.
+             */
+            guard_files?: string[];
+            /**
+             * Guards
+             * @description Guards for all its repos; a repo's guard of the same name replaces it.
+             */
+            guards?: {
+                [key: string]: components["schemas"]["Guard"];
+            };
+            /**
+             * Image
+             * @description The container image for its guards that run in a container.
+             */
+            image?: string | null;
             /**
              * @description Who merges a ready PR (O-D3).
              * @default human
@@ -11328,6 +12753,11 @@ export interface components {
              * @default
              */
             rules: string;
+            /**
+             * Run In
+             * @description Where its guards run by default: the host or a container (None: the host).
+             */
+            run_in?: ("host" | "container") | null;
             /**
              * Stack
              * @description Whether a task may start on top of one that is not merged yet (63.4).
@@ -11505,6 +12935,12 @@ export interface components {
              */
             head_sha: string;
             /**
+             * Head Unverified
+             * @description Why GitHub does not show the commit at its head as verified (None: verified, not said,
+             *     or unsigned).
+             */
+            head_unverified?: string | null;
+            /**
              * Html Url
              * @description Its page on GitHub.
              */
@@ -11659,9 +13095,68 @@ export interface components {
              * @enum {string}
              */
             state: "open" | "closed" | "merged";
+            /**
+             * Unverified
+             * @description Why GitHub does not show its head as verified (empty: verified, not said, or unsigned).
+             * @default
+             */
+            unverified: string;
         };
         /** @enum {string} */
         PullStateFilter: "open" | "closed" | "all";
+        /**
+         * PushGuard
+         * @description One guard of a task's last push, as its page shows it.
+         */
+        PushGuard: {
+            /**
+             * Exit Code
+             * @description Its exit code, when it ran to one.
+             */
+            exit_code?: number | null;
+            /** @description Its name. */
+            name: components["schemas"]["Name"];
+            /**
+             * Output
+             * @description The end of what it printed, for a guard that failed or was stopped.
+             * @default
+             */
+            output: string;
+            /**
+             * Required
+             * @description Whether its failure stopped the push.
+             * @default true
+             */
+            required: boolean;
+            /**
+             * Seconds
+             * @description How long it took.
+             */
+            seconds?: number | null;
+            /**
+             * State
+             * @description What became of it: passed, failed, stopped, left_out or not_run.
+             * @default
+             */
+            state: string;
+            /**
+             * Title
+             * @description What it is called.
+             * @default
+             */
+            title: string;
+            /**
+             * Used Again
+             * @description Whether a result from an earlier push was used again.
+             * @default false
+             */
+            used_again: boolean;
+            /**
+             * Why
+             * @description Why it ended as it did.
+             */
+            why?: string | null;
+        };
         /**
          * PushRequest
          * @description Push a task's work (27.5): its branch to origin, then its pull request.
@@ -12040,6 +13535,18 @@ export interface components {
             regex: string;
         };
         /**
+         * RemoveGuardRequest
+         * @description Remove one guard of a project or a repo (62.4).
+         */
+        RemoveGuardRequest: {
+            /** @description The guard's name. */
+            name: components["schemas"]["Name"];
+            /** @description Its project's name (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The repo whose guard to remove (None: the project's own guard). */
+            repo?: components["schemas"]["Name"] | null;
+        };
+        /**
          * RemoveLinkRequest
          * @description Unlinking something from what it hangs on.
          */
@@ -12131,18 +13638,10 @@ export interface components {
                 [key: string]: string;
             };
             /**
-             * Checks
-             * @description Named checks beside the gate (63.2): name → argv (e.g. {"e2e": ["make", "e2e"]});
-             *     `gate` is refused: it is the repo's own gate.
+             * Containerfile
+             * @description A Containerfile path in the repo, for its guards that run in a container.
              */
-            checks?: {
-                [key: string]: string[];
-            };
-            /**
-             * Gate
-             * @description The argv that is its gate (e.g. ["make", "check"]), run before a push.
-             */
-            gate?: string[];
+            containerfile?: string | null;
             /**
              * Gate Cleanup
              * @description An argv run in the worktree after a gate that was stopped (by its memory cap or its time,
@@ -12154,10 +13653,32 @@ export interface components {
              * @description Its GitHub repository: owner/repo.
              */
             github: string;
+            /**
+             * Guards
+             * @description Its guards (62.4): name → Guard, or off; the old `gate` and `checks` are read as guards.
+             */
+            guards?: {
+                [key: string]: components["schemas"]["Guard"] | "off";
+            };
+            /**
+             * Image
+             * @description The container image for its guards that run in a container.
+             */
+            image?: string | null;
             /** @description What the repo is called within the project (unique with its project). */
             name: components["schemas"]["Name"];
             /** @description The project it belongs to. */
             project: components["schemas"]["Name"];
+            /**
+             * Run In
+             * @description Where its guards run by default: the host or a container (None: the project's, else host).
+             */
+            run_in?: ("host" | "container") | null;
+            /**
+             * Sign Commits
+             * @description Whether udl signs the commits it pushes (None: as soon as its account has a signing key).
+             */
+            sign_commits?: boolean | null;
             /**
              * Tests
              * @description Named test commands an agent may run (63.7): name → command.
@@ -12261,6 +13782,18 @@ export interface components {
             items?: string[] | null;
             /** @description Start them at this rung (static, cookies or browser) instead. */
             via?: components["schemas"]["Via"] | null;
+        };
+        /**
+         * RetryMentionRequest
+         * @description Trying a failed or stopped mention again (66.2).
+         */
+        RetryMentionRequest: {
+            /**
+             * Run
+             * Format: uuid
+             * @description The run to try again.
+             */
+            run: string;
         };
         /**
          * ReviewCommentInfo
@@ -12409,6 +13942,116 @@ export interface components {
          * @enum {string}
          */
         Role: "owner" | "admin" | "member" | "guest";
+        /**
+         * RoleBindingList
+         * @description Role bindings, filtered as asked.
+         */
+        RoleBindingList: {
+            /**
+             * Bindings
+             * @description The bindings, by subject and role.
+             */
+            bindings: components["schemas"]["RoleBindingSummary"][];
+        };
+        /**
+         * RoleBindingRemoved
+         * @description Whether a role binding was removed.
+         */
+        RoleBindingRemoved: {
+            /**
+             * Removed
+             * @description True when the binding existed and was removed.
+             */
+            removed: boolean;
+        };
+        /**
+         * RoleBindingSummary
+         * @description A role given to a person, agent or group in a workspace.
+         */
+        RoleBindingSummary: {
+            /**
+             * Created By
+             * @description Who made the binding.
+             * @default
+             */
+            created_by: string;
+            /**
+             * Expires At
+             * @description When the binding stops giving anything.
+             */
+            expires_at?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description The binding's id.
+             */
+            id: string;
+            /**
+             * Resource
+             * @description Where the role applies (workspace, or e.g. project:udl).
+             */
+            resource: string;
+            /** @description The role given. */
+            role: components["schemas"]["RoleName"];
+            /** @description Who it is for: user:, agent: or group:. */
+            subject: components["schemas"]["RoleSubject"];
+            /** @description The workspace it is in. */
+            workspace: components["schemas"]["WorkspaceName"];
+        };
+        /**
+         * RoleDeleted
+         * @description Whether a role was deleted.
+         */
+        RoleDeleted: {
+            /**
+             * Deleted
+             * @description True when the role existed and was deleted.
+             */
+            deleted: boolean;
+        };
+        /**
+         * RoleList
+         * @description A workspace's roles: the built-in ones, then its own.
+         */
+        RoleList: {
+            /**
+             * Roles
+             * @description The roles, built-in ones first.
+             */
+            roles: components["schemas"]["RoleSummary"][];
+        };
+        RoleName: string;
+        RoleSubject: string;
+        /**
+         * RoleSummary
+         * @description A role a workspace may give: one of udl's built-in ones, or its own.
+         */
+        RoleSummary: {
+            /**
+             * Built In
+             * @description Whether it is one of udl's built-in roles.
+             */
+            built_in: boolean;
+            /**
+             * Description
+             * @description What it is for.
+             * @default
+             */
+            description: string;
+            /** @description The role's name. */
+            name: components["schemas"]["RoleName"];
+            /**
+             * Statements
+             * @description What the role allows or denies.
+             */
+            statements?: components["schemas"]["Statement"][];
+            /**
+             * Title
+             * @description Its title.
+             * @default
+             */
+            title: string;
+        };
         /** RunActionRequestBody */
         RunActionRequestBody: {
             /**
@@ -13012,6 +14655,11 @@ export interface components {
          */
         ScheduleInfo: {
             /**
+             * Access
+             * @description The access roles its runs hold (57.4).
+             */
+            access?: string[];
+            /**
              * Actions
              * @description The actions it runs when it fires.
              */
@@ -13279,6 +14927,12 @@ export interface components {
              */
             chat: string;
             /**
+             * Draft
+             * @description The comment draft as it is now (66.3).
+             * @default
+             */
+            draft: string;
+            /**
              * Text
              * @description What to say (the turn's prompt).
              */
@@ -13355,6 +15009,52 @@ export interface components {
              * @description The scope's points (the tasks made by then and not cancelled by then, at their size now).
              */
             points: number;
+        };
+        /**
+         * Service
+         * @description One helper service a container guard needs (62.6): a database or the like, on the job's
+         *     own network, ready before the guard starts and gone with it.
+         */
+        Service: {
+            /**
+             * Args
+             * @description More arguments for the server itself, after its image.
+             */
+            args?: string[];
+            /**
+             * Env
+             * @description Plain environment values for it; a name or value that looks like a secret is refused.
+             */
+            env?: {
+                [key: string]: string;
+            };
+            /**
+             * Image
+             * @description Its image, by digest (`name@sha256:...`; a tag is looked up once and kept by digest).
+             */
+            image: string;
+            /**
+             * In Memory
+             * @description Folders kept in memory (absolute paths, optionally path=size; no ':' or ',',
+             *     at most 2 GiB each).
+             */
+            in_memory?: string[];
+            /**
+             * Memory
+             * @description Its memory limit in bytes (1 GiB when nothing is said).
+             * @default 1073741824
+             */
+            memory: number;
+            /**
+             * Port
+             * @description The port the service listens on inside the job's network.
+             */
+            port: number;
+            /**
+             * Ready
+             * @description A command run inside the service until it succeeds.
+             */
+            ready: string[];
         };
         /**
          * SessionEventShape
@@ -13630,6 +15330,27 @@ export interface components {
              */
             plugin: string;
         };
+        /**
+         * SetAccessRuleRequest
+         * @description Add a statement for one person, agent or group.
+         */
+        SetAccessRuleRequest: {
+            /**
+             * Expires At
+             * @description When the rule stops applying.
+             */
+            expires_at?: string | null;
+            /**
+             * Reason
+             * @description Why it exists: required for a deny, and shown to the person it denies.
+             * @default
+             */
+            reason: string;
+            /** @description The statement to add. */
+            statement: components["schemas"]["Statement"];
+            /** @description Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`. */
+            subject: components["schemas"]["RoleSubject"];
+        };
         /** SetAccountRequestBody */
         SetAccountRequestBody: {
             /**
@@ -13681,6 +15402,11 @@ export interface components {
         };
         /** SetActionRequestBody */
         SetActionRequestBody: {
+            /**
+             * Access
+             * @description The access roles its runs hold (57.4).
+             */
+            access?: string[];
             /**
              * Description
              * @description What it is for.
@@ -13734,6 +15460,12 @@ export interface components {
          *     a runner. `manager` set to `""` clears it (the agent reports to the humans).
          */
         SetAgentRequest: {
+            /**
+             * Access
+             * @description The built-in or custom access roles it holds (57.4). Left out: kept (for a new agent,
+             *     the roles its `role` and `manages` give it); an empty list gives nothing.
+             */
+            access?: string[] | null;
             /**
              * Brief
              * @description What it is told of itself, as markdown.
@@ -13878,6 +15610,35 @@ export interface components {
             project?: components["schemas"]["Name"] | null;
         };
         /**
+         * SetChatAboutRequest
+         * @description Attaching a chat to an item (66.4): what it is about, as `task:<project>:<key>`.
+         */
+        SetChatAboutRequest: {
+            /**
+             * Chat
+             * Format: uuid
+             * @description The chat.
+             */
+            chat: string;
+            /**
+             * Item
+             * @description The item it is about (empty: detach it).
+             * @default
+             */
+            item: string;
+            /**
+             * Note
+             * @description The note in the thread it was opened from, when one was.
+             */
+            note?: string | null;
+            /**
+             * Quote
+             * @description The quoted text, when it was opened from a selection.
+             * @default
+             */
+            quote: string;
+        };
+        /**
          * SetFeatureRequest
          * @description Creating or editing a feature, by its key: what is not given is kept.
          *
@@ -13908,6 +15669,36 @@ export interface components {
              * @description What it is, in a line (needed when it is a new feature).
              */
             title?: string | null;
+        };
+        /** SetGroupRequestBody */
+        SetGroupRequestBody: {
+            /**
+             * Description
+             * @description What it is for.
+             */
+            description?: string | null;
+            /**
+             * Title
+             * @description Its title.
+             */
+            title?: string | null;
+        };
+        /**
+         * SetGuardRequest
+         * @description Set one guard of a project or a repo (62.4), leaving the others as they are.
+         */
+        SetGuardRequest: {
+            /**
+             * Guard
+             * @description The guard, or `off` to switch a project's guard off on this repo.
+             */
+            guard: components["schemas"]["Guard"] | "off";
+            /** @description The guard's name. */
+            name: components["schemas"]["Name"];
+            /** @description Its project's name (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /** @description The repo whose guard to set (None: the project's own guard). */
+            repo?: components["schemas"]["Name"] | null;
         };
         /**
          * SetHostRequest
@@ -14064,8 +15855,31 @@ export interface components {
                 [key: string]: components["schemas"]["TestCommand"];
             } | null;
         };
+        /** SetRoleRequestBody */
+        SetRoleRequestBody: {
+            /**
+             * Description
+             * @description What it is for.
+             */
+            description?: string | null;
+            /**
+             * Statements
+             * @description What the role allows or denies (at most 50 statements).
+             */
+            statements?: components["schemas"]["Statement"][];
+            /**
+             * Title
+             * @description Its title.
+             */
+            title?: string | null;
+        };
         /** SetScheduleRequestBody */
         SetScheduleRequestBody: {
+            /**
+             * Access
+             * @description The access roles its runs hold (57.4).
+             */
+            access?: string[];
             /**
              * Actions
              * @description The actions it runs when it fires (through its subscription, `schedule:<name>`); [] runs
@@ -14128,6 +15942,11 @@ export interface components {
         };
         /** SetSubscriptionRequestBody */
         SetSubscriptionRequestBody: {
+            /**
+             * Access
+             * @description The access roles its runs hold (57.4).
+             */
+            access?: string[];
             /**
              * Accounts
              * @description The accounts whose events it wants (e.g. gmail:work); none: every account's.
@@ -14376,6 +16195,18 @@ export interface components {
             user: components["schemas"]["UserHandle"];
         };
         /**
+         * SigningKey
+         * @description The public half of an account's signing key, and the steps to put it on GitHub.
+         */
+        SigningKey: {
+            /** Made At */
+            made_at?: string | null;
+            /** Public Key */
+            public_key?: string | null;
+            /** Steps */
+            steps: string[];
+        };
+        /**
          * Site
          * @description A website, identified by its key: the registrable domain (eTLD+1), e.g. `example.co.uk`.
          */
@@ -14563,12 +16394,20 @@ export interface components {
          *     model — and `manual` permissions, so the harness may ask before it acts.
          */
         StartChatRequest: {
+            /** @description What the chat belongs to (66.3): its item, note and quoted text. */
+            about?: components["schemas"]["ChatAbout"] | null;
             /**
              * Directory
-             * @description The folder it works in (empty: the folder udl runs in).
+             * @description The folder it works in (empty: a harness gets an empty folder of its own).
              * @default
              */
             directory: string;
+            /**
+             * Draft
+             * @description The comment draft this turn is given (66.3).
+             * @default
+             */
+            draft: string;
             /**
              * Host
              * @description The host it runs on.
@@ -14581,8 +16420,14 @@ export interface components {
              * @default
              */
             model: string;
-            /** @description The harness (`claude-code`). */
-            runner: components["schemas"]["Name"];
+            /**
+             * Provider
+             * @description The AI provider to use instead of a harness (66.3).
+             * @default
+             */
+            provider: string;
+            /** @description The harness (`claude-code`); none when a provider is named. */
+            runner?: components["schemas"]["Name"] | null;
             /**
              * Text
              * @description What to say first (empty: the chat waits for its first message).
@@ -14619,6 +16464,26 @@ export interface components {
         };
         /** @enum {string} */
         State: "open" | "queued" | "in_progress" | "blocked" | "ready" | "merged" | "done" | "moved" | "cancelled";
+        /**
+         * Statement
+         * @description One permission statement: an allow or a deny of permissions on resources.
+         */
+        Statement: {
+            /**
+             * Effect
+             * @enum {string}
+             */
+            effect: "allow" | "deny";
+            /** Permissions */
+            permissions: string[];
+            /**
+             * Resources
+             * @default [
+             *       "*"
+             *     ]
+             */
+            resources: string[];
+        };
         Step: components["schemas"]["SelectStep"] | components["schemas"]["FollowStep"] | components["schemas"]["RegexStep"] | components["schemas"]["JsonStep"] | components["schemas"]["WaitForStep"] | components["schemas"]["ClickStep"] | components["schemas"]["NetworkStep"];
         /**
          * StepTrace
@@ -14672,6 +16537,18 @@ export interface components {
              * @default
              */
             reason: string;
+        };
+        /**
+         * StopMentionRequest
+         * @description Stopping a mention's answer (66.2).
+         */
+        StopMentionRequest: {
+            /**
+             * Run
+             * Format: uuid
+             * @description The run to stop.
+             */
+            run: string;
         };
         /**
          * StopSessionRequest
@@ -14800,6 +16677,11 @@ export interface components {
          * @description A subscription.
          */
         SubscriptionInfo: {
+            /**
+             * Access
+             * @description The access roles its runs hold (57.4).
+             */
+            access?: string[];
             /**
              * Accounts
              * @description The accounts whose events it wants (e.g. gmail:work); none: every account's.
@@ -15252,6 +17134,8 @@ export interface components {
         TaskInfo: {
             /** @description The feature it is part of. */
             feature?: components["schemas"]["Feature"] | null;
+            /** @description Its newest push job and its guards (None: it has not pushed yet). */
+            last_push?: components["schemas"]["LastPush"] | null;
             /**
              * Links
              * @description What points at it.
@@ -15817,7 +17701,7 @@ export interface components {
         /**
          * WaitingLine
          * @description One thing that waits on the person, in a workspace (45.17): a question asked of people,
-         *     an action due, or a pull ready to merge.
+         *     an action due, a pull ready to merge, or an unseen answer to a mention (66.2).
          */
         WaitingLine: {
             /**
@@ -15833,10 +17717,13 @@ export interface components {
             key: string;
             /**
              * Kind
-             * @description Which list it is from: an open question, a To action item, or a pull Ready to merge.
+             * @description Which list it is from: an open question, a To action item, a pull Ready to merge, or an
+             *     unseen mention answer.
              * @enum {string}
              */
-            kind: "question" | "action" | "merge";
+            kind: "question" | "action" | "merge" | "answer";
+            /** @description What an answered mention's item is (66.2): a task, feature, question or action. */
+            owner_kind?: components["schemas"]["OwnerKind"] | null;
             /** @description The project it is in. */
             project: components["schemas"]["Name"];
             /**
@@ -16111,6 +17998,7 @@ export interface components {
          */
         WritePolicy: "primary" | "all";
         ZoneName: string | null;
+        _GroupMemberInput: string;
     };
     responses: never;
     parameters: never;
@@ -17284,6 +19172,246 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Deleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_bindings: {
+        parameters: {
+            query?: {
+                /** @description Only this subject's bindings. */
+                subject?: components["schemas"]["RoleSubject"] | null;
+                /** @description Only bindings of this role. */
+                role?: components["schemas"]["RoleName"] | null;
+                /** @description Only bindings on this resource. */
+                resource?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleBindingList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    bind_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleBindingSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    unbind_role: {
+        parameters: {
+            query: {
+                /** @description Who it was for. */
+                subject: components["schemas"]["RoleSubject"];
+                /** @description The role given. */
+                role: components["schemas"]["RoleName"];
+                /** @description Where it applied. */
+                resource?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleBindingRemoved"];
                 };
             };
             /** @description Bad Request */
@@ -19041,6 +21169,469 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FetchBatchInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    list_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    get_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group's name. */
+                name: components["schemas"]["GroupName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group's name. */
+                name: components["schemas"]["GroupName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetGroupRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    delete_group: {
+        parameters: {
+            query?: {
+                /** @description Also remove the role bindings that name the group. */
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The group's name. */
+                name: components["schemas"]["GroupName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDeleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    add_to_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group's name. */
+                name: components["schemas"]["GroupName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddToGroupRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupMember"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    remove_from_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group's name. */
+                name: components["schemas"]["GroupName"];
+                /** @description The member to remove: `user:<handle>` or `agent:<name>`. */
+                member: components["schemas"]["_GroupMemberInput"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupMemberRemoved"];
                 };
             };
             /** @description Bad Request */
@@ -22466,6 +25057,84 @@ export interface operations {
             };
         };
     };
+    github_installations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubInstallationsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubInstallations"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     github_list_pulls: {
         parameters: {
             query?: never;
@@ -22486,6 +25155,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FanOutResult_PullInfo_"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    github_make_signing_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubMakeSigningKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SigningKey"];
                 };
             };
             /** @description Bad Request */
@@ -22700,6 +25447,84 @@ export interface operations {
             };
         };
     };
+    github_remove_signing_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubRemoveSigningKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SigningKey"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     github_rerun_checks: {
         parameters: {
             query?: never;
@@ -22720,6 +25545,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Rerun"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    github_signing_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubSigningKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SigningKey"];
                 };
             };
             /** @description Bad Request */
@@ -23270,6 +26173,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Question"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_chat_about: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetChatAboutRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatInfo"];
                 };
             };
             /** @description Bad Request */
@@ -23894,6 +26875,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChatInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_check_guard_image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckGuardImageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuardImageCheck"];
                 };
             };
             /** @description Bad Request */
@@ -25980,6 +29039,162 @@ export interface operations {
             };
         };
     };
+    orch_list_guards: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListGuardsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Guards"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_list_mentionable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListMentionableRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionableList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_list_projects: {
         parameters: {
             query?: never;
@@ -27436,6 +30651,84 @@ export interface operations {
             };
         };
     };
+    orch_remove_guard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveGuardRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Deleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_remove_link: {
         parameters: {
             query?: never;
@@ -27690,6 +30983,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Agent"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_retry_mention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryMentionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionRunInfo"];
                 };
             };
             /** @description Bad Request */
@@ -28918,6 +32289,84 @@ export interface operations {
             };
         };
     };
+    orch_set_guard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetGuardRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Guards"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_set_project: {
         parameters: {
             query?: never;
@@ -29250,6 +32699,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GateInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_stop_mention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopMentionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionRunInfo"];
                 };
             };
             /** @description Bad Request */
@@ -29914,6 +33441,384 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The role's name. */
+                name: components["schemas"]["RoleName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetRoleRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    delete_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The role's name. */
+                name: components["schemas"]["RoleName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleDeleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    set_access_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAccessRuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessRuleSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    delete_access_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The rule's id. */
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessRuleDeleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
                 };
             };
         };

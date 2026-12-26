@@ -81,6 +81,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
         {"DoesNotExist"},
         "names one fetched page; other records' requests name none",
     ),
+    "get_group": (
+        {"DoesNotExist"},
+        "names one group; workspace b has none",
+    ),
     "get_plugin_settings": (
         {"DoesNotExist"},
         "names one plugin with settings; other records' requests name none",
@@ -160,6 +164,10 @@ ALLOWED_REFUSALS: dict[str, tuple[set[str], str]] = {
         {"DoesNotExist"},
         "workspace b has no such AI provider to delete",
     ),
+    "delete_group": (
+        {"DoesNotExist"},
+        "names one group; workspace b has none",
+    ),
     "delete_cookies": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "delete_host": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
     "set_host": ({"NotAllowed"}, "local operation, refused in a file-only workspace"),
@@ -206,6 +214,8 @@ UNPROVEN: dict[str, str] = {
     "orch_counter": "internal key counters; no operation returns them",
     "orch_name_rewrite": "the names rewrite's mark; internal to the rewrite, never returned",
     "orch_model_outage": "model outage records; internal to fallback, never listed by an operation",
+    "orch_mention_run": "mention runs are shown with their note's runs; no separate list operation",
+    "orch_mention_token": "mention tokens are stored hashed and never listed or returned",
     "orch_project_member": (
         "project membership records; read by grants, no read-only operation lists them"
     ),
@@ -381,6 +391,8 @@ def _record_examples() -> list[Record]:
     records: dict[str, Record] = {}
     for kind in _udl_record_kinds():
         if kind.scope is RecordScope.HUB:
+            continue
+        if not (kind.__module__.startswith(("udl.", "support."))):
             continue
         if hasattr(kind, "example"):
             records[kind.kind] = _mark(kind.example())
@@ -572,6 +584,8 @@ async def _snapshot(
     for kind in _udl_record_kinds():
         if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
             continue
+        if not kind.__module__.startswith(("udl.", "support.")):
+            continue
         rows = await a.db.list_records(kind, RecordQuery())
         found[f"kind:{kind.kind}"] = "|".join(sorted(row.model_dump_json() for row in rows))
         assert found[f"kind:{kind.kind}"], f"workspace a's snapshot of {kind.kind} is empty"
@@ -606,6 +620,8 @@ async def _prove(
     if check_database:
         for kind in _udl_record_kinds():
             if kind.scope is RecordScope.HUB or not hasattr(kind, "example"):
+                continue
+            if not kind.__module__.startswith(("udl.", "support.")):
                 continue
             a_ids = {row.id for row in await a.db.list_records(kind, RecordQuery())}
             b_ids = {row.id for row in await b.db.list_records(kind, RecordQuery())}

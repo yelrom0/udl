@@ -33,7 +33,7 @@ from collections.abc import Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Final, Literal, Self
+from typing import TYPE_CHECKING, Final, Literal, Self
 from uuid import UUID
 from weakref import WeakKeyDictionary
 
@@ -65,6 +65,7 @@ from udl.errors import (
     NotAllowed,
 )
 from udl.people.access_changes import notify_access_changed
+from udl.people.principals import Principal as PeoplePrincipal
 from udl.people.records import ProjectRole, UserHandle
 from udl.plugins.apps.base import AppRecords, watch_records
 from udl.plugins.apps.orch import names
@@ -81,9 +82,11 @@ from udl.plugins.apps.orch.events import (
     TaskBlocked,
     TaskChanged,
 )
+from udl.plugins.apps.orch.guard_runs import GuardResult
 from udl.plugins.apps.orch.models import (
     BLOCKED,
     CANCELLED,
+    DEFAULT_GUARD_FILES,
     DONE,
     IN_PROGRESS,
     MERGED,
@@ -93,6 +96,7 @@ from udl.plugins.apps.orch.models import (
     ActionState,
     ActionWhen,
     BranchName,
+    ChatAbout,
     ChatPermissionState,
     CheckedBranchPattern,
     FeatureStatus,
@@ -105,6 +109,8 @@ from udl.plugins.apps.orch.models import (
     Key,
     LinkKind,
     ManagerVerdict,
+    Mention,
+    MentionState,
     MergePolicy,
     NoteKind,
     OwnerKind,
@@ -123,8 +129,20 @@ from udl.plugins.apps.orch.models import (
     Title,
     URLText,
     WaitKind,
+    default_repo_guards,
+    guards_from_old,
+    is_object_dict,
+)
+from udl.plugins.apps.orch.models import (
+    Guard as Guard,
+)
+from udl.plugins.apps.orch.models import (
+    GuardValue as GuardValue,
 )
 from udl.plugins.runners.base import SessionRef, TextDelta
+
+if TYPE_CHECKING:
+    from udl.core.service import UDLService
 
 
 class DecisionKind(StrEnum):
@@ -151,6 +169,7 @@ class Project(Record):
     kind = "orch_project"
     indexed = ("name",)
     unique = (("name",),)
+    model_config = {"hide_input_in_errors": True}  # noqa: RUF012
 
     name: Name
     title: Title
@@ -171,6 +190,28 @@ class Project(Record):
     """Which project roles may make each decision (32.7): default maintainers."""
     stack: bool = False
     """Whether a task may start on top of one that is not merged yet (63.4)."""
+    guards: dict[Name, Guard] = Field(default_factory=dict)
+    """Guards for all its repos; a repo's guard of the same name replaces it."""
+    guard_files: list[str] = Field(default_factory=lambda: list(DEFAULT_GUARD_FILES))
+    """Files whose change means a branch changes its own guards."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Self:
+        if self.run_in == "container" and not (self.image or self.containerfile):
+            raise ValueError(
+                "a project whose guards run in a container needs an image or a containerfile"
+            )
+        if self.run_in != "container" and (
+            self.image is not None or self.containerfile is not None
+        ):
+            raise ValueError("an image is only for guards that run in a container")
+        return self
 
     @model_validator(mode="after")
     def _fill_decisions(self) -> Self:
@@ -209,7 +250,7 @@ class ProjectMember(Record):
 
 def _project_member_changed(record: ProjectMember) -> None:
     """Tell waiting streams when a project member's role changes or the member is removed."""
-    notify_access_changed(handle=record.user)
+    notify_access_changed(handle=f"user:{record.user}")
 
 
 watch_records(ProjectMember, _project_member_changed)
@@ -222,6 +263,7 @@ class Repo(Record):
     kind = "orch_repo"
     indexed = ("project", "name", "github")
     unique = (("project", "name"),)
+    model_config = {"hide_input_in_errors": True}  # noqa: RUF012
 
     project: Name
     name: Name
@@ -231,10 +273,10 @@ class Repo(Record):
     """The github:<name> account udl reaches it through (25.4)."""
     base_branch: BranchName = "main"
     """The branch PRs go into."""
-    gate: Gate = Field(default_factory=lambda: ["make", "check"])
-    """The argv that is its gate, run before a push (e.g. ["make", "check"])."""
-    checks: dict[Name, Gate] = Field(default_factory=dict)
-    """Named checks beside the gate (63.2): name → argv; `gate` is refused."""
+    sign_commits: bool | None = None
+    """Whether udl signs the commits it pushes (None: as soon as its account has a signing key)."""
+    guards: dict[Name, GuardValue] = Field(default_factory=default_repo_guards)
+    """Its guards (62.4): name → Guard, or off; old `gate` and `checks` are read as guards."""
     tests: dict[Name, TestCommand] = Field(default_factory=dict)
     """Named test commands an agent may run (63.7): name → command."""
     gate_cleanup: Gate | None = None
@@ -243,6 +285,31 @@ class Repo(Record):
     """Host name → the main checkout's path there."""
     branch_pattern: CheckedBranchPattern = "{type}/{key}-{slug}"
     """How its task branches are named (23.1)."""
+    run_in: Literal["host", "container"] | None = None
+    """Where its guards run by default: the host or a container (None: the project's, else host)."""
+    image: str | None = None
+    """The container image for its guards that run in a container."""
+    containerfile: str | None = None
+    """A Containerfile path in the repo, for its guards that run in a container."""
+
+    @model_validator(mode="after")
+    def _container_default(self) -> Self:
+        if self.run_in == "container" and not (self.image or self.containerfile):
+            raise ValueError(
+                "a repo whose guards run in a container needs an image or a containerfile"
+            )
+        if self.run_in != "container" and (
+            self.image is not None or self.containerfile is not None
+        ):
+            raise ValueError("an image is only for guards that run in a container")
+        return self
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_old_gate_and_checks(cls, value: object) -> object:
+        if is_object_dict(value):
+            return guards_from_old(value)
+        return value
 
     @classmethod
     def example(cls) -> Self:
@@ -252,8 +319,10 @@ class Repo(Record):
             github="yelrom0/udl",
             account="github:yelrom0",
             base_branch="main",
-            gate=["make", "check"],
-            checks={"unit": ["make", "test-unit"]},
+            guards={
+                "gate": Guard(command=["make", "check"], title="gate", on="push"),
+                "unit": Guard(command=["make", "test-unit"], title="unit", on="request"),
+            },
             checkouts={"local": "~/Documents/code/udl"},
             branch_pattern="{type}/{key}-{slug}",
         )
@@ -384,6 +453,12 @@ class Note(Record):
     """Who wrote it: an agent's name, `user:<handle>`, or `udl`."""
     at: AwareDatetime = Field(default_factory=utcnow)
     """When it was written."""
+    reply_to: UUID | None = None
+    """The note this one replies to (same owner; one level deep, 66.1)."""
+    mentions: list[Mention] = Field(default_factory=list[Mention])
+    """The models this note asks with `@` (a choice, never searched from the text)."""
+    asked_by: str = ""
+    """Who asked the mentions, when there are any."""
 
     @classmethod
     def example(cls) -> Self:
@@ -773,6 +848,9 @@ class Agent(Record):
     """How long an outage lasts when the harness gave no time (44.1)."""
     host: HostName = "local"
     role: AgentRole = AgentRole.IMPLEMENTER
+    access: list[str] | None = None
+    """The built-in or custom access roles it holds (57.4); None: read from `role` and
+    `manages` (an empty list gives nothing)."""
     manager: Name | None = None
     manages: ManagerPowers = Field(default_factory=ManagerPowers)
     projects: list[Name] = Field(default_factory=list)
@@ -785,6 +863,27 @@ class Agent(Record):
     offline: bool = False
     """Whether its host could not be reached: what a failed `check_host` sets, so no session is
     started there until it answers again (27.7)."""
+
+    def access_roles(self) -> tuple[str, ...]:
+        """The access roles it holds (57.4): its `access` list, or the built-in roles its old
+        `role` and `manages` give it. An unknown or empty role gives nothing, never a default."""
+        if self.access is not None:
+            return tuple(self.access)
+        from udl.people.permissions import agent_access_roles
+
+        powers = tuple(
+            power
+            for power in ("assign", "answer", "review", "plan")
+            if getattr(self.manages, power)
+        )
+        return agent_access_roles(str(self.role), powers)
+
+    def powers(self) -> ManagerPowers:
+        """The manager powers its access roles give (57.4), agreeing with `manages`."""
+        from udl.plugins.apps.orch.agents import powers_for_access
+
+        return powers_for_access(self.access_roles())
+
     last_news: str = ""
     """What a manager was last told about its reports (27.8): the same news again is no turn."""
     last_merge_news: str = ""
@@ -945,6 +1044,10 @@ class GateJob(Record):
     """Whether the call that waited for it is still there (63.7)."""
     waited_at: AwareDatetime | None = None
     """When its waiter last said it was still waiting (63.7)."""
+    guards: list[GuardResult] = Field(default_factory=list[GuardResult])
+    """The guards a push ran or is running, in plan order (empty: a job from before 62.4)."""
+    guard_files: list[str] = Field(default_factory=list[str])
+    """The project's guard files this push changed."""
 
     @classmethod
     def example(cls) -> Self:
@@ -1067,6 +1170,98 @@ class AgentToken(Record):
         )
 
 
+class MentionRun(Record):
+    """One model asked by a note, and where its answer is (66.2): queued, answering, answered,
+    failed or stopped. Its token is its own, read-only on the project."""
+
+    kind = "orch_mention_run"
+    indexed = ("note", "asked_by", "owner", "state", "project", "owner_kind")
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+
+    project: Name
+    """The project the note is on."""
+    note: UUID
+    """The note that asked."""
+    owner_kind: OwnerKind
+    """What the note is about."""
+    owner: UUID
+    """The id of the item the note is on."""
+    owner_key: str
+    """The key of the item the note is on."""
+    model: Mention
+    """The model asked."""
+    name: str = ""
+    """The short name `@` used."""
+    state: MentionState = MentionState.WAITING
+    """Where its answer is."""
+    asked_by: str = ""
+    """Who wrote the note."""
+    asker: PeoplePrincipal | None = None
+    """Who asked, as a principal for checking access and reading tools."""
+    started_at: AwareDatetime = Field(default_factory=utcnow)
+    """When it was first queued."""
+    answered_at: AwareDatetime | None = None
+    """When it answered."""
+    ended_at: AwareDatetime | None = None
+    """When it ended, however it ended."""
+    error: str = ""
+    """Why it failed, when it did."""
+    answer_note: UUID | None = None
+    """The reply it wrote."""
+    seen_at: AwareDatetime | None = None
+    """When the person it answered saw it in their inbox."""
+    tokens_in: int | None = None
+    """Tokens given to the model, when it says."""
+    tokens_out: int | None = None
+    """Tokens the model wrote, when it says."""
+    cost_usd: Decimal | None = None
+    """What it cost, when the provider says."""
+    reply_to: UUID | None = None
+    """The note this answer replies to (the asking note, or its thread's root)."""
+    workspace: str | None = None
+    """The workspace it runs in, for its token's principal."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            project="udl",
+            note=UUID("6f1c2f0e-9d4a-4a37-8c1e-0d2b7a5c9e11"),
+            owner_kind=OwnerKind.TASK,
+            owner=UUID("6f1c2f0e-9d4a-4a37-8c1e-0d2b7a5c9e12"),
+            owner_key="66.2",
+            model=Mention(provider="openrouter", host="openrouter", model="sonnet"),
+            name="sonnet",
+            asked_by="user:claude",
+        )
+
+
+class MentionToken(Record):
+    """A mention run's own token (66.2): its SHA-256, never the token itself, read-only on the
+    project for as long as the run answers."""
+
+    kind = "orch_mention_token"
+    indexed = ("run", "hash")
+    unique = (("hash",),)
+    scope = RecordScope.RUNTIME
+    sync = SyncRule.NEVER
+
+    run: UUID
+    """The run it is for."""
+    owner: str
+    """Who asked, so the token says whose it is."""
+    hash: str
+    """The SHA-256 of the token (hex)."""
+
+    @classmethod
+    def example(cls) -> Self:
+        return cls(
+            run=UUID("6f1c2f0e-9d4a-4a37-8c1e-0d2b7a5c9e11"),
+            owner="user:claude",
+            hash=hashlib.sha256(b"udl_mention_example").hexdigest(),
+        )
+
+
 class Chat(Record):
     """A chat a person has with their own harness (27.11), as it is stored: their harness, in
     their folder, with the options they chose — not an agent's session, and not a task's.
@@ -1085,6 +1280,10 @@ class Chat(Record):
     """Who it is: `user:<handle>` (a person, as questions and actions name them)."""
     runner: Name
     """The harness it is in (`claude-code`)."""
+    provider: str = ""
+    """The AI provider it uses instead of a harness (66.3; empty for a harness)."""
+    about: ChatAbout | None = None
+    """What the chat belongs to (66.3): its item, note and quoted text."""
     model: str = ""
     """The model it was asked for (the harness's own default when empty)."""
     permission_mode: str = "manual"
@@ -1093,6 +1292,8 @@ class Chat(Record):
     """The host its harness runs on."""
     directory: str = ""
     """The folder it works in."""
+    temporary: bool = False
+    """Whether `directory` is an empty folder udl made for this chat, removed with it (66.3)."""
     ref: SessionRef | None = None
     """Its harness's session, once it has started one."""
     state: SessionState = SessionState.STARTING
@@ -1111,6 +1312,8 @@ class Chat(Record):
     pending: list[str] = Field(default_factory=list[str])
     """What the person said while a turn was running: each one is the next turn, in order
     (27.11: a chat takes one turn at a time)."""
+    pending_drafts: list[str] = Field(default_factory=list[str])
+    """The draft each queued turn was sent with, in the same order (66.3)."""
 
     @classmethod
     def example(cls) -> Self:
@@ -1329,6 +1532,23 @@ class RepoRecords:
         repo = await self.repo(project, name)
         return repo is not None and await self._records.delete(Repo, repo.id)
 
+    async def account_for(self, project: str, github: str, *, service: UDLService) -> str | None:
+        """The account of `project`'s repo whose GitHub is `github` (owner/repo, ignoring case),
+        when that account is connected; otherwise None."""
+        from udl.integrations.accounts import AccountRef
+
+        wanted = github.lower()
+        repo = next(
+            (one for one in await self.repos(project) if one.github.lower() == wanted), None
+        )
+        if repo is None:
+            return None
+        ref = AccountRef.parse(repo.account)
+        found = await service.accounts.find(ref.integration, ref.name)
+        if found is None or found.connected_at is None:
+            return None
+        return repo.account
+
 
 def choose_pull(links: Sequence[Link]) -> Link | None:
     """The pull that counts among `links` (63.4): an open one before a merged one before a
@@ -1461,14 +1681,16 @@ class LinkRecords:
             await self.delete(link)
         return len(gone)
 
-    async def refresh(self, link: Link, *, github: PullReader) -> Link:
+    async def refresh(
+        self, link: Link, *, github: PullReader, service: UDLService | None = None
+    ) -> Link:
         """`link` with its state read again through `github_get_pull`, stored and given back.
 
         The link is the service's own: it is stored as it is, so what a pull is now is what a
         link says from now on. A link that is not a pull is given back unchanged."""
         from udl.plugins.apps.orch.links import refresh_pull
 
-        refreshed = await refresh_pull(link, github=github)
+        refreshed = await refresh_pull(link, github=github, records=self._records, service=service)
         if refreshed == link:
             return link
         return await self.save(refreshed)
@@ -2326,6 +2548,7 @@ class GateJobRecords:
         task: str | None = None,
         host: str | None = None,
         state: GateState | None = None,
+        purpose: GatePurpose | None = None,
         limit: int | None = None,
     ) -> list[GateJob]:
         """The jobs matching the given fields, newest first by when they were queued."""
@@ -2338,6 +2561,8 @@ class GateJobRecords:
             where["host"] = host
         if state is not None:
             where["state"] = state
+        if purpose is not None:
+            where["purpose"] = purpose
         found = await self._records.list(GateJob, RecordQuery(where=where, limit=limit))
         return sorted(found, key=lambda one: (one.queued_at, one.created_at), reverse=True)
 
@@ -2670,6 +2895,112 @@ class ChatTokenRecords:
         found = await self.for_chat(chat)
         for token in found:
             await self._records.delete(ChatToken, token.id)
+            notify_access_changed(credential=str(token.id))
+        return bool(found)
+
+
+class MentionRunRecords:
+    """Where orch keeps the answer runs of its notes' mentions (66.2)."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def add(self, run: MentionRun) -> MentionRun:
+        """Store a new run."""
+        return await self._records.save(run)
+
+    async def get(self, run: UUID) -> MentionRun | None:
+        """The run with that id, or None."""
+        return await self._records.get(MentionRun, run)
+
+    async def save(self, run: MentionRun) -> MentionRun:
+        """Store a changed run."""
+        return await self._records.save(run)
+
+    async def for_note(self, note: UUID) -> list[MentionRun]:
+        """Every run of `note`, oldest first."""
+        found = await self._records.list(MentionRun, RecordQuery(where={"note": note}))
+        return sorted(found, key=lambda one: (one.started_at, str(one.id)))
+
+    async def for_notes(self, notes: Collection[UUID]) -> dict[UUID, list[MentionRun]]:
+        """Every run of the given notes, in one query, oldest first per note."""
+        if not notes:
+            return {}
+        wanted = set(notes)
+        found = await self._records.list(MentionRun, RecordQuery())
+        grouped: dict[UUID, list[MentionRun]] = {note: [] for note in wanted}
+        for one in found:
+            if one.note in wanted:
+                grouped[one.note].append(one)
+        return {
+            note: sorted(runs, key=lambda one: (one.started_at, str(one.id)))
+            for note, runs in grouped.items()
+        }
+
+    async def for_owner(self, project: str, owner_kind: OwnerKind, owner: UUID) -> list[MentionRun]:
+        """Every run of an item, newest first."""
+        found = await self._records.list(
+            MentionRun,
+            RecordQuery(where={"project": project, "owner_kind": owner_kind, "owner": owner}),
+        )
+        return sorted(found, key=lambda one: one.started_at, reverse=True)
+
+    async def active(self) -> list[MentionRun]:
+        """Every run that is waiting or answering, oldest first."""
+        found = await self._records.list(MentionRun, RecordQuery())
+        return sorted(
+            (one for one in found if one.state in (MentionState.WAITING, MentionState.ANSWERING)),
+            key=lambda one: (one.started_at, str(one.id)),
+        )
+
+    async def for_asker(self, asked_by: str) -> list[MentionRun]:
+        """Every run asked by `asked_by`, newest first."""
+        found = await self._records.list(MentionRun, RecordQuery(where={"asked_by": asked_by}))
+        return sorted(found, key=lambda one: one.started_at, reverse=True)
+
+    async def answered_for(self, asked_by: str, limit: int = 50) -> list[MentionRun]:
+        """Answered runs asked by `asked_by`, newest first."""
+        found = await self._records.list(MentionRun, RecordQuery(where={"asked_by": asked_by}))
+        answered = [one for one in found if one.state is MentionState.ANSWERED]
+        return sorted(answered, key=lambda one: one.answered_at or one.started_at, reverse=True)[
+            :limit
+        ]
+
+
+class MentionTokenRecords:
+    """Where orch keeps the tokens its mention runs call udl with (66.2): only their hashes."""
+
+    def __init__(self, records: AppRecords) -> None:
+        self._records = records
+
+    async def issue(self, run: MentionRun, token: str) -> MentionToken:
+        """Keep the hash of `token` for `run`, replacing any it had."""
+        for old in await self.for_run(run.id):
+            await self._records.delete(MentionToken, old.id)
+            notify_access_changed(credential=str(old.id))
+        return await self._records.save(
+            MentionToken(
+                run=run.id,
+                owner=run.asked_by,
+                hash=hash_token(token),
+                created_at=utcnow(),
+            )
+        )
+
+    async def for_run(self, run: UUID) -> list[MentionToken]:
+        """The tokens of `run`."""
+        return await self._records.list(MentionToken, RecordQuery(where={"run": run}))
+
+    async def by_hash(self, digest: str) -> MentionToken | None:
+        """The token with that hash, or None."""
+        found = await self._records.list(MentionToken, RecordQuery(where={"hash": digest}))
+        return found[0] if found else None
+
+    async def delete_for(self, run: UUID) -> bool:
+        """Forget every token of `run`."""
+        found = await self.for_run(run)
+        for token in found:
+            await self._records.delete(MentionToken, token.id)
             notify_access_changed(credential=str(token.id))
         return bool(found)
 

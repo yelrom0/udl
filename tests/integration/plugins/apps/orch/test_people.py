@@ -23,7 +23,7 @@ from udl.config import APISettings
 from udl.core.service import UDLService
 from udl.db.manager import DBManager
 from udl.db.records import RecordQuery
-from udl.errors import NotAllowed, UDLError, Unauthorized
+from udl.errors import DoesNotExist, NotAllowed, UDLError, Unauthorized
 from udl.hub.config import HubSettings
 from udl.hub.manager import hub_manager
 from udl.people.principals import Principal, PrincipalKind, current_principal
@@ -32,7 +32,7 @@ from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch import name_rewrite
 from udl.plugins.apps.orch.agents import Agent as AgentShape
 from udl.plugins.apps.orch.agents import AgentRole, SessionState
-from udl.plugins.apps.orch.models import READY, Inbox, QuestionState, Waiting
+from udl.plugins.apps.orch.models import READY, Inbox, OwnerKind, QuestionState, Waiting
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
     Agent,
@@ -45,7 +45,6 @@ from udl.plugins.apps.orch.records import (
     FeatureRecords,
     HumanAction,
     Link,
-    OwnerKind,
     Project,
     ProjectRecords,
     Question,
@@ -754,12 +753,24 @@ async def test_somebody_without_any_permission_sees_an_empty_inbox(
     assert isinstance(app, Orch)
     nobody = current_principal.set(Principal(kind=PrincipalKind.USER, name="nobody"))
     try:
-        found = await app.inbox(InboxRequest(project="udl", who="all"), service=service)
+        # A project they may not read is not there, as far as they can tell (57.3).
+        with pytest.raises(DoesNotExist):
+            await app.inbox(InboxRequest(project="udl", who="all"), service=service)
+        # Without a project named, the inbox is empty and names no project they may not read.
+        found = await app.inbox(InboxRequest(who="all"), service=service)
         assert isinstance(found, Inbox)
+        assert found.project is None
         assert found.actions == []
         assert found.questions == []
         assert found.merge.ready == []
         assert found.agents == []
+        assert "udl" not in found.model_dump_json()
+        # With no project at all the answer is the same, word for word (bar the read's time).
+        await ProjectRecords(records).delete_project("udl")
+        empty = await app.inbox(InboxRequest(who="all"), service=service)
+        assert isinstance(empty, Inbox)
+        assert empty.project is None
+        assert empty.model_dump(exclude={"updated_at"}) == found.model_dump(exclude={"updated_at"})
     finally:
         current_principal.reset(nobody)
 
@@ -874,6 +885,84 @@ async def test_a_hub_without_an_api_key_issues_an_agent_token_through_the_operat
         assert found.name == "doer"
         assert found.on_behalf_of is not None
         assert found.on_behalf_of.name == "alice"
+
+
+async def test_a_guest_sees_their_projects_guards_and_no_other(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    """A guest with a viewer seat sees alpha's guards, is refused beta's, and may change none."""
+    from udl.people.records import ProjectRole
+    from udl.plugins.apps.orch.models import Guards
+    from udl.plugins.apps.orch.records import ProjectMember as ProjectMemberRecord
+
+    service, hub = hub_service
+    await add_user(hub, "gina", role=Role.GUEST)
+    for name in ("alpha", "beta"):
+        await service.call("orch_set_project", {"name": name, "title": name.title()})
+        await service.call(
+            "orch_set_repo",
+            {
+                "project": name,
+                "name": f"{name}-repo",
+                "github": f"acme/{name}",
+                "account": "github:work",
+            },
+        )
+        await service.call(
+            "orch_set_guard",
+            {
+                "project": name,
+                "repo": f"{name}-repo",
+                "name": "gate",
+                "guard": {"command": ["make", name]},
+            },
+        )
+    await service.call(
+        "orch_set_feature", {"project": "alpha", "key": "a1", "title": "Alpha screens"}
+    )
+    await service.call(
+        "orch_set_task",
+        {"project": "alpha", "key": "a1.1", "feature": "a1", "title": "Alpha work"},
+    )
+    records = AppRecords(service.db)
+    await records.save(ProjectMemberRecord(project="alpha", user="gina", role=ProjectRole.VIEWER))
+
+    gina = current_principal.set(Principal(kind=PrincipalKind.USER, name="gina"))
+    try:
+        seen = await service.call("orch_list_guards", {"project": "alpha", "repo": "alpha-repo"})
+        assert isinstance(seen, Guards)
+        assert set(seen.guards) == {"gate"}
+        assert seen.may_change is False
+
+        with pytest.raises(DoesNotExist) as beta:
+            await service.call("orch_list_guards", {"project": "beta"})
+        with pytest.raises(DoesNotExist) as nope:
+            await service.call("orch_list_guards", {"project": "nope"})
+        assert str(beta.value) == str(nope.value)
+
+        with pytest.raises(DoesNotExist) as beta_repo:
+            await service.call("orch_list_guards", {"project": "beta", "repo": "beta-repo"})
+        with pytest.raises(DoesNotExist) as nope_repo:
+            await service.call("orch_list_guards", {"project": "nope", "repo": "beta-repo"})
+        assert str(beta_repo.value) == str(nope_repo.value)
+
+        for name, request in [
+            (
+                "orch_set_guard",
+                {
+                    "project": "alpha",
+                    "repo": "alpha-repo",
+                    "name": "format",
+                    "guard": {"command": ["true"]},
+                },
+            ),
+            ("orch_remove_guard", {"project": "alpha", "repo": "alpha-repo", "name": "gate"}),
+            ("orch_run_checks", {"project": "alpha", "key": "a1.1", "check": "gate"}),
+        ]:
+            with pytest.raises(NotAllowed):
+                await service.call(name, request)
+    finally:
+        current_principal.reset(gina)
 
 
 async def test_waiting_shows_a_guest_only_their_own_projects(

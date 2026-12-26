@@ -482,7 +482,7 @@ async def test_a_file_only_refusal_through_service_call_leaves_an_audit_entry(
     harness = Harness(harness.tmp_path, audit={"enabled": True})
     _patch_plugin(FileOnlyIntegration, monkeypatch)
     harness.registry.register(INTEGRATIONS, FileOnlyIntegration)
-    who, via = _who("personal_token")
+    who, via = _who("mcp_chat")
     async with harness.service() as service:
         await connected(
             service,

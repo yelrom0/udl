@@ -90,6 +90,10 @@ export interface FieldSpec {
 	readonly items?: FieldSpec;
 	/** Whether it sits in the form's advanced section. */
 	readonly advanced: boolean;
+	/** The ways of connecting this field is shown for, when it names them. */
+	readonly methods?: readonly string[];
+	/** Whether udl fills it itself, so it is on no form. */
+	readonly filled?: boolean;
 	/** Where it sits (the lowest first): `x-udl-ui.order`, else the schema's own order. */
 	readonly order: number;
 	/** Whether it is a secret (write-only: never shown back). */
@@ -206,6 +210,9 @@ function fieldOf(
 	const help = asString(hints.help) ?? asString(said.description);
 	const placeholder = asString(hints.placeholder);
 	const asked = asString(hints.widget);
+	const methods = asArray(hints.methods)?.filter(
+		(value): value is string => typeof value === "string",
+	);
 	return {
 		name,
 		path,
@@ -222,6 +229,8 @@ function fieldOf(
 		...(own.length === 0 ? {} : { fields: own }),
 		...(item === undefined ? {} : { items: fieldOf(name, path, item, index, required) }),
 		advanced: hints.advanced === true,
+		...(methods === undefined || methods.length === 0 ? {} : { methods }),
+		filled: hints.filled === true,
 		order: typeof hints.order === "number" ? hints.order : index,
 		writeOnly: said.writeOnly === true,
 	};

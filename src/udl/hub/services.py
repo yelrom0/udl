@@ -418,6 +418,26 @@ class WorkspaceServices:
         """Forget every secret under the workspace's `ws/<name>/` namespace."""
         return await self._base_store().delete_prefix(SecretRef.of("ws", name))
 
+    async def publish_group_changed(
+        self, workspace: str, group: str, added: list[str], removed: list[str]
+    ) -> None:
+        """Publish `people.group.changed` for a group of `workspace` on the workspace's bus
+        (using a temporary service when none is cached; never starting one)."""
+        from udl.people.groups import publish_group_changed
+
+        cached = self._services.get(workspace)
+        if cached is not None:
+            await publish_group_changed(cached.bus, workspace, group, added, removed)
+            return
+        try:
+            found = await self._workspace(workspace)
+            async with self.temporary(found) as temporary:
+                await publish_group_changed(temporary.bus, workspace, group, added, removed)
+        except Exception:
+            log.warning(
+                "Could not publish people.group.changed for workspace %r", workspace, exc_info=True
+            )
+
     async def forget_person(self, workspace: str, user: str) -> None:
         """Tell every app to forget `user` in `workspace` (32.7): when they leave the workspace
         or their account is deleted, old project roles must not come back. Uses the workspace's

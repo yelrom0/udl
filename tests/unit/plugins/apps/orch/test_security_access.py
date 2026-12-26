@@ -32,7 +32,7 @@ from udl.people.principals import PrincipalKind, current_principal
 from udl.plugins.apps.orch import tokens as orch_tokens
 from udl.plugins.apps.orch.models import AgentRole
 from udl.plugins.apps.orch.plugin import Orch
-from udl.plugins.apps.orch.tokens import ROLE_OPERATIONS, allowed, refused, refused_for
+from udl.plugins.apps.orch.tokens import allowed, refused, refused_for
 from udl.plugins.registry import APPS, PluginRegistry
 
 
@@ -77,9 +77,54 @@ def test_an_implementer_is_not_given_another_agents_operations() -> None:
 
 def test_the_role_table_and_the_refusal_agree() -> None:
     """(`refused` is the only caller of `allowed`: a role that may call it is not refused.)"""
+    old_table: dict[AgentRole, frozenset[str]] = {
+        AgentRole.IMPLEMENTER: frozenset(
+            {
+                "orch_my_task",
+                "orch_get_task",
+                "orch_get_feature",
+                "orch_list_tasks",
+                "orch_add_note",
+                "orch_add_link",
+                "orch_ask",
+                "orch_block",
+                "orch_reply",
+                "orch_list_questions",
+                "orch_get_question",
+                "orch_push",
+                "orch_pr_status",
+                "orch_ready",
+                "orch_merge",
+                "github_get_pull",
+            }
+        ),
+        AgentRole.MANAGER: frozenset(
+            {
+                "orch_my_task",
+                "orch_get_task",
+                "orch_get_feature",
+                "orch_list_tasks",
+                "orch_add_note",
+                "orch_add_link",
+                "orch_ask",
+                "orch_block",
+                "orch_reply",
+                "orch_list_questions",
+                "orch_get_question",
+                "orch_push",
+                "orch_pr_status",
+                "orch_ready",
+                "orch_merge",
+                "github_get_pull",
+                "orch_escalate",
+                "orch_close_question",
+            }
+        ),
+        AgentRole.REVIEWER: frozenset(),
+    }
     for role in AgentRole:
         who = Caller(kind=PrincipalKind.AGENT, name="x", role=role.value)
-        for name in ROLE_OPERATIONS[role]:
+        for name in old_table[role]:
             assert allowed(role, name, admin=False)
             refused(who, name, admin=False)
 

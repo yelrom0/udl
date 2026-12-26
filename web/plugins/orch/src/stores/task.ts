@@ -41,6 +41,10 @@ const WATCHED: readonly string[] = [
 	"orch.question.answered",
 	"orch.session.started",
 	"orch.session.ended",
+	"orch.note.added",
+	"orch.mention.changed",
+	"orch.gate.started",
+	"orch.gate.ended",
 ];
 
 /** A task's page (29.5), read when the store is made and again when any of the above moves. */

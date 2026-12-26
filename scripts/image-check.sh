@@ -14,6 +14,7 @@ if [ -n "$EXTERNAL_IMAGE" ]; then
 else
 	IMAGE="udl-image-check:${PROJECT}"
 fi
+SSH_IMAGE="udl-ssh-check:${PROJECT}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/udl-image-check.XXXXXX")
 
 fail() {
@@ -31,7 +32,11 @@ has() {
 }
 
 compose() {
-	docker compose -p "$PROJECT" -f "$TMP/compose.yaml" "$@"
+	local files=(-f "$TMP/compose.yaml")
+	if [ -f "$TMP/ssh.yaml" ]; then
+		files+=(-f "$TMP/ssh.yaml")
+	fi
+	docker compose -p "$PROJECT" "${files[@]}" "$@"
 }
 
 cleanup() {
@@ -42,6 +47,9 @@ cleanup() {
 	fi
 	if [ -z "${EXTERNAL_IMAGE:-}" ] && [ -n "${IMAGE:-}" ]; then
 		docker image rm -f "$IMAGE" >/dev/null 2>&1 || true
+	fi
+	if [ -n "${SSH_IMAGE:-}" ]; then
+		docker image rm -f "$SSH_IMAGE" >/dev/null 2>&1 || true
 	fi
 	if [ -n "${TMP:-}" ]; then
 		rm -rf "$TMP"
@@ -226,6 +234,124 @@ content=$(compose exec -T udl cat /data/udl/probe.txt | tr -d '\r')
 dir_owner=$(compose exec -T udl stat -c '%u:%g' /data/udl | tr -d '\r')
 [ "$dir_owner" = "10001:10001" ] || fail "/data/udl is owned by $dir_owner, not 10001:10001"
 
+# The image can reach another computer over SSH: its key, config and known hosts live under
+# /data/.ssh, and a throwaway SSH server beside it (labelled udl-tests) proves the connection,
+# a forwarded port and `udl hosts check`.
+ssh_v=$(compose exec -T udl sh -c 'ssh -V 2>&1' | tr -d '\r')
+has "OpenSSH" "$ssh_v" || fail "the image's ssh -V did not say OpenSSH: $ssh_v"
+compose exec -T udl sh -c 'mkdir -p /data/.ssh && chmod 700 /data/.ssh && ssh-keygen -q -t ed25519 -N "" -f /data/.ssh/id_ed25519' >/dev/null
+compose exec -T udl sh -c 'cat > /data/.ssh/config && chmod 600 /data/.ssh/config' <<'EOF'
+Host example
+  HostName ssh
+  User udl
+  Port 22
+  IdentityFile /data/.ssh/id_ed25519
+EOF
+ssh_g=$(compose exec -T udl ssh -G example | tr -d '\r')
+grep -qx 'hostname ssh' <<<"$ssh_g" || fail "ssh -G example did not read /data/.ssh/config (hostname)"
+grep -qx 'user udl' <<<"$ssh_g" || fail "ssh -G example did not read /data/.ssh/config (user)"
+grep -qx 'identityfile /data/.ssh/id_ed25519' <<<"$ssh_g" ||
+	fail "ssh -G example did not read /data/.ssh/config (identityfile)"
+ssh_owner=$(compose exec -T udl stat -c '%u:%g %a' /data/.ssh | tr -d '\r')
+[ "$ssh_owner" = "10001:10001 700" ] || fail "/data/.ssh is $ssh_owner, not 10001:10001 700"
+public=$(compose exec -T udl cat /data/.ssh/id_ed25519.pub | tr -d '\r')
+[ -n "$public" ] || fail "ssh-keygen made no public key"
+mkdir -p "$TMP/ssh"
+printf '%s\n' "$public" >"$TMP/ssh/authorized_keys"
+chmod 644 "$TMP/ssh/authorized_keys"
+cat >"$TMP/ssh/Dockerfile" <<'EOF'
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+RUN apk add --no-cache openssh-server python3 \
+    && adduser -D -s /bin/sh udl \
+    && passwd -d udl \
+    && mkdir -p /run/sshd /home/udl/.ssh /www \
+    && chown -R udl:udl /home/udl \
+    && chmod 700 /home/udl/.ssh \
+    && printf 'udl ssh forward ok\n' > /www/index.html \
+    && ssh-keygen -A \
+    && printf '%s\n' \
+        'Port 22' \
+        'HostKey /etc/ssh/ssh_host_ed25519_key' \
+        'PermitRootLogin no' \
+        'PasswordAuthentication no' \
+        'KbdInteractiveAuthentication no' \
+        'PubkeyAuthentication yes' \
+        'AuthorizedKeysFile /home/udl/.ssh/authorized_keys' \
+        'StrictModes no' \
+        'AllowTcpForwarding yes' \
+        'UseDNS no' \
+        'PidFile /run/sshd.pid' \
+        > /etc/ssh/sshd_config
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+EXPOSE 22
+CMD ["/entrypoint.sh"]
+EOF
+cat >"$TMP/ssh/entrypoint.sh" <<'EOF'
+#!/bin/sh
+set -eu
+python3 -m http.server 8080 --bind 127.0.0.1 --directory /www &
+exec /usr/sbin/sshd -D -e -f /etc/ssh/sshd_config
+EOF
+chmod +x "$TMP/ssh/entrypoint.sh"
+docker build -q -t "$SSH_IMAGE" "$TMP/ssh" >/dev/null
+export SSH_IMAGE
+export SSH_PID=$$
+SSH_HOST=$(uname -n)
+export SSH_HOST
+export SSH_AUTHORIZED_KEYS="$TMP/ssh/authorized_keys"
+cat >"$TMP/ssh.yaml" <<'EOF'
+services:
+  ssh:
+    image: ${SSH_IMAGE}
+    labels:
+      udl-tests: image-check
+      udl-tests.pid: "${SSH_PID}"
+      udl-tests.host: "${SSH_HOST}"
+    volumes:
+      - ${SSH_AUTHORIZED_KEYS}:/home/udl/.ssh/authorized_keys:ro
+EOF
+compose up -d ssh
+for _ in $(seq 1 30); do
+	if compose exec -T udl ssh -o BatchMode=yes -o ConnectTimeout=1 -o StrictHostKeyChecking=accept-new example true >/dev/null 2>&1; then
+		break
+	fi
+	sleep 1
+done
+compose exec -T udl sh -c 'sed "s/local = false/local = true/" /data/udl/config.toml > /tmp/hosts-check.toml'
+compose exec -T udl udl --config /tmp/hosts-check.toml hosts set \
+	--host '{"name": "example", "transport": "ssh", "ssh": "example", "work_dir": "/srv/udl/work"}' >/dev/null
+check_out=$(compose exec -T udl udl --config /tmp/hosts-check.toml hosts check example 2>&1)
+grep -qE 'Works[[:space:]]+yes' <<<"$check_out" || fail "udl hosts check example failed: $check_out"
+grep -q 'System' <<<"$check_out" || fail "udl hosts check example did not say the system: $check_out"
+compose exec -T udl test -s /data/.ssh/known_hosts || fail "the host key was not kept in /data/.ssh/known_hosts"
+forward_out=$(compose exec -T udl python - <<'PY'
+import asyncio
+import urllib.request
+
+from udl.hosts import Host, HostTransport
+from udl.hosts.shell import shell_for
+
+
+async def main() -> None:
+    host = Host(
+        name="example",
+        transport=HostTransport.SSH,
+        ssh="example",
+        work_dir="/srv/udl/work",
+    )
+    async with shell_for(host).forward(8080) as url:
+        with urllib.request.urlopen(f"{url}/", timeout=10) as answer:
+            body = answer.read().decode()
+        assert "udl ssh forward ok" in body, body
+        print("forward ok")
+
+
+asyncio.run(main())
+PY
+) || fail "the SSH port forward did not reach the server: $forward_out"
+has "forward ok" "$forward_out" || fail "the SSH port forward said '$forward_out'"
+
 # A record survives docker compose down && up.
 curl -fsS -X PUT -H "X-API-Key: $API_KEY" -H 'Content-Type: application/json' \
 	-d '{"tool":"yt-dlp"}' "http://127.0.0.1:$PORT/sites/example.com/strategies" >/dev/null
@@ -236,6 +362,8 @@ compose up -d
 wait_ready
 curl -fsS -H "X-API-Key: $API_KEY" "http://127.0.0.1:$PORT/sites/example.com" | grep -q 'example.com' ||
 	fail "the record was lost across down && up"
+ssh_kept=$(compose exec -T udl sh -c 'for f in config id_ed25519 known_hosts; do test -s /data/.ssh/$f || exit 1; done; echo kept' | tr -d '\r')
+[ "$ssh_kept" = "kept" ] || fail "the SSH settings were lost across down && up"
 
 # A normal stop ends cleanly (exit 0) within stop_grace_period.
 compose stop udl

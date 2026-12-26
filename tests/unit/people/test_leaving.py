@@ -35,6 +35,8 @@ from udl.people.oauth_server import (
 )
 from udl.people.records import (
     AccessToken,
+    Group,
+    GroupMember,
     Invite,
     Membership,
     OAuthGrant,
@@ -182,6 +184,23 @@ async def test_forget_workspace_takes_away_memberships_invites_grants_and_tokens
     kept_bob = await hub.get_record(User, bob.id)
     assert kept_bob is not None
     assert kept_bob.default_workspace == "kept"
+
+
+async def test_forget_workspace_takes_groups_and_their_members_away_and_leaves_others(
+    hub: DBManager,
+) -> None:
+    for workspace in ("doomed", "kept"):
+        await hub.upsert_record(Group(workspace=workspace, name="editors"))
+        await hub.upsert_record(
+            GroupMember(workspace=workspace, group="editors", member="user:alice")
+        )
+    await forget_workspace(hub, "doomed")
+    assert await hub.list_records(Group, RecordQuery(where={"workspace": "doomed"})) == []
+    assert await hub.list_records(GroupMember, RecordQuery(where={"workspace": "doomed"})) == []
+    kept_groups = await hub.list_records(Group, RecordQuery(where={"workspace": "kept"}))
+    assert [group.name for group in kept_groups] == ["editors"]
+    kept_members = await hub.list_records(GroupMember, RecordQuery(where={"workspace": "kept"}))
+    assert [(member.group, member.member) for member in kept_members] == [("editors", "user:alice")]
 
 
 async def test_forget_workspace_clears_the_given_oauth_server_s_memory(

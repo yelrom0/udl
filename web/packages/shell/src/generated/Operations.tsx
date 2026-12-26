@@ -254,7 +254,14 @@ export function OperationCard({
 						match="prefix"
 						replace
 						props={{ operation: guidedOf(operation), value: answer.value }}
-						fallback={<ResultView schema={operation.response_schema} value={answer.value} />}
+						fallback={
+							<ResultView
+								schema={operation.response_schema}
+								value={answer.value}
+								operation={guidedOf(operation)}
+								registry={registry}
+							/>
+						}
 					/>
 				)}
 			</div>

@@ -32,7 +32,7 @@ from pydantic import SecretStr
 from support.clock import FakeClock
 from support.opencode import FakeOpenCode, FakeShell
 from support.runners import FakeRunner, FakeRunnerOptions, RecordingShell, Sessions, wait_for_stop
-from udl.errors import PluginError
+from udl.errors import NotAllowed, PluginError
 from udl.hosts.shell import Host, LocalShell
 from udl.plugins.requirements import Requirement
 from udl.plugins.runners.base import (
@@ -374,3 +374,21 @@ async def test_a_runner_that_cannot_install_or_sign_in_says_so(runner: AnAgentRu
         # (Its own sign-in starts a program, so the contract only says it has one: the manage
         # tests drive it.)
         assert type(runner).login is not _BASE_LOGIN
+
+
+async def test_only_udl_tools_is_either_enforced_or_refused(case: Case, tmp_path: Path) -> None:
+    runner = case.make()
+    spec = SessionSpec(
+        cwd=str(tmp_path),
+        model="test-model",
+        instructions="Be brief.",
+        only_udl_tools=True,
+    )
+    if case.plugin.supports_only_udl_tools:
+        session = await runner.start(spec)
+        await _turn(runner, session, "hi")
+        if case.plugin is ClaudeCode:
+            assert any("--tools" in argv and "" in argv for argv in case.shell.calls)
+        return
+    with pytest.raises(NotAllowed):
+        await runner.start(spec)

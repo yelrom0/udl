@@ -32,7 +32,9 @@ __all__ = [
     "GATE_STARTED",
     "HOST_HEALTHY",
     "HOST_UNHEALTHY",
+    "MENTION_CHANGED",
     "MODEL_SWITCHED",
+    "NOTE_ADDED",
     "QUESTION_ANSWERED",
     "QUESTION_ASKED",
     "TASK_BLOCKED",
@@ -43,7 +45,9 @@ __all__ = [
     "GateStarted",
     "HostHealthy",
     "HostUnhealthy",
+    "MentionChanged",
     "ModelSwitched",
+    "NoteAdded",
     "QuestionAnswered",
     "QuestionAsked",
     "TaskBlocked",
@@ -99,6 +103,44 @@ class TaskChanged(_Model):
     """The state it is in now."""
     by: str = "udl"
     """Who moved it: an agent's name, `user:<handle>`, or `udl`."""
+
+
+class NoteAdded(_Model):
+    """A note was written on an item, with the models it asked (66.2)."""
+
+    project: str
+    """The project the item is in."""
+    owner_kind: str
+    """The kind of item (`task`, `feature`, `question`, `action`)."""
+    owner: str
+    """The item's key."""
+    note: str
+    """The note's id."""
+    author: str = ""
+    """Who wrote it."""
+    mentions: list[str] = Field(default_factory=list[str])
+    """The models the note asked, by short name."""
+
+
+class MentionChanged(_Model):
+    """A mention run started, answered, failed or was stopped (66.2)."""
+
+    project: str
+    """The project the item is in."""
+    owner_kind: str
+    """The kind of item (`task`, `feature`, `question`, `action`)."""
+    owner: str
+    """The item's key."""
+    note: str
+    """The note that asked."""
+    run: str
+    """The run's id."""
+    name: str
+    """The model's short name."""
+    state: str
+    """Where the run is (`waiting`, `answering`, `answered`, `failed`, `stopped`)."""
+    error: str = ""
+    """Why it failed, when it did."""
 
 
 class TaskBlocked(_Model):
@@ -414,3 +456,38 @@ HOST_HEALTHY: Final = EventType(
     source="orch",
 )
 """What orch publishes when a check finds a host healthy again (27.13)."""
+
+NOTE_ADDED: Final = EventType(
+    name="orch.note.added",
+    data=NoteAdded,
+    summary="A note was written on an item",
+    example=NoteAdded(
+        project="udl",
+        owner_kind="task",
+        owner="66.2",
+        note="0b9a1f8e-6a5f-4d1f-9a52-2d0e7f1a3c48",
+        author="user:claude",
+        mentions=["sonnet"],
+    ),
+    subject=lambda event: f"A note on {event.owner_kind} {event.owner}",
+    source="orch",
+)
+"""What orch publishes when a note is written (66.2)."""
+
+MENTION_CHANGED: Final = EventType(
+    name="orch.mention.changed",
+    data=MentionChanged,
+    summary="A mention run changed state",
+    example=MentionChanged(
+        project="udl",
+        owner_kind="task",
+        owner="66.2",
+        note="0b9a1f8e-6a5f-4d1f-9a52-2d0e7f1a3c48",
+        run="6f1c2f0e-9d4a-4a37-8c1e-0d2b7a5c9e11",
+        name="sonnet",
+        state="answered",
+    ),
+    subject=lambda event: f"@{event.name} {event.state} on {event.owner}",
+    source="orch",
+)
+"""What orch publishes when a mention run changes state (66.2)."""

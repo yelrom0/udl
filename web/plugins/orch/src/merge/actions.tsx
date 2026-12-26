@@ -11,6 +11,7 @@
 import type { UIContext } from "@udl/ui-sdk";
 import { useState } from "react";
 import type { Action } from "../model";
+import { Comments, useCommentSource } from "../parts/comments";
 import { workspaceHref } from "../workspace";
 
 /** What the page is given: the actions, the project, and what it does with a finish. */
@@ -25,16 +26,23 @@ export interface ActionsProps {
 /** One thing only a person can do, with a result box and its Done (29.8). */
 function Row({
 	action,
+	ctx,
 	failed,
 	finishing,
 	onDone,
+	project,
+	refresh,
 }: {
 	readonly action: Action;
+	ctx: UIContext;
 	readonly failed: boolean;
 	readonly finishing: boolean;
 	onDone(key: string, result: string): void;
+	project: string;
+	refresh(): Promise<void>;
 }) {
 	const [result, setResult] = useState("");
+	const commentSource = useCommentSource(ctx, project);
 
 	return (
 		<li
@@ -77,6 +85,32 @@ function Row({
 					{finishing ? "Finishing…" : "Done"}
 				</button>
 			</form>
+			<Comments
+				ctx={ctx}
+				item={`action:${project}:${action.key}`}
+				project={project}
+				spec={action.text}
+				notes={action.notes}
+				onAdd={async (note) => {
+					await ctx.call("orch_add_note", {
+						owner_kind: "action",
+						owner: action.key,
+						project,
+						...note,
+					});
+					await refresh();
+				}}
+				onRetryMention={async (run) => {
+					await ctx.call("orch_retry_mention", { run });
+					await refresh();
+				}}
+				onStopMention={async (run) => {
+					await ctx.call("orch_stop_mention", { run });
+					await refresh();
+				}}
+				page="actions"
+				source={commentSource}
+			/>
 		</li>
 	);
 }
@@ -128,12 +162,15 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 							{mine.map((one) => (
 								<Row
 									action={one}
+									ctx={ctx}
 									failed={failed === one.key}
 									finishing={finishing === one.key}
 									key={one.key}
 									onDone={(key, result) => {
 										void finish(key, result);
 									}}
+									project={project}
+									refresh={refresh}
 								/>
 							))}
 						</ul>

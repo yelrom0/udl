@@ -133,8 +133,7 @@ describe("every route the manifest contributes", () => {
 		render(<Inbox {...{ path: "inbox", params: {}, search: {}, ctx: fake.ctx }} />);
 
 		expect(screen.queryByText("Reading what waits on a person…")).toBeNull();
-		await new Promise((resolve) => setTimeout(resolve, 160));
-		expect(screen.getByText("Reading what waits on a person…")).toBeTruthy();
+		expect(await screen.findByText("Reading what waits on a person…")).toBeTruthy();
 	});
 
 	it("draws a question's thread, from its key", async () => {

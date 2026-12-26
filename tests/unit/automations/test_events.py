@@ -48,6 +48,8 @@ UDL_TYPES = {
     "udl.fetch.challenge",
     "udl.fetch.finished",
     "schedule.fired",
+    "people.group.changed",
+    "people.access.changed",
 }
 
 

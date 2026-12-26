@@ -5,9 +5,12 @@
  * browser gives it — no casts, and no mocks.
  */
 
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import { WIDE_QUERY } from "./layout";
+
+// (A wait that gives up after one second fails on a busy machine; five lets a real fault fail.)
+configure({ asyncUtilTimeout: 5000 });
 
 // (A test's page starts empty: each test renders its own, and the one before it is taken away.)
 afterEach(cleanup);

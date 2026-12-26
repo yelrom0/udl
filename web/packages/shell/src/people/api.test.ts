@@ -22,6 +22,27 @@ afterEach(() => {
 });
 
 const account = {
+	ai_setup: {
+		available: true,
+		text: "You are connecting an AI program to udl.",
+		address: "https://hub.example/w/default/mcp",
+		workspace: "default",
+		hub: true,
+		check_operation: "get_me",
+		programs: [
+			{
+				key: "claude-code",
+				name: "Claude Code",
+				steps: [
+					{
+						command: "claude mcp add --transport http udl https://hub.example/w/default/mcp",
+						text: null,
+					},
+				],
+				note: null,
+			},
+		],
+	},
 	user: {
 		handle: "alice",
 		display_name: "Alice",

@@ -249,6 +249,14 @@
             "title": "Features",
             "type": "array"
           },
+          "notes": {
+            "description": "What was said on it, oldest first (66.1).",
+            "items": {
+              "$ref": "#/components/schemas/NoteInfo"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
           "question": {
             "$ref": "#/components/schemas/Question",
             "description": "The question itself."
@@ -391,6 +399,79 @@
           "marked"
         ],
         "title": "AccessNoticesSeen",
+        "type": "object"
+      },
+      "AccessRuleDeleted": {
+        "additionalProperties": false,
+        "description": "Whether an access rule was deleted.",
+        "properties": {
+          "deleted": {
+            "description": "True when the rule existed and was deleted.",
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "AccessRuleDeleted",
+        "type": "object"
+      },
+      "AccessRuleSummary": {
+        "additionalProperties": false,
+        "description": "One statement for one person, agent or group.",
+        "properties": {
+          "created_by": {
+            "default": "",
+            "description": "Who made the rule.",
+            "title": "Created By",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the rule stops applying.",
+            "title": "Expires At"
+          },
+          "id": {
+            "description": "The rule's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "description": "Why it exists (required for a deny).",
+            "title": "Reason",
+            "type": "string"
+          },
+          "statement": {
+            "$ref": "#/components/schemas/Statement",
+            "description": "The statement it adds."
+          },
+          "subject": {
+            "$ref": "#/components/schemas/RoleSubject",
+            "description": "Who it is for: user:, agent: or group:."
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName",
+            "description": "The workspace it is in."
+          }
+        },
+        "required": [
+          "id",
+          "workspace",
+          "subject",
+          "statement"
+        ],
+        "title": "AccessRuleSummary",
         "type": "object"
       },
       "AccountFailure": {
@@ -709,6 +790,14 @@
             "title": "Key",
             "type": "string"
           },
+          "notes": {
+            "description": "What was said on it, oldest first (66.1).",
+            "items": {
+              "$ref": "#/components/schemas/NoteInfo"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
           "project": {
             "$ref": "#/components/schemas/Name",
             "description": "The project it belongs to."
@@ -775,6 +864,14 @@
         "additionalProperties": false,
         "description": "An action (its secrets hidden: each kept secret shows where the store keeps it).",
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "created_at": {
             "description": "When it was made.",
             "format": "date-time",
@@ -1005,6 +1102,14 @@
         "additionalProperties": false,
         "description": "Writing a note on a feature or a task (appended: a correction is another note).",
         "properties": {
+          "mentions": {
+            "description": "The model names this note asks with `@` (from list_mentionable).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Mentions",
+            "type": "array"
+          },
           "note_kind": {
             "$ref": "#/components/schemas/NoteKind",
             "default": "progress",
@@ -1032,6 +1137,19 @@
             ],
             "description": "The project (None: the only one, while udl has one)."
           },
+          "reply_to": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note this one replies to (same task or feature; one level deep).",
+            "title": "Reply To"
+          },
           "text": {
             "description": "The note, as markdown.",
             "maxLength": 100000,
@@ -1047,10 +1165,43 @@
         "title": "AddNoteRequest",
         "type": "object"
       },
+      "AddToGroupRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "member": {
+            "$ref": "#/components/schemas/_GroupMemberInput",
+            "description": "The member to add: `user:<handle>` or `agent:<name>`.",
+            "x-udl-ui": {
+              "label": "Member",
+              "placeholder": "user:alice"
+            }
+          }
+        },
+        "required": [
+          "member"
+        ],
+        "title": "AddToGroupRequestBody",
+        "type": "object"
+      },
       "Agent": {
         "additionalProperties": false,
         "description": "An agent: the harness it runs, where and how, its role and its place in the hierarchy.\n\nIt reports to the humans unless its `manager` is another agent, and its `projects` are the\nones it works (empty: all of them).",
         "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The built-in or custom access roles it holds (57.4). None: the old shape, read from\n`role` and `manages`; an empty list gives nothing.",
+            "title": "Access"
+          },
           "brief": {
             "default": "",
             "description": "What it is told of itself, as markdown, added to its instructions.",
@@ -2989,6 +3140,59 @@
         "title": "BatchStatus",
         "type": "string"
       },
+      "BindRoleRequest": {
+        "additionalProperties": false,
+        "description": "Give a person, agent or group a role, optionally limited to a resource and an expiry.",
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the binding stops giving anything.",
+            "title": "Expires At"
+          },
+          "resource": {
+            "default": "workspace",
+            "description": "Where the role applies: workspace, or e.g. project:udl.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Resource",
+            "type": "string",
+            "x-udl-ui": {
+              "label": "Resource",
+              "placeholder": "project:udl"
+            }
+          },
+          "role": {
+            "$ref": "#/components/schemas/RoleName",
+            "description": "The role given.",
+            "x-udl-ui": {
+              "label": "Role",
+              "placeholder": "reviewer"
+            }
+          },
+          "subject": {
+            "$ref": "#/components/schemas/RoleSubject",
+            "description": "Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`.",
+            "x-udl-ui": {
+              "label": "Subject",
+              "placeholder": "group:reviewers"
+            }
+          }
+        },
+        "required": [
+          "subject",
+          "role"
+        ],
+        "title": "BindRoleRequest",
+        "type": "object"
+      },
       "BlockRequest": {
         "additionalProperties": false,
         "description": "Saying that only a person can do this (28.1): `orch_ask`, blocking.",
@@ -3442,6 +3646,39 @@
         "title": "ChallengeList",
         "type": "object"
       },
+      "ChatAbout": {
+        "additionalProperties": false,
+        "description": "What a chat belongs to (66.3): the item, the note in its thread and a quoted line.",
+        "properties": {
+          "item": {
+            "default": "",
+            "description": "The item it is about, as `task:<project>:<key>` (empty: no item).",
+            "title": "Item",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note in the thread it was opened from, when one was.",
+            "title": "Note"
+          },
+          "quote": {
+            "default": "",
+            "description": "The quoted text, when the chat was opened from a selection.",
+            "title": "Quote",
+            "type": "string"
+          }
+        },
+        "title": "ChatAbout",
+        "type": "object"
+      },
       "ChatDecision": {
         "description": "What a person decided about what a chat's harness asked.",
         "enum": [
@@ -3456,6 +3693,17 @@
         "additionalProperties": false,
         "description": "A chat as an operation answers it: whose it is, where it got to, what it has cost, what it\nlast said, and what its harness is waiting on.",
         "properties": {
+          "about": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatAbout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the chat belongs to: its item, note and quoted text."
+          },
           "cost": {
             "anyOf": [
               {
@@ -3585,6 +3833,12 @@
             "default": "manual",
             "description": "The harness's permission mode.",
             "title": "Permission Mode",
+            "type": "string"
+          },
+          "provider": {
+            "default": "",
+            "description": "The AI provider it uses instead of a harness (empty for a harness).",
+            "title": "Provider",
             "type": "string"
           },
           "runner": {
@@ -3725,6 +3979,51 @@
         "title": "ChatPermissionState",
         "type": "string"
       },
+      "CheckGuardImageRequest": {
+        "additionalProperties": false,
+        "description": "Ask whether a newer image is out for one container guard (62.6).",
+        "properties": {
+          "host": {
+            "default": "local",
+            "description": "The host whose engine looks the image up.",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Host",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The guard's name."
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its project's name (None: the only one, while udl has one)."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo whose guard to check (None: the project's own guard)."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CheckGuardImageRequest",
+        "type": "object"
+      },
       "CheckInfo": {
         "additionalProperties": false,
         "description": "One of a commit's checks.",
@@ -3744,6 +4043,12 @@
           "name": {
             "description": "Its name.",
             "title": "Name",
+            "type": "string"
+          },
+          "output": {
+            "default": "",
+            "description": "What the check printed (its output's title and summary) and its annotations.",
+            "title": "Output",
             "type": "string"
           },
           "started_at": {
@@ -4035,6 +4340,7 @@
         "enum": [
           "oauth",
           "tokens",
+          "app",
           "none"
         ],
         "title": "ConnectMethod",
@@ -4059,12 +4365,63 @@
             ],
             "description": "The page to open in a browser to finish connecting it (OAuth): its answer is waited for\n10 minutes. None: it is connected.",
             "title": "Authorization Url"
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonObject"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a GitHub App account: the manifest the browser posts to authorization_url."
           }
         },
         "required": [
           "account"
         ],
         "title": "Connection",
+        "type": "object"
+      },
+      "ContainerEngineInfo": {
+        "additionalProperties": false,
+        "description": "A container engine on a host.",
+        "properties": {
+          "found": {
+            "description": "Whether the engine answers there.",
+            "title": "Found",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "podman or docker.",
+            "title": "Name",
+            "type": "string"
+          },
+          "rootless": {
+            "default": false,
+            "description": "Whether it is rootless.",
+            "title": "Rootless",
+            "type": "boolean"
+          },
+          "socket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The socket it uses (Docker's rootful socket is /var/run/docker.sock).",
+            "title": "Socket"
+          }
+        },
+        "required": [
+          "name",
+          "found"
+        ],
+        "title": "ContainerEngineInfo",
         "type": "object"
       },
       "Cookie": {
@@ -4472,6 +4829,103 @@
         "title": "DatabaseList",
         "type": "object"
       },
+      "DayProgress": {
+        "additionalProperties": false,
+        "description": "The tasks merged on the day asked for (45.5): the day's list behind the burn-up's jump.",
+        "properties": {
+          "day": {
+            "description": "The day.",
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "points": {
+            "default": 0,
+            "description": "The points merged that day.",
+            "minimum": 0.0,
+            "title": "Points",
+            "type": "integer"
+          },
+          "tasks": {
+            "description": "The tasks merged that day, by key (unsized ones have size None and 0 points).",
+            "items": {
+              "$ref": "#/components/schemas/DayTask"
+            },
+            "title": "Tasks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "day"
+        ],
+        "title": "DayProgress",
+        "type": "object"
+      },
+      "DayTask": {
+        "additionalProperties": false,
+        "description": "One task merged on a day: what the day's list says it was.",
+        "properties": {
+          "feature": {
+            "description": "The feature it is part of.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Feature",
+            "type": "string"
+          },
+          "key": {
+            "description": "Its key.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "merged_at": {
+            "description": "When it merged that day.",
+            "format": "date-time",
+            "title": "Merged At",
+            "type": "string"
+          },
+          "points": {
+            "default": 0,
+            "description": "What its size is worth.",
+            "minimum": 0.0,
+            "title": "Points",
+            "type": "integer"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "enum": [
+                  "S",
+                  "M",
+                  "L",
+                  "XL"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How big it was (None: not sized).",
+            "title": "Size"
+          },
+          "title": {
+            "description": "What it is called.",
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "feature",
+          "merged_at"
+        ],
+        "title": "DayTask",
+        "type": "object"
+      },
       "DecidedBy": {
         "description": "Who made the decision: a person, an AI, or udl's own rule.",
         "enum": [
@@ -4577,6 +5031,18 @@
             "description": "False when there was nothing to delete.",
             "title": "Deleted",
             "type": "boolean"
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What to tell the person about what stays at the service (e.g. where to delete an app).",
+            "title": "Notice"
           },
           "revoked": {
             "anyOf": [
@@ -4993,9 +5459,11 @@
           "interrupted",
           "does_not_exist",
           "not_allowed",
+          "owner_may_not",
           "unauthorized",
           "secret_store_error",
           "template_failed",
+          "gate_capped",
           "reauth_required",
           "invalid_filter",
           "already_exists",
@@ -7281,6 +7749,18 @@
             "title": "Exit Code",
             "type": "integer"
           },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The image the guard ran in, by digest (None: ran on the host).",
+            "title": "Image"
+          },
           "output": {
             "description": "The last of its output (the end, which is where a failure says why).",
             "title": "Output",
@@ -7707,6 +8187,58 @@
         "title": "GetTaskRequest",
         "type": "object"
       },
+      "GitHubInstallation": {
+        "additionalProperties": false,
+        "description": "One installation of a GitHub App, with the repositories it may use.",
+        "properties": {
+          "account": {
+            "description": "The GitHub account (user or organisation) it is installed on.",
+            "title": "Account",
+            "type": "string"
+          },
+          "id": {
+            "description": "The installation's id.",
+            "title": "Id",
+            "type": "integer"
+          },
+          "repos": {
+            "description": "The repositories (owner/name) it may use.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "suspended": {
+            "default": false,
+            "description": "Whether GitHub has suspended it.",
+            "title": "Suspended",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "account"
+        ],
+        "title": "GitHubInstallation",
+        "type": "object"
+      },
+      "GitHubInstallations": {
+        "additionalProperties": false,
+        "description": "The installations of a GitHub App account.",
+        "properties": {
+          "installations": {
+            "description": "The installations, own account and organisations.",
+            "items": {
+              "$ref": "#/components/schemas/GitHubInstallation"
+            },
+            "title": "Installations",
+            "type": "array"
+          }
+        },
+        "title": "GitHubInstallations",
+        "type": "object"
+      },
       "GithubCommentRequest": {
         "additionalProperties": false,
         "description": "Comment on a pull request.",
@@ -7783,6 +8315,26 @@
         "title": "GithubGetPullRequest",
         "type": "object"
       },
+      "GithubInstallationsRequest": {
+        "additionalProperties": false,
+        "description": "A request with no fields.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          }
+        },
+        "title": "GithubInstallationsRequest",
+        "type": "object"
+      },
       "GithubListPullsRequest": {
         "additionalProperties": false,
         "description": "List a repository's pull requests.",
@@ -7852,6 +8404,31 @@
           "repo"
         ],
         "title": "GithubListPullsRequest",
+        "type": "object"
+      },
+      "GithubMakeSigningKeyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          },
+          "replace": {
+            "default": false,
+            "description": "Whether to replace the key the account has.",
+            "title": "Replace",
+            "type": "boolean"
+          }
+        },
+        "title": "GithubMakeSigningKeyRequest",
         "type": "object"
       },
       "GithubMergePullRequest": {
@@ -7982,6 +8559,26 @@
         "title": "GithubOpenPullRequest",
         "type": "object"
       },
+      "GithubRemoveSigningKeyRequest": {
+        "additionalProperties": false,
+        "description": "A request with no fields.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          }
+        },
+        "title": "GithubRemoveSigningKeyRequest",
+        "type": "object"
+      },
       "GithubRerunChecksRequest": {
         "additionalProperties": false,
         "description": "Run a pull request's failed checks again.",
@@ -8017,9 +8614,566 @@
         "title": "GithubRerunChecksRequest",
         "type": "object"
       },
+      "GithubSigningKeyRequest": {
+        "additionalProperties": false,
+        "description": "A request with no fields.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account to use, by name (e.g. work, or github:work); it may be left out while the integration has one account.",
+            "title": "Account"
+          }
+        },
+        "title": "GithubSigningKeyRequest",
+        "type": "object"
+      },
       "Glob": {
         "pattern": "^[A-Za-z0-9_.*?\\[\\]!-]+$",
         "type": "string"
+      },
+      "GroupDeleted": {
+        "additionalProperties": false,
+        "description": "Whether a group was deleted.",
+        "properties": {
+          "deleted": {
+            "description": "True when the group existed and was deleted.",
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "GroupDeleted",
+        "type": "object"
+      },
+      "GroupList": {
+        "additionalProperties": false,
+        "description": "A workspace's groups.",
+        "properties": {
+          "groups": {
+            "description": "The groups, by name.",
+            "items": {
+              "$ref": "#/components/schemas/GroupSummary"
+            },
+            "title": "Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "title": "GroupList",
+        "type": "object"
+      },
+      "GroupMember": {
+        "description": "A person or agent in a group (57.1), named `user:<handle>` or `agent:<name>`.",
+        "properties": {
+          "added_by": {
+            "default": "",
+            "title": "Added By",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "group": {
+            "$ref": "#/components/schemas/GroupName"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "managed_by": {
+            "$ref": "#/components/schemas/GroupProvider",
+            "default": "people"
+          },
+          "member": {
+            "$ref": "#/components/schemas/GroupMemberName"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName"
+          }
+        },
+        "required": [
+          "workspace",
+          "group",
+          "member"
+        ],
+        "title": "GroupMember",
+        "type": "object"
+      },
+      "GroupMemberName": {
+        "pattern": "^(user|agent):\\S+$",
+        "type": "string"
+      },
+      "GroupMemberRemoved": {
+        "additionalProperties": false,
+        "description": "Whether a member was removed from a group.",
+        "properties": {
+          "removed": {
+            "description": "True when they were in the group and were removed.",
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "GroupMemberRemoved",
+        "type": "object"
+      },
+      "GroupName": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+        "type": "string"
+      },
+      "GroupProvider": {
+        "pattern": "^(people|provider:[a-z0-9][a-z0-9_-]*)$",
+        "type": "string"
+      },
+      "GroupSummary": {
+        "additionalProperties": false,
+        "description": "A group of people and agents in a workspace.",
+        "properties": {
+          "description": {
+            "default": "",
+            "description": "What it is for.",
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "description": "The group's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "managed_by": {
+            "$ref": "#/components/schemas/GroupProvider",
+            "description": "Who manages it: people or `provider:<name>`."
+          },
+          "members": {
+            "description": "Its members: `user:<handle>` or `agent:<name>`.",
+            "items": {
+              "$ref": "#/components/schemas/GroupMemberName"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "name": {
+            "$ref": "#/components/schemas/GroupName",
+            "description": "Its name, unique in the workspace."
+          },
+          "title": {
+            "default": "",
+            "description": "Its title.",
+            "title": "Title",
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName",
+            "description": "The workspace it belongs to."
+          }
+        },
+        "required": [
+          "id",
+          "workspace",
+          "name",
+          "managed_by"
+        ],
+        "title": "GroupSummary",
+        "type": "object"
+      },
+      "Guard": {
+        "additionalProperties": false,
+        "description": "One guard: a command that checks a push or runs on request (62.4).",
+        "properties": {
+          "command": {
+            "description": "Its argv, as udl runs it.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Command",
+            "type": "array"
+          },
+          "containerfile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A Containerfile path in the repo, for a guard that runs in a container.",
+            "title": "Containerfile"
+          },
+          "enabled": {
+            "default": true,
+            "description": "Whether it is switched on.",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Plain environment values for it; a name or value that looks like a secret is refused.",
+            "title": "Env",
+            "type": "object"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The container image, for a guard that runs in a container.",
+            "title": "Image"
+          },
+          "image_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tag an image digest came from (for asking whether a newer one is out).",
+            "title": "Image Tag"
+          },
+          "memory": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its memory limit in bytes (None: the host's gate limit).",
+            "title": "Memory"
+          },
+          "network": {
+            "default": "open",
+            "description": "A container guard's network: open, or none.",
+            "enum": [
+              "open",
+              "none"
+            ],
+            "title": "Network",
+            "type": "string"
+          },
+          "on": {
+            "default": "push",
+            "description": "When it runs: before each push, or only when asked for.",
+            "enum": [
+              "push",
+              "request"
+            ],
+            "title": "On",
+            "type": "string"
+          },
+          "paths": {
+            "description": "Globs of files it runs for; empty: always.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "required": {
+            "default": true,
+            "description": "Whether a failure stops the push.",
+            "title": "Required",
+            "type": "boolean"
+          },
+          "run_in": {
+            "anyOf": [
+              {
+                "enum": [
+                  "host",
+                  "container"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where it runs: the host, or a container (None: the project's or repo's default).",
+            "title": "Run In"
+          },
+          "services": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Service"
+            },
+            "description": "Helper services started on the job's own network for this guard (62.6).",
+            "title": "Services",
+            "type": "object"
+          },
+          "step": {
+            "default": 1,
+            "description": "Its step: starts when the step before has passed; guards of one step run side by side.",
+            "exclusiveMinimum": 0.0,
+            "title": "Step",
+            "type": "integer"
+          },
+          "title": {
+            "default": "",
+            "description": "A short title for the guard.",
+            "title": "Title",
+            "type": "string"
+          },
+          "within": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1440.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its time limit in minutes, 1 to 1440 (None: the host's gate limit).",
+            "title": "Within"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "title": "Guard",
+        "type": "object"
+      },
+      "GuardImageCheck": {
+        "additionalProperties": false,
+        "description": "Whether a newer image is out for a guard (62.6): only when somebody asks.",
+        "properties": {
+          "digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The digest the tag points at now, when asked.",
+            "title": "Digest"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The image stored on the guard (by digest).",
+            "title": "Image"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The guard's name."
+          },
+          "newer": {
+            "default": false,
+            "description": "Whether the tag points at another digest than the guard's.",
+            "title": "Newer",
+            "type": "boolean"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the newer image could not be looked up, in one line.",
+            "title": "Problem"
+          },
+          "tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tag it came from, if any.",
+            "title": "Tag"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "GuardImageCheck",
+        "type": "object"
+      },
+      "GuardLast": {
+        "additionalProperties": false,
+        "description": "The last result of a guard, read once for the list.",
+        "properties": {
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long it took.",
+            "title": "Seconds"
+          },
+          "state": {
+            "description": "Its state: passed, failed, stopped, left out or not run.",
+            "title": "State",
+            "type": "string"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task whose push ran it.",
+            "title": "Task"
+          },
+          "when": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it last ran or ended.",
+            "title": "When"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "GuardLast",
+        "type": "object"
+      },
+      "Guards": {
+        "additionalProperties": false,
+        "description": "A project's or a repo's guards (62.4): name -> Guard, or off on a repo.",
+        "properties": {
+          "defaults": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Guard"
+            },
+            "description": "The default guards that fit the repo's checkout (when `list_guards` was asked for them).",
+            "propertyNames": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "title": "Defaults",
+            "type": "object"
+          },
+          "defaults_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the defaults could not be read, in one line; None when they could.",
+            "title": "Defaults Problem"
+          },
+          "guards": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Guard"
+                },
+                {
+                  "const": "off",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "The guards by name.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "title": "Guards",
+            "type": "object"
+          },
+          "last": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/GuardLast"
+            },
+            "description": "Each guard's last result, read in one query (no entry: never ran).",
+            "propertyNames": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "title": "Last",
+            "type": "object"
+          },
+          "may_change": {
+            "default": true,
+            "description": "Whether the caller may change guards (the page hides controls when false).",
+            "title": "May Change",
+            "type": "boolean"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project they belong to."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo, when they are its guards; None for the project's own."
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "title": "Guards",
+        "type": "object"
       },
       "HTTPValidationError": {
         "properties": {
@@ -8155,6 +9309,16 @@
       "Host": {
         "description": "A machine agents run on: this one (local), or another reached over SSH.",
         "properties": {
+          "container_engine": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "podman",
+              "docker"
+            ],
+            "title": "Container Engine",
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -8216,6 +9380,26 @@
         "additionalProperties": false,
         "description": "What checking a host found: it answered, and what it has.",
         "properties": {
+          "container_engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The engine udl would choose there.",
+            "title": "Container Engine"
+          },
+          "containers": {
+            "description": "The container engines found there.",
+            "items": {
+              "$ref": "#/components/schemas/ContainerEngineInfo"
+            },
+            "title": "Containers",
+            "type": "array"
+          },
           "host": {
             "description": "The host that was checked.",
             "title": "Host",
@@ -8411,6 +9595,12 @@
         "additionalProperties": false,
         "description": "A host, as it is kept.",
         "properties": {
+          "container_engine": {
+            "default": "auto",
+            "description": "The container engine for guards: auto, podman or docker.",
+            "title": "Container Engine",
+            "type": "string"
+          },
           "enabled": {
             "default": true,
             "description": "Whether udl uses it.",
@@ -8904,6 +10094,14 @@
             "title": "Agents",
             "type": "array"
           },
+          "answers": {
+            "description": "Mention answers this person has not seen yet, newest first (66.2).",
+            "items": {
+              "$ref": "#/components/schemas/MentionAnswer"
+            },
+            "title": "Answers",
+            "type": "array"
+          },
           "auto_merge": {
             "default": false,
             "description": "Whether a merger merges the ready ones by itself (28.7).",
@@ -8935,8 +10133,15 @@
             "title": "Merger"
           },
           "project": {
-            "$ref": "#/components/schemas/Name",
-            "description": "The project it is of."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project it is of, or None when the caller may read none (an empty inbox)."
           },
           "questions": {
             "description": "The open questions, the blocking ones first, each newest first.",
@@ -8963,7 +10168,6 @@
           }
         },
         "required": [
-          "project",
           "who",
           "merge",
           "updated_at"
@@ -9682,6 +10886,44 @@
         "title": "KeyUsage",
         "type": "object"
       },
+      "LastPush": {
+        "additionalProperties": false,
+        "description": "The task's newest push job and its guards (62.4).",
+        "properties": {
+          "guard_files": {
+            "description": "Guard files this push changed.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Guard Files",
+            "type": "array"
+          },
+          "guards": {
+            "description": "Its guards, in plan order.",
+            "items": {
+              "$ref": "#/components/schemas/PushGuard"
+            },
+            "title": "Guards",
+            "type": "array"
+          },
+          "job": {
+            "description": "The gate job's id.",
+            "format": "uuid",
+            "title": "Job",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/GateState",
+            "description": "How the push ended, or where it is."
+          }
+        },
+        "required": [
+          "job",
+          "state"
+        ],
+        "title": "LastPush",
+        "type": "object"
+      },
       "Length": {
         "$ref": "#/components/schemas/Duration-Input"
       },
@@ -9887,6 +11129,59 @@
           }
         },
         "title": "ListFeaturesRequest",
+        "type": "object"
+      },
+      "ListGuardsRequest": {
+        "additionalProperties": false,
+        "description": "List a project's or a repo's guards (62.4).",
+        "properties": {
+          "defaults": {
+            "default": false,
+            "description": "Also answer the default guards that fit the repo's checkout (`Guards.defaults`).",
+            "title": "Defaults",
+            "type": "boolean"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its project's name (None: the only one, while udl has one)."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo whose guards to list (None: the project's own guards)."
+          }
+        },
+        "title": "ListGuardsRequest",
+        "type": "object"
+      },
+      "ListMentionableRequest": {
+        "description": "Which models this person can ask with `@`.",
+        "properties": {
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "ListMentionableRequest",
         "type": "object"
       },
       "ListQuestionsRequest": {
@@ -10480,6 +11775,390 @@
         "title": "Membership",
         "type": "object"
       },
+      "Mention": {
+        "description": "A model asked in a comment (66.1): a runner's model on its host, or an AI provider's.",
+        "properties": {
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MentionKind",
+            "default": "model"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "runner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "title": "Mention",
+        "type": "object"
+      },
+      "MentionAnswer": {
+        "additionalProperties": false,
+        "description": "An answer to a mention, for the inbox (66.2): one per answered run, newest first.",
+        "properties": {
+          "answer_note": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The reply it wrote.",
+            "title": "Answer Note"
+          },
+          "at": {
+            "description": "When it was answered.",
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "name": {
+            "description": "The model's short name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "note": {
+            "description": "The note that asked.",
+            "format": "uuid",
+            "title": "Note",
+            "type": "string"
+          },
+          "owner_key": {
+            "description": "The key of the item the note is on.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Owner Key",
+            "type": "string"
+          },
+          "owner_kind": {
+            "$ref": "#/components/schemas/OwnerKind",
+            "description": "What the note is about."
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project the note is on."
+          },
+          "run": {
+            "description": "The run.",
+            "format": "uuid",
+            "title": "Run",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run",
+          "note",
+          "project",
+          "owner_kind",
+          "owner_key",
+          "name",
+          "at"
+        ],
+        "title": "MentionAnswer",
+        "type": "object"
+      },
+      "MentionKind": {
+        "description": "What a mention asks: a model (66.1).",
+        "enum": [
+          "model"
+        ],
+        "title": "MentionKind",
+        "type": "string"
+      },
+      "MentionRunInfo": {
+        "additionalProperties": false,
+        "description": "One model asked by a note, and where its answer is (66.2).",
+        "properties": {
+          "answer_note": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The reply it wrote.",
+            "title": "Answer Note"
+          },
+          "answered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it answered.",
+            "title": "Answered At"
+          },
+          "asked_by": {
+            "default": "",
+            "description": "Who wrote the note.",
+            "title": "Asked By",
+            "type": "string"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it cost, when the provider says.",
+            "title": "Cost Usd"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it ended, however it ended.",
+            "title": "Ended At"
+          },
+          "error": {
+            "default": "",
+            "description": "Why it failed, when it did.",
+            "title": "Error",
+            "type": "string"
+          },
+          "id": {
+            "description": "This run's id (what stopping or trying again names).",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Mention",
+            "description": "The model asked."
+          },
+          "name": {
+            "description": "The model's short name (`@name`).",
+            "title": "Name",
+            "type": "string"
+          },
+          "note": {
+            "description": "The note that asked.",
+            "format": "uuid",
+            "title": "Note",
+            "type": "string"
+          },
+          "owner_key": {
+            "description": "The key of the item the note is on.",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Owner Key",
+            "type": "string"
+          },
+          "owner_kind": {
+            "$ref": "#/components/schemas/OwnerKind",
+            "description": "What the note is about."
+          },
+          "project": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The project the note is on."
+          },
+          "started_at": {
+            "description": "When it was first queued.",
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MentionState",
+            "description": "Where its answer is."
+          },
+          "tokens_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tokens given to the model, when it says.",
+            "title": "Tokens In"
+          },
+          "tokens_out": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tokens the model wrote, when it says.",
+            "title": "Tokens Out"
+          }
+        },
+        "required": [
+          "id",
+          "note",
+          "project",
+          "owner_kind",
+          "owner_key",
+          "model",
+          "name",
+          "state",
+          "started_at"
+        ],
+        "title": "MentionRunInfo",
+        "type": "object"
+      },
+      "MentionState": {
+        "description": "Where a mention's answer is (66.2): waiting its turn, being answered, answered, failed or\nstopped.",
+        "enum": [
+          "waiting",
+          "answering",
+          "answered",
+          "failed",
+          "stopped"
+        ],
+        "title": "MentionState",
+        "type": "string"
+      },
+      "Mentionable": {
+        "description": "A model this person can use here, as `@` offers it (66.1).",
+        "properties": {
+          "costs_money": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Costs Money"
+          },
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MentionKind",
+            "default": "model"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "runner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner"
+          }
+        },
+        "required": [
+          "name",
+          "model"
+        ],
+        "title": "Mentionable",
+        "type": "object"
+      },
+      "MentionableList": {
+        "description": "The models this person can use here, each with its short name and where it runs.",
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/Mentionable"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "not_offered": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Not Offered",
+            "type": "array"
+          }
+        },
+        "title": "MentionableList",
+        "type": "object"
+      },
       "MergeList": {
         "additionalProperties": false,
         "description": "What there is to merge (28.3), as a person reads it: the ready ones in merge order (grouped\nby repo), the ones still coming (with what they wait on), the held ones, and what merged\nlately.",
@@ -10682,6 +12361,14 @@
               "type": "string"
             },
             "title": "Followed",
+            "type": "array"
+          },
+          "guard_files": {
+            "description": "The guard files this task's push changed (it changes its own checks).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Guard Files",
             "type": "array"
           },
           "hold": {
@@ -11447,6 +13134,12 @@
         "additionalProperties": false,
         "description": "A note as an operation answers it (the record is orch.records.Note).",
         "properties": {
+          "asked_by": {
+            "default": "",
+            "description": "Who asked the mentions, when there are any.",
+            "title": "Asked By",
+            "type": "string"
+          },
           "at": {
             "description": "When it was written.",
             "format": "date-time",
@@ -11460,9 +13153,51 @@
             "title": "Author",
             "type": "string"
           },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note's id (what a reply names).",
+            "title": "Id"
+          },
+          "mentions": {
+            "description": "The models this note asked with `@` (a choice, never searched from the text).",
+            "items": {
+              "$ref": "#/components/schemas/Mention"
+            },
+            "title": "Mentions",
+            "type": "array"
+          },
           "note_kind": {
             "$ref": "#/components/schemas/NoteKind",
             "description": "What kind of note it is."
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note this one replies to, when it is a reply (one level deep).",
+            "title": "Reply To"
+          },
+          "runs": {
+            "description": "The answer runs for this note's mentions (66.2).",
+            "items": {
+              "$ref": "#/components/schemas/MentionRunInfo"
+            },
+            "title": "Runs",
+            "type": "array"
           },
           "text": {
             "description": "What it says, as markdown.",
@@ -12557,6 +14292,17 @@
         "additionalProperties": false,
         "description": "A project's progress (27.10): its burn-up, its pace, its forecast, its features, its\nmodels and the tasks merged lately.",
         "properties": {
+          "day": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DayProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tasks merged on the day asked for (None when no day was asked for)."
+          },
           "estimate_ratio": {
             "default": 0.0,
             "description": "The median of actual \u00f7 estimated over them (how far the estimates are off).",
@@ -12635,6 +14381,25 @@
         "additionalProperties": false,
         "description": "Asking for a project's progress.",
         "properties": {
+          "all": {
+            "default": false,
+            "description": "Start the series at the earliest task day, not thirty days before now (ignores `since`).",
+            "title": "All",
+            "type": "boolean"
+          },
+          "day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The day whose merged tasks to list (None: none).",
+            "title": "Day"
+          },
           "project": {
             "$ref": "#/components/schemas/Name",
             "description": "The project."
@@ -12649,7 +14414,7 @@
                 "type": "null"
               }
             ],
-            "description": "The day the series starts (None: thirty days before now).",
+            "description": "The day the series starts (None: thirty days before now; ignored when `all` is true).",
             "title": "Since"
           }
         },
@@ -12669,11 +14434,54 @@
             "title": "Auto Merge",
             "type": "boolean"
           },
+          "containerfile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A Containerfile path in the repo, for its guards that run in a container.",
+            "title": "Containerfile"
+          },
           "description": {
             "default": "",
             "description": "What it is, in a line or two.",
             "title": "Description",
             "type": "string"
+          },
+          "guard_files": {
+            "description": "Files whose change means a branch changes its own guards.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Guard Files",
+            "type": "array"
+          },
+          "guards": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Guard"
+            },
+            "description": "Guards for all its repos; a repo's guard of the same name replaces it.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "title": "Guards",
+            "type": "object"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The container image for its guards that run in a container.",
+            "title": "Image"
           },
           "merge": {
             "$ref": "#/components/schemas/MergePolicy",
@@ -12723,6 +14531,22 @@
             "description": "The ground rules, as markdown, given to every agent on this project.",
             "title": "Rules",
             "type": "string"
+          },
+          "run_in": {
+            "anyOf": [
+              {
+                "enum": [
+                  "host",
+                  "container"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where its guards run by default: the host or a container (None: the host).",
+            "title": "Run In"
           },
           "stack": {
             "default": false,
@@ -13018,6 +14842,18 @@
             "title": "Head Sha",
             "type": "string"
           },
+          "head_unverified": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why GitHub does not show the commit at its head as verified (None: verified, not said,\nor unsigned).",
+            "title": "Head Unverified"
+          },
           "html_url": {
             "description": "Its page on GitHub.",
             "title": "Html Url",
@@ -13237,6 +15073,12 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "unverified": {
+            "default": "",
+            "description": "Why GitHub does not show its head as verified (empty: verified, not said, or unsigned).",
+            "title": "Unverified",
+            "type": "string"
           }
         },
         "title": "PullState",
@@ -13249,6 +15091,87 @@
           "all"
         ],
         "type": "string"
+      },
+      "PushGuard": {
+        "additionalProperties": false,
+        "description": "One guard of a task's last push, as its page shows it.",
+        "properties": {
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its exit code, when it ran to one.",
+            "title": "Exit Code"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "Its name."
+          },
+          "output": {
+            "default": "",
+            "description": "The end of what it printed, for a guard that failed or was stopped.",
+            "title": "Output",
+            "type": "string"
+          },
+          "required": {
+            "default": true,
+            "description": "Whether its failure stopped the push.",
+            "title": "Required",
+            "type": "boolean"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long it took.",
+            "title": "Seconds"
+          },
+          "state": {
+            "default": "",
+            "description": "What became of it: passed, failed, stopped, left_out or not_run.",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "description": "What it is called.",
+            "title": "Title",
+            "type": "string"
+          },
+          "used_again": {
+            "default": false,
+            "description": "Whether a result from an earlier push was used again.",
+            "title": "Used Again",
+            "type": "boolean"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it ended as it did.",
+            "title": "Why"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PushGuard",
+        "type": "object"
       },
       "PushRequest": {
         "additionalProperties": false,
@@ -13901,6 +15824,43 @@
         "title": "RegexStep",
         "type": "object"
       },
+      "RemoveGuardRequest": {
+        "additionalProperties": false,
+        "description": "Remove one guard of a project or a repo (62.4).",
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The guard's name."
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its project's name (None: the only one, while udl has one)."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo whose guard to remove (None: the project's own guard)."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "RemoveGuardRequest",
+        "type": "object"
+      },
       "RemoveLinkRequest": {
         "additionalProperties": false,
         "description": "Unlinking something from what it hangs on.",
@@ -14072,29 +16032,17 @@
             "title": "Checkouts",
             "type": "object"
           },
-          "checks": {
-            "additionalProperties": {
-              "items": {
-                "minLength": 1,
+          "containerfile": {
+            "anyOf": [
+              {
                 "type": "string"
               },
-              "type": "array"
-            },
-            "description": "Named checks beside the gate (63.2): name \u2192 argv (e.g. {\"e2e\": [\"make\", \"e2e\"]});\n`gate` is refused: it is the repo's own gate.",
-            "propertyNames": {
-              "$ref": "#/components/schemas/Name"
-            },
-            "title": "Checks",
-            "type": "object"
-          },
-          "gate": {
-            "description": "The argv that is its gate (e.g. [\"make\", \"check\"]), run before a push.",
-            "items": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "title": "Gate",
-            "type": "array"
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A Containerfile path in the repo, for its guards that run in a container.",
+            "title": "Containerfile"
           },
           "gate_cleanup": {
             "anyOf": [
@@ -14118,6 +16066,37 @@
             "title": "Github",
             "type": "string"
           },
+          "guards": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Guard"
+                },
+                {
+                  "const": "off",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Its guards (62.4): name \u2192 Guard, or off; the old `gate` and `checks` are read as guards.",
+            "propertyNames": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "title": "Guards",
+            "type": "object"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The container image for its guards that run in a container.",
+            "title": "Image"
+          },
           "name": {
             "$ref": "#/components/schemas/Name",
             "description": "What the repo is called within the project (unique with its project)."
@@ -14125,6 +16104,34 @@
           "project": {
             "$ref": "#/components/schemas/Name",
             "description": "The project it belongs to."
+          },
+          "run_in": {
+            "anyOf": [
+              {
+                "enum": [
+                  "host",
+                  "container"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where its guards run by default: the host or a container (None: the project's, else host).",
+            "title": "Run In"
+          },
+          "sign_commits": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether udl signs the commits it pushes (None: as soon as its account has a signing key).",
+            "title": "Sign Commits"
           },
           "tests": {
             "additionalProperties": {
@@ -14352,6 +16359,23 @@
           }
         },
         "title": "RetryFetchRequestBody",
+        "type": "object"
+      },
+      "RetryMentionRequest": {
+        "additionalProperties": false,
+        "description": "Trying a failed or stopped mention again (66.2).",
+        "properties": {
+          "run": {
+            "description": "The run to try again.",
+            "format": "uuid",
+            "title": "Run",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "RetryMentionRequest",
         "type": "object"
       },
       "ReviewCommentInfo": {
@@ -14584,6 +16608,182 @@
         ],
         "title": "Role",
         "type": "string"
+      },
+      "RoleBindingList": {
+        "additionalProperties": false,
+        "description": "Role bindings, filtered as asked.",
+        "properties": {
+          "bindings": {
+            "description": "The bindings, by subject and role.",
+            "items": {
+              "$ref": "#/components/schemas/RoleBindingSummary"
+            },
+            "title": "Bindings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bindings"
+        ],
+        "title": "RoleBindingList",
+        "type": "object"
+      },
+      "RoleBindingRemoved": {
+        "additionalProperties": false,
+        "description": "Whether a role binding was removed.",
+        "properties": {
+          "removed": {
+            "description": "True when the binding existed and was removed.",
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "RoleBindingRemoved",
+        "type": "object"
+      },
+      "RoleBindingSummary": {
+        "additionalProperties": false,
+        "description": "A role given to a person, agent or group in a workspace.",
+        "properties": {
+          "created_by": {
+            "default": "",
+            "description": "Who made the binding.",
+            "title": "Created By",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the binding stops giving anything.",
+            "title": "Expires At"
+          },
+          "id": {
+            "description": "The binding's id.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "resource": {
+            "description": "Where the role applies (workspace, or e.g. project:udl).",
+            "title": "Resource",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/RoleName",
+            "description": "The role given."
+          },
+          "subject": {
+            "$ref": "#/components/schemas/RoleSubject",
+            "description": "Who it is for: user:, agent: or group:."
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceName",
+            "description": "The workspace it is in."
+          }
+        },
+        "required": [
+          "id",
+          "workspace",
+          "subject",
+          "role",
+          "resource"
+        ],
+        "title": "RoleBindingSummary",
+        "type": "object"
+      },
+      "RoleDeleted": {
+        "additionalProperties": false,
+        "description": "Whether a role was deleted.",
+        "properties": {
+          "deleted": {
+            "description": "True when the role existed and was deleted.",
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "RoleDeleted",
+        "type": "object"
+      },
+      "RoleList": {
+        "additionalProperties": false,
+        "description": "A workspace's roles: the built-in ones, then its own.",
+        "properties": {
+          "roles": {
+            "description": "The roles, built-in ones first.",
+            "items": {
+              "$ref": "#/components/schemas/RoleSummary"
+            },
+            "title": "Roles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "roles"
+        ],
+        "title": "RoleList",
+        "type": "object"
+      },
+      "RoleName": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+        "type": "string"
+      },
+      "RoleSubject": {
+        "pattern": "^(user|agent|group):\\S+$",
+        "type": "string"
+      },
+      "RoleSummary": {
+        "additionalProperties": false,
+        "description": "A role a workspace may give: one of udl's built-in ones, or its own.",
+        "properties": {
+          "built_in": {
+            "description": "Whether it is one of udl's built-in roles.",
+            "title": "Built In",
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "description": "What it is for.",
+            "title": "Description",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/RoleName",
+            "description": "The role's name."
+          },
+          "statements": {
+            "description": "What the role allows or denies.",
+            "items": {
+              "$ref": "#/components/schemas/Statement"
+            },
+            "title": "Statements",
+            "type": "array"
+          },
+          "title": {
+            "default": "",
+            "description": "Its title.",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "built_in"
+        ],
+        "title": "RoleSummary",
+        "type": "object"
       },
       "RunActionRequestBody": {
         "additionalProperties": false,
@@ -15672,6 +17872,14 @@
         "additionalProperties": false,
         "description": "A schedule.",
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "actions": {
             "description": "The actions it runs when it fires.",
             "items": {
@@ -16139,6 +18347,13 @@
             "title": "Chat",
             "type": "string"
           },
+          "draft": {
+            "default": "",
+            "description": "The comment draft as it is now (66.3).",
+            "maxLength": 2000,
+            "title": "Draft",
+            "type": "string"
+          },
           "text": {
             "description": "What to say (the turn's prompt).",
             "maxLength": 2000,
@@ -16240,6 +18455,70 @@
           "merged"
         ],
         "title": "SeriesPoint",
+        "type": "object"
+      },
+      "Service": {
+        "additionalProperties": false,
+        "description": "One helper service a container guard needs (62.6): a database or the like, on the job's\nown network, ready before the guard starts and gone with it.",
+        "properties": {
+          "args": {
+            "description": "More arguments for the server itself, after its image.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Args",
+            "type": "array"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Plain environment values for it; a name or value that looks like a secret is refused.",
+            "title": "Env",
+            "type": "object"
+          },
+          "image": {
+            "description": "Its image, by digest (`name@sha256:...`; a tag is looked up once and kept by digest).",
+            "title": "Image",
+            "type": "string"
+          },
+          "in_memory": {
+            "description": "Folders kept in memory (absolute paths, optionally path=size; no ':' or ',',\nat most 2 GiB each).",
+            "items": {
+              "type": "string"
+            },
+            "title": "In Memory",
+            "type": "array"
+          },
+          "memory": {
+            "default": 1073741824,
+            "description": "Its memory limit in bytes (1 GiB when nothing is said).",
+            "exclusiveMinimum": 0.0,
+            "title": "Memory",
+            "type": "integer"
+          },
+          "port": {
+            "description": "The port the service listens on inside the job's network.",
+            "exclusiveMinimum": 0.0,
+            "title": "Port",
+            "type": "integer"
+          },
+          "ready": {
+            "description": "A command run inside the service until it succeeds.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Ready",
+            "type": "array"
+          }
+        },
+        "required": [
+          "image",
+          "port",
+          "ready"
+        ],
+        "title": "Service",
         "type": "object"
       },
       "SessionEventShape": {
@@ -16700,6 +18979,53 @@
         "title": "SetAIProviderRequest",
         "type": "object"
       },
+      "SetAccessRuleRequest": {
+        "additionalProperties": false,
+        "description": "Add a statement for one person, agent or group.",
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the rule stops applying.",
+            "title": "Expires At"
+          },
+          "reason": {
+            "default": "",
+            "description": "Why it exists: required for a deny, and shown to the person it denies.",
+            "maxLength": 500,
+            "title": "Reason",
+            "type": "string",
+            "x-udl-ui": {
+              "label": "Reason"
+            }
+          },
+          "statement": {
+            "$ref": "#/components/schemas/Statement",
+            "description": "The statement to add."
+          },
+          "subject": {
+            "$ref": "#/components/schemas/RoleSubject",
+            "description": "Who it is for: `user:<handle>`, `agent:<name>` or `group:<name>`.",
+            "x-udl-ui": {
+              "label": "Subject",
+              "placeholder": "user:alice"
+            }
+          }
+        },
+        "required": [
+          "subject",
+          "statement"
+        ],
+        "title": "SetAccessRuleRequest",
+        "type": "object"
+      },
       "SetAccountRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -16806,6 +19132,14 @@
       "SetActionRequestBody": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "description": {
             "default": "",
             "description": "What it is for.",
@@ -16865,6 +19199,21 @@
         "additionalProperties": false,
         "description": "Creating or editing an agent: what is not given is kept, and a new one needs a title and\na runner. `manager` set to `\"\"` clears it (the agent reports to the humans).",
         "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The built-in or custom access roles it holds (57.4). Left out: kept (for a new agent,\nthe roles its `role` and `manages` give it); an empty list gives nothing.",
+            "title": "Access"
+          },
           "brief": {
             "anyOf": [
               {
@@ -17345,6 +19694,50 @@
         "title": "SetAutoMergeRequest",
         "type": "object"
       },
+      "SetChatAboutRequest": {
+        "additionalProperties": false,
+        "description": "Attaching a chat to an item (66.4): what it is about, as `task:<project>:<key>`.",
+        "properties": {
+          "chat": {
+            "description": "The chat.",
+            "format": "uuid",
+            "title": "Chat",
+            "type": "string"
+          },
+          "item": {
+            "default": "",
+            "description": "The item it is about (empty: detach it).",
+            "maxLength": 2000,
+            "title": "Item",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The note in the thread it was opened from, when one was.",
+            "title": "Note"
+          },
+          "quote": {
+            "default": "",
+            "description": "The quoted text, when it was opened from a selection.",
+            "maxLength": 2000,
+            "title": "Quote",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chat"
+        ],
+        "title": "SetChatAboutRequest",
+        "type": "object"
+      },
       "SetFeatureRequest": {
         "additionalProperties": false,
         "description": "Creating or editing a feature, by its key: what is not given is kept.\n\nA new feature needs a title.",
@@ -17421,6 +19814,94 @@
           "key"
         ],
         "title": "SetFeatureRequest",
+        "type": "object"
+      },
+      "SetGroupRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it is for.",
+            "title": "Description",
+            "x-udl-ui": {
+              "label": "Description"
+            }
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its title.",
+            "title": "Title",
+            "x-udl-ui": {
+              "label": "Title"
+            }
+          }
+        },
+        "title": "SetGroupRequestBody",
+        "type": "object"
+      },
+      "SetGuardRequest": {
+        "additionalProperties": false,
+        "description": "Set one guard of a project or a repo (62.4), leaving the others as they are.",
+        "properties": {
+          "guard": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Guard"
+              },
+              {
+                "const": "off",
+                "type": "string"
+              }
+            ],
+            "description": "The guard, or `off` to switch a project's guard off on this repo.",
+            "title": "Guard"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The guard's name."
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its project's name (None: the only one, while udl has one)."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repo whose guard to set (None: the project's own guard)."
+          }
+        },
+        "required": [
+          "name",
+          "guard"
+        ],
+        "title": "SetGuardRequest",
         "type": "object"
       },
       "SetHostRequest": {
@@ -17842,9 +20323,62 @@
         "title": "SetRepoRequest",
         "type": "object"
       },
+      "SetRoleRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it is for.",
+            "title": "Description",
+            "x-udl-ui": {
+              "label": "Description"
+            }
+          },
+          "statements": {
+            "description": "What the role allows or denies (at most 50 statements).",
+            "items": {
+              "$ref": "#/components/schemas/Statement"
+            },
+            "title": "Statements",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its title.",
+            "title": "Title",
+            "x-udl-ui": {
+              "label": "Title"
+            }
+          }
+        },
+        "title": "SetRoleRequestBody",
+        "type": "object"
+      },
       "SetScheduleRequestBody": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "actions": {
             "anyOf": [
               {
@@ -17950,6 +20484,14 @@
       "SetSubscriptionRequestBody": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "accounts": {
             "anyOf": [
               {
@@ -18473,6 +21015,46 @@
         "title": "SignInResetLink",
         "type": "object"
       },
+      "SigningKey": {
+        "description": "The public half of an account's signing key, and the steps to put it on GitHub.",
+        "properties": {
+          "made_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Made At"
+          },
+          "public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Key"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "title": "SigningKey",
+        "type": "object"
+      },
       "Site": {
         "description": "A website, identified by its key: the registrable domain (eTLD+1), e.g. `example.co.uk`.",
         "properties": {
@@ -18809,11 +21391,29 @@
         "additionalProperties": false,
         "description": "Starting a chat with the caller's own harness (27.11): their runner, their folder, their\nmodel \u2014 and `manual` permissions, so the harness may ask before it acts.",
         "properties": {
+          "about": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatAbout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the chat belongs to (66.3): its item, note and quoted text."
+          },
           "directory": {
             "default": "",
-            "description": "The folder it works in (empty: the folder udl runs in).",
+            "description": "The folder it works in (empty: a harness gets an empty folder of its own).",
             "maxLength": 2000,
             "title": "Directory",
+            "type": "string"
+          },
+          "draft": {
+            "default": "",
+            "description": "The comment draft this turn is given (66.3).",
+            "maxLength": 2000,
+            "title": "Draft",
             "type": "string"
           },
           "host": {
@@ -18830,9 +21430,22 @@
             "title": "Model",
             "type": "string"
           },
+          "provider": {
+            "default": "",
+            "description": "The AI provider to use instead of a harness (66.3).",
+            "title": "Provider",
+            "type": "string"
+          },
           "runner": {
-            "$ref": "#/components/schemas/Name",
-            "description": "The harness (`claude-code`)."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The harness (`claude-code`); none when a provider is named."
           },
           "text": {
             "default": "",
@@ -18849,9 +21462,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "runner"
-        ],
         "title": "StartChatRequest",
         "type": "object"
       },
@@ -18902,6 +21512,43 @@
           "cancelled"
         ],
         "type": "string"
+      },
+      "Statement": {
+        "additionalProperties": false,
+        "description": "One permission statement: an allow or a deny of permissions on resources.",
+        "properties": {
+          "effect": {
+            "enum": [
+              "allow",
+              "deny"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Permissions",
+            "type": "array"
+          },
+          "resources": {
+            "default": [
+              "*"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Resources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "effect",
+          "permissions"
+        ],
+        "title": "Statement",
+        "type": "object"
       },
       "Step": {
         "oneOf": [
@@ -18997,6 +21644,23 @@
           "job"
         ],
         "title": "StopGateRequest",
+        "type": "object"
+      },
+      "StopMentionRequest": {
+        "additionalProperties": false,
+        "description": "Stopping a mention's answer (66.2).",
+        "properties": {
+          "run": {
+            "description": "The run to stop.",
+            "format": "uuid",
+            "title": "Run",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "StopMentionRequest",
         "type": "object"
       },
       "StopSessionRequest": {
@@ -19208,6 +21872,14 @@
         "additionalProperties": false,
         "description": "A subscription.",
         "properties": {
+          "access": {
+            "description": "The access roles its runs hold (57.4).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Access",
+            "type": "array"
+          },
           "accounts": {
             "anyOf": [
               {
@@ -20052,6 +22724,17 @@
               }
             ],
             "description": "The feature it is part of."
+          },
+          "last_push": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LastPush"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its newest push job and its guards (None: it has not pushed yet)."
           },
           "links": {
             "description": "What points at it.",
@@ -20994,7 +23677,7 @@
       },
       "WaitingLine": {
         "additionalProperties": false,
-        "description": "One thing that waits on the person, in a workspace (45.17): a question asked of people,\nan action due, or a pull ready to merge.",
+        "description": "One thing that waits on the person, in a workspace (45.17): a question asked of people,\nan action due, a pull ready to merge, or an unseen answer to a mention (66.2).",
         "properties": {
           "blocking": {
             "default": false,
@@ -21010,14 +23693,26 @@
             "type": "string"
           },
           "kind": {
-            "description": "Which list it is from: an open question, a To action item, or a pull Ready to merge.",
+            "description": "Which list it is from: an open question, a To action item, a pull Ready to merge, or an\nunseen mention answer.",
             "enum": [
               "question",
               "action",
-              "merge"
+              "merge",
+              "answer"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "owner_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OwnerKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What an answered mention's item is (66.2): a task, feature, question or action."
           },
           "project": {
             "$ref": "#/components/schemas/Name",
@@ -21492,6 +24187,10 @@
             "type": "null"
           }
         ]
+      },
+      "_GroupMemberInput": {
+        "pattern": "^(user|agent|group):\\S+$",
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -23091,6 +25790,365 @@
           }
         ],
         "summary": "Delete an AI provider, and forget the key udl kept for it. The chats and agents that",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/bindings": {
+      "delete": {
+        "description": "Take away a role binding.",
+        "operationId": "unbind_role",
+        "parameters": [
+          {
+            "description": "Who it was for.",
+            "in": "query",
+            "name": "subject",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RoleSubject",
+              "description": "Who it was for."
+            }
+          },
+          {
+            "description": "The role given.",
+            "in": "query",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RoleName",
+              "description": "The role given."
+            }
+          },
+          {
+            "description": "Where it applied.",
+            "in": "query",
+            "name": "resource",
+            "required": false,
+            "schema": {
+              "default": "workspace",
+              "description": "Where it applied.",
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Resource",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleBindingRemoved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Take away a role binding.",
+        "tags": [
+          "udl"
+        ]
+      },
+      "get": {
+        "description": "List role bindings, filtered by subject, role or resource.",
+        "operationId": "list_bindings",
+        "parameters": [
+          {
+            "description": "Only this subject's bindings.",
+            "in": "query",
+            "name": "subject",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RoleSubject"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this subject's bindings.",
+              "title": "Subject"
+            }
+          },
+          {
+            "description": "Only bindings of this role.",
+            "in": "query",
+            "name": "role",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RoleName"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only bindings of this role.",
+              "title": "Role"
+            }
+          },
+          {
+            "description": "Only bindings on this resource.",
+            "in": "query",
+            "name": "resource",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only bindings on this resource.",
+              "title": "Resource"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleBindingList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List role bindings, filtered by subject, role or resource.",
+        "tags": [
+          "udl"
+        ]
+      },
+      "post": {
+        "description": "Give a person, agent or group a role, limited to a resource and optionally expiring.",
+        "operationId": "bind_role",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleBindingSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Give a person, agent or group a role, limited to a resource and optionally expiring.",
         "tags": [
           "udl"
         ]
@@ -25770,6 +28828,620 @@
           }
         ],
         "summary": "Fetch a fetch's URLs that failed, were cancelled or were interrupted (or only",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/groups": {
+      "get": {
+        "description": "List a workspace's groups, with their members.",
+        "operationId": "list_groups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List a workspace's groups, with their members.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/groups/{name}": {
+      "delete": {
+        "description": "Delete a group and its memberships; with `force`, also the role bindings naming it.",
+        "operationId": "delete_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          },
+          {
+            "description": "Also remove the role bindings that name the group.",
+            "in": "query",
+            "name": "force",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Also remove the role bindings that name the group.",
+              "title": "Force",
+              "type": "boolean",
+              "x-udl-ui": {
+                "label": "Force",
+                "widget": "switch"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete a group and its memberships; with `force`, also the role bindings naming it.",
+        "tags": [
+          "udl"
+        ]
+      },
+      "get": {
+        "description": "Show a group and its members.",
+        "operationId": "get_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Show a group and its members.",
+        "tags": [
+          "udl"
+        ]
+      },
+      "put": {
+        "description": "Create a group, or change its title and description.",
+        "operationId": "set_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetGroupRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Create a group, or change its title and description.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/groups/{name}/members": {
+      "post": {
+        "description": "Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group.",
+        "operationId": "add_to_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddToGroupRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMember"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Add a person (`user:<handle>`) or agent (`agent:<name>`) to a group.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/groups/{name}/members/{member}": {
+      "delete": {
+        "description": "Remove a person or agent from a group.",
+        "operationId": "remove_from_group",
+        "parameters": [
+          {
+            "description": "The group's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/GroupName",
+              "description": "The group's name."
+            }
+          },
+          {
+            "description": "The member to remove: `user:<handle>` or `agent:<name>`.",
+            "in": "path",
+            "name": "member",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/_GroupMemberInput",
+              "description": "The member to remove: `user:<handle>` or `agent:<name>`."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMemberRemoved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Remove a person or agent from a group.",
         "tags": [
           "udl"
         ]
@@ -30092,6 +33764,103 @@
         ]
       }
     },
+    "/integrations/github/installations": {
+      "post": {
+        "description": "The repositories the GitHub App may use (after choosing them on GitHub).",
+        "operationId": "github_installations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubInstallationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubInstallations"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The repositories the GitHub App may use (after choosing them on GitHub).",
+        "tags": [
+          "github"
+        ]
+      }
+    },
     "/integrations/github/list_pulls": {
       "post": {
         "description": "List a repository's pull requests, a page at a time: open ones by default, most\nrecently updated first.",
@@ -30184,6 +33953,103 @@
           }
         ],
         "summary": "List a repository's pull requests, a page at a time: open ones by default, most",
+        "tags": [
+          "github"
+        ]
+      }
+    },
+    "/integrations/github/make_signing_key": {
+      "post": {
+        "description": "Make a signing key for the account, or replace the one it has.",
+        "operationId": "github_make_signing_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubMakeSigningKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKey"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Make a signing key for the account, or replace the one it has.",
         "tags": [
           "github"
         ]
@@ -30383,6 +34249,103 @@
         ]
       }
     },
+    "/integrations/github/remove_signing_key": {
+      "post": {
+        "description": "Remove the account's signing key from udl.",
+        "operationId": "github_remove_signing_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubRemoveSigningKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKey"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Remove the account's signing key from udl.",
+        "tags": [
+          "github"
+        ]
+      }
+    },
     "/integrations/github/rerun_checks": {
       "post": {
         "description": "Run again the failed jobs of a pull request's head: one Actions run per check that\nfailed (nothing when they all passed).",
@@ -30475,6 +34438,103 @@
           }
         ],
         "summary": "Run again the failed jobs of a pull request's head: one Actions run per check that",
+        "tags": [
+          "github"
+        ]
+      }
+    },
+    "/integrations/github/signing_key": {
+      "post": {
+        "description": "The public half of the account's signing key, if it has one.",
+        "operationId": "github_signing_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubSigningKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKey"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The public half of the account's signing key, if it has one.",
         "tags": [
           "github"
         ]
@@ -30734,7 +34794,7 @@
     },
     "/plugins/orch/add_note": {
       "post": {
-        "description": "Write a note on a feature or a task (appended: a correction is another note), as\nwhoever is calling: an agent's note is the agent's, and a system note is udl's own.",
+        "description": "Write a note on a feature or a task (appended: a correction is another note), as\nwhoever is calling: an agent's note is the agent's, and a system note is udl's own.\n`reply_to` is another note of the same owner, and `mentions` are model names from\n`list_mentionable` (a mention this person cannot use is refused before the note is\nwritten).",
         "operationId": "orch_add_note",
         "requestBody": {
           "content": {
@@ -31212,6 +35272,103 @@
           }
         ],
         "summary": "Say that only a person can do this (28.1): `orch_ask`, blocking.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/chat_about": {
+      "post": {
+        "description": "Attach a chat to an item (a task, feature or question), or detach it with an empty\nitem. What it is about is then given to every turn.",
+        "operationId": "orch_chat_about",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetChatAboutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Attach a chat to an item (a task, feature or question), or detach it with an empty",
         "tags": [
           "orch"
         ]
@@ -31988,6 +36145,103 @@
           }
         ],
         "summary": "End a chat: its harness's session ends, and a turn it was in is ended with it.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/check_guard_image": {
+      "post": {
+        "description": "Ask the engine whether the guard's tag points at a newer image than it kept.",
+        "operationId": "orch_check_guard_image",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckGuardImageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardImageCheck"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Ask the engine whether the guard's tag points at a newer image than it kept.",
         "tags": [
           "orch"
         ]
@@ -34515,6 +38769,200 @@
         ]
       }
     },
+    "/plugins/orch/list_guards": {
+      "post": {
+        "description": "List a project's own guards, or a repo's guards (name -> Guard, or off).",
+        "operationId": "orch_list_guards",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListGuardsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Guards"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List a project's own guards, or a repo's guards (name -> Guard, or off).",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/list_mentionable": {
+      "post": {
+        "description": "The models this person can use here, from the installed harnesses and AI providers:\neach with a short name, where it runs and whether it costs money per use. A name that\ntwo hosts or providers share is told apart by the host (or provider) in it.",
+        "operationId": "orch_list_mentionable",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListMentionableRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MentionableList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "The models this person can use here, from the installed harnesses and AI providers:",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/list_projects": {
       "post": {
         "description": "Every project udl knows, by name (a guest sees only the projects they are in).",
@@ -36318,6 +40766,103 @@
         ]
       }
     },
+    "/plugins/orch/remove_guard": {
+      "post": {
+        "description": "Remove one guard of a project or a repo; removing one that is not there is no error.",
+        "operationId": "orch_remove_guard",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveGuardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Remove one guard of a project or a repo; removing one that is not there is no error.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/remove_link": {
       "post": {
         "description": "Unlink something from what it hangs on (canonicalised again, so any form of the URL\nfinds the one stored).",
@@ -36701,6 +41246,103 @@
           }
         ],
         "summary": "Resume an agent: what it has queued is dispatched again.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/retry_mention": {
+      "post": {
+        "description": "Put a failed or stopped mention run back in the queue.",
+        "operationId": "orch_retry_mention",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryMentionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MentionRunInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Put a failed or stopped mention run back in the queue.",
         "tags": [
           "orch"
         ]
@@ -38161,6 +42803,103 @@
         ]
       }
     },
+    "/plugins/orch/set_guard": {
+      "post": {
+        "description": "Set one guard of a project or a repo, leaving all the other guards as they are.",
+        "operationId": "orch_set_guard",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetGuardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Guards"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Set one guard of a project or a repo, leaving all the other guards as they are.",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
     "/plugins/orch/set_project": {
       "post": {
         "description": "Create or edit a project, by its name: what is not given is kept (and a new one needs\na title).",
@@ -38641,6 +43380,103 @@
           }
         ],
         "summary": "Stop a waiting or running gate job (63.1).",
+        "tags": [
+          "orch"
+        ]
+      }
+    },
+    "/plugins/orch/stop_mention": {
+      "post": {
+        "description": "Stop a mention's answer: it is marked stopped and its token stops working.",
+        "operationId": "orch_stop_mention",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopMentionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MentionRunInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Stop a mention's answer: it is marked stopped and its token stops working.",
         "tags": [
           "orch"
         ]
@@ -39133,7 +43969,7 @@
     },
     "/plugins/orch/waiting": {
       "post": {
-        "description": "What waits on the person in this workspace (45.17), across every project they may\nsee: the open questions to people, the actions due, and the pulls ready to merge, by\nthe inbox's own rule for `who=me`. It reads: nothing changes, and the reads do not grow\nwith the projects or tasks.",
+        "description": "What waits on the person in this workspace (45.17), across every project they may\nsee: the open questions to people, the actions due, and the pulls ready to merge, by\nthe inbox's own rule for `who=me`. It reads: nothing changes, and the reads do not grow\nwith the projects or tasks.\n\n(A merge line says \"ready\" only as far as udl knows: no pull is fetched here, so a pull\nthe inbox shows under \"coming\" \u2014 its checks still running \u2014 may still be listed here.)",
         "operationId": "orch_waiting",
         "responses": {
           "200": {
@@ -39420,6 +44256,487 @@
         "summary": "Find out which downloaders can download a URL, and what media they see, without",
         "tags": [
           "sites"
+        ]
+      }
+    },
+    "/roles": {
+      "get": {
+        "description": "List a workspace's roles: the built-in ones, then its own.",
+        "operationId": "list_roles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List a workspace's roles: the built-in ones, then its own.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/roles/{name}": {
+      "delete": {
+        "description": "Delete a workspace's own role (it must not be bound).",
+        "operationId": "delete_role",
+        "parameters": [
+          {
+            "description": "The role's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RoleName",
+              "description": "The role's name."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete a workspace's own role (it must not be bound).",
+        "tags": [
+          "udl"
+        ]
+      },
+      "put": {
+        "description": "Create a workspace's own role, or change its title, description and statements.",
+        "operationId": "set_role",
+        "parameters": [
+          {
+            "description": "The role's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RoleName",
+              "description": "The role's name."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetRoleRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Create a workspace's own role, or change its title, description and statements.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/rules": {
+      "put": {
+        "description": "Add a statement for one person, agent or group; a deny needs a reason.",
+        "operationId": "set_access_rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAccessRuleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessRuleSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Add a statement for one person, agent or group; a deny needs a reason.",
+        "tags": [
+          "udl"
+        ]
+      }
+    },
+    "/rules/{rule_id}": {
+      "delete": {
+        "description": "Delete an access rule.",
+        "operationId": "delete_access_rule",
+        "parameters": [
+          {
+            "description": "The rule's id.",
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "description": "The rule's id.",
+              "format": "uuid",
+              "title": "Rule Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessRuleDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorInfo"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete an access rule.",
+        "tags": [
+          "udl"
         ]
       }
     },

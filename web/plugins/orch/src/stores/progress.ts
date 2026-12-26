@@ -33,17 +33,21 @@ const WATCHED: readonly string[] = [
 	"orch.agent.limited",
 ];
 
+/** The days a named range starts before today (`all` asks udl for the earliest day). */
+const RANGE_DAYS: Readonly<Record<string, number>> = { "2w": 14, "6w": 42 };
+
 /**
- * A project's progress (29.11), read from `orch_progress` (27.10).
+ * A project's progress (29.11, 45.5), read from `orch_progress` (27.10).
  *
  * `project` is the one the page chose (the page's rule gives it: the address, the chosen one,
- * the only one, the first by name). `since` is the day the burn-up starts (`YYYY-MM-DD`), and
- * an empty one leaves udl's own thirty days. With no project yet, there is nothing to read.
+ * the only one, the first by name). `range` is `2w`, `6w` or `all`: the first two ask for a
+ * `since` day that many days back, and `all` asks udl to start at the earliest task day. With no
+ * project yet, there is nothing to read.
  */
 export function progressStore(
 	ctx: UIContext,
 	project: string,
-	since: string,
+	range: string,
 	start?: ProgressState,
 ): Loaded<ProgressState> {
 	const store = createStore<ProgressState>(
@@ -61,7 +65,14 @@ export function progressStore(
 		async () => {
 			// (The day is a date in the URL and an aware datetime to udl: `2026-11-13` is midnight
 			// UTC, which is what a request of `since` takes.)
-			const asked = since === "" ? { project } : { project, since: `${since}T00:00:00Z` };
+			const asked: Record<string, string | boolean> = { project };
+			if (range === "all") {
+				asked.all = true;
+			} else {
+				const days = RANGE_DAYS[range] ?? 42;
+				const since = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+				asked.since = `${since}T00:00:00Z`;
+			}
 			const report = project === "" ? undefined : await ctx.call("orch_progress", asked);
 			if (!stopped) {
 				store.setState({

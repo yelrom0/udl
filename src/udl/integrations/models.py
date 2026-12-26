@@ -130,6 +130,8 @@ class Connection(_Model):
     authorization_url: str | None = None
     """The page to open in a browser to finish connecting it (OAuth): its answer is waited for
     10 minutes. None: it is connected."""
+    manifest: JsonObject | None = None
+    """For a GitHub App account: the manifest the browser posts to authorization_url."""
 
 
 class ListAccountsRequest(_Model):
@@ -166,6 +168,8 @@ class Disconnected(Deleted):
     revoked: bool | None = None
     """Whether its credentials were given back to the service: None when there was nothing to
     give back (tokens the user gave are theirs to revoke), false when that failed."""
+    notice: str | None = None
+    """What to tell the person about what stays at the service (e.g. where to delete an app)."""
     subscriptions: list[str] = Field(default_factory=list[str])
     """The subscriptions that name it, which are kept: they get none of its events until an
     account of its name is connected again."""

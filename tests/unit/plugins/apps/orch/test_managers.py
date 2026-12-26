@@ -22,7 +22,6 @@ from udl.errors import ConfigError
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.agents import AgentRole, ManagerPowers
 from udl.plugins.apps.orch.managers import (
-    POWER_OPERATIONS,
     POWERS,
     in_subtree,
     managers_of,
@@ -60,7 +59,7 @@ async def agents(tmp_path: Path) -> AgentRecords:
 
 def test_the_four_powers_are_the_card_s() -> None:
     assert POWERS == ("assign", "answer", "review", "plan")
-    assert set(POWER_OPERATIONS) == set(POWERS)
+    assert set(POWERS) == {"assign", "answer", "review", "plan"}
 
 
 def test_no_power_switches_on_nothing() -> None:
@@ -69,7 +68,9 @@ def test_no_power_switches_on_nothing() -> None:
 
 
 def test_each_power_switches_on_its_operations() -> None:
-    assert switched_on(ManagerPowers(assign=True)) == POWER_OPERATIONS["assign"]
+    assert switched_on(ManagerPowers(assign=True)) == frozenset(
+        {"orch_assign", "orch_reorder_queue", "orch_suggest"}
+    )
     assert switched_on(ManagerPowers(answer=True)) == frozenset({"orch_answer"})
     assert switched_on(ManagerPowers(review=True)) == frozenset({"orch_review_task"})
     assert switched_on(ManagerPowers(plan=True)) == frozenset({"orch_set_task", "orch_split_task"})
@@ -77,7 +78,17 @@ def test_each_power_switches_on_its_operations() -> None:
 
 def test_all_four_switch_on_all_of_them() -> None:
     every = ManagerPowers(assign=True, answer=True, review=True, plan=True)
-    assert switched_on(every) == frozenset().union(*POWER_OPERATIONS.values())
+    assert switched_on(every) == frozenset(
+        {
+            "orch_assign",
+            "orch_reorder_queue",
+            "orch_suggest",
+            "orch_answer",
+            "orch_review_task",
+            "orch_set_task",
+            "orch_split_task",
+        }
+    )
 
 
 async def test_reports_are_the_agents_that_name_it(agents: AgentRecords) -> None:

@@ -362,7 +362,7 @@ async def _up_from(questions: QuestionRecords, agent: Agent | None) -> str:
         manager = await agents.agent(found.manager)
         if manager is None:
             break
-        if manager.role == "manager" and manager.manages.answer:
+        if manager.role == "manager" and manager.powers().answer:
             return manager.name
         found = manager
     return HUMANS

@@ -17,7 +17,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -26,6 +26,7 @@ from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from uuid import UUID, uuid4
+from weakref import WeakKeyDictionary
 
 # Package Imports
 from pydantic import BaseModel, SecretStr, ValidationError
@@ -35,7 +36,7 @@ from udl.automations.events import EventType
 from udl.clock import Clock
 from udl.core.contracts import PermissionService
 from udl.core.models import Deleted
-from udl.core.operations import CLISpec, Operation, OperationHints, UISpec
+from udl.core.operations import CLISpec, Operation, OperationHints, Touches, UISpec
 from udl.db.manager import DBManager
 from udl.db.models import JsonObject
 from udl.db.records import Name, Record, RecordQuery
@@ -51,6 +52,7 @@ from udl.errors import (
 )
 from udl.hosts import LOCAL, Host
 from udl.people import principals
+from udl.people.grants import ResourceFilter, readable_for
 from udl.people.permissions import project_statements
 from udl.people.policy import ANYWHERE, WORKSPACE, Statement, evaluate
 from udl.plugins.ai.base import AIProviderConnection, ProviderHealth
@@ -64,11 +66,11 @@ from udl.plugins.apps.base import (
 from udl.plugins.apps.orch import actions as acted
 from udl.plugins.apps.orch import agents as agents_shape
 from udl.plugins.apps.orch import gate_jobs as gates_jobs
+from udl.plugins.apps.orch import guard_plan, mentions, name_rewrite, names, transitions
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
 from udl.plugins.apps.orch import merge as merged
 from udl.plugins.apps.orch import model_activity as models_seen
-from udl.plugins.apps.orch import name_rewrite, names, transitions
 from udl.plugins.apps.orch import questions as asked
 from udl.plugins.apps.orch import queue as queues
 from udl.plugins.apps.orch import records as stored
@@ -85,6 +87,7 @@ from udl.plugins.apps.orch.agents import (
     GetAgentRequest,
     GetSessionRequest,
     ListAgentsRequest,
+    ManagerPowers,
     OpenTask,
     PauseAgentRequest,
     ResumeAgentRequest,
@@ -101,6 +104,7 @@ from udl.plugins.apps.orch.agents import (
 )
 from udl.plugins.apps.orch.chat import (
     AskPermissionRequest,
+    ChatAbout,
     ChatInfo,
     ChatList,
     Chats,
@@ -110,6 +114,7 @@ from udl.plugins.apps.orch.chat import (
     PermissionAnswer,
     PermissionRequest,
     SendChatRequest,
+    SetChatAboutRequest,
     StartChatRequest,
     StopChatRequest,
 )
@@ -124,13 +129,19 @@ from udl.plugins.apps.orch.events import (
     GATE_STARTED,
     HOST_HEALTHY,
     HOST_UNHEALTHY,
+    MENTION_CHANGED,
     MODEL_SWITCHED,
+    NOTE_ADDED,
     QUESTION_ANSWERED,
     QUESTION_ASKED,
     TASK_BLOCKED,
     TASK_CHANGED,
     AgentChanged,
+    NoteAdded,
 )
+from udl.plugins.apps.orch.fallback import is_free
+from udl.plugins.apps.orch.guard_defaults import guards_for
+from udl.plugins.apps.orch.guard_runs import GuardState
 from udl.plugins.apps.orch.importer import (
     PLAN_KEY,
     ParsedPlan,
@@ -171,6 +182,7 @@ from udl.plugins.apps.orch.models import (
     AskRequest,
     AssignTaskRequest,
     BlockRequest,
+    CheckGuardImageRequest,
     CloseQuestionRequest,
     DeleteProjectRequest,
     DeleteRepoRequest,
@@ -198,6 +210,10 @@ from udl.plugins.apps.orch.models import (
     GetProjectRequest,
     GetQuestionRequest,
     GetTaskRequest,
+    Guard,
+    GuardImageCheck,
+    GuardLast,
+    Guards,
     HostHealth,
     HostHealthList,
     HostHealthRequest,
@@ -206,14 +222,23 @@ from udl.plugins.apps.orch.models import (
     ImportReport,
     Inbox,
     InboxRequest,
+    LastPush,
     Link,
     Links,
     ListActionsRequest,
     ListFeaturesRequest,
+    ListGuardsRequest,
+    ListMentionableRequest,
     ListProjectsRequest,
     ListQuestionsRequest,
     ListTasksRequest,
     ManagerVerdict,
+    Mention,
+    Mentionable,
+    MentionableList,
+    MentionAnswer,
+    MentionRunInfo,
+    MentionState,
     Merged,
     MergeList,
     MergeListRequest,
@@ -249,6 +274,7 @@ from udl.plugins.apps.orch.models import (
     PromotionRequest,
     PrStatusRequest,
     PullReader,
+    PushGuard,
     PushRequest,
     PushResult,
     Question,
@@ -259,10 +285,12 @@ from udl.plugins.apps.orch.models import (
     Readiness,
     ReadinessRequest,
     ReadyRequest,
+    RemoveGuardRequest,
     RemoveLinkRequest,
     ReorderQueueRequest,
     ReplyRequest,
     Repo,
+    RetryMentionRequest,
     Reviewed,
     ReviewRequest,
     RunChecksRequest,
@@ -271,12 +299,14 @@ from udl.plugins.apps.orch.models import (
     SetActionRequest,
     SetAutoMergeRequest,
     SetFeatureRequest,
+    SetGuardRequest,
     SetProjectRequest,
     SetRepoRequest,
     SetTaskRequest,
     Size,
     SplitTaskRequest,
     StopGateRequest,
+    StopMentionRequest,
     StopTestRequest,
     Suggestions,
     SuggestRequest,
@@ -291,6 +321,7 @@ from udl.plugins.apps.orch.models import (
     WaitingRequest,
     agent_line,
     as_shape,
+    default_repo_guards,
 )
 from udl.plugins.apps.orch.readiness import TASK_READY, Pull, TaskReady
 from udl.plugins.apps.orch.readiness import readiness as assess
@@ -358,11 +389,19 @@ if TYPE_CHECKING:
 __all__ = ["EventEmission", "Orch", "OrchContext", "Stopping", "Subscription"]
 
 log = logging.getLogger(__name__)
+_DROP_TASKS: set[asyncio.Task[None]] = set()
+
+
+def _drop_done(task: asyncio.Task[None]) -> None:
+    _DROP_TASKS.discard(task)
+
 
 _PROJECTS: Final = ("orch", "projects")
 """The CLI group the projects' commands are under (`udl orch projects`)."""
 _REPOS: Final = ("orch", "repos")
 """The CLI group the repos' commands are under (`udl orch repos`)."""
+_GUARDS: Final = ("orch", "guards")
+"""The CLI group the guards' commands are under (`udl orch guards`)."""
 _FEATURES: Final = ("orch", "features")
 """The CLI group the features' commands are under (`udl orch features`)."""
 _TASKS: Final = ("orch", "tasks")
@@ -535,6 +574,55 @@ _CHATS: tuple[str, ...] = ("orch", "chats")
 _RUNNERS: tuple[str, ...] = ("orch", "runners")
 """The CLI words a harness's operations live under: `udl orch runners [install]`."""
 
+_AGENT_WORK_OPS: frozenset[str] = frozenset(
+    {
+        "my_task",
+        "get_task",
+        "get_feature",
+        "list_tasks",
+        "add_note",
+        "add_link",
+        "ask",
+        "block",
+        "reply",
+        "list_questions",
+        "get_question",
+        "push",
+        "run_checks",
+        "run_test",
+        "pr_status",
+        "gates",
+        "get_gate",
+        "stop_gate",
+        "list_tests",
+        "stop_test",
+        "ready",
+        "merge",
+    }
+)
+_AGENT_SUPERVISE_OPS: frozenset[str] = _AGENT_WORK_OPS | frozenset({"escalate", "close_question"})
+_AGENT_POWER_OPS: dict[str, frozenset[str]] = {
+    "orch.assigns": frozenset({"assign", "reorder_queue", "suggest"}),
+    "orch.answers": frozenset({"answer"}),
+    "orch.review": frozenset({"review_task"}),
+    "orch.plan": frozenset({"set_task", "split_task"}),
+}
+
+
+def _narrow_for(op: Operation) -> str | None:
+    """The agent role permission an operation also allows (57.4), matching the old role table."""
+    if op.name in _AGENT_WORK_OPS:
+        return "orch.work"
+    if op.name in _AGENT_SUPERVISE_OPS:
+        return "orch.supervise"
+    for permission, power_names in _AGENT_POWER_OPS.items():
+        if op.name in power_names:
+            return permission
+    if not op.hints.admin:
+        return "orch.review_all"
+    return None
+
+
 __all__ = ["Orch"]
 
 
@@ -576,12 +664,18 @@ class _Visibility:
     full: bool
     statements: tuple[Statement, ...]
     projects: frozenset[str]
+    read_filter: ResourceFilter | None = None
 
     def reads(self, project: str) -> bool:
         """Whether the caller may read `project` (`orch.read`)."""
+        return self.full or project in self.projects
+
+    def reads_task(self, task: stored.Task) -> bool:
+        """Whether the caller may read `task` itself (not only its project)."""
         return (
             self.full
-            or evaluate(self.statements, "orch.read", f"project:{escape_glob(project)}").allowed
+            or self.read_filter is None
+            or self.read_filter.allows(_task_resource_of(task))
         )
 
 
@@ -602,16 +696,15 @@ async def _visibility_for(
         db=service.db,
         registry=service.registry,
     )
-    if evaluate(statements, "orch.read", WORKSPACE).allowed:
+    from udl.people.permissions import evaluate_read
+
+    if evaluate_read(statements, WORKSPACE).allowed:
         return _Visibility(True, statements, frozenset())
     if projects is None:
         projects = await stored.ProjectRecords(AppRecords(service.db)).projects()
-    visible = frozenset(
-        one.name
-        for one in projects
-        if evaluate(statements, "orch.read", f"project:{escape_glob(one.name)}").allowed
-    )
-    return _Visibility(False, statements, visible)
+    read_filter = ResourceFilter(statements, "orch.read")
+    visible = frozenset(one.name for one in projects if read_filter.may_see(f"project:{one.name}"))
+    return _Visibility(False, statements, visible, read_filter)
 
 
 def _session_task_shown(
@@ -763,6 +856,7 @@ def _redact_agent_list(
     visible: set[str],
     statements: Sequence[Statement],
     session_projects: dict[str, str],
+    read_filter: ResourceFilter | None = None,
 ) -> list[AgentInfo]:
     """The agents list for a caller without `orch.read` on the workspace: only their projects'
     queues and reports, sessions only where they hold `sessions.read`, and an agent without its
@@ -772,16 +866,20 @@ def _redact_agent_list(
     for one in items:
         session = one.session
         project = session_projects.get(one.agent.name, "")
-        if session is not None and not (
-            project
-            and evaluate(statements, "sessions.read", f"project:{escape_glob(project)}").allowed
-        ):
+        sessions_filter = (
+            read_filter
+            if read_filter is not None and read_filter.permission == "sessions.read"
+            else ResourceFilter(statements, "sessions.read")
+        )
+        if session is not None and not (project and sessions_filter.may_see(f"project:{project}")):
             session = None
         projects = (
             [
                 name
                 for name in one.agent.projects
-                if evaluate(statements, "orch.read", f"project:{escape_glob(name)}").allowed
+                if (read_filter or ResourceFilter(statements, "orch.read")).may_see(
+                    f"project:{name}"
+                )
             ]
             if one.agent.projects
             else sorted(visible)
@@ -803,11 +901,9 @@ def _redact_agent_list(
                         entry
                         for entry in one.queue
                         if entry.project
-                        and evaluate(
-                            statements,
-                            "orch.read",
-                            f"project:{escape_glob(entry.project)}",
-                        ).allowed
+                        and (read_filter or ResourceFilter(statements, "orch.read")).may_see(
+                            f"project:{entry.project}"
+                        )
                     ],
                     "open": [
                         task
@@ -826,18 +922,22 @@ def _redact_agent_list(
     return kept
 
 
-async def _project_resource(service: PermissionService, request: BaseModel) -> str:
-    """A request with a `project` field: that project; left empty, the caller's only project;
-    else the workspace."""
-    project = getattr(request, "project", None)
+async def _resolve_project(service: PermissionService, project: object) -> str | None:
+    """The project named by a request, or the caller's only visible project; None when there is
+    no single one."""
     if isinstance(project, str) and project:
-        return f"project:{project}"
+        return project
     projects = await _visible_projects_for(
         service, await AppRecords(service.db).list(stored.Project, RecordQuery())
     )
-    if len(projects) == 1:
-        return f"project:{projects[0].name}"
-    return WORKSPACE
+    return projects[0].name if len(projects) == 1 else None
+
+
+async def _project_resource(service: PermissionService, request: BaseModel) -> str:
+    """A request with a `project` field: that project; left empty, the caller's only project;
+    else the workspace."""
+    name = await _resolve_project(service, getattr(request, "project", None))
+    return f"project:{name}" if name else WORKSPACE
 
 
 async def _named_project_resource(service: PermissionService, request: BaseModel) -> str:
@@ -857,14 +957,346 @@ async def _set_project_resource(service: PermissionService, request: BaseModel) 
     return f"project:{name}" if found else WORKSPACE
 
 
-async def _session_resource(service: PermissionService, request: BaseModel) -> str:
-    """A session's own project, or the workspace when it has none (or is missing)."""
+async def _task_lookup(service: PermissionService, project: str, key: str) -> stored.Task | None:
+    found = await AppRecords(service.db).list(
+        stored.Task, RecordQuery(where={"project": project, "key": key}, limit=1)
+    )
+    return found[0] if found else None
+
+
+def _task_resource_of(task: stored.Task) -> str:
+    return f"feature:{task.project}/{task.feature}/{task.key}"
+
+
+def _feature_resource_of(project: str, key: str) -> str:
+    return f"feature:{project}/{key}"
+
+
+def _task_resource_or_project(
+    project: str, key: str | None, resources: dict[tuple[str, str], str]
+) -> str:
+    if key and (project, key) in resources:
+        return resources[(project, key)]
+    return f"project:{project}"
+
+
+def _link_resource(link: stored.Link, resources: dict[tuple[str, str], str]) -> str:
+    """What a link hangs on: its task's, feature's or else its project's resource."""
+    if link.owner_kind == OwnerKind.TASK:
+        return _task_resource_or_project(link.project, link.owner, resources)
+    if link.owner_kind == OwnerKind.FEATURE:
+        return _feature_resource_of(link.project, link.owner)
+    return f"project:{link.project}"
+
+
+async def _task_resource_for(service: PermissionService, project: object, key: object) -> str:
+    """A task's resource (`feature:<project>/<feature>/<task>`), or the project when the task is
+    missing (the operation then answers DoesNotExist), or the workspace when no project is known."""
+    name = await _resolve_project(service, project)
+    if not name:
+        return WORKSPACE
+    if isinstance(key, str) and key:
+        task = await _task_lookup(service, name, key)
+        if task is not None:
+            return _task_resource_of(task)
+    return f"project:{name}"
+
+
+async def _key_task_resource(service: PermissionService, request: BaseModel) -> str:
+    """A task named by the request's `key` field."""
+    return await _task_resource_for(
+        service, getattr(request, "project", None), getattr(request, "key", None)
+    )
+
+
+async def _field_task_resource(service: PermissionService, request: BaseModel) -> str:
+    """A task named by the request's `task` field."""
+    return await _task_resource_for(
+        service, getattr(request, "project", None), getattr(request, "task", None)
+    )
+
+
+async def _feature_resource_for(service: PermissionService, project: object, key: object) -> str:
+    name = await _resolve_project(service, project)
+    if not name:
+        return WORKSPACE
+    if isinstance(key, str) and key:
+        return f"feature:{name}/{key}"
+    return f"project:{name}"
+
+
+async def _feature_resource(service: PermissionService, request: BaseModel) -> str:
+    """A feature named by the request's `key` field."""
+    return await _feature_resource_for(
+        service, getattr(request, "project", None), getattr(request, "key", None)
+    )
+
+
+async def _set_task_resource(service: PermissionService, request: BaseModel) -> Touches:
+    """A task being set: its old resource and, when it moves, its new feature's (all must be
+    allowed); a new task's feature or project when it has no feature yet."""
+    name = await _resolve_project(service, getattr(request, "project", None))
+    if not name:
+        return Touches(on=(WORKSPACE,))
+    key = getattr(request, "key", None)
+    feature = getattr(request, "feature", None)
+    existing = await _task_lookup(service, name, key) if isinstance(key, str) and key else None
+    resources: list[str] = []
+    if existing is not None:
+        resources.append(_task_resource_of(existing))
+    if isinstance(feature, str) and feature:
+        if existing is not None:
+            if existing.feature != feature:
+                resources.append(f"feature:{name}/{feature}")
+        elif isinstance(key, str) and key:
+            resources.append(f"feature:{name}/{feature}/{key}")
+        else:
+            resources.append(f"feature:{name}/{feature}")
+    if not resources:
+        resources.append(f"project:{name}")
+    return Touches(on=tuple(resources))
+
+
+async def _question_resource_for(service: PermissionService, project: object, key: object) -> str:
+    """A question's resource: the task it was asked in, else its project."""
+    name = await _resolve_project(service, project)
+    if not name:
+        return WORKSPACE
+    if isinstance(key, str) and key:
+        found = await AppRecords(service.db).list(
+            stored.Question, RecordQuery(where={"project": name, "key": key}, limit=1)
+        )
+        if found and found[0].task:
+            return await _task_resource_for(service, name, found[0].task)
+    return f"project:{name}"
+
+
+async def _question_resource(service: PermissionService, request: BaseModel) -> str:
+    return await _question_resource_for(
+        service, getattr(request, "project", None), getattr(request, "key", None)
+    )
+
+
+async def _ask_resource(service: PermissionService, request: BaseModel) -> str:
+    task = getattr(request, "task", None)
+    if isinstance(task, str) and task:
+        return await _task_resource_for(service, getattr(request, "project", None), task)
+    return await _project_resource(service, request)
+
+
+async def _action_resource_for(service: PermissionService, project: object, key: object) -> str:
+    """A human action's resource: the task it is about (or waits for), else its project."""
+    name = await _resolve_project(service, project)
+    if not name:
+        return WORKSPACE
+    if isinstance(key, str) and key:
+        found = await AppRecords(service.db).list(
+            stored.HumanAction, RecordQuery(where={"project": name, "key": key}, limit=1)
+        )
+        if found:
+            action = found[0]
+            task = action.task or action.after
+            if task:
+                return await _task_resource_for(service, name, task)
+    return f"project:{name}"
+
+
+async def _action_by_key_resource(service: PermissionService, request: BaseModel) -> str:
+    return await _action_resource_for(
+        service, getattr(request, "project", None), getattr(request, "key", None)
+    )
+
+
+async def _set_action_resource(service: PermissionService, request: BaseModel) -> str:
+    """A human action being added: its task's when it names one, else its project's."""
+    task = getattr(request, "task", None) or getattr(request, "after", None)
+    if isinstance(task, str) and task:
+        return await _task_resource_for(service, getattr(request, "project", None), task)
+    return await _project_resource(service, request)
+
+
+async def _owner_resource(service: PermissionService, request: BaseModel) -> str:
+    """What a note or link hangs on: the task, feature, question or action named by `owner`."""
+    project = await _resolve_project(service, getattr(request, "project", None))
+    owner = getattr(request, "owner", None)
+    kind = getattr(request, "owner_kind", None)
+    value = str(kind) if kind is not None else ""
+    if not project:
+        return WORKSPACE
+    if not isinstance(owner, str) or not owner:
+        return f"project:{project}"
+    if value == OwnerKind.FEATURE.value:
+        return f"feature:{project}/{owner}"
+    if value == OwnerKind.TASK.value:
+        return await _task_resource_for(service, project, owner)
+    if value == OwnerKind.QUESTION.value:
+        return await _question_resource_for(service, project, owner)
+    if value == OwnerKind.ACTION.value:
+        return await _action_resource_for(service, project, owner)
+    return f"project:{project}"
+
+
+async def _promote_resource(service: PermissionService, request: BaseModel) -> Touches:
+    """Every task a promotion names; the project when it names none."""
+    project = getattr(request, "project", None)
+    resources: list[str] = []
+    keys: list[str] = getattr(request, "tasks", [])
+    for key in keys:
+        if key:
+            resource = await _task_resource_for(service, project, key)
+            if resource not in resources:
+                resources.append(resource)
+    if not resources:
+        return Touches(on=(await _project_resource(service, request),))
+    return Touches(on=tuple(resources))
+
+
+async def _reorder_queue_resource(service: PermissionService, request: BaseModel) -> Touches:
+    """Every task an agent's queue names (on), and the agent (beside)."""
+    project = getattr(request, "project", None)
+    resources: list[str] = []
+    keys: list[str] = getattr(request, "keys", [])
+    for key in keys:
+        if key:
+            resource = await _task_resource_for(service, project, key)
+            if resource not in resources:
+                resources.append(resource)
+    if not resources:
+        resources.append(await _project_resource(service, request))
+    beside: list[str] = []
+    agent = getattr(request, "agent", None)
+    if isinstance(agent, str) and agent and not agent.startswith("user:"):
+        beside.append(f"agent:{agent}")
+    return Touches(on=tuple(resources), beside=tuple(beside))
+
+
+def _agent_name_resource(request: BaseModel, field: str = "name") -> str:
+    name = getattr(request, field, None)
+    if isinstance(name, str) and name and not name.startswith("user:"):
+        return f"agent:{name}"
+    return WORKSPACE
+
+
+async def _agent_resource(service: PermissionService, request: BaseModel) -> str:
+    return _agent_name_resource(request, "agent")
+
+
+async def _named_agent_resource(service: PermissionService, request: BaseModel) -> str:
+    return _agent_name_resource(request, "name")
+
+
+async def _host_field_resource(service: PermissionService, request: BaseModel) -> str:
+    host = getattr(request, "host", None)
+    if isinstance(host, str) and host:
+        return f"host:{host}"
+    return WORKSPACE
+
+
+async def _guard_image_resource(service: PermissionService, request: BaseModel) -> Touches:
+    """A guard's project and the host whose engine looks its image up."""
+    project = await _project_resource(service, request)
+    host = getattr(request, "host", None)
+    on = [project]
+    if isinstance(host, str) and host:
+        on.append(f"host:{host}")
+    return Touches(on=tuple(on))
+
+
+async def _gates_resource(service: PermissionService, request: BaseModel) -> Touches | str:
+    resources: list[str] = []
+    host = getattr(request, "host", None)
+    if isinstance(host, str) and host:
+        resources.append(f"host:{host}")
+    task = getattr(request, "task", None)
+    project = getattr(request, "project", None)
+    if isinstance(task, str) and task:
+        resources.append(await _task_resource_for(service, project, task))
+    elif isinstance(project, str) and project:
+        resources.append(f"project:{project}")
+    if not resources:
+        return ANYWHERE
+    return Touches(on=tuple(resources))
+
+
+async def _set_agent_rule(service: PermissionService, request: BaseModel) -> Touches:
+    return _set_agent_resource(request)
+
+
+async def _project_and_agent_resource(service: PermissionService, request: BaseModel) -> Touches:
+    on = (await _project_resource(service, request),)
+    beside: list[str] = []
+    agent = getattr(request, "agent", None)
+    if isinstance(agent, str) and agent and not agent.startswith("user:"):
+        beside.append(f"agent:{agent}")
+    return Touches(on=on, beside=tuple(beside))
+
+
+async def _project_and_account_resource(service: PermissionService, request: BaseModel) -> Touches:
+    on = (await _project_resource(service, request),)
+    beside: list[str] = []
+    account = getattr(request, "account", None)
+    if isinstance(account, str) and account:
+        beside.append(f"account:{account}")
+    return Touches(on=on, beside=tuple(beside))
+
+
+async def _task_and_agent_resource(service: PermissionService, request: BaseModel) -> Touches:
+    on = (await _key_task_resource(service, request),)
+    beside: list[str] = []
+    agent = getattr(request, "agent", None)
+    if isinstance(agent, str) and agent and not agent.startswith("user:"):
+        beside.append(f"agent:{agent}")
+    return Touches(on=on, beside=tuple(beside))
+
+
+def _set_agent_resource(request: BaseModel) -> Touches:
+    on = (_agent_name_resource(request, "name"),)
+    beside: list[str] = []
+    host = getattr(request, "host", None)
+    if isinstance(host, str) and host:
+        beside.append(f"host:{host}")
+    return Touches(on=on, beside=tuple(beside))
+
+
+async def _login_host_resource(service: PermissionService, request: BaseModel) -> str:
+    """A sign-in attempt's host, looked up from the attempt id (workspace when unknown)."""
+    id_ = getattr(request, "id", None)
+    apps = service.apps
+    if apps is not None and isinstance(id_, str) and id_:
+        app = await apps.get("orch")
+        if isinstance(app, Orch):
+            host = app.harnesses.attempt_host(id_)
+            if host:
+                return f"host:{host}"
+    return WORKSPACE
+
+
+async def _session_resource(service: PermissionService, request: BaseModel) -> Touches:
+    """A session's project (on) and its agent (beside); the workspace when it has no project
+    (or is missing)."""
     session_id = getattr(request, "session", None)
     if isinstance(session_id, UUID):
         session = await AppRecords(service.db).get(stored.AgentSession, session_id)
-        if session is not None and session.project:
-            return f"project:{session.project}"
-    return WORKSPACE
+        if session is not None:
+            on = (f"project:{session.project}",) if session.project else (WORKSPACE,)
+            beside = (f"agent:{session.agent}",) if session.agent else ()
+            return Touches(on=on, beside=beside)
+    return Touches(on=(WORKSPACE,))
+
+
+async def _list_tasks_resource(service: PermissionService, request: BaseModel) -> str:
+    """A task list filtered by project or feature: the feature when one is named, else project."""
+    feature = getattr(request, "feature", None)
+    if isinstance(feature, str) and feature:
+        return await _feature_resource_for(service, getattr(request, "project", None), feature)
+    return await _project_resource(service, request)
+
+
+async def _list_questions_resource(service: PermissionService, request: BaseModel) -> str:
+    task = getattr(request, "task", None)
+    if isinstance(task, str) and task:
+        return await _task_resource_for(service, getattr(request, "project", None), task)
+    return await _project_resource(service, request)
 
 
 async def _gate_resource(service: PermissionService, request: BaseModel) -> str:
@@ -887,6 +1319,16 @@ async def _found_test_resource(service: PermissionService, request: BaseModel) -
     return WORKSPACE
 
 
+async def _mention_run_resource(service: PermissionService, request: BaseModel) -> str:
+    """A mention run's own project, or the workspace when it has none (or is missing)."""
+    run_id = getattr(request, "run", None)
+    if isinstance(run_id, UUID):
+        run = await AppRecords(service.db).get(stored.MentionRun, run_id)
+        if run is not None and run.project:
+            return f"project:{run.project}"
+    return WORKSPACE
+
+
 async def _filtered_project_resource(service: PermissionService, request: BaseModel) -> str:
     """A list filtered in the query: a named project, or anywhere (its answer is filtered)."""
     project = getattr(request, "project", None)
@@ -905,12 +1347,12 @@ async def _workspace_resource(service: PermissionService, request: BaseModel) ->
     return WORKSPACE
 
 
-type ResourceRule = Callable[[PermissionService, BaseModel], Awaitable[str]]
+type ResourceRule = Callable[
+    [PermissionService, BaseModel], Awaitable[str | tuple[str, ...] | Touches]
+]
 
 _PROJECT_OPERATIONS: Final = (
-    "assign",
     "reorder_queue",
-    "unassign",
     "push",
     "run_checks",
     "run_test",
@@ -919,66 +1361,33 @@ _PROJECT_OPERATIONS: Final = (
     "get_queue",
     "my_task",
     "suggest",
-    "set_action",
     "list_actions",
-    "finish_action",
-    "drop_action",
-    "ask",
     "block",
-    "answer",
     "reply",
     "escalate",
-    "close_question",
-    "list_questions",
-    "get_question",
     "review_task",
     "readiness",
     "ready",
     "merge_list",
     "merge",
     "promotion",
-    "promote",
     "set_auto_merge",
-    "set_repo",
     "delete_repo",
+    "list_guards",
+    "check_guard_image",
+    "set_guard",
+    "remove_guard",
     "list_features",
-    "get_feature",
-    "set_feature",
     "progress",
-    "estimate",
-    "list_tasks",
-    "get_task",
-    "set_task",
-    "move_task",
-    "split_task",
-    "add_link",
-    "remove_link",
-    "add_note",
+    "list_mentionable",
     "import_plan",
 )
 """Operations with a project field: that project, else orch's only project, else workspace."""
 
 _WORKSPACE_OPERATIONS: Final = (
-    "issue_token",
-    "list_runners",
-    "runner_install",
-    "runner_setup",
-    "runner_login",
-    "runner_login_reply",
-    "runner_login_status",
-    "runner_logout",
-    "host_health",
-    "find_links",
-    "usage",
-    "get_agent",
-    "set_agent",
-    "clear_outage",
-    "delete_agent",
-    "pause_agent",
-    "resume_agent",
-    "send",
     "chat_start",
     "chat_send",
+    "chat_about",
     "chat_list",
     "chat_get",
     "chat_stop",
@@ -986,7 +1395,7 @@ _WORKSPACE_OPERATIONS: Final = (
     "chat_ask_permission",
     "chat_permission",
 )
-"""Everything else that is the workspace's: tokens, runners, hosts, agents, usage and chats."""
+"""Chats stay the workspace's: a person's chat with their own harness is not an agent's."""
 
 ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     **dict.fromkeys(_PROJECT_OPERATIONS, _project_resource),
@@ -994,7 +1403,73 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "get_project": _named_project_resource,
     "delete_project": _named_project_resource,
     "set_project": _set_project_resource,
-    # A session's own project.
+    "set_repo": _project_and_account_resource,
+    "list_guards": _project_resource,
+    "check_guard_image": _guard_image_resource,
+    "set_guard": _project_resource,
+    "remove_guard": _project_resource,
+    # Tasks and features named by the request.
+    "get_task": _key_task_resource,
+    "move_task": _key_task_resource,
+    "split_task": _key_task_resource,
+    "merge": _key_task_resource,
+    "pr_status": _key_task_resource,
+    "push": _key_task_resource,
+    "readiness": _key_task_resource,
+    "ready": _key_task_resource,
+    "run_checks": _key_task_resource,
+    "run_test": _key_task_resource,
+    "gates": _gates_resource,
+    "review_task": _key_task_resource,
+    "unassign": _key_task_resource,
+    "assign": _task_and_agent_resource,
+    "set_task": _set_task_resource,
+    "block": _field_task_resource,
+    "estimate": _field_task_resource,
+    "get_feature": _feature_resource,
+    "set_feature": _feature_resource,
+    "promote": _promote_resource,
+    "reorder_queue": _reorder_queue_resource,
+    "add_link": _owner_resource,
+    "remove_link": _owner_resource,
+    "add_note": _owner_resource,
+    # Questions and human actions take their task's resource, else their project's.
+    "answer": _question_resource,
+    "close_question": _question_resource,
+    "get_question": _question_resource,
+    "reply": _question_resource,
+    "escalate": _question_resource,
+    "ask": _ask_resource,
+    "set_action": _set_action_resource,
+    "finish_action": _action_by_key_resource,
+    "drop_action": _action_by_key_resource,
+    # Agents.
+    "issue_token": _agent_resource,
+    "usage": _agent_resource,
+    "send": _agent_resource,
+    **dict.fromkeys(
+        ("get_agent", "clear_outage", "delete_agent", "pause_agent", "resume_agent"),
+        _named_agent_resource,
+    ),
+    "set_agent": _set_agent_rule,
+    "get_queue": _project_and_agent_resource,
+    "my_task": _project_and_agent_resource,
+    "suggest": _project_and_agent_resource,
+    # Hosts and harnesses.
+    **dict.fromkeys(
+        (
+            "list_runners",
+            "runner_install",
+            "runner_setup",
+            "runner_login",
+            "runner_logout",
+            "host_health",
+        ),
+        _host_field_resource,
+    ),
+    "runner_login_reply": _login_host_resource,
+    "runner_login_status": _login_host_resource,
+    # Sessions: the agent's and the project's.
     "get_session": _session_resource,
     "stop_session": _session_resource,
     # A gate job's own project.
@@ -1002,7 +1477,16 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "stop_gate": _gate_resource,
     "list_tests": _filtered_project_resource,
     "stop_test": _found_test_resource,
-    # Lists filtered in the query: allowed anywhere, the answer holds only their projects.
+    # A mention run's own project.
+    "stop_mention": _mention_run_resource,
+    "retry_mention": _mention_run_resource,
+    # Lists filtered in the query: a named project, else anywhere; the answer holds only what
+    # is readable (57.3).
+    "list_tasks": _list_tasks_resource,
+    "list_questions": _list_questions_resource,
+    "list_features": _filtered_project_resource,
+    "list_actions": _filtered_project_resource,
+    "merge_list": _filtered_project_resource,
     "inbox": _filtered_project_resource,
     "waiting": _anywhere_resource,
     "search": _filtered_project_resource,
@@ -1010,8 +1494,32 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "model_activity": _filtered_project_resource,
     "models_in_use": _anywhere_resource,
     "list_projects": _anywhere_resource,
+    "find_links": _anywhere_resource,
     **dict.fromkeys(_WORKSPACE_OPERATIONS, _workspace_resource),
 }
+
+
+def _runner_keeps_only_udl_tools(service: UDLService, runner: str) -> bool:
+    """Whether the runner can switch off all its own tools (66.2): a mention may only use it if
+    it can."""
+    from udl.plugins.registry import RUNNERS
+
+    try:
+        found: object = service.registry.get(RUNNERS, runner)
+    except PluginError:
+        from udl.plugins.runners.claude_code import ClaudeCode
+        from udl.plugins.runners.codex import Codex
+        from udl.plugins.runners.command import CommandRunner
+        from udl.plugins.runners.opencode import OpenCode
+
+        known = {
+            "claude-code": ClaudeCode,
+            "codex": Codex,
+            "command": CommandRunner,
+            "opencode": OpenCode,
+        }
+        found = known.get(runner)
+    return bool(getattr(found, "supports_only_udl_tools", False))
 
 
 def _orch_resource(name: str) -> ResourceRule:
@@ -1023,6 +1531,56 @@ def _orch_resource(name: str) -> ResourceRule:
             f"The orch operation {name} has no resource rule",
             hint="Add it to ORCH_RESOURCES so the permission check knows what it touches.",
         ) from None
+
+
+def _replace_request_guards(
+    guards: dict[str, Guard | Literal["off"]], checks: dict[str, list[str]]
+) -> None:
+    """Replace request guards with `checks`, keeping settings of those of the same name."""
+    for name in checks:
+        existing = guards.get(name)
+        if isinstance(existing, Guard) and existing.on == "push":
+            raise NotAllowed(
+                f"{name!r} is a push guard, not a check",
+                hint="Choose another name for the check; a push guard runs before every push.",
+            )
+    kept = {
+        name: guard
+        for name, guard in guards.items()
+        if isinstance(guard, Guard) and guard.on == "request"
+    }
+    for name in kept:
+        del guards[name]
+    for name, command in checks.items():
+        existing = kept.get(name)
+        if existing is not None:
+            guards[name] = existing.model_copy(update={"command": command})
+        else:
+            guards[name] = Guard(command=command, title=name, on="request")
+
+
+def _guard_values(guards: Mapping[str, Guard]) -> dict[str, Guard | Literal["off"]]:
+    """A project's guards as the answer's guard values (all of them are Guard)."""
+    values: dict[str, Guard | Literal["off"]] = {}
+    for name, guard in guards.items():
+        values[name] = guard
+    return values
+
+
+_GUARD_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+    WeakKeyDictionary()
+)
+"""One lock per project for changing its repos and guards (per event loop, as queue.py does), so
+two people changing different guards at once lose neither."""
+
+
+def _project_guard_lock(project: str) -> asyncio.Lock:
+    """The lock for changing `project`'s repos and guards on this event loop."""
+    held = _GUARD_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    found = held.get(project)
+    if found is None:
+        found = held[project] = asyncio.Lock()
+    return found
 
 
 class Orch(AppPlugin[OrchSettings]):
@@ -1075,7 +1633,7 @@ class Orch(AppPlugin[OrchSettings]):
                             resources=statement.resources,
                         )
                     )
-            resource = f"project:{escape_glob(project.name)}"
+            resource = f"project:{project.name}"
             for kind, permission in decisions.items():
                 if member.role in project.decisions.get(kind, []):
                     statements.append(
@@ -1121,6 +1679,8 @@ class Orch(AppPlugin[OrchSettings]):
             stored.NameRewrite,
             stored.ModelOutage,
             stored.GateJob,
+            stored.MentionRun,
+            stored.MentionToken,
         )
 
     async def issue_token(
@@ -1172,6 +1732,8 @@ class Orch(AppPlugin[OrchSettings]):
             CHAT_FAILED,
             CHAT_ENDED,
             CHAT_PERMISSION,
+            NOTE_ADDED,
+            MENTION_CHANGED,
         )
 
     def __init__(
@@ -1187,6 +1749,8 @@ class Orch(AppPlugin[OrchSettings]):
         """The service the monitor reads (a service is one per udl, but a test makes more)."""
         self._gates: gates_jobs.GateJobs | None = None
         """The gate jobs worker (63.1), while this app is served."""
+        self._mentions: mentions.Mentions | None = None
+        """The mention answer worker (66.2), while this app is served."""
 
     @property
     def harnesses(self) -> Harnesses:
@@ -1259,7 +1823,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_actions",
                 title="What is to be done",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
             ),
             cls.operation("finish_action", title="Finish a human action"),
             cls.operation(
@@ -1280,7 +1844,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_questions",
                 title="The questions waiting",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
             ),
             cls.operation(
                 "get_question",
@@ -1302,6 +1866,7 @@ class Orch(AppPlugin[OrchSettings]):
                 "run_checks",
                 title="Run a repo check",
                 hints=OperationHints(open_world=True, local=True, permission="orch.write"),
+                cli=CLISpec(path=(*_GUARDS, "run"), arguments=("key", "check")),
             ),
             cls.operation(
                 "run_test",
@@ -1342,7 +1907,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "merge_list",
                 title="What is ready to merge",
-                hints=OperationHints(read_only=True, open_world=True),
+                hints=OperationHints(read_only=True, open_world=True, filters_itself=True),
             ),
             cls.operation(
                 "merge",
@@ -1428,7 +1993,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "inbox",
                 title="What waits on a person",
-                hints=OperationHints(read_only=True, open_world=True),
+                hints=OperationHints(read_only=True, open_world=True, filters_itself=True),
                 # (How the CLI draws it, and its `--watch`, are the CLI's own: udl.interfaces.cli)
                 cli=CLISpec(path=_INBOX, options={"who": "--who"}),
             ),
@@ -1488,9 +2053,36 @@ class Orch(AppPlugin[OrchSettings]):
                 ui=UISpec(group="Repos", order=1),
             ),
             cls.operation(
+                "list_guards",
+                title="A project's or a repo's guards",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=(*_GUARDS, "list")),
+                ui=UISpec(group="Repos", order=2),
+            ),
+            cls.operation(
+                "check_guard_image",
+                title="Ask whether a newer image is out for a guard",
+                hints=OperationHints(read_only=True),
+                cli=CLISpec(path=(*_GUARDS, "check-image")),
+            ),
+            cls.operation(
+                "set_guard",
+                title="Set one guard",
+                hints=OperationHints(admin=True),
+                cli=CLISpec(path=(*_GUARDS, "set")),
+                ui=UISpec(group="Repos", order=3),
+            ),
+            cls.operation(
+                "remove_guard",
+                title="Remove one guard",
+                hints=OperationHints(destructive=True, idempotent=True, admin=True),
+                cli=CLISpec(path=(*_GUARDS, "remove")),
+                ui=UISpec(group="Repos", order=4),
+            ),
+            cls.operation(
                 "list_features",
                 title="List a project's features",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=_FEATURES),
             ),
             cls.operation(
@@ -1520,13 +2112,13 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_tasks",
                 title="List a project's tasks",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=_TASKS),
             ),
             cls.operation(
                 "search",
                 title="Find tasks by a word of their key or title, or by a tag",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=("orch", "search"), arguments=("query",)),
             ),
             cls.operation(
@@ -1573,7 +2165,27 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "add_note",
                 title="Write a note on a task or a feature",
-                cli=CLISpec(path=("orch", "note"), arguments=("owner", "text")),
+                cli=CLISpec(
+                    path=("orch", "note"),
+                    arguments=("owner", "text"),
+                    options={"reply_to": "--reply-to", "mentions": "--mention"},
+                ),
+            ),
+            cls.operation(
+                "list_mentionable",
+                title="Models you can ask with @",
+                hints=OperationHints(read_only=True, open_world=True),
+                cli=CLISpec(path=("orch", "mentionable")),
+            ),
+            cls.operation(
+                "stop_mention",
+                title="Stop a mention's answer",
+                hints=OperationHints(idempotent=True),
+            ),
+            cls.operation(
+                "retry_mention",
+                title="Try a failed or stopped mention again",
+                hints=OperationHints(idempotent=True),
             ),
             cls.operation(
                 "import_plan",
@@ -1585,7 +2197,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "list_agents",
                 title="List the agents",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(read_only=True, filters_itself=True),
                 cli=CLISpec(path=_AGENTS, options={"project": "--project"}),
             ),
             cls.operation(
@@ -1701,6 +2313,16 @@ class Orch(AppPlugin[OrchSettings]):
                 cli=CLISpec(path=(*_CHATS, "send"), arguments=("chat", "text")),
             ),
             cls.operation(
+                "chat_about",
+                title="Attach a chat to an item",
+                hints=OperationHints(open_world=True, local=True),
+                cli=CLISpec(
+                    path=(*_CHATS, "about"),
+                    arguments=("chat",),
+                    options={"item": "--item", "quote": "--quote"},
+                ),
+            ),
+            cls.operation(
                 "chat_list",
                 title="Your chats",
                 hints=OperationHints(read_only=True),
@@ -1741,7 +2363,12 @@ class Orch(AppPlugin[OrchSettings]):
         return [
             replace(
                 op,
-                hints=op.hints.model_copy(update={"resource_async": _orch_resource(op.name)}),
+                hints=op.hints.model_copy(
+                    update={
+                        "resource_async": _orch_resource(op.name),
+                        "narrow": _narrow_for(op),
+                    }
+                ),
             )
             for op in ops
         ]
@@ -1782,7 +2409,18 @@ class Orch(AppPlugin[OrchSettings]):
     async def chat_send(self, request: SendChatRequest) -> ChatInfo:
         """Say something to a chat: one turn of its harness, streamed into the chat's events."""
         chat = await self._chat(request.chat)
-        return await self.chats.send(chat, request.text)
+        return await self.chats.send(chat, request.text, draft=request.draft)
+
+    async def chat_about(self, request: SetChatAboutRequest) -> ChatInfo:
+        """Attach a chat to an item (a task, feature or question), or detach it with an empty
+        item. What it is about is then given to every turn."""
+        chat = await self._chat(request.chat)
+        about = (
+            ChatAbout(item=request.item, note=request.note, quote=request.quote)
+            if request.item
+            else None
+        )
+        return await self.chats.attach(chat, about)
 
     async def chat_list(self, request: ListChatsRequest) -> ChatList:
         """Your chats (only udl's owner asks for every chat: a chat's token sees its own)."""
@@ -1859,6 +2497,12 @@ class Orch(AppPlugin[OrchSettings]):
         """Every agent, by name, with what it is doing, its queue and its session (the agents
         that work `project`, or the caller's projects; a guest sees only theirs)."""
         service = self._permission_service()
+        read = await self._read_filter()
+        if request.project is not None and not read.may_see(f"project:{request.project}"):
+            raise DoesNotExist(
+                f"There is no project called {request.project!r}",
+                hint="List the projects you may read.",
+            )
         visibility = await _visibility_for(service)
         full = visibility.full
         statements = visibility.statements
@@ -1870,19 +2514,30 @@ class Orch(AppPlugin[OrchSettings]):
             found = [one for one in found if not one.projects or bool(visible & set(one.projects))]
         # (No usage line here: a list is polled, and the line costs a transcript read. `orch_usage`
         # is the operation for the whole list, and `orch_get_agent` fills the one agent's line.)
-        items = [await self._agent_info(one) for one in sorted(found, key=lambda one: one.name)]
+        session_projects: dict[str, str] = {}
+        hidden_names: set[str] = set()
         if not full:
-            session_projects: dict[str, str] = {}
             sessions = stored.SessionRecords(self.records)
             for one in found:
                 current = await sessions.current_or_waiting(one.name)
-                if current is not None:
-                    session_projects[one.name] = current.project
+                if current is None:
+                    continue
+                session_projects[one.name] = current.project
+                if current.task and visibility.reads(current.project):
+                    task = await stored.TaskRecords(self.records).task(
+                        current.project, current.task
+                    )
+                    if task is not None and not visibility.reads_task(task):
+                        hidden_names.add(one.name)
+            found = [one for one in found if one.name not in hidden_names]
+        items = [await self._agent_info(one) for one in sorted(found, key=lambda one: one.name)]
+        if not full:
             items = _redact_agent_list(
                 items,
                 visible=visible,
                 statements=statements,
                 session_projects=session_projects,
+                read_filter=read,
             )
         waiting = await stored.GateJobRecords(self.records).jobs(state=GateState.WAITING)
         held_hosts = {one.host for one in await stored.HostIssueRecords(self.records).open()}
@@ -2168,6 +2823,16 @@ class Orch(AppPlugin[OrchSettings]):
         Its usage line is the one `orch_usage` gives (27.14): the same per-provider health and
         the same account-wide `left`, so the two never disagree."""
         found = await self._require_agent(request.name)
+        visibility = await _visibility_for(self._permission_service())
+        if not visibility.full:
+            current = await stored.SessionRecords(self.records).current(found.name)
+            if current is not None and current.task and visibility.reads(current.project):
+                worked = await stored.TaskRecords(self.records).task(current.project, current.task)
+                if worked is not None and not visibility.reads_task(worked):
+                    raise DoesNotExist(
+                        f"There is nothing called {request.name!r} here",
+                        hint="It may not exist, or you may not see it.",
+                    )
         service = self.service
         lines: dict[str, str] = {}
         if service is not None:
@@ -2339,6 +3004,51 @@ class Orch(AppPlugin[OrchSettings]):
         if found is not None:
             await self._may_control_agent(found)
         given = request.model_dump(exclude={"name", "manager", "owner"}, exclude_none=True)
+        from udl.people.permissions import BUILT_IN_ROLES, agent_access_roles
+        from udl.plugins.apps.orch.agents import powers_for_access
+
+        effective_role = request.role or (
+            found.role if found is not None else AgentRole.IMPLEMENTER
+        )
+        effective_manages = (
+            request.manages
+            if request.manages is not None
+            else (found.manages if found is not None else ManagerPowers())
+        )
+        built_in_agent_roles = {name for name in BUILT_IN_ROLES if name.startswith("agent-")}
+        if request.access is not None:
+            access = list(request.access)
+            known = set(BUILT_IN_ROLES)
+            if self.service is not None:
+                with contextlib.suppress(UDLError, PluginError):
+                    known.update(role.name for role in await self.service.roles().list_roles())
+            unknown = [name for name in access if name not in known]
+            if unknown:
+                raise NotAllowed(
+                    f"There is no role called {unknown[0]!r}",
+                    hint="Use one of the roles there are: " + ", ".join(sorted(known)) + ".",
+                )
+            given["access"] = access
+            given["manages"] = powers_for_access(access)
+        elif found is not None and (
+            (request.role is not None and request.role != found.role)
+            or (request.manages is not None and request.manages != found.manages)
+        ):
+            access = list(
+                agent_access_roles(
+                    str(effective_role),
+                    tuple(
+                        power
+                        for power in ("assign", "answer", "review", "plan")
+                        if getattr(effective_manages, power)
+                    ),
+                )
+            )
+            if found.access is not None:
+                kept = [name for name in found.access if name not in built_in_agent_roles]
+                access = kept + access
+            given["access"] = access
+            given["manages"] = powers_for_access(access)
         owner_given = request.owner is not None
         new_owner: str | None = None
         if owner_given:
@@ -2383,6 +3093,19 @@ class Orch(AppPlugin[OrchSettings]):
                 given["owner"] = new_owner
             elif maker is not None:
                 given["owner"] = maker
+            if "access" not in given:
+                access = list(
+                    agent_access_roles(
+                        str(effective_role),
+                        tuple(
+                            power
+                            for power in ("assign", "answer", "review", "plan")
+                            if getattr(effective_manages, power)
+                        ),
+                    )
+                )
+                given["access"] = access
+                given["manages"] = powers_for_access(access)
             found = stored.Agent(name=request.name, **given)
         else:
             if owner_given and new_owner != found.owner:
@@ -2459,10 +3182,16 @@ class Orch(AppPlugin[OrchSettings]):
         found = await agents.agent(request.name)
         if found is not None:
             await self._may_control_agent(found)
+        await self._remove_agent_from_groups(request.name)
         deleted = await agents.delete_agent(request.name)
         if deleted:
             await self._agent_changed(request.name)
         return Deleted(deleted=deleted)
+
+    async def _remove_agent_from_groups(self, name: str) -> None:
+        """Take a deleted agent out of its workspace's groups (57.1), as part of its deletion."""
+        if self.service is not None:
+            await self.service.groups().remove_member_everywhere(f"agent:{name}")
 
     async def pause_agent(self, request: PauseAgentRequest) -> Agent:
         """Pause an agent: nothing is dispatched to it until it is resumed, and its running
@@ -2938,6 +3667,38 @@ class Orch(AppPlugin[OrchSettings]):
             return list(projects)
         return await _visible_projects_for(service, projects)
 
+    async def _read_filter(self, permission: str = "orch.read") -> ResourceFilter:
+        """What the current caller may read for `permission` (57.3): the filter every list uses
+        before it pages or counts anything."""
+        service = self.service
+        if service is None:
+            return ResourceFilter((), permission, unrestricted=True)
+        return await readable_for(service, permission)
+
+    async def _task_resources(self, wanted: dict[str, set[str]]) -> dict[tuple[str, str], str]:
+        """The resources of the tasks in `wanted` (project -> keys), looked up per project in
+        one query each; a task missing from the result falls back to its project."""
+        found: dict[tuple[str, str], str] = {}
+        for project, keys in wanted.items():
+            if not keys:
+                continue
+            tasks = await self.records.list(stored.Task, RecordQuery(where={"project": project}))
+            for task in tasks:
+                if task.key in keys:
+                    found[(project, task.key)] = _task_resource_of(task)
+        return found
+
+    async def _project_for_read(self, project: str | None, read: ResourceFilter) -> str:
+        """The project a list is of, or DoesNotExist when the caller may not read it."""
+        if project is None:
+            return await self._project(None)
+        if not read.may_see(f"project:{project}"):
+            raise DoesNotExist(
+                f"There is no project called {project!r}",
+                hint="List the projects you may read.",
+            )
+        return project
+
     def _permission_service(self) -> PermissionService:
         """The service a permission check reads (the plugin's own service)."""
         service = self.service
@@ -2947,7 +3708,12 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def list_projects(self, request: ListProjectsRequest) -> Projects:
         """Every project udl knows, by name (a guest sees only the projects they are in)."""
-        found = await self._visible_projects(await stored.ProjectRecords(self.records).projects())
+        read = await self._read_filter()
+        found = [
+            one
+            for one in await stored.ProjectRecords(self.records).projects()
+            if read.may_see(f"project:{one.name}")
+        ]
         return Projects(projects=[as_shape(Project, one) for one in found])
 
     async def get_project(self, request: GetProjectRequest) -> ProjectInfo:
@@ -2962,39 +3728,40 @@ class Orch(AppPlugin[OrchSettings]):
     async def set_project(self, request: SetProjectRequest) -> Project:
         """Create or edit a project, by its name: what is not given is kept (and a new one needs
         a title)."""
-        projects = stored.ProjectRecords(self.records)
-        found = await projects.project(request.name)
-        given = request.model_dump(exclude={"name"}, exclude_none=True)
-        # (Auto merge and its merger have one writer, `orch_set_auto_merge`: otherwise a chat's
-        # owner-level token could turn it on through here, 28.7.)
-        for field, unset in (("auto_merge", False), ("merger", None)):
-            if field not in given:
-                continue
-            if found is None:
-                # (A new project starts with auto merge off: making one on is the switch's, too.)
-                if given[field] != unset:
+        async with _project_guard_lock(request.name):
+            projects = stored.ProjectRecords(self.records)
+            found = await projects.project(request.name)
+            given = request.model_dump(exclude={"name"}, exclude_none=True)
+            # (Auto merge and its merger have one writer, `orch_set_auto_merge`: otherwise a
+            # chat's owner-level token could turn it on through here, 28.7.)
+            for field, unset in (("auto_merge", False), ("merger", None)):
+                if field not in given:
+                    continue
+                if found is None:
+                    # (A new project starts with auto merge off: making one on is the switch's.)
+                    if given[field] != unset:
+                        raise NotAllowed(
+                            f"{request.name!r} is a new project, and {field} is "
+                            "`orch_set_auto_merge`'s to set",
+                            hint="Make it, then turn auto merge on there: it is the owner's alone.",
+                        )
+                    given.pop(field)
+                elif given[field] != getattr(found, field):
                     raise NotAllowed(
-                        f"{request.name!r} is a new project, and {field} is "
-                        "`orch_set_auto_merge`'s to set",
-                        hint="Make it, then turn auto merge on there: it is the owner's alone.",
+                        f"{request.name!r}'s {field} is `orch_set_auto_merge`'s to change",
+                        hint="Turn auto merge on or off, and name its merger, there: it is the "
+                        "owner's alone.",
                     )
-                given.pop(field)
-            elif given[field] != getattr(found, field):
-                raise NotAllowed(
-                    f"{request.name!r}'s {field} is `orch_set_auto_merge`'s to change",
-                    hint="Turn auto merge on or off, and name its merger, there: it is the "
-                    "owner's alone.",
-                )
-        if found is None:
-            if request.title is None:
-                raise NotAllowed(
-                    f"{request.name!r} is a new project, so it needs a title",
-                    hint="Set one: it is how the project is shown.",
-                )
-            found = stored.Project(name=request.name, **given)
-        else:
-            found = found.model_copy(update=given)
-        return as_shape(Project, await projects.save_project(found))
+            if found is None:
+                if request.title is None:
+                    raise NotAllowed(
+                        f"{request.name!r} is a new project, so it needs a title",
+                        hint="Set one: it is how the project is shown.",
+                    )
+                found = stored.Project(name=request.name, **given)
+            else:
+                found = found.model_copy(update=given)
+            return as_shape(Project, await projects.save_project(found))
 
     async def set_auto_merge(self, request: SetAutoMergeRequest) -> Project:
         """Turn auto merge on or off, with its merger (28.7): the owner's alone, since a model
@@ -3012,36 +3779,37 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="A merger merges what it reviewed; who the merger is, is the owner's call.",
             )
         project = await self._project(request.project)
-        projects = stored.ProjectRecords(self.records)
-        found = await projects.project(project)
-        if found is None:
-            raise DoesNotExist(f"There is no project called {project!r}")
-        merger = request.merger or found.merger
-        if request.on:
-            if not merger:
-                raise NotAllowed(
-                    "auto merge needs a merger",
-                    hint="Name the agent that merges: a reviewer or a manager of this project.",
-                )
-            agent = await stored.AgentRecords(self.records).agent(merger)
-            if agent is None:
-                raise DoesNotExist(f"There is no agent called {merger!r}")
-            if agent.role not in (AgentRole.REVIEWER, AgentRole.MANAGER):
-                raise NotAllowed(
-                    f"{merger!r} is a merger only if it is a reviewer or a manager",
-                    hint=(
-                        "A merger reviews what it merges; an implementer merges only its own, "
-                        "which is `merge = agent`'s."
-                    ),
-                )
-            if agent.projects and project not in agent.projects:
-                raise NotAllowed(
-                    f"{merger!r} does not work on {project!r}",
-                    hint=f"Its projects are {', '.join(agent.projects)}: it cannot merge here.",
-                )
-        saved = await projects.save_project(
-            found.model_copy(update={"auto_merge": request.on, "merger": merger})
-        )
+        async with _project_guard_lock(project):
+            projects = stored.ProjectRecords(self.records)
+            found = await projects.project(project)
+            if found is None:
+                raise DoesNotExist(f"There is no project called {project!r}")
+            merger = request.merger or found.merger
+            if request.on:
+                if not merger:
+                    raise NotAllowed(
+                        "auto merge needs a merger",
+                        hint="Name the agent that merges: a reviewer or a manager of this project.",
+                    )
+                agent = await stored.AgentRecords(self.records).agent(merger)
+                if agent is None:
+                    raise DoesNotExist(f"There is no agent called {merger!r}")
+                if agent.role not in (AgentRole.REVIEWER, AgentRole.MANAGER):
+                    raise NotAllowed(
+                        f"{merger!r} is a merger only if it is a reviewer or a manager",
+                        hint=(
+                            "A merger reviews what it merges; an implementer merges only its "
+                            "own, which is `merge = agent`'s."
+                        ),
+                    )
+                if agent.projects and project not in agent.projects:
+                    raise NotAllowed(
+                        f"{merger!r} does not work on {project!r}",
+                        hint=f"Its projects are {', '.join(agent.projects)}: it cannot merge here.",
+                    )
+            saved = await projects.save_project(
+                found.model_copy(update={"auto_merge": request.on, "merger": merger})
+            )
         service = self.service
         if service is None:
             raise PluginError("The orch app is not running on a service")
@@ -3071,23 +3839,48 @@ class Orch(AppPlugin[OrchSettings]):
         """Create or edit a repo of a project, by its name: what is not given is kept (and a new
         one needs its GitHub repository and the account udl reaches it through)."""
         project = await self._project(request.project)
-        repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
-        found = await repos.repo(project, request.name)
-        given = request.model_dump(exclude={"project", "name"}, exclude_none=True)
-        if request.tests is not None:
-            given["tests"] = dict(request.tests)
-        if found is None:
-            missing = [name for name in ("github", "account") if name not in given]
-            if missing:
-                raise NotAllowed(
-                    f"{request.name!r} is a new repo, so it needs {' and '.join(missing)}",
-                    hint="A repo is its GitHub repository (owner/repo) and the github account "
-                    "udl reaches it through (github:<name>).",
-                )
-            found = stored.Repo(project=project, name=request.name, **given)
-        else:
-            found = found.model_copy(update=given)
-        return as_shape(Repo, await repos.save_repo(found))
+        async with _project_guard_lock(project):
+            repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
+            found = await repos.repo(project, request.name)
+            given = request.model_dump(exclude={"project", "name"}, exclude_none=True)
+            if request.tests is not None:
+                given["tests"] = dict(request.tests)
+            requested_gate = given.pop("gate", None)
+            requested_checks = given.pop("checks", None)
+            if found is None:
+                missing = [name for name in ("github", "account") if name not in given]
+                if missing:
+                    raise NotAllowed(
+                        f"{request.name!r} is a new repo, so it needs {' and '.join(missing)}",
+                        hint="A repo is its GitHub repository (owner/repo) and the github "
+                        "account udl reaches it through (github:<name>).",
+                    )
+            if found is None:
+                if requested_gate is None and requested_checks is None:
+                    fitting: dict[str, Guard] = {}
+                    if request.checkouts:
+                        fitting, _ = await self._default_guards_for(request.checkouts)
+                    guards: dict[str, Guard | Literal["off"]] = (
+                        _guard_values(fitting) if fitting else dict(default_repo_guards())
+                    )
+                else:
+                    guards = dict(default_repo_guards())
+            else:
+                guards = dict(found.guards)
+            if requested_gate is not None:
+                gate_guard = guards.get("gate")
+                if isinstance(gate_guard, Guard):
+                    guards["gate"] = gate_guard.model_copy(update={"command": requested_gate})
+                else:
+                    guards["gate"] = Guard(command=requested_gate, title="gate", on="push")
+            if requested_checks is not None:
+                _replace_request_guards(guards, requested_checks)
+            given["guards"] = guards
+            if found is None:
+                found = stored.Repo(project=project, name=request.name, **given)
+            else:
+                found = found.model_copy(update=given)
+            return as_shape(Repo, await repos.save_repo(found))
 
     async def delete_repo(self, request: DeleteRepoRequest) -> Deleted:
         """Delete a repo of a project (its tasks stay: a task names its repo, it does not hang
@@ -3096,11 +3889,200 @@ class Orch(AppPlugin[OrchSettings]):
         repos = stored.RepoRecords(self.records, stored.ProjectRecords(self.records))
         return Deleted(deleted=await repos.delete_repo(project, request.name))
 
+    async def _default_guards_for(
+        self, checkouts: Mapping[str, str]
+    ) -> tuple[dict[str, Guard], str | None]:
+        """The default guards that fit the repo's checkout, or why they could not be read."""
+        if not checkouts:
+            return {}, "No checkout is recorded for this repo."
+        host_name, path = sorted(checkouts.items(), key=lambda item: (item[0] != LOCAL, item[0]))[0]
+        service = self.service
+        if service is None:
+            return {}, "The orch app is not running on a service."
+        try:
+            hosts = service.hosts
+            host = await hosts.get(host_name)
+            shell = hosts.shell_of(host)
+            return await guards_for(shell, path), None
+        except Exception as error:  # noqa: BLE001 - (a read that fails is a one-line problem)
+            line = str(error).strip().splitlines()
+            return {}, line[0] if line else type(error).__name__
+
+    async def _guard_place(
+        self, project: str | None, repo: str | None
+    ) -> tuple[stored.Project, stored.Repo | None]:
+        """The project record and, when `repo` is named, its repo record; DoesNotExist if not."""
+        projects = stored.ProjectRecords(self.records)
+        project_name = await self._project(project)
+        project_record = await projects.project(project_name)
+        if project_record is None:
+            raise DoesNotExist(f"There is no project {project_name!r}")
+        if repo is None:
+            return project_record, None
+        repos = stored.RepoRecords(self.records, projects)
+        repo_record = await repos.repo(project_name, repo)
+        if repo_record is None:
+            raise DoesNotExist(f"There is no repo {repo!r} in {project_name!r}")
+        return project_record, repo_record
+
+    async def _guard_last(self, project: str, repo: str | None = None) -> dict[str, GuardLast]:
+        """Each guard's newest ended result in `project` (for one repo, or any of its repos)."""
+        tasks = await stored.TaskRecords(self.records).tasks(project)
+        repos_of = {task.key: task.repo for task in tasks}
+        found: dict[str, GuardLast] = {}
+        newest: dict[str, datetime] = {}
+        jobs = await stored.GateJobRecords(self.records).jobs(project=project, limit=200)
+        for job in jobs:
+            if repo is not None and repos_of.get(job.task) != repo:
+                continue
+            for line in job.guards:
+                if line.state not in (GuardState.PASSED, GuardState.FAILED, GuardState.STOPPED):
+                    continue
+                when = job.ended_at or line.started_at or job.started_at
+                if when is None:
+                    continue
+                if line.name in newest and when <= newest[line.name]:
+                    continue
+                newest[line.name] = when
+                found[line.name] = GuardLast(
+                    state=line.state.value,
+                    when=when,
+                    seconds=line.seconds,
+                    task=job.task,
+                )
+        return found
+
+    async def list_guards(self, request: ListGuardsRequest) -> Guards:
+        """List a project's own guards, or a repo's guards (name -> Guard, or off)."""
+        project, repo = await self._guard_place(request.project, request.repo)
+        last = await self._guard_last(project.name, repo.name if repo is not None else None)
+        may_change = self._caller_is_admin_or_owner()
+        if repo is None:
+            names = set(project.guards)
+            return Guards(
+                project=project.name,
+                guards=_guard_values(project.guards),
+                last={name: one for name, one in last.items() if name in names},
+                may_change=may_change,
+            )
+        defaults: dict[str, Guard] = {}
+        problem: str | None = None
+        if request.defaults:
+            defaults, problem = await self._default_guards_for(repo.checkouts)
+        names = set(repo.guards) | set(project.guards)
+        return Guards(
+            project=project.name,
+            repo=repo.name,
+            guards=dict(repo.guards),
+            defaults=defaults,
+            defaults_problem=problem,
+            last={name: one for name, one in last.items() if name in names},
+            may_change=may_change,
+        )
+
+    async def check_guard_image(self, request: CheckGuardImageRequest) -> GuardImageCheck:
+        """Ask the engine whether the guard's tag points at a newer image than it kept."""
+        from udl.hosts.container import choose_engine
+        from udl.hosts.images import inspect_tag_digest, is_digest
+
+        project, repo = await self._guard_place(request.project, request.repo)
+        guards = project.guards if repo is None else repo.guards
+        found = guards.get(request.name)
+        if not isinstance(found, Guard):
+            return GuardImageCheck(name=request.name, problem="there is no such container guard")
+        tag = found.image_tag or (
+            found.image if found.image and not is_digest(found.image) else None
+        )
+        if tag is None:
+            return GuardImageCheck(name=request.name, image=found.image, newer=False)
+        service = self.service
+        if service is None:
+            return GuardImageCheck(
+                name=request.name, image=found.image, tag=tag, problem="no service"
+            )
+        try:
+            host = await service.hosts.get(request.host)
+            shell = await service.hosts.shell(request.host)
+            engine = await choose_engine(shell, host.container_engine)
+            digest, problem = await inspect_tag_digest(shell, engine=engine.binary, tag=tag)
+        except Exception as error:  # noqa: BLE001 - (the page shows the one-line reason)
+            return GuardImageCheck(
+                name=request.name, image=found.image, tag=tag, problem=str(error)
+            )
+        if problem is not None:
+            return GuardImageCheck(name=request.name, image=found.image, tag=tag, problem=problem)
+        return GuardImageCheck(
+            name=request.name,
+            image=found.image,
+            tag=tag,
+            digest=digest,
+            newer=found.image is not None and digest != found.image,
+        )
+
+    async def set_guard(self, request: SetGuardRequest) -> Guards:
+        """Set one guard of a project or a repo, leaving all the other guards as they are."""
+        project_name = await self._project(request.project)
+        async with _project_guard_lock(project_name):
+            project, repo = await self._guard_place(project_name, request.repo)
+            projects = stored.ProjectRecords(self.records)
+            if repo is None:
+                if request.guard == "off":
+                    raise NotAllowed(
+                        "A project's guard cannot be switched off; remove it, or switch it off "
+                        "on a repo.",
+                        hint="Set `off` on the repo whose guard it is, or remove the project's "
+                        "guard.",
+                    )
+                project = project.model_copy(
+                    update={"guards": {**project.guards, request.name: request.guard}}
+                )
+                saved = await projects.save_project(project)
+                return Guards(project=saved.name, guards=_guard_values(saved.guards))
+            repos = stored.RepoRecords(self.records, projects)
+            guards: dict[str, Guard | Literal["off"]] = {
+                **repo.guards,
+                request.name: request.guard,
+            }
+            saved_repo = await repos.save_repo(repo.model_copy(update={"guards": guards}))
+            return Guards(
+                project=project.name, repo=saved_repo.name, guards=dict(saved_repo.guards)
+            )
+
+    async def remove_guard(self, request: RemoveGuardRequest) -> Deleted:
+        """Remove one guard of a project or a repo; removing one that is not there is no error."""
+        project_name = await self._project(request.project)
+        async with _project_guard_lock(project_name):
+            project, repo = await self._guard_place(project_name, request.repo)
+            projects = stored.ProjectRecords(self.records)
+            if repo is None:
+                was = request.name in project.guards
+                guards = {
+                    name: guard for name, guard in project.guards.items() if name != request.name
+                }
+                await projects.save_project(project.model_copy(update={"guards": guards}))
+                return Deleted(deleted=was)
+            repos = stored.RepoRecords(self.records, projects)
+            was = request.name in repo.guards
+            guards: dict[str, Guard | Literal["off"]] = {
+                name: guard for name, guard in repo.guards.items() if name != request.name
+            }
+            await repos.save_repo(repo.model_copy(update={"guards": guards}))
+            return Deleted(deleted=was)
+
     async def list_features(self, request: ListFeaturesRequest) -> Features:
         """A project's features, in their order."""
-        project = await self._project(request.project)
-        found = await stored.FeatureRecords(self.records).features(project)
-        tasks = await stored.TaskRecords(self.records).tasks(project)
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
+        found = [
+            one
+            for one in await stored.FeatureRecords(self.records).features(project)
+            if read.may_see(_feature_resource_of(project, one.key))
+        ]
+        tasks = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(project)
+            if read.allows(_task_resource_of(one))
+        ]
         shapes = [as_shape(Feature, one) for one in found]
         if request.brief:
             shapes = [one.model_copy(update={"spec": ""}) for one in shapes]
@@ -3110,16 +4092,27 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def get_feature(self, request: GetFeatureRequest) -> FeatureInfo:
         """A feature, with its tasks, its links and its notes."""
-        project = await self._project(request.project)
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
+        if not read.may_see(_feature_resource_of(project, request.key)):
+            raise DoesNotExist(
+                f"There is no feature {request.key!r} in {project!r}",
+                hint="List the project's features to see its keys.",
+            )
         found = await self._require_feature(project, request.key)
-        tasks = await stored.TaskRecords(self.records).tasks(project, feature=found.key)
+        tasks = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(project, feature=found.key)
+            if read.allows(_task_resource_of(one))
+        ]
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.FEATURE, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.FEATURE, found.id)
+        await self._mark_mention_answers_seen(project, OwnerKind.FEATURE, found.id)
         return FeatureInfo(
             feature=as_shape(Feature, found),
             tasks=[as_shape(Task, one) for one in tasks],
             links=[as_shape(Link, one) for one in links],
-            notes=[as_shape(NoteInfo, one) for one in notes],
+            notes=await self._note_infos(notes),
             totals=Totals.of(tasks),
         )
 
@@ -3145,7 +4138,7 @@ class Orch(AppPlugin[OrchSettings]):
         """A project's progress (27.10): its burn-up, its pace, its forecast, each feature's
         points, what a point costs each model, and the tasks merged lately."""
         return await Reporting(self.records, now=self.clock.now()).progress(
-            request.project, since=request.since
+            request.project, since=request.since, all_days=request.all, day=request.day
         )
 
     async def estimate(self, request: EstimateRequest) -> Estimate:
@@ -3157,10 +4150,22 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def list_tasks(self, request: ListTasksRequest) -> Tasks:
         """A project's tasks, by key, narrowed by feature, state, assignee and text."""
-        project = await self._project(request.project)
-        found = await stored.TaskRecords(self.records).tasks(
-            project, feature=request.feature, state=request.state, assignee=request.assignee
-        )
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
+        if request.feature is not None and not read.may_see(
+            _feature_resource_of(project, request.feature)
+        ):
+            raise DoesNotExist(
+                f"There is no feature {request.feature!r} in {project!r}",
+                hint="List the project's features to see its keys.",
+            )
+        found = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(
+                project, feature=request.feature, state=request.state, assignee=request.assignee
+            )
+            if read.allows(_task_resource_of(one))
+        ]
         if request.tag is not None:
             found = [task for task in found if request.tag in task.tags]
         if request.text:
@@ -3179,12 +4184,17 @@ class Orch(AppPlugin[OrchSettings]):
         """The project's tasks a query finds, newest change first (29.15): a word of its key or
         title (case-insensitive), and every `tag:<name>` term a tag it carries. A query of tags
         alone finds by them; a query of words alone by their key and title."""
-        project = await self._project(request.project)
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
         if request.query.strip() == "":
             # (Nothing asked finds nothing: an empty query would be every task, which is not a
             # search — the page says how to ask instead.)
             return FoundTasks(project=project, query=request.query, tasks=[])
-        found = await stored.TaskRecords(self.records).tasks(project)
+        found = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(project)
+            if read.allows(_task_resource_of(one))
+        ]
         tags, words = _asked(request.query)
         said = [
             task for task in found if all(tag in task.tags for tag in tags) and _says(task, words)
@@ -3212,12 +4222,45 @@ class Orch(AppPlugin[OrchSettings]):
         feature = await stored.FeatureRecords(self.records).feature(project, found.feature)
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.TASK, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, found.id)
+        await self._mark_mention_answers_seen(project, OwnerKind.TASK, found.id)
+        last_push = await self._last_push(project, found.key)
         return TaskInfo(
             task=as_shape(Task, found),
             feature=as_shape(Feature, feature) if feature is not None else None,
             links=[as_shape(Link, one) for one in links],
-            notes=[as_shape(NoteInfo, one) for one in notes],
+            notes=await self._note_infos(notes),
             questions=[],  # (28.1's record: a task has none until questions are stored)
+            last_push=last_push,
+        )
+
+    async def _last_push(self, project: str, task: str) -> LastPush | None:
+        """The task's newest push job with its guards and their output, or None."""
+        found = await stored.GateJobRecords(self.records).jobs(
+            project=project, task=task, purpose=GatePurpose.PUSH, limit=1
+        )
+        if not found:
+            return None
+        newest = found[0]
+        return LastPush(
+            job=newest.id,
+            state=newest.state,
+            guard_files=list(newest.guard_files),
+            guards=[
+                PushGuard(
+                    name=one.name,
+                    title=one.title,
+                    state=str(one.state),
+                    required=one.required,
+                    exit_code=one.exit_code,
+                    seconds=one.seconds,
+                    why=one.why,
+                    used_again=one.used_again,
+                    output=one.output[-2000:]
+                    if one.state in (GuardState.FAILED, GuardState.STOPPED)
+                    else "",
+                )
+                for one in newest.guards
+            ],
         )
 
     async def set_task(self, request: SetTaskRequest) -> Task:
@@ -3279,7 +4322,11 @@ class Orch(AppPlugin[OrchSettings]):
         if caller is None or caller.kind is not principals.PrincipalKind.AGENT:
             return
         agent = await stored.AgentRecords(self.records).agent(caller.name)
-        if agent is None or agent.role is not AgentRole.MANAGER or not agent.manages.plan:
+        if (
+            agent is None
+            or agent.role is not AgentRole.MANAGER
+            or not (await self._powers_of(agent)).plan
+        ):
             raise NotAllowed(
                 f"{caller.name!r} does not size {task.key!r}: it takes the `plan` power",
                 hint="A manager's `plan` power is what sizes work; a person may size anything.",
@@ -3308,9 +4355,57 @@ class Orch(AppPlugin[OrchSettings]):
             if self.service is None:
                 raise NotAllowed("The orch app is not running on a service")
             needed = "decide.done" if request.to == DONE else "decide.merge"
-            await require_permission(self.service, needed, f"project:{project}")
+            await require_permission(
+                self.service, needed, f"project:{project}", narrow="orch.review_all"
+            )
         moved = await tasks.move(found, request.to, by=_by(principal()), note=request.note)
+        if self.service is not None and moved.state in (MERGED, DONE, CANCELLED):
+            await self._drop_task_volumes(project, moved.key)
         return as_shape(Task, moved)
+
+    async def _drop_task_volumes(self, project: str, key: str) -> None:
+        """Remove a finished task's container cache volumes in the background, per host."""
+        if self.service is None:
+            return
+        from udl.hosts.container import (
+            choose_engine,
+            cleanup_ended_task_volumes,
+            container_hosts,
+            udl_id,
+        )
+
+        names = container_hosts()
+        if not names:
+            return
+        try:
+            hosts = [one for one in await self.service.hosts.all() if one.name in names]
+        except Exception:
+            log.warning("listing hosts for cache volume cleanup", exc_info=True)
+            return
+        service = self.service
+
+        async def drop_on(host: Host) -> None:
+            try:
+                shell = await asyncio.wait_for(service.hosts.shell(host.name), timeout=15)
+                engine = await asyncio.wait_for(
+                    choose_engine(shell, host.container_engine), timeout=15
+                )
+                await asyncio.wait_for(
+                    cleanup_ended_task_volumes(
+                        shell,
+                        engine=engine.binary,
+                        owner_id=udl_id(),
+                        finished={f"{project}/{key}"},
+                    ),
+                    timeout=60,
+                )
+            except Exception:
+                log.warning("dropping cache volumes of %s/%s", project, key, exc_info=True)
+
+        for host in hosts:
+            task: asyncio.Task[None] = asyncio.create_task(drop_on(host))
+            _DROP_TASKS.add(task)
+            task.add_done_callback(_drop_done)
 
     async def split_task(self, request: SplitTaskRequest) -> Tasks:
         """Split a task into several: the first keeps its key (so its links and its notes stay
@@ -3400,7 +4495,15 @@ class Orch(AppPlugin[OrchSettings]):
     async def find_links(self, request: FindLinksRequest) -> Links:
         """What hangs on a URL (the other way round from a task's own links): the tasks a PR
         belongs to, however the URL is written."""
-        found = await LinkRecords(self.records).by_url(request.url)
+        read = await self._read_filter()
+        all_links = await LinkRecords(self.records).by_url(request.url)
+        resources = await self._task_resources(
+            {
+                one.project: {link.owner for link in all_links if link.owner_kind == OwnerKind.TASK}
+                for one in all_links
+            }
+        )
+        found = [one for one in all_links if read.allows(_link_resource(one, resources))]
         return Links(url=canonical(request.url), links=[as_shape(Link, one) for one in found])
 
     async def import_plan(self, request: ImportPlanRequest) -> ImportReport:
@@ -3555,9 +4658,12 @@ class Orch(AppPlugin[OrchSettings]):
             elif isinstance(one, stored.Task):
                 await scan_links(self.records, one.project, OwnerKind.TASK, one.key, one.spec)
 
-    async def add_note(self, request: AddNoteRequest) -> NoteInfo:
+    async def add_note(self, request: AddNoteRequest, *, service: UDLService) -> NoteInfo:
         """Write a note on a feature or a task (appended: a correction is another note), as
-        whoever is calling: an agent's note is the agent's, and a system note is udl's own."""
+        whoever is calling: an agent's note is the agent's, and a system note is udl's own.
+        `reply_to` is another note of the same owner, and `mentions` are model names from
+        `list_mentionable` (a mention this person cannot use is refused before the note is
+        written)."""
         if request.note_kind is NoteKind.SYSTEM:
             raise NotAllowed(
                 "A system note is udl's own: the moves and the splits write them",
@@ -3565,18 +4671,248 @@ class Orch(AppPlugin[OrchSettings]):
             )
         project = await self._project(request.project)
         owners = await self._owner_ids(project, request.owner_kind, request.owner)
+        notes = stored.NoteRecords(self.records)
+        reply_to = request.reply_to
+        if request.reply_to is not None:
+            reply = await notes.get(request.reply_to)
+            if (
+                reply is None
+                or reply.owner_kind is not request.owner_kind
+                or reply.owner != owners[0]
+            ):
+                raise NotAllowed(
+                    "A reply must be to a note on the same item",
+                    hint="Name a note of this task, feature, question or action as `reply_to`.",
+                )
+            current = reply
+            seen: set[UUID] = {current.id}
+            while current.reply_to is not None and current.reply_to not in seen:
+                parent = await notes.get(current.reply_to)
+                if parent is None:
+                    break
+                seen.add(parent.id)
+                current = parent
+            reply_to = current.id
+        chosen: list[Mention] = []
+        if request.mentions:
+            offered = await self.list_mentionable(
+                ListMentionableRequest(project=project), service=service
+            )
+            by_name = {one.name: one for one in offered.models}
+            for wanted in request.mentions:
+                found = by_name.get(wanted)
+                if found is None:
+                    raise NotAllowed(
+                        f"You cannot mention {wanted!r} here",
+                        hint="Pick a model from `orch_list_mentionable`: "
+                        + (", ".join(sorted(by_name)) or "none is available"),
+                    )
+                chosen.append(
+                    Mention(
+                        kind=found.kind,
+                        name=found.name,
+                        runner=found.runner,
+                        provider=found.provider,
+                        host=found.host,
+                        model=found.model,
+                    )
+                )
+            unique: dict[tuple[str | None, str | None, str | None, str], Mention] = {}
+            for one in chosen:
+                unique.setdefault((one.runner, one.provider, one.host, one.model), one)
+            chosen = list(unique.values())
         from udl.core.service import principal  # (the caller's, as each interface set it)
 
-        note = await stored.NoteRecords(self.records).add(
+        who = _by(principal()).who
+        note = await notes.add(
             stored.Note(
                 owner_kind=request.owner_kind,
                 owner=owners[0],
                 note_kind=request.note_kind,
                 text=request.text,
-                author=_by(principal()).who,
+                author=who,
+                reply_to=reply_to,
+                mentions=chosen,
+                asked_by=who if chosen else "",
             )
         )
-        return as_shape(NoteInfo, note)
+        events = self.records.events
+        if chosen and events is not None:
+            await events.emit(
+                NOTE_ADDED.name,
+                NoteAdded(
+                    project=project,
+                    owner_kind=request.owner_kind.value,
+                    owner=request.owner,
+                    note=str(note.id),
+                    author=note.author,
+                    mentions=[one.name or one.model for one in chosen],
+                ),
+                dedupe_key=f"note.added:{note.id}",
+            )
+        return (await self._note_infos([note]))[0]
+
+    async def stop_mention(self, request: StopMentionRequest) -> MentionRunInfo:
+        """Stop a mention's answer: it is marked stopped and its token stops working."""
+        runs = stored.MentionRunRecords(self.records)
+        found = await runs.get(request.run)
+        if found is None:
+            raise DoesNotExist(f"There is no mention run {request.run}")
+        if self._mentions is not None:
+            stopped = await self._mentions.stop(found)
+        else:
+            stopped = found.model_copy(
+                update={
+                    "state": MentionState.STOPPED,
+                    "ended_at": self.clock.now(),
+                    "error": "",
+                }
+            )
+            await runs.save(stopped)
+        return mentions.mention_run_info(stopped)
+
+    async def retry_mention(self, request: RetryMentionRequest) -> MentionRunInfo:
+        """Put a failed or stopped mention run back in the queue."""
+        runs = stored.MentionRunRecords(self.records)
+        found = await runs.get(request.run)
+        if found is None:
+            raise DoesNotExist(f"There is no mention run {request.run}")
+        if _by(_caller()).who != found.asked_by:
+            raise NotAllowed("Only the person who asked may try a mention again")
+        if self._mentions is not None:
+            retried = await self._mentions.retry(found)
+        else:
+            retried = found.model_copy(
+                update={
+                    "state": MentionState.WAITING,
+                    "error": "",
+                    "ended_at": None,
+                    "answered_at": None,
+                    "answer_note": None,
+                    "tokens_in": None,
+                    "tokens_out": None,
+                    "cost_usd": None,
+                }
+            )
+            await runs.save(retried)
+        return mentions.mention_run_info(retried)
+
+    async def _note_infos(self, notes: Sequence[stored.Note]) -> list[NoteInfo]:
+        """Notes with the answer runs of their mentions (66.2)."""
+        runs = stored.MentionRunRecords(self.records)
+        by_note = await runs.for_notes([note.id for note in notes])
+        shaped: list[NoteInfo] = []
+        for note in notes:
+            runs_by = by_note.get(note.id, [])
+            shaped.append(
+                as_shape(NoteInfo, note).model_copy(
+                    update={"runs": [mentions.mention_run_info(one) for one in runs_by]}
+                )
+            )
+        return shaped
+
+    async def _mark_mention_answers_seen(
+        self, project: str, owner_kind: OwnerKind, owner_id: UUID
+    ) -> None:
+        """Mark the caller's answers on an item seen: they opened its page (66.2)."""
+        asked_by = _by(_caller()).name
+        runs = stored.MentionRunRecords(self.records)
+        now = self.clock.now()
+        for run in await runs.for_owner(project, owner_kind, owner_id):
+            if (
+                run.state is MentionState.ANSWERED
+                and run.asked_by == asked_by
+                and run.seen_at is None
+            ):
+                await runs.save(run.model_copy(update={"seen_at": now}))
+
+    async def list_mentionable(
+        self, request: ListMentionableRequest, *, service: UDLService
+    ) -> MentionableList:
+        """The models this person can use here, from the installed harnesses and AI providers:
+        each with a short name, where it runs and whether it costs money per use. A name that
+        two hosts or providers share is told apart by the host (or provider) in it."""
+        await self._project(request.project)
+        found: list[Mentionable] = []
+        not_offered: list[str] = []
+        if service.allows_local():
+            try:
+                runners = await self.list_runners(ListRunnersRequest())
+            except UDLError, PluginError, ValidationError, SecretStoreError:
+                runners = None
+            if runners is not None:
+                for status in runners.items:
+                    if status.health.problems:
+                        continue
+                    if not _runner_keeps_only_udl_tools(service, status.runner):
+                        not_offered.append(f"{status.runner}: it cannot switch off its own tools")
+                        continue
+                    if status.host != "local" and not self.settings.hub_url:
+                        not_offered.append(
+                            f"{status.runner}@{status.host}: [apps.orch] hub_url is not set"
+                        )
+                        continue
+                    for model in status.models:
+                        found.append(
+                            Mentionable(
+                                name=model.name,
+                                runner=status.runner,
+                                host=status.host,
+                                model=model.id,
+                                costs_money=not is_free(model.id),
+                            )
+                        )
+        from udl.plugins.ai.models import AIModelList
+
+        try:
+            detail = await service.call("list_ai_models", {})
+            models = AIModelList.model_validate(detail.model_dump())
+        except UDLError, PluginError, ValidationError, SecretStoreError:
+            models = AIModelList()
+        known: dict[str, bool | None] = {}
+        for model in models.models:
+            if model.provider not in known:
+                known[model.provider] = await service.ai.local_for(model.provider)
+            local = known[model.provider]
+            found.append(
+                Mentionable(
+                    name=model.name,
+                    provider=model.provider,
+                    host=model.provider,
+                    model=model.name,
+                    costs_money=None if local is None else not local,
+                )
+            )
+
+        def host_name(one: Mentionable) -> str:
+            return f"{one.name}@{one.host or one.provider or ''}"
+
+        def full_name(one: Mentionable) -> str:
+            middle = one.runner or one.provider or ""
+            return f"{one.name}@{middle}@{one.host or one.provider or ''}"
+
+        base_counts: dict[str, int] = {}
+        host_counts: dict[str, int] = {}
+        for one in found:
+            base_counts[one.name] = base_counts.get(one.name, 0) + 1
+            host_counts[host_name(one)] = host_counts.get(host_name(one), 0) + 1
+        used: set[str] = set()
+        named: list[Mentionable] = []
+        for one in found:
+            if base_counts[one.name] == 1:
+                name = one.name
+            elif host_counts[host_name(one)] == 1:
+                name = host_name(one)
+            else:
+                name = full_name(one)
+            if name in used:
+                suffix = 2
+                while f"{name}#{suffix}" in used:
+                    suffix += 1
+                name = f"{name}#{suffix}"
+            used.add(name)
+            named.append(one.model_copy(update={"name": name}))
+        return MentionableList(models=named, not_offered=not_offered)
 
     async def _require_feature(self, project: str, key: str) -> stored.Feature:
         """The feature `key` of `project`, or DoesNotExist."""
@@ -3638,9 +4974,25 @@ class Orch(AppPlugin[OrchSettings]):
             return [(await self._require_task(project, owner)).id]
         if owner_kind is OwnerKind.FEATURE:
             return [(await self._require_feature(project, owner)).id]
+        if owner_kind is OwnerKind.QUESTION:
+            found = await stored.QuestionRecords(self.records).question(project, owner)
+            if found is None:
+                raise DoesNotExist(
+                    f"There is no question called {owner!r} in {project!r}",
+                    hint="Name a question of this project as the note's owner.",
+                )
+            return [found.id]
+        if owner_kind is OwnerKind.ACTION:
+            action = await acted.ActionRecords(self.records).action(project, owner)
+            if action is None:
+                raise DoesNotExist(
+                    f"There is no action called {owner!r} in {project!r}",
+                    hint="Name an action of this project as the note's owner.",
+                )
+            return [action.id]
         raise NotAllowed(
             f"udl does not keep {owner_kind.value}s yet",
-            hint="A note hangs on a task or a feature; questions and actions come with 28.x.",
+            hint="A note hangs on a task, a feature, a question or an action.",
         )
 
     async def serve(self, ctx: AppContext) -> None:
@@ -3670,6 +5022,15 @@ class Orch(AppPlugin[OrchSettings]):
             held=health.held,
         )
         self._gates = gates
+        answers = mentions.Mentions(
+            records=ctx.records,
+            events=ctx.events,
+            service=ctx.service,
+            clock=self.clock,
+            settings=self.settings,
+            harnesses=self.harnesses,
+        )
+        self._mentions = answers
         try:
             await asyncio.gather(
                 keeping,
@@ -3680,9 +5041,11 @@ class Orch(AppPlugin[OrchSettings]):
                     release=self.released,
                     gates=gates,
                 ).run(),
+                answers.run(ctx.stop),
             )
         finally:
             self._gates = None
+            self._mentions = None
 
     async def _keep_links(
         self,
@@ -3701,7 +5064,13 @@ class Orch(AppPlugin[OrchSettings]):
             waiting = asyncio.ensure_future(asyncio.shield(stop.wait()))
             try:
                 await self.follow(
-                    links, events, service, subs, waiting, happened=self._pull_happened(service)
+                    links,
+                    events,
+                    service,
+                    subs,
+                    waiting,
+                    happened=self._pull_happened(service),
+                    accounts=service,
                 )
             finally:
                 waiting.cancel()
@@ -3725,6 +5094,7 @@ class Orch(AppPlugin[OrchSettings]):
         waiting: asyncio.Future[object],
         *,
         happened: PullHappened | None = None,
+        accounts: UDLService | None = None,
     ) -> None:
         """Handle each event until `waiting` (the app told to stop) ends first. `happened` is
         called for a pull that merged or closed, with the whole service (28.3)."""
@@ -3744,7 +5114,7 @@ class Orch(AppPlugin[OrchSettings]):
                 for found in await links.for_url(url):
                     if found.link_kind != "pull":
                         continue
-                    link = await links.refresh(found, github=service)
+                    link = await links.refresh(found, github=service, service=accounts)
                     if link.state != found.state:
                         # (Its own name: `link.changed` would be read as the whole name, and
                         # this app's is `orch.link.changed`. The key carries what changed, so a
@@ -3799,18 +5169,22 @@ class Orch(AppPlugin[OrchSettings]):
                     self.records,
                     project=found.project,
                     key=task.key,
-                    why=await self._closing_comment(service, url),
+                    why=await self._closing_comment(service, url, found.project),
                     clock=self.clock,
                 )
 
-    async def _closing_comment(self, service: UDLService, url: str) -> str:
+    async def _closing_comment(self, service: UDLService, url: str, project: str) -> str:
         """The last thing said on a pull that was closed without merging ("" when nothing was):
         what its agent is told, as data."""
         ref = pull_ref(url)
         if ref is None:
             return ""
         repo, number = ref
-        detail = await service.call("github_get_pull", {"repo": repo, "number": number})
+        request: dict[str, object] = {"repo": repo, "number": number}
+        account = await self._repo_account(service, project, repo)
+        if account is not None:
+            request["account"] = account
+        detail = await service.call("github_get_pull", request)
         pull = Pull.model_validate(detail.model_dump())
         return pull.comments[-1].body if pull.comments else ""
 
@@ -3863,14 +5237,32 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def list_actions(self, request: ListActionsRequest) -> Actions:
         """What is to be done, in the order it is due: now, then after, then later."""
-        project = await self._project(request.project)
-        found = await acted.ActionRecords(self.records).actions(
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
+        all_actions = await acted.ActionRecords(self.records).actions(
             project,
             state=request.state if request.state is not None else ActionState.OPEN,
             when=request.when,
             assignee=request.assignee,
         )
-        return Actions(project=project, actions=[_action(one) for one in found])
+        wanted: dict[str, set[str]] = {project: set()}
+        for one in all_actions:
+            key = one.task or one.after
+            if key:
+                wanted[project].add(key)
+        resources = await self._task_resources(wanted)
+        found = [
+            one
+            for one in all_actions
+            if read.allows(_task_resource_or_project(one.project, one.task or one.after, resources))
+        ]
+        notes = stored.NoteRecords(self.records)
+        shaped: list[Action] = []
+        for one in found:
+            said = await notes.for_owner(OwnerKind.ACTION, one.id)
+            await self._mark_mention_answers_seen(project, OwnerKind.ACTION, one.id)
+            shaped.append(_action(one).model_copy(update={"notes": await self._note_infos(said)}))
+        return Actions(project=project, actions=shaped)
 
     async def finish_action(self, request: FinishActionRequest) -> Action:
         """Finish something only a person could do: the result is written as a note on the task
@@ -4042,10 +5434,19 @@ class Orch(AppPlugin[OrchSettings]):
     async def list_questions(self, request: ListQuestionsRequest) -> Questions:
         """The questions waiting, oldest first, narrowed by state, who they are asked of, and the
         task they were asked in. It reads: nothing changes."""
-        project = await self._project(request.project)
-        found = await stored.QuestionRecords(self.records).questions(
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
+        all_questions = await stored.QuestionRecords(self.records).questions(
             project, state=request.state, to=request.to, task=request.task
         )
+        resources = await self._task_resources(
+            {project: {one.task for one in all_questions if one.task}}
+        )
+        found = [
+            one
+            for one in all_questions
+            if read.allows(_task_resource_or_project(one.project, one.task, resources))
+        ]
         return Questions(project=project, questions=[_question(one) for one in found])
 
     async def get_question(self, request: GetQuestionRequest) -> AQuestion:
@@ -4058,11 +5459,14 @@ class Orch(AppPlugin[OrchSettings]):
             raise DoesNotExist(f"There is no question called {request.key!r} in {project!r}")
         thread = await questions.thread(found)
         named = await asked.named(questions, found)
+        notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.QUESTION, found.id)
+        await self._mark_mention_answers_seen(project, OwnerKind.QUESTION, found.id)
         return AQuestion(
             question=_question(found),
             thread=[Message(text=one.text, author=one.author, at=one.at) for one in thread],
             tasks=[one.key for kind, one in named if kind is OwnerKind.TASK],
             features=[one.key for kind, one in named if kind is OwnerKind.FEATURE],
+            notes=await self._note_infos(notes),
         )
 
     async def _asker(self, key: str, *, project: str) -> str:
@@ -4185,11 +5589,16 @@ class Orch(AppPlugin[OrchSettings]):
         """What there is to merge (28.3): the ready ones in merge order, grouped by repo; the ones
         still coming, with what they wait on; the held ones; and what merged in the last 14 days,
         with what followed each. It reads: nothing changes."""
-        project = await self._project(request.project)
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
         found = await stored.ProjectRecords(self.records).project(project)
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
-        tasks = await stored.TaskRecords(self.records).tasks(project)
+        tasks = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(project)
+            if read.allows(_task_resource_of(one))
+        ]
         since = self.clock.now() - timedelta(days=merged.DAYS)
         # (One read per record kind for the whole list, not one per task (45.15), and the pulls
         # read all at once. A pull that cannot be read is that row's blocker, not the list's.)
@@ -4258,12 +5667,26 @@ class Orch(AppPlugin[OrchSettings]):
         The three lists keep each one's own rules (28.3's merge order, blocking questions first
         and newest first within them, actions now/after/later), so one call is what a person
         reads today in human-comms.md. It reads: nothing changes."""
-        project = await self._project(request.project)
+        read = await self._read_filter()
         visibility = await _visibility_for(self._permission_service())
         principal = principals.current_principal.get()
         who = request.who
         if who is None:
             who = "all" if principal is None or principal.is_owner or principal.is_agent else "me"
+        if request.project is None:
+            visible = await self._visible_projects(
+                await stored.ProjectRecords(self.records).projects()
+            )
+            if not visible:
+                # (No project they may read and none named: the inbox is empty, and names no
+                # project — the same answer whether any project exists or not.)
+                return Inbox(
+                    project=None,
+                    who=who,
+                    merge=MergeList(),
+                    updated_at=self.clock.now(),
+                )
+        project = await self._project_for_read(request.project, read)
         merge = await self.merge_list(MergeListRequest(project=project), service=service)
         hub = service.hub_db
         from udl.people.grants import needs_permission_check
@@ -4295,10 +5718,20 @@ class Orch(AppPlugin[OrchSettings]):
         open_questions = await stored.QuestionRecords(self.records).questions(
             project, state=QuestionState.OPEN, to="humans"
         )
+        inbox_resources = await self._task_resources(
+            {project: {one.task for one in open_questions if one.task}}
+        )
         questions = [
             _question(one)
             for one in sorted(
-                open_questions, key=lambda one: (not one.blocking, -one.created_at.timestamp())
+                [
+                    one
+                    for one in open_questions
+                    if read.allows(
+                        _task_resource_or_project(one.project, one.task, inbox_resources)
+                    )
+                ],
+                key=lambda one: (not one.blocking, -one.created_at.timestamp()),
             )
         ]
         to_do = await self.list_actions(ListActionsRequest(project=project))
@@ -4344,6 +5777,23 @@ class Orch(AppPlugin[OrchSettings]):
             to_do = to_do.model_copy(
                 update={"actions": await rule.actions(project, list(to_do.actions))}
             )
+        answers: list[MentionAnswer] = []
+        asked_by = _by(_caller()).name
+        for run in await stored.MentionRunRecords(self.records).answered_for(asked_by):
+            if run.project != project or run.seen_at is not None or run.answer_note is None:
+                continue
+            answers.append(
+                MentionAnswer(
+                    run=run.id,
+                    note=run.note,
+                    answer_note=run.answer_note,
+                    project=run.project,
+                    owner_kind=run.owner_kind,
+                    owner_key=run.owner_key,
+                    name=run.name or run.model.name or run.model.model,
+                    at=run.answered_at or run.started_at,
+                )
+            )
         return Inbox(
             project=project,
             who=who,
@@ -4354,6 +5804,7 @@ class Orch(AppPlugin[OrchSettings]):
             actions=list(to_do.actions),
             agents=agents,
             hosts=await self._host_lines() if visibility.full else [],
+            answers=answers,
             updated_at=self.clock.now(),
         )
 
@@ -4487,6 +5938,28 @@ class Orch(AppPlugin[OrchSettings]):
                     task=task.key,
                 )
             )
+        # (Unseen mention answers asked by this person (66.2): one read across their projects.)
+        for run in await stored.MentionRunRecords(self.records).answered_for(_by(_caller()).name):
+            if run.project not in visible or run.seen_at is not None or run.answer_note is None:
+                continue
+            answer_name = run.name or run.model.name or run.model.model
+            answered_title = (
+                f"{answer_name} answered"
+                if run.owner_kind in (OwnerKind.TASK, OwnerKind.FEATURE)
+                else f"{answer_name} answered on {run.owner_key}"
+            )
+            lines.append(
+                WaitingLine(
+                    kind="answer",
+                    key=run.owner_key,
+                    title=answered_title,
+                    project=run.project,
+                    blocking=False,
+                    since=run.answered_at or run.started_at,
+                    task=run.owner_key if run.owner_kind is OwnerKind.TASK else None,
+                    owner_kind=run.owner_kind,
+                )
+            )
         lines.sort(
             key=lambda one: (
                 not one.blocking,
@@ -4606,6 +6079,15 @@ class Orch(AppPlugin[OrchSettings]):
             ):
                 continue
             current = await sessions.current_or_waiting(stored_agent.name)
+            if (
+                not visibility.full
+                and current is not None
+                and current.task
+                and visibility.reads(current.project)
+            ):
+                worked = await stored.TaskRecords(self.records).task(current.project, current.task)
+                if worked is not None and not visibility.reads_task(worked):
+                    continue
             agent = as_shape(agents_shape.Agent, stored_agent)
             task = current.task or None if current is not None else None
             if task is not None and current is not None and not visibility.reads(current.project):
@@ -4671,6 +6153,10 @@ class Orch(AppPlugin[OrchSettings]):
         reviews: dict[str, list[stored.Review]] = {}
         for review in await stored.ReviewRecords(self.records).for_project(project.name):
             reviews.setdefault(review.task, []).append(review)
+        guard_files: dict[str, list[str]] = {}
+        for job in await stored.GateJobRecords(self.records).jobs(project=project.name):
+            if job.purpose is GatePurpose.PUSH and job.task not in guard_files:
+                guard_files[job.task] = list(job.guard_files)
         return list(
             await asyncio.gather(
                 *(
@@ -4682,6 +6168,7 @@ class Orch(AppPlugin[OrchSettings]):
                         links=links.get(one.key, []),
                         notes=notes.get(one.id, []),
                         reviews=reviews.get(one.key, []),
+                        guard_files=guard_files.get(one.key, []),
                     )
                     for one in shown
                 )
@@ -4698,6 +6185,7 @@ class Orch(AppPlugin[OrchSettings]):
         links: Sequence[stored.Link],
         notes: Sequence[stored.Note],
         reviews: Sequence[stored.Review],
+        guard_files: Sequence[str] = (),
     ) -> MergeRow | None:
         """`task` as a merge list reads it, or None when it has no pull to show (one that is open,
         cancelled, or taken for another agent). `service` is None to read no GitHub (a merged
@@ -4714,7 +6202,11 @@ class Orch(AppPlugin[OrchSettings]):
         blockers: list[str] = []
         if task.state not in (MERGED, DONE) and service is not None:
             try:
-                detail = await service.call("github_get_pull", {"repo": repo, "number": number})
+                request: dict[str, object] = {"repo": repo, "number": number}
+                account = await self._repo_account(service, project.name, repo)
+                if account is not None:
+                    request["account"] = account
+                detail = await service.call("github_get_pull", request)
                 pull = Pull.model_validate(detail.model_dump())
                 blockers = (await self._assess(task, pull, project.name)).blockers
             except (DoesNotExist, PluginError, UDLError, ValidationError) as error:
@@ -4737,6 +6229,7 @@ class Orch(AppPlugin[OrchSettings]):
         if asked is not None and link.state.head_sha and asked.head != link.state.head_sha:
             asked = None
         return MergeRow(
+            guard_files=list(guard_files),
             merger=(
                 MergerState.CHANGES_ASKED
                 if (
@@ -4889,10 +6382,16 @@ class Orch(AppPlugin[OrchSettings]):
 
         calling = current_principal.set(None)
         try:
-            await service.call(
-                "github_merge_pull",
-                {"repo": repo, "number": number, "sha": pull.head_sha, "confirm": confirm},
-            )
+            merge_request: dict[str, object] = {
+                "repo": repo,
+                "number": number,
+                "sha": pull.head_sha,
+                "confirm": confirm,
+            }
+            account = await self._repo_account(service, project, repo)
+            if account is not None:
+                merge_request["account"] = account
+            await service.call("github_merge_pull", merge_request)
         finally:
             current_principal.reset(calling)
         moved = await self._after_merge(
@@ -4946,6 +6445,7 @@ class Orch(AppPlugin[OrchSettings]):
                 repo=repo,
                 shells=service.hosts,
                 clock=self.clock,
+                service=service,
             )
             if not behind:
                 return
@@ -5054,11 +6554,16 @@ class Orch(AppPlugin[OrchSettings]):
     async def promotion(self, request: PromotionRequest) -> PromotionList:
         """What a promotion would carry (28.3): the tasks merged and not done, per repo, for a
         project whose branches go on after the base."""
-        project = await self._project(request.project)
+        read = await self._read_filter()
+        project = await self._project_for_read(request.project, read)
         found = await stored.ProjectRecords(self.records).project(project)
         if found is None:
             raise DoesNotExist(f"There is no project called {project!r}")
-        tasks = await stored.TaskRecords(self.records).tasks(project)
+        tasks = [
+            one
+            for one in await stored.TaskRecords(self.records).tasks(project)
+            if read.allows(_task_resource_of(one))
+        ]
         read = await self._merge_rows(None, found, [one for one in tasks if one.state == MERGED])
         rows = list(read)
         return PromotionList(
@@ -5136,6 +6641,14 @@ class Orch(AppPlugin[OrchSettings]):
         )
         return changed[0]
 
+    async def _repo_account(
+        self, service: UDLService | None, project: str, github: str
+    ) -> str | None:
+        """The account `project`'s repo for `github` uses, when it is connected."""
+        if service is None:
+            return None
+        return await stored.RepoRecords(self.records).account_for(project, github, service=service)
+
     async def _pull_of(
         self, service: UDLService, project: str, key: str
     ) -> tuple[stored.Task, Pull | None, str]:
@@ -5157,7 +6670,11 @@ class Orch(AppPlugin[OrchSettings]):
 
         calling = current_principal.set(None)
         try:
-            detail = await service.call("github_get_pull", {"repo": repo, "number": number})
+            request: dict[str, object] = {"repo": repo, "number": number}
+            account = await self._repo_account(service, project, repo)
+            if account is not None:
+                request["account"] = account
+            detail = await service.call("github_get_pull", request)
         finally:
             current_principal.reset(calling)
         return task, Pull.model_validate(detail.model_dump()), ""
@@ -5185,6 +6702,15 @@ class Orch(AppPlugin[OrchSettings]):
             approval=approval,
         )
 
+    async def _powers_of(self, agent: stored.Agent) -> ManagerPowers:
+        """An agent's manager powers, from the same statements its call is checked with (57.4),
+        so a workspace's own role bound to it counts as much as a built-in one."""
+        from udl.plugins.apps.orch.agents import powers_of
+
+        if self.service is None:
+            return agent.powers()
+        return await powers_of(self.service, agent)
+
     async def _reviewed(
         self, project: str, task: stored.Task, head: str
     ) -> tuple[str | None, ManagerVerdict | None]:
@@ -5195,7 +6721,7 @@ class Orch(AppPlugin[OrchSettings]):
         agents = stored.AgentRecords(self.records)
         above = managers_of(await agents.agents(), task.assignee)
         for one in above:
-            if not one.manages.review:
+            if not (await self._powers_of(one)).review:
                 continue
             found = await stored.ReviewRecords(self.records).for_head(project, task.key, head)
             # (Only this manager's review is its OK: one saved under another name — a report's
@@ -5215,7 +6741,7 @@ class Orch(AppPlugin[OrchSettings]):
         if who is None or not who.is_agent:
             return
         found = await stored.AgentRecords(self.records).agent(who.name)
-        if found is None or not found.manages.plan:
+        if found is None or not (await self._powers_of(found)).plan:
             return
         below = await bosses.subtree(stored.AgentRecords(self.records), who.name)
         tasks = await stored.TaskRecords(self.records).tasks(project)
@@ -5252,7 +6778,7 @@ class Orch(AppPlugin[OrchSettings]):
             raise NotAllowed("a review is an agent's: a person merges, and does not need one")
         agents = stored.AgentRecords(self.records)
         found = await agents.agent(who.name)
-        if found is None or not found.manages.review:
+        if found is None or not (await self._powers_of(found)).review:
             raise NotAllowed(
                 f"{who.name} has no review power",
                 hint="A manager reviews its reports' work when its `manages.review` is on (27.8).",
@@ -5536,13 +7062,18 @@ class Orch(AppPlugin[OrchSettings]):
                 repo_of=self._repo_of,
                 events=AppEvents(service.bus, self.name, self.event_types()),
             )
-        checked = await space.check_push(task, repo=repo, shell=shell, records=self.records)
+        checked = await space.check_push(
+            task, repo=repo, shell=shell, records=self.records, service=service
+        )
         passed = await gates.passed_gate(
             project=task.project,
             task=task.key,
             host=host.name,
             sha=checked.sha,
             base=checked.base,
+            repo=repo,
+            task_record=task,
+            shell=shell,
         )
         if passed is not None:
             ran = gates_jobs.GateJobs.gate_run(passed)
@@ -5557,22 +7088,46 @@ class Orch(AppPlugin[OrchSettings]):
                     title=request.title,
                     body=request.body,
                     ran=ran,
+                    max_mib=self.settings.push_max_mib,
+                    guards=passed.guards,
+                    guard_files=passed.guard_files,
                 )
                 return result.model_copy(
                     update={"ahead": 0, "job": passed.id, "state": GateState.PASSED}
                 )
         if inline:
-            ran = await space.run_gate(
-                task,
-                repo=repo,
-                host=host,
-                shell=shell,
-                service=service,
-                within=timedelta(minutes=self.settings.gate_minutes),
-                memory=self.settings.gate_memory,
-                cleanup=repo.gate_cleanup,
-                slots=self.settings.gates_per_host,
+            now = self.clock.now()
+            transient = stored.GateJob(
+                id=uuid4(),
+                project=task.project,
+                task=task.key,
+                agent=task.assignee or (who.name if who is not None else "owner"),
+                host=host.name,
+                purpose=GatePurpose.PUSH,
+                check="gate",
+                sha=checked.sha,
+                origin_sha=checked.origin_sha,
+                base=checked.base,
+                state=GateState.RUNNING,
+                title=request.title or "",
+                body=request.body or "",
+                queued_at=now,
+                started_at=now,
+                attempts=1,
             )
+            try:
+                outcome = await gates.run_push_guards(
+                    transient,
+                    task,
+                    repo=repo,
+                    host=host,
+                    shell=shell,
+                    lane=None,
+                    within=timedelta(minutes=self.settings.gate_minutes),
+                    persist=False,
+                )
+            except gates_jobs.GuardChangedWorktree as changed:
+                raise NotAllowed(changed.message) from changed
             result = await space.finish_push(
                 task,
                 check=checked,
@@ -5582,7 +7137,10 @@ class Orch(AppPlugin[OrchSettings]):
                 records=self.records,
                 title=request.title,
                 body=request.body,
-                ran=ran,
+                ran=outcome.run,
+                max_mib=self.settings.push_max_mib,
+                guards=outcome.guards,
+                guard_files=outcome.guard_files,
             )
             return result.model_copy(update={"ahead": 0})
         job = await gates.submit(
@@ -5601,10 +7159,19 @@ class Orch(AppPlugin[OrchSettings]):
         if not request.wait:
             ahead = await gates.ahead(job)
             return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
-        ended = await gates.wait(
-            job.id,
-            within=timedelta(minutes=self.settings.gate_minutes) + space.GATE_MARGIN,
+        project_record = await stored.ProjectRecords(self.records).project(task.project)
+        if project_record is None:
+            project_record = stored.Project(name=task.project, title=task.project)
+        wait_for = guard_plan.wait_time(
+            [
+                (one.guard.step, one.guard.within)
+                for one in guard_plan.guards_of(project_record, repo)
+                if one.guard.on == "push" and one.guard.enabled
+            ],
+            self.settings.gate_minutes,
+            space.GATE_MARGIN,
         )
+        ended = await gates.wait(job.id, within=wait_for)
         if ended is None:
             raise NotAllowed(
                 f"The gate job {job.id} is gone",
@@ -5644,9 +7211,26 @@ class Orch(AppPlugin[OrchSettings]):
                 hint="An agent runs checks only on its own task.",
             )
         repo = await self._repo_of(task)
+        project_record = await stored.ProjectRecords(self.records).project(task.project)
+        if project_record is None:
+            project_record = stored.Project(name=task.project, title=task.project)
+        all_guards = guard_plan.guards_of(project_record, repo)
         check_name = request.check
-        if check_name != "gate" and check_name not in repo.checks:
-            check_names = ", ".join(sorted(repo.checks))
+        named = {
+            one.name: one.guard
+            for one in all_guards
+            if one.guard.on == "request" and one.guard.enabled
+        }
+        if check_name == "gate":
+            gate_placed = next((one for one in all_guards if one.name == "gate"), None)
+            gate_guard = gate_placed.guard if gate_placed is not None else None
+            if gate_guard is None or not gate_guard.enabled:
+                raise NotAllowed(
+                    f"{repo.name!r} has no gate to run",
+                    hint="Add a guard named `gate` in the repo's settings, or run a named check.",
+                )
+        elif check_name not in named:
+            check_names = ", ".join(sorted(named))
             raise NotAllowed(
                 f"{repo.name!r} has no check {check_name!r}"
                 + (f" (its checks: {check_names})" if check_names else ""),
@@ -5690,7 +7274,9 @@ class Orch(AppPlugin[OrchSettings]):
                 settings=self.settings,
                 repo_of=self._repo_of,
             )
-        checked = await space.check_checks(task, repo=repo, shell=shell, records=self.records)
+        checked = await space.check_checks(
+            task, repo=repo, shell=shell, records=self.records, service=service
+        )
         job = await gates.submit(
             project=task.project,
             task=task.key,
@@ -5720,10 +7306,28 @@ class Orch(AppPlugin[OrchSettings]):
         if not request.wait:
             ahead = await gates.ahead(job)
             return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
-        ended = await gates.wait(
-            job.id,
-            within=timedelta(minutes=self.settings.gate_minutes) + space.GATE_MARGIN,
+        project_record = await stored.ProjectRecords(self.records).project(task.project)
+        if project_record is None:
+            project_record = stored.Project(name=task.project, title=task.project)
+        chosen_guard = next(
+            (
+                one.guard
+                for one in guard_plan.guards_of(project_record, repo)
+                if one.name == check_name and one.guard.enabled
+            ),
+            None,
         )
+        wait_for = guard_plan.wait_time(
+            [
+                (
+                    chosen_guard.step if chosen_guard else 1,
+                    chosen_guard.within if chosen_guard else None,
+                )
+            ],
+            self.settings.gate_minutes,
+            space.GATE_MARGIN,
+        )
+        ended = await gates.wait(job.id, within=wait_for)
         if ended is None:
             raise NotAllowed(
                 f"The gate job {job.id} is gone",
@@ -5841,7 +7445,7 @@ class Orch(AppPlugin[OrchSettings]):
             return gates_jobs.GateJobs.result(job, task=task, ahead=ahead)
         ended = await gates.wait(
             job.id,
-            within=timedelta(minutes=command.minutes) + space.GATE_MARGIN,
+            within=guard_plan.wait_time([(1, command.minutes)], command.minutes, space.GATE_MARGIN),
         )
         if ended is None:
             raise NotAllowed(f"The test job {job.id} is gone")

@@ -25,7 +25,7 @@ type Hook = (ctx: ReturnType<typeof fakeCtx>["ctx"]) => unknown;
 
 const cases: { name: string; to: string; hook: Hook }[] = [
 	{ name: "board", to: "/p/orch/board", hook: (ctx) => useBoard(ctx, "udl") },
-	{ name: "progress", to: "/p/orch/progress", hook: (ctx) => useProgress(ctx, "udl", "") },
+	{ name: "progress", to: "/p/orch/progress", hook: (ctx) => useProgress(ctx, "udl", "6w") },
 	{ name: "inbox", to: "/p/orch/inbox", hook: (ctx) => useInbox(ctx, undefined, "udl") },
 	{ name: "merge", to: "/p/orch/merge", hook: (ctx) => useInbox(ctx, undefined, "udl") },
 	{ name: "actions", to: "/p/orch/actions", hook: (ctx) => useInbox(ctx, undefined, "udl") },
