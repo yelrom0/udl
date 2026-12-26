@@ -928,6 +928,37 @@ describe("agents that make agents (62.14)", () => {
 		expect((form.getByLabelText("Model") as HTMLSelectElement).disabled).toBe(true);
 	});
 
+	it("offers only agents the caller may like, with Nobody as the empty choice", async () => {
+		const fake = fakeCtx((name) =>
+			name === "orch_list_agents"
+				? {
+						items: [
+							{
+								agent: { name: "usable", title: "Usable", role: "implementer" },
+								status: "idle",
+								reports: [],
+								can_like: true,
+							},
+							{
+								agent: { name: "hidden", title: "Hidden", role: "implementer" },
+								status: "idle",
+								reports: [],
+								can_like: false,
+							},
+						],
+					}
+				: (ANSWERS[name] as never),
+		);
+		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
+		await read();
+		fireEvent.click(screen.getByRole("button", { name: "New agent" }));
+		await settle();
+		const like = screen.getByLabelText("Like") as HTMLSelectElement;
+		const values = [...like.options].map((one) => one.value);
+		expect(values).toEqual(["", "usable"]);
+		expect(like.options[0]?.textContent).toBe("Nobody");
+	});
+
 	it("says who made an agent in the list", async () => {
 		const fake = fakeCtx((name) =>
 			name === "orch_list_agents"
@@ -949,6 +980,7 @@ describe("agents that make agents (62.14)", () => {
 		);
 		render(<AgentsPage ctx={fake.ctx} params={{}} path="agents" search={{}} />);
 		await read();
-		expect(screen.getByLabelText("trial").textContent).toContain("made by agent:boss");
+		expect(screen.getByLabelText("trial").textContent).toContain("made by boss");
+		expect(screen.getByLabelText("trial").querySelector('a[href*="/agents/boss"]')).toBeTruthy();
 	});
 });

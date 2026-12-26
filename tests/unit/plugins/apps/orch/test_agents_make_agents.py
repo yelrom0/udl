@@ -566,17 +566,17 @@ async def test_free_maker_is_decided_by_orch_admin_and_unlimited_credential(
                 scopes=frozenset({"write"}),
             ),
             "orch_set_agent",
-            {"name": "mine", "title": "Mine", "host": "other"},
+            {"name": "mine", "title": "Mine", "host": "third"},
         )
     # A hub admin's session is free.
     made = await _call_as(
         service,
         Principal(kind=PrincipalKind.USER, name="admin", hub_admin=True),
         "orch_set_agent",
-        {"name": "mine", "title": "Mine", "host": "other"},
+        {"name": "mine", "title": "Mine", "host": "third"},
     )
     assert isinstance(made, AgentShape)
-    assert made.host == "other"
+    assert made.host == "third"
 
 
 async def test_automation_basic_has_no_orch_agents_and_an_automation_with_it_is_bound(
