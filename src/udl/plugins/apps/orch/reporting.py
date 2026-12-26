@@ -200,19 +200,36 @@ class Reporting:
         await ProjectRecords(self._records).require(project)
         start = datetime.combine(day, datetime.min.time(), tzinfo=self._now.tzinfo)
         end = start + timedelta(days=1)
-        changes = await self._records.list(
-            StateChange, RecordQuery(before={"at": end}, order_by="at")
-        )
-        last_merge: dict[UUID, datetime] = {}
-        for change in changes:
-            if change.task not in last_merge and change.to_state == MERGED:
-                last_merge[change.task] = change.at
+        candidates: set[UUID] = set()
+        offset = 0
+        page_size = 200
+        while True:
+            page = await self._records.list(
+                StateChange,
+                RecordQuery(before={"at": end}, order_by="at", limit=page_size, offset=offset),
+            )
+            if not page:
+                break
+            stopped = False
+            for change in page:
+                if change.at < start:
+                    stopped = True
+                    continue
+                if change.to_state == MERGED:
+                    candidates.add(change.task)
+            if stopped or len(page) < page_size:
+                break
+            offset += page_size
+        if not candidates:
+            return DayProgress(day=day, points=0, tasks=[])
+        history, _ = await self._histories(candidates)
+        tasks = await TaskRecords(self._records).tasks(project)
         merged_tasks: list[DayTask] = []
-        for task_id, at in last_merge.items():
-            if not (start <= at < end):
+        for task in tasks:
+            if task.id not in candidates:
                 continue
-            task = await self._records.get(Task, task_id)
-            if task is None or task.project != project:
+            at = moved_at(history.get(task.id, []))
+            if at is None or not (start <= at < end):
                 continue
             merged_tasks.append(
                 DayTask(

@@ -16,7 +16,8 @@ make that the model's own rate, and the estimate of the queued task is six hours
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock
+from typing import TypeVar
+from uuid import UUID
 
 # Package Imports
 import pytest
@@ -26,6 +27,7 @@ from support.engine import settings
 from support.orch import orch_registry
 from udl.core.operations import OperationHints, project_resource
 from udl.core.service import UDLService
+from udl.db.records import Record, RecordQuery
 from udl.errors import DoesNotExist
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import (
@@ -468,32 +470,102 @@ async def test_a_day_reads_only_that_day(
     service: UDLService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     records = AppRecords(service.db)
+    earlier = TODAY - timedelta(days=20)
+
+    async def add_earlier_moves(count: int) -> None:
+        await records.save_all(
+            [
+                StateChange(
+                    task=UUID(int=100_000 + index),
+                    from_state=IN_PROGRESS,
+                    to_state=MERGED,
+                    at=earlier + timedelta(seconds=index),
+                    by="deepseek-a",
+                )
+                for index in range(count)
+            ]
+        )
+
+    R = TypeVar("R", bound=Record)
+
+    async def read_count() -> int:
+        original = service.db.list_records
+        read = 0
+
+        async def counting(kind: type[R], query: RecordQuery) -> list[R]:
+            nonlocal read
+            found = await original(kind, query)
+            if kind is StateChange:
+                read += len(found)
+            return found
+
+        monkeypatch.setattr(service.db, "list_records", counting)
+        try:
+            found = await service.call(
+                "orch_progress_day", {"project": "udl", "day": TODAY.date().isoformat()}
+            )
+        finally:
+            monkeypatch.setattr(service.db, "list_records", original)
+        assert isinstance(found, DayProgress)
+        assert [one.key for one in found.tasks] == ["26.5"]
+        return read
+
+    await add_earlier_moves(200)
+    with_200 = await read_count()
+    await add_earlier_moves(1_800)
+    with_2_000 = await read_count()
+    assert with_2_000 == with_200
+
+
+async def test_a_day_uses_the_last_merge_and_agrees_with_the_series(service: UDLService) -> None:
+    records = AppRecords(service.db)
+    tasks = TaskRecords(records)
+    day_one = TODAY - timedelta(days=8)
+    day_three = TODAY - timedelta(days=6)
+    task = await tasks.save_task(
+        Task(project="udl", feature="26", key="26.50", title="Merged twice", size="S")
+    )
+    await tasks.import_task(task.model_copy(update={"state": MERGED}))
     await records.save_all(
         [
-            Task(
-                project="udl",
-                feature="26",
-                key=f"26.9{index}",
-                title="Old finished",
-                size="S",
-                state=MERGED,
-            )
-            for index in range(5_000)
+            StateChange(
+                task=task.id,
+                from_state=OPEN,
+                to_state=MERGED,
+                at=day_one + timedelta(hours=12),
+                by="deepseek-a",
+            ),
+            StateChange(
+                task=task.id,
+                from_state=MERGED,
+                to_state=OPEN,
+                at=day_one + timedelta(days=1, hours=12),
+                by="deepseek-a",
+            ),
+            StateChange(
+                task=task.id,
+                from_state=OPEN,
+                to_state=MERGED,
+                at=day_three + timedelta(hours=12),
+                by="deepseek-a",
+            ),
         ]
     )
-    list_calls = AsyncMock(wraps=service.db.list_records)
-    get_calls = AsyncMock(wraps=service.db.get_record)
-    monkeypatch.setattr(service.db, "list_records", list_calls)
-    monkeypatch.setattr(service.db, "get_record", get_calls)
-
-    found = await service.call(
-        "orch_progress_day", {"project": "udl", "day": TODAY.date().isoformat()}
+    one = await service.call(
+        "orch_progress_day", {"project": "udl", "day": day_one.date().isoformat()}
     )
-
-    assert isinstance(found, DayProgress)
-    assert [one.key for one in found.tasks] == ["26.5"]
-    assert list_calls.await_count <= 5
-    assert get_calls.await_count == 1
+    three = await service.call(
+        "orch_progress_day", {"project": "udl", "day": day_three.date().isoformat()}
+    )
+    assert isinstance(one, DayProgress)
+    assert isinstance(three, DayProgress)
+    assert one.tasks == []
+    assert [item.key for item in three.tasks] == ["26.50"]
+    series = await service.call("orch_progress", {"project": "udl", "all": True})
+    assert isinstance(series, Progress)
+    points = {point.day: point.merged for point in series.series}
+    assert points.get(day_one.date(), 0) == 0
+    assert points.get(day_three.date(), 0) == 1
 
 
 async def test_an_unsized_task_merged_that_day_is_listed_with_no_size_and_no_points(

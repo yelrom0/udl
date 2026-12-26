@@ -44,6 +44,7 @@ from udl.interfaces.cli.commands.remote import (
 from udl.interfaces.remote import RemoteHub, find_hub, token_ref
 from udl.interfaces.web.sessions import CSRF_HEADER, SESSION_COOKIE
 from udl.people.ai_setup import NO_PUBLIC_ADDRESS
+from udl.people.permissions import connect_refusal_message
 from udl.people.records import Invite, Membership, Role, User, UserStatus
 from udl.people.sessions import PersonSessions
 from udl.people.tokens import AccessTokens
@@ -61,6 +62,8 @@ def hub_served(
     token_workspaces: list[str] | None = None,
     revoked: bool = False,
     extra_members: tuple[tuple[str, str], ...] = (),
+    extra_roles: tuple[tuple[str, str, Role], ...] = (),
+    issued_to: str = "alice",
     invites: tuple[tuple[str, str], ...] = (),
     public_url: str | None = None,
 ) -> Generator[tuple[str, str, FakeClock, str]]:
@@ -125,6 +128,16 @@ def hub_served(
                 await manager.upsert_record(
                     Membership(user=handle, workspace=workspace, role=Role.MEMBER)
                 )
+            for handle, workspace, role in extra_roles:
+                await manager.upsert_record(
+                    User(
+                        handle=handle,
+                        display_name=handle.title(),
+                        email=f"{handle}@example.com",
+                        status=UserStatus.ACTIVE,
+                    )
+                )
+                await manager.upsert_record(Membership(user=handle, workspace=workspace, role=role))
             for workspace, email in invites:
                 await manager.upsert_record(
                     Invite(
@@ -139,7 +152,7 @@ def hub_served(
             cookie = await sessions.sign_in(user, signed_in_with="password")
             tokens = AccessTokens(manager, clock=clock)
             issued = await tokens.issue(
-                "alice",
+                issued_to,
                 "script",
                 scopes=["read", "write"],
                 workspaces=token_workspaces if token_workspaces is not None else list(workspaces),
@@ -466,7 +479,7 @@ def test_login_token_option_still_reads_a_token_from_stdin(tmp_path: Path) -> No
         assert _stored(local) == (True, True)
 
 
-def test_login_with_a_token_for_b_stores_b_and_uses_it(
+def test_login_with_a_issued_to_b_stores_b_and_uses_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     local = Harness(tmp_path / "local")
@@ -495,7 +508,7 @@ def test_login_with_a_token_for_b_stores_b_and_uses_it(
         assert _stored_workspace(local) == "b"
 
 
-def test_login_with_a_token_for_b_without_a_workspace_says_to_use_workspace(
+def test_login_with_a_issued_to_b_without_a_workspace_says_to_use_workspace(
     tmp_path: Path,
 ) -> None:
     local = Harness(tmp_path / "local")
@@ -512,7 +525,7 @@ def test_login_with_a_token_for_b_without_a_workspace_says_to_use_workspace(
     assert _stored(local) == (False, False)
 
 
-def test_login_with_a_token_for_default_at_workspace_b_says_so(tmp_path: Path) -> None:
+def test_login_with_a_issued_to_default_at_workspace_b_says_so(tmp_path: Path) -> None:
     local = Harness(tmp_path / "local")
     cli = CLI(local)
     with hub_served(tmp_path, workspaces=("default", "b"), token_workspaces=["default"]) as (
@@ -1031,9 +1044,28 @@ def test_setup_on_a_hub_without_a_public_address_says_so(tmp_path: Path) -> None
         result = cli("--hub", "prod", "setup", "--json")
     assert result.exit_code == 0, result.output
     body = json.loads(result.stdout)
-    assert body["available"] is False
+    assert body["available"] is False, body
     assert body["text"] == NO_PUBLIC_ADDRESS
     assert body["programs"] == []
+
+
+def test_setup_on_a_hub_for_someone_who_may_not_connect_says_so(tmp_path: Path) -> None:
+    local = Harness(tmp_path / "local")
+    cli = CLI(local)
+    with hub_served(
+        tmp_path,
+        public_url="https://hub.example.com",
+        extra_roles=(("carol", "default", Role.GUEST),),
+        issued_to="carol",
+    ) as (url, _cookie, _clock, token):
+        login = cli("login", url, "--name", "prod", "--token", stdin=f"{token}\n")
+        assert login.exit_code == 0, login.output
+        result = cli("--hub", "prod", "setup", "--json")
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.stdout)
+    assert body["available"] is False, body
+    assert body["programs"] == []
+    assert body["text"] == connect_refusal_message("default")
 
 
 def test_setup_on_a_real_hub_prints_its_workspace_address_and_programs(tmp_path: Path) -> None:
