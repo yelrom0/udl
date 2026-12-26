@@ -6208,7 +6208,7 @@
       },
       "FeatureProgress": {
         "additionalProperties": false,
-        "description": "One feature's points, and when it is forecast to be done.",
+        "description": "One feature's tasks and points, and when it is forecast to be done.",
         "properties": {
           "forecast": {
             "anyOf": [
@@ -6219,7 +6219,7 @@
                 "type": "null"
               }
             ],
-            "description": "When what is left of it is done (None: nothing sized is left)."
+            "description": "When what is left of it is done (None: nothing sized is left, or nobody works on it)."
           },
           "key": {
             "description": "The feature's key.",
@@ -6238,11 +6238,32 @@
             "title": "Points",
             "type": "integer"
           },
+          "tasks": {
+            "default": 0,
+            "description": "How many tasks it has (cancelled ones not counted).",
+            "minimum": 0.0,
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "tasks_merged": {
+            "default": 0,
+            "description": "How many of its tasks are merged or done.",
+            "minimum": 0.0,
+            "title": "Tasks Merged",
+            "type": "integer"
+          },
           "title": {
             "description": "What it is called.",
             "minLength": 1,
             "title": "Title",
             "type": "string"
+          },
+          "unsized": {
+            "default": 0,
+            "description": "How many of its tasks have no size yet.",
+            "minimum": 0.0,
+            "title": "Unsized",
+            "type": "integer"
           }
         },
         "required": [
@@ -14318,8 +14339,15 @@
             "type": "array"
           },
           "forecast": {
-            "$ref": "#/components/schemas/ForecastInfo",
-            "description": "When the open, sized work is done."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForecastInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the open, sized work is done (None: nothing is left, or nobody works on it)."
           },
           "merged": {
             "default": 0,
@@ -14371,8 +14399,7 @@
           }
         },
         "required": [
-          "project",
-          "forecast"
+          "project"
         ],
         "title": "Progress",
         "type": "object"
@@ -23170,7 +23197,7 @@
       },
       "Totals": {
         "additionalProperties": false,
-        "description": "What a feature's or a project's tasks come to, in points (26.8): the tasks nobody is\ngoing to do (cancelled) are not counted, and the ones without a size are counted instead.",
+        "description": "What a feature's or a project's tasks come to, in points (26.8) and in tasks (45.19): the\ntasks nobody is going to do (cancelled) are not counted, and the ones without a size are\ncounted instead.",
         "properties": {
           "points": {
             "default": 0,
@@ -23191,6 +23218,20 @@
             "description": "The points of the tasks whose PRs are green, waiting to be merged.",
             "minimum": 0.0,
             "title": "Points Ready",
+            "type": "integer"
+          },
+          "tasks": {
+            "default": 0,
+            "description": "How many tasks it has (cancelled ones not counted).",
+            "minimum": 0.0,
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "tasks_merged": {
+            "default": 0,
+            "description": "How many of its tasks are merged or done.",
+            "minimum": 0.0,
+            "title": "Tasks Merged",
             "type": "integer"
           },
           "unsized": {

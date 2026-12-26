@@ -172,7 +172,7 @@ describe("the progress page (29.11)", () => {
 		expect(screen.getByLabelText("The burn-up's lines")).toBeTruthy();
 		const features = within(screen.getByLabelText("By feature"));
 		expect(features.getByText("Screens and the orch UI plugin")).toBeTruthy();
-		expect(features.getByText("8/26")).toBeTruthy();
+		expect(features.getByText("8 of 26 points")).toBeTruthy();
 		expect(features.getByText("done")).toBeTruthy();
 		const merged = within(screen.getByLabelText("Recently merged"));
 		expect(merged.getByText("27.6")).toBeTruthy();
@@ -761,5 +761,68 @@ describe("the progress page's chosen day (45.5)", () => {
 		const models = within(screen.getByLabelText("Hours per point"));
 		const cell = models.getByText("4.4").closest("td") as HTMLElement;
 		expect(cell.className).toContain("whitespace-nowrap");
+	});
+});
+
+describe("the progress page's true progress (45.19)", () => {
+	it("says no forecast yet, and draws no forecast line, when udl sends none", async () => {
+		const fake = fakeCtx((name) =>
+			name === "orch_progress"
+				? ({ ...(ANSWERS.orch_progress as object), forecast: null } as never)
+				: (ANSWERS[name] as never),
+		);
+		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
+		await read();
+
+		const forecast = within(
+			screen.getByText("Forecast", { selector: "legend" }).closest("fieldset") as HTMLElement,
+		);
+		expect(forecast.getByText("–")).toBeTruthy();
+		expect(forecast.getByText("no forecast yet · 88 points left")).toBeTruthy();
+		expect(screen.queryByLabelText("forecast")).toBeNull();
+		expect(screen.queryByLabelText("likely range")).toBeNull();
+	});
+
+	it("shows a feature's tasks and spans them by tasks when it has unsized tasks", async () => {
+		const fake = fakeCtx((name) =>
+			name === "orch_progress"
+				? ({
+						...(ANSWERS.orch_progress as object),
+						features: [
+							{
+								key: "29",
+								title: "Screens",
+								points: 5,
+								merged: 3,
+								tasks: 4,
+								tasks_merged: 1,
+								unsized: 3,
+								forecast: null,
+							},
+							{
+								key: "30",
+								title: "Moving in",
+								points: 12,
+								merged: 12,
+								tasks: 3,
+								tasks_merged: 3,
+								unsized: 0,
+								forecast: null,
+							},
+						],
+					} as never)
+				: (ANSWERS[name] as never),
+		);
+		render(<ProgressPage ctx={fake.ctx} params={{}} path="progress" search={{}} />);
+		await read();
+
+		const features = within(screen.getByLabelText("By feature"));
+		expect(features.getByText("1 of 4 tasks · 3 without a size")).toBeTruthy();
+		expect(features.getByText("12 of 12 points")).toBeTruthy();
+		const byTasks = features.getByLabelText("29: tasks merged") as HTMLProgressElement;
+		expect({ value: byTasks.value, max: byTasks.max }).toEqual({ value: 1, max: 4 });
+		const byPoints = features.getByLabelText("30: points merged") as HTMLProgressElement;
+		expect({ value: byPoints.value, max: byPoints.max }).toEqual({ value: 12, max: 12 });
+		expect(features.getByText("done")).toBeTruthy();
 	});
 });

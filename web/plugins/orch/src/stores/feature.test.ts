@@ -46,7 +46,16 @@ const ANSWERS: Record<string, unknown> = {
 	orch_progress: {
 		project: "udl",
 		features: [
-			{ key: "29", title: "Screens", points: 13, merged: 5, forecast: { likely: "2026-12-01" } },
+			{
+				key: "29",
+				title: "Screens",
+				points: 13,
+				merged: 5,
+				tasks: 4,
+				tasks_merged: 2,
+				unsized: 1,
+				forecast: { likely: "2026-12-01" },
+			},
 		],
 		models: [],
 		pace: 1.5,
@@ -65,7 +74,14 @@ describe("a feature's store (29.5)", () => {
 		expect(state.info?.spec).toBe("## What it is");
 		expect(state.info?.tasks.map((task) => task.key)).toEqual(["29.2", "29.3"]);
 		// (Its row: what its tasks come to, and when they are likely done.)
-		expect(state.points).toEqual({ points: 13, merged: 5, forecast: "2026-12-01" });
+		expect(state.points).toEqual({
+			points: 13,
+			merged: 5,
+			tasks: 4,
+			tasks_merged: 2,
+			unsized: 1,
+			forecast: "2026-12-01",
+		});
 		expect(state.pace).toBe(1.5);
 		// (The pulls open on its tasks: ready or coming, never a merged one.)
 		expect(state.pulls["29.3"]).toEqual({

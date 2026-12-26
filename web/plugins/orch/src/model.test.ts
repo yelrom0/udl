@@ -17,7 +17,10 @@ import {
 	mergeListOf,
 	movesFrom,
 	POINTS,
+	progressBar,
+	progressOf,
 	progressReportOf,
+	progressWords,
 	readinessOf,
 	reportOf,
 	runnerProblemsOf,
@@ -782,6 +785,143 @@ describe("the import's report (29.9)", () => {
 	});
 });
 
+describe("true progress: the words and the bar (45.19)", () => {
+	it("says no tasks yet for a feature without tasks", () => {
+		expect(progressWords({ tasks: 0, tasks_merged: 0, unsized: 0, points: 0, merged: 0 })).toBe(
+			"No tasks yet",
+		);
+	});
+
+	it("keeps the points when every task has a size", () => {
+		expect(progressWords({ tasks: 40, tasks_merged: 12, unsized: 0, points: 40, merged: 12 })).toBe(
+			"12 of 40 points",
+		);
+	});
+
+	it("counts tasks when none has a size", () => {
+		expect(progressWords({ tasks: 4, tasks_merged: 1, unsized: 4, points: 0, merged: 0 })).toBe(
+			"1 of 4 tasks",
+		);
+	});
+
+	it("counts tasks and says how many have no size when some do", () => {
+		expect(progressWords({ tasks: 4, tasks_merged: 1, unsized: 3, points: 5, merged: 3 })).toBe(
+			"1 of 4 tasks · 3 without a size",
+		);
+	});
+
+	it("says one task in the singular", () => {
+		expect(progressWords({ tasks: 1, tasks_merged: 0, unsized: 1, points: 0, merged: 0 })).toBe(
+			"0 of 1 task",
+		);
+	});
+
+	it("says all merged, sized and unsized alike", () => {
+		expect(progressWords({ tasks: 4, tasks_merged: 4, unsized: 0, points: 9, merged: 9 })).toBe(
+			"9 of 9 points",
+		);
+		expect(progressWords({ tasks: 4, tasks_merged: 4, unsized: 3, points: 3, merged: 3 })).toBe(
+			"4 of 4 tasks · 3 without a size",
+		);
+	});
+
+	it("shows the points from an older udl that sent no task counts", () => {
+		expect(progressWords({ tasks: null, tasks_merged: 0, unsized: 0, points: 13, merged: 5 })).toBe(
+			"5 of 13 points",
+		);
+		expect(progressWords({ tasks: null, tasks_merged: 0, unsized: 0, points: 0, merged: 0 })).toBe(
+			"No tasks yet",
+		);
+	});
+
+	it("draws the bar by points when every task has a size, else by tasks, and none without tasks", () => {
+		expect(progressBar({ tasks: 4, tasks_merged: 1, unsized: 0, points: 9, merged: 3 })).toEqual({
+			value: 3,
+			max: 9,
+		});
+		expect(progressBar({ tasks: 4, tasks_merged: 1, unsized: 4, points: 0, merged: 0 })).toEqual({
+			value: 1,
+			max: 4,
+		});
+		expect(progressBar({ tasks: 4, tasks_merged: 1, unsized: 2, points: 5, merged: 3 })).toEqual({
+			value: 1,
+			max: 4,
+		});
+		expect(progressBar({ tasks: 0, tasks_merged: 0, unsized: 0, points: 0, merged: 0 })).toBeNull();
+		expect(
+			progressBar({ tasks: null, tasks_merged: 0, unsized: 0, points: 13, merged: 5 }),
+		).toEqual({ value: 5, max: 13 });
+		expect(
+			progressBar({ tasks: null, tasks_merged: 0, unsized: 0, points: 0, merged: 0 }),
+		).toBeNull();
+	});
+
+	it("reads a feature's task counts and a missing forecast as null", () => {
+		const progress = progressReportOf({
+			project: "udl",
+			forecast: null,
+			features: [
+				{
+					key: "29",
+					title: "Screens",
+					points: 8,
+					merged: 5,
+					tasks: 7,
+					tasks_merged: 5,
+					unsized: 1,
+					forecast: null,
+				},
+				{ key: "30", title: "Docs", points: 12, merged: 12, forecast: null },
+			],
+		});
+
+		expect(progress.forecast).toBeNull();
+		expect(progress.features[0]).toEqual({
+			key: "29",
+			title: "Screens",
+			points: 8,
+			merged: 5,
+			tasks: 7,
+			tasks_merged: 5,
+			unsized: 1,
+			forecast: null,
+		});
+		expect(progress.features[1]).toMatchObject({
+			tasks: null,
+			tasks_merged: 0,
+			unsized: 0,
+			forecast: null,
+		});
+	});
+
+	it("reads the board's progress rows with their task counts", () => {
+		const progress = progressOf({
+			features: [
+				{ key: "29", points: 8, merged: 5, tasks: 7, tasks_merged: 5, unsized: 1 },
+				{ key: "30", points: 3, merged: 3 },
+			],
+			models: [],
+		});
+
+		expect(progress.features[0]).toEqual({
+			key: "29",
+			points: 8,
+			merged: 5,
+			tasks: 7,
+			tasks_merged: 5,
+			unsized: 1,
+		});
+		expect(progress.features[1]).toEqual({
+			key: "30",
+			points: 3,
+			merged: 3,
+			tasks: null,
+			tasks_merged: 0,
+			unsized: 0,
+		});
+	});
+});
+
 describe("reading a project's progress (29.11)", () => {
 	it("reads the burn-up, the forecast, the features, the models and the tasks merged lately", () => {
 		const progress = progressReportOf({
@@ -872,8 +1012,7 @@ describe("reading a project's progress (29.11)", () => {
 		expect(nothing.features).toEqual([]);
 		expect(nothing.models).toEqual([]);
 		expect(nothing.recent).toEqual([]);
-		expect(nothing.forecast.likely).toBe("");
-		expect(nothing.forecast.unsized).toBe(0);
+		expect(nothing.forecast).toBeNull();
 		expect(nothing.day).toBeNull();
 	});
 

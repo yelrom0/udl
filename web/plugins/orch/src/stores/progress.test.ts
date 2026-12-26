@@ -63,7 +63,7 @@ describe("the progress store (29.11, 45.5)", () => {
 		const state = store.getState();
 		expect(state.project).toBe("udl");
 		expect(state.report?.series).toHaveLength(2);
-		expect(state.report?.forecast.likely).toBe("2026-11-27T00:00:00Z");
+		expect(state.report?.forecast?.likely).toBe("2026-11-27T00:00:00Z");
 		expect(state.loaded).toBe(true);
 		expect(state.error).toBeNull();
 		stop();

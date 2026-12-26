@@ -183,7 +183,7 @@ export function useInbox(
 /** A feature's page before it is read. */
 const NO_FEATURE: FeatureState = {
 	info: null,
-	points: { points: 0, merged: 0, forecast: null },
+	points: { points: 0, merged: 0, tasks: null, tasks_merged: 0, unsized: 0, forecast: null },
 	pace: 0,
 	pulls: {},
 	error: null,

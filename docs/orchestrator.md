@@ -174,7 +174,9 @@ when the task's session ends (a task the agent merged itself included).
 A feature is a goal with a spec: `F-12`, or a key it was imported with (`22`). A task is one piece of
 it: a key (`12.1`), a title, its spec, its size (in points: `S`, `M`, `L`, `XL` are 1, 3, 5, 8),
 the tasks it **needs** (which must be merged first), a **hold** (built now, merged later), its links,
-and its notes. A note is the record — never edited, only added.
+and its notes. A note is the record — never edited, only added. Points count only sized tasks: a
+feature with unsized tasks says how many tasks are merged (`1 of 4 tasks · 3 without a size`), and a
+forecast is only given when sized work is left and an enabled agent has worked hours to learn from.
 
 | State | Mark | What it means |
 | --- | --- | --- |

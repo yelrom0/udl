@@ -244,3 +244,165 @@ describe("a feature's contents and folding (29.14)", () => {
 		expect(within(screen.getByRole("region", { name: "Comments" })).getByText("ok")).toBeTruthy();
 	});
 });
+
+describe("a feature's true progress (45.19)", () => {
+	/** The page with udl's progress row for 29 changed: its words, its bar and its forecast. */
+	async function drawWith(row: Record<string, unknown>): Promise<void> {
+		const answers: Record<string, unknown> = {
+			...ANSWERS,
+			orch_progress: {
+				...(ANSWERS.orch_progress as Record<string, unknown>),
+				features: [{ key: "29", title: "Screens", ...row }],
+			},
+		};
+		const fake = fakeCtx((name) => answers[name] as never);
+		render(<FeaturePage ctx={fake.ctx} params={{ key: "29" }} path="features/$key" search={{}} />);
+		await read();
+	}
+
+	/** The progress section's bar, as value out of max. */
+	function bar(): { readonly value: number; readonly max: number } | null {
+		const found = screen.queryByLabelText("29 merged");
+		if (found === null) {
+			return null;
+		}
+		const one = found as HTMLProgressElement;
+		return { value: one.value, max: one.max };
+	}
+
+	it("says No tasks yet, with no bar and no forecast, when it has no tasks", async () => {
+		await drawWith({
+			points: 0,
+			merged: 0,
+			tasks: 0,
+			tasks_merged: 0,
+			unsized: 0,
+			forecast: null,
+		});
+
+		expect(screen.getByText("No tasks yet")).toBeTruthy();
+		expect(bar()).toBeNull();
+		expect(screen.queryByText(/forecast/i)).toBeNull();
+	});
+
+	it("says the points and spans them when every task has a size", async () => {
+		await drawWith({
+			points: 40,
+			merged: 12,
+			tasks: 40,
+			tasks_merged: 12,
+			unsized: 0,
+			forecast: { likely: "2026-12-01" },
+		});
+
+		expect(screen.getByText("12 of 40 points")).toBeTruthy();
+		expect(bar()).toEqual({ value: 12, max: 40 });
+		expect(screen.getByText("likely Dec 1, 2026")).toBeTruthy();
+	});
+
+	it("counts the tasks when none has a size, and says why there is no forecast", async () => {
+		await drawWith({
+			points: 0,
+			merged: 0,
+			tasks: 4,
+			tasks_merged: 1,
+			unsized: 4,
+			forecast: null,
+		});
+
+		expect(screen.getByText("1 of 4 tasks")).toBeTruthy();
+		expect(bar()).toEqual({ value: 1, max: 4 });
+		expect(screen.getByText("No forecast: its tasks have no size yet")).toBeTruthy();
+	});
+
+	it("counts the tasks and how many have no size, and says they are not in the forecast", async () => {
+		await drawWith({
+			points: 5,
+			merged: 3,
+			tasks: 4,
+			tasks_merged: 1,
+			unsized: 3,
+			forecast: { likely: "2026-12-01" },
+		});
+
+		expect(screen.getByText("1 of 4 tasks · 3 without a size")).toBeTruthy();
+		expect(bar()).toEqual({ value: 1, max: 4 });
+		expect(
+			screen.getByText("likely Dec 1, 2026 · 3 tasks without a size are not in it"),
+		).toBeTruthy();
+	});
+
+	it("says one task in the singular", async () => {
+		await drawWith({
+			points: 0,
+			merged: 0,
+			tasks: 1,
+			tasks_merged: 0,
+			unsized: 1,
+			forecast: null,
+		});
+
+		expect(screen.getByText("0 of 1 task")).toBeTruthy();
+		expect(bar()).toEqual({ value: 0, max: 1 });
+		expect(screen.getByText("No forecast: its tasks have no size yet")).toBeTruthy();
+	});
+
+	it("says one unsized task is not in the forecast", async () => {
+		await drawWith({
+			points: 3,
+			merged: 0,
+			tasks: 2,
+			tasks_merged: 0,
+			unsized: 1,
+			forecast: { likely: "2026-12-01" },
+		});
+
+		expect(screen.getByText("0 of 2 tasks · 1 without a size")).toBeTruthy();
+		expect(
+			screen.getByText("likely Dec 1, 2026 · 1 task without a size is not in it"),
+		).toBeTruthy();
+	});
+
+	it("says no agent works on it when sized points are open and there is no forecast", async () => {
+		await drawWith({
+			points: 8,
+			merged: 5,
+			tasks: 2,
+			tasks_merged: 1,
+			unsized: 0,
+			forecast: null,
+		});
+
+		expect(screen.getByText("5 of 8 points")).toBeTruthy();
+		expect(screen.getByText("No forecast: no agent works on it yet")).toBeTruthy();
+	});
+
+	it("says nothing of a forecast when every task is merged", async () => {
+		await drawWith({
+			points: 9,
+			merged: 9,
+			tasks: 4,
+			tasks_merged: 4,
+			unsized: 0,
+			forecast: null,
+		});
+
+		expect(screen.getByText("9 of 9 points")).toBeTruthy();
+		expect(bar()).toEqual({ value: 9, max: 9 });
+		expect(screen.queryByText(/forecast/i)).toBeNull();
+	});
+
+	it("shows the points from an older udl that sent no task counts, with no NaN or undefined", async () => {
+		await drawWith({
+			points: 13,
+			merged: 5,
+			forecast: { likely: "2026-12-01" },
+		});
+
+		expect(screen.getByText("5 of 13 points")).toBeTruthy();
+		expect(bar()).toEqual({ value: 5, max: 13 });
+		expect(screen.getByText("likely Dec 1, 2026")).toBeTruthy();
+		expect(document.body.textContent).not.toContain("NaN");
+		expect(document.body.textContent).not.toContain("undefined");
+	});
+});

@@ -391,11 +391,63 @@ export interface Suggestion {
 	readonly stack_on: string | null;
 }
 
-/** A feature's points, as `orch_progress` sends them (27.10): its bar, per Q-8. */
+/** A feature's points and tasks, as `orch_progress` sends them (27.10, 45.19): its bar, per
+ * Q-8. `tasks` is null for an answer from an older udl that sent no task counts. */
 export interface FeaturePoints {
 	readonly key: string;
 	readonly points: number;
 	readonly merged: number;
+	readonly tasks: number | null;
+	readonly tasks_merged: number;
+	readonly unsized: number;
+}
+
+/** What the words and the bar of a feature's (or a project's) progress read. */
+export interface ProgressCount {
+	/** How many tasks it has, or null when an older udl sent no task counts. */
+	readonly tasks: number | null;
+	readonly tasks_merged: number;
+	/** How many of its tasks have no size yet. */
+	readonly unsized: number;
+	readonly points: number;
+	readonly merged: number;
+}
+
+/**
+ * What a feature's progress says, in words (45.19): the points when every task has a size,
+ * the tasks when any has none (and how many have none when some do), and `No tasks yet` when
+ * it has none. An answer without task counts (an older udl) says the points.
+ */
+export function progressWords(one: ProgressCount): string {
+	if (one.tasks === null) {
+		return one.points === 0 ? "No tasks yet" : `${one.merged} of ${one.points} points`;
+	}
+	if (one.tasks === 0) {
+		return "No tasks yet";
+	}
+	if (one.unsized === 0) {
+		return `${one.merged} of ${one.points} points`;
+	}
+	const tasks = `${one.tasks_merged} of ${one.tasks} task${one.tasks === 1 ? "" : "s"}`;
+	return one.unsized === one.tasks ? tasks : `${tasks} · ${one.unsized} without a size`;
+}
+
+/** What a progress bar spans: its value and its maximum. */
+export interface ProgressSpan {
+	readonly value: number;
+	readonly max: number;
+}
+
+/** A feature's bar (45.19): by points when every task has a size, else by tasks; null when it
+ * has no tasks (or an older udl sent nothing to span). */
+export function progressBar(one: ProgressCount): ProgressSpan | null {
+	if (one.tasks !== null && one.tasks > 0 && one.unsized > 0) {
+		return { value: one.tasks_merged, max: one.tasks };
+	}
+	if (one.points > 0) {
+		return { value: one.merged, max: one.points };
+	}
+	return null;
 }
 
 /** What a point costs a model, as `orch_progress` sends it (27.10): an agent's column's hours. */
@@ -951,10 +1003,22 @@ function agentOf(value: JsonValue): Agent {
 	};
 }
 
+/** A task count from an answer, or null when an older udl sent none. */
+function asCount(value: JsonValue | undefined): number | null {
+	return typeof value === "number" ? value : null;
+}
+
 /** A feature's points, as `orch_progress` sends them. */
 function featurePointsOf(value: JsonValue): FeaturePoints {
 	const one = asObject(value);
-	return { key: asText(one.key), points: asNumber(one.points), merged: asNumber(one.merged) };
+	return {
+		key: asText(one.key),
+		points: asNumber(one.points),
+		merged: asNumber(one.merged),
+		tasks: asCount(one.tasks),
+		tasks_merged: asNumber(one.tasks_merged),
+		unsized: asNumber(one.unsized),
+	};
 }
 
 /** What a point costs a model, as `orch_progress` sends it. */
@@ -997,13 +1061,17 @@ export interface Forecast {
 	readonly unsized: number;
 }
 
-/** One feature's points and its own forecast (27.10). */
+/** One feature's tasks, points and its own forecast (27.10, 45.19). */
 export interface FeatureProgress {
 	readonly key: string;
 	readonly title: string;
 	readonly points: number;
 	readonly merged: number;
-	/** When what is left of it is done (null: nothing sized is left). */
+	/** How many tasks it has (null: an older udl sent no task counts). */
+	readonly tasks: number | null;
+	readonly tasks_merged: number;
+	readonly unsized: number;
+	/** When what is left of it is done (null: nothing sized is left, or nobody works on it). */
 	readonly forecast: Forecast | null;
 }
 
@@ -1059,6 +1127,9 @@ function featureProgressOf(value: JsonValue): FeatureProgress {
 		title: asText(one.title),
 		points: asNumber(one.points),
 		merged: asNumber(one.merged),
+		tasks: asCount(one.tasks),
+		tasks_merged: asNumber(one.tasks_merged),
+		unsized: asNumber(one.unsized),
 		forecast: isObject(one.forecast) ? forecastOf(one.forecast) : null,
 	};
 }
@@ -1120,7 +1191,8 @@ export interface ProgressReport {
 	readonly merged: number;
 	/** The points merged a day over the last seven. */
 	readonly pace: number;
-	readonly forecast: Forecast;
+	/** When the work is done (null: nothing is left, or nobody works on it). */
+	readonly forecast: Forecast | null;
 	readonly features: readonly FeatureProgress[];
 	readonly models: readonly ModelRow[];
 	readonly recent: readonly RecentTask[];
@@ -1164,7 +1236,7 @@ export function progressReportOf(value: JsonValue | undefined): ProgressReport {
 		points: asNumber(progress.points),
 		merged: asNumber(progress.merged),
 		pace: asNumber(progress.pace),
-		forecast: forecastOf(progress.forecast),
+		forecast: isObject(progress.forecast) ? forecastOf(progress.forecast) : null,
 		features: asArray(progress.features).map(featureProgressOf),
 		models: asArray(progress.models).map(modelRowOf),
 		recent: asArray(progress.recent).map(recentTaskOf),

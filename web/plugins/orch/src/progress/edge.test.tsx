@@ -50,11 +50,12 @@ describe("the burn-up's empty and forecast edges (45.5)", () => {
 		expect(numbersAt(empty, 0, "2026-11-15").pace).toBeNull();
 
 		expect(numbersAt(BASE, 0, "2026-11-12")).toMatchObject({ total: 0, scope: 10 });
+		// (No forecast line to follow: a day to come is expected to hold what merged by today.)
 		expect(numbersAt(BASE, 0, "2026-11-18")).toMatchObject({
-			total: 20,
+			total: 5,
 			scope: 20,
-			share: 100,
-			left: 0,
+			share: 25,
+			left: 15,
 		});
 		expect(numbersAt(BASE, 0, "2026-11-18").pace).toBeNull();
 		expect(numbersAt(BASE, 0, "2026-11-21").pace).toBeCloseTo(2 / 7, 5);
@@ -177,7 +178,7 @@ async function read(): Promise<void> {
 
 describe("the progress page's empty edges (45.5)", () => {
 	it("says what is empty and reads a report with no series, no forecast and no work", async () => {
-		draw({ ...BASE, series: [], points: 0, merged: 0, forecast: EMPTY_FORECAST });
+		draw({ ...BASE, series: [], points: 0, merged: 0, forecast: null });
 		await read();
 		expect(screen.getByText("Nothing sized has merged yet.")).toBeTruthy();
 		expect(screen.getByText("No feature has points yet.")).toBeTruthy();
@@ -190,8 +191,26 @@ describe("the progress page's empty edges (45.5)", () => {
 		draw({
 			...BASE,
 			features: [
-				{ key: "1", title: "Empty", points: 0, merged: 0, forecast: null },
-				{ key: "2", title: "Waiting", points: 4, merged: 1, forecast: null },
+				{
+					key: "1",
+					title: "Empty",
+					points: 0,
+					merged: 0,
+					tasks: 0,
+					tasks_merged: 0,
+					unsized: 0,
+					forecast: null,
+				},
+				{
+					key: "2",
+					title: "Waiting",
+					points: 4,
+					merged: 1,
+					tasks: 4,
+					tasks_merged: 1,
+					unsized: 2,
+					forecast: null,
+				},
 			],
 			models: [
 				{
@@ -214,8 +233,8 @@ describe("the progress page's empty edges (45.5)", () => {
 			],
 		});
 		await read();
-		expect(screen.getByText("0/0")).toBeTruthy();
-		expect(screen.getByText("1/4")).toBeTruthy();
+		expect(screen.getByText("No tasks yet")).toBeTruthy();
+		expect(screen.getByText("1 of 4 tasks · 2 without a size")).toBeTruthy();
 		expect(screen.getAllByText("–").length).toBeGreaterThan(0);
 	});
 

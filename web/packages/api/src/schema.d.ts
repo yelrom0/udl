@@ -8036,10 +8036,10 @@ export interface components {
         };
         /**
          * FeatureProgress
-         * @description One feature's points, and when it is forecast to be done.
+         * @description One feature's tasks and points, and when it is forecast to be done.
          */
         FeatureProgress: {
-            /** @description When what is left of it is done (None: nothing sized is left). */
+            /** @description When what is left of it is done (None: nothing sized is left, or nobody works on it). */
             forecast?: components["schemas"]["ForecastInfo"] | null;
             /**
              * Key
@@ -8057,10 +8057,28 @@ export interface components {
              */
             points: number;
             /**
+             * Tasks
+             * @description How many tasks it has (cancelled ones not counted).
+             * @default 0
+             */
+            tasks: number;
+            /**
+             * Tasks Merged
+             * @description How many of its tasks are merged or done.
+             * @default 0
+             */
+            tasks_merged: number;
+            /**
              * Title
              * @description What it is called.
              */
             title: string;
+            /**
+             * Unsized
+             * @description How many of its tasks have no size yet.
+             * @default 0
+             */
+            unsized: number;
         };
         /** @enum {string} */
         FeatureStatus: "planned" | "active" | "done" | "parked";
@@ -12619,8 +12637,8 @@ export interface components {
              * @description Each feature's points and its own forecast.
              */
             features?: components["schemas"]["FeatureProgress"][];
-            /** @description When the open, sized work is done. */
-            forecast: components["schemas"]["ForecastInfo"];
+            /** @description When the open, sized work is done (None: nothing is left, or nobody works on it). */
+            forecast?: components["schemas"]["ForecastInfo"] | null;
             /**
              * Merged
              * @description The points merged, all of them (not only those the series' days hold).
@@ -17408,8 +17426,9 @@ export interface components {
         };
         /**
          * Totals
-         * @description What a feature's or a project's tasks come to, in points (26.8): the tasks nobody is
-         *     going to do (cancelled) are not counted, and the ones without a size are counted instead.
+         * @description What a feature's or a project's tasks come to, in points (26.8) and in tasks (45.19): the
+         *     tasks nobody is going to do (cancelled) are not counted, and the ones without a size are
+         *     counted instead.
          */
         Totals: {
             /**
@@ -17430,6 +17449,18 @@ export interface components {
              * @default 0
              */
             points_ready: number;
+            /**
+             * Tasks
+             * @description How many tasks it has (cancelled ones not counted).
+             * @default 0
+             */
+            tasks: number;
+            /**
+             * Tasks Merged
+             * @description How many of its tasks are merged or done.
+             * @default 0
+             */
+            tasks_merged: number;
             /**
              * Unsized
              * @description How many of its tasks have no size yet.
