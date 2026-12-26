@@ -128,6 +128,7 @@ from udl.plugins.apps.orch.models import (
     Title,
     URLText,
     WaitKind,
+    period_ordered,
 )
 from udl.plugins.runners.base import SessionRef, TextDelta
 
@@ -433,12 +434,7 @@ class AgentReport(Record):
 
     @model_validator(mode="after")
     def _check_period(self) -> Self:
-        if (
-            self.period_from is not None
-            and self.period_to is not None
-            and self.period_from > self.period_to
-        ):
-            raise ValueError("period_from is after period_to")
+        period_ordered(self.period_from, self.period_to)
         return self
 
     @classmethod
@@ -808,10 +804,12 @@ class Agent(Record):
     others)."""
 
     kind = "orch_agent"
-    indexed = ("name", "role", "manager", "owner")
+    indexed = ("name", "role", "manager", "owner", "made_by")
     unique = (("name",),)
 
     name: Name
+    made_by: Name | None = None
+    """The agent or person that made it (None: made before 62.14, or by udl itself)."""
     owner: Name | None = None
     """The handle of the user who owns it (None: the server's owner)."""
     title: Title
@@ -857,7 +855,7 @@ class Agent(Record):
 
         powers = tuple(
             power
-            for power in ("assign", "answer", "review", "plan")
+            for power in ("assign", "answer", "review", "plan", "agents")
             if getattr(self.manages, power)
         )
         return agent_access_roles(str(self.role), powers)
@@ -2252,6 +2250,10 @@ class AgentRecords:
             await self._records.delete(UsageAlert, alert.id)
         for outage in await self._records.list(ModelOutage, RecordQuery(where={"agent": name})):
             await self._records.delete(ModelOutage, outage.id)
+        for child in await self._records.list(
+            Agent, RecordQuery(where={"made_by": f"agent:{name}"})
+        ):
+            await self._records.save(child.model_copy(update={"made_by": agent.made_by}))
         return await self._records.delete(Agent, agent.id)
 
     async def _check_hierarchy(self, agent: Agent) -> None:
@@ -2708,13 +2710,16 @@ class ReportRecords:
         until: AwareDatetime | None = None,
         limit: int | None = None,
         offset: int = 0,
+        order_by: str | None = None,
     ) -> RecordQuery:
         chosen = projects
         if chosen is None and project is not None:
             chosen = frozenset({project})
         among = {"project": chosen} if chosen is not None else {}
         before = {"at": until} if until is not None else {}
-        return RecordQuery(among=among, before=before, limit=limit, offset=offset)
+        return RecordQuery(
+            among=among, before=before, limit=limit, offset=offset, order_by=order_by
+        )
 
     async def reports(
         self,
@@ -2725,10 +2730,15 @@ class ReportRecords:
         limit: int | None = None,
         offset: int = 0,
     ) -> list[AgentReport]:
-        """Reports newest first (created_at), for `project`, `projects` or all, paged by the
-        database; `until` keeps those whose `at` is before it."""
+        """Reports newest first by `at`, then `created_at` and id, for `project`, `projects`
+        or all, paged by the database; `until` keeps those whose `at` is before it."""
         query = self._query(
-            project=project, projects=projects, until=until, limit=limit, offset=offset
+            project=project,
+            projects=projects,
+            until=until,
+            limit=limit,
+            offset=offset,
+            order_by="at",
         )
         return await self._records.list(AgentReport, query)
 

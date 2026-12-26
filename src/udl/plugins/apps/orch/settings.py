@@ -94,6 +94,10 @@ class OrchSettings(AppSettings):
     max_agents_running: PositiveInt = 4
     """How many agents may be mid-turn at once (27.7): the rest wait their turn."""
 
+    agents_per_maker: Annotated[int, Field(ge=0)] = 5
+    """How many agents one maker (an agent, or a person without `orch.admin`) may make (62.14):
+    counted over those it made that still exist. 0: no limit."""
+
     deny: Annotated[list[str], FileOnly()] = Field(default_factory=lambda: list(DENIED))
     """Commands a session's harness must refuse, given to every session as its deny list: what
     only udl may do for an agent (push, open a pull, merge one), and what would throw away work.

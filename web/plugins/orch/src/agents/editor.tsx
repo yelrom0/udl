@@ -10,6 +10,10 @@ import { FallbackList } from "./fallbacks";
 export interface AgentEditorProps {
 	readonly ctx: UIContext;
 	readonly agent: AgentDetail | null;
+	/** The agents a new one may be made like (62.14). */
+	readonly agents?: readonly AgentDetail[];
+	/** Whether the caller may set the bound fields (62.14); defaults to true. */
+	readonly canAdmin?: boolean;
 	readonly onDone: () => void | Promise<void>;
 	readonly onCancel: () => void;
 }
@@ -24,13 +28,14 @@ const NEW: AgentDetail = {
 	host: "local",
 	role: "implementer",
 	manager: null,
-	manages: { assign: false, answer: false, review: false, plan: false },
+	manages: { assign: false, answer: false, review: false, plan: false, agents: false },
 	projects: [],
 	brief: "",
 	max_nudges: 3,
 	max_open_tasks: 3,
 	enabled: true,
 	paused: false,
+	made_by: "",
 };
 
 /** The four powers a manager may be given, in the order the plan names them (O-D10). */
@@ -39,6 +44,7 @@ const POWERS: readonly { name: keyof Powers; label: string; said: string }[] = [
 	{ name: "answer", label: "Answer", said: "Answer its reports' questions" },
 	{ name: "review", label: "Review", said: "Its OK is needed before a report's task is ready" },
 	{ name: "plan", label: "Plan", said: "Create and split tasks within its reports' features" },
+	{ name: "agents", label: "Agents", said: "Make agents within the rights it holds itself" },
 ];
 
 /** The roles a person may give an agent (27.9). */
@@ -54,10 +60,18 @@ function once(values: readonly string[]): string[] {
  * a manager, the four powers its reports may be given. Who it reports to is the tree's drag,
  * not a field: a form would let it name a loop.
  */
-export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) {
+export function AgentEditor({
+	ctx,
+	agent,
+	agents = [],
+	canAdmin = true,
+	onDone,
+	onCancel,
+}: AgentEditorProps) {
 	const id = useId();
 	const { items: runners, problems, answered, loaded } = useRunners(ctx);
 	const editing = agent !== null;
+	const [like, setLike] = useState("");
 	const [name, setName] = useState(agent?.name ?? NEW.name);
 	const [title, setTitle] = useState(agent?.title ?? NEW.title);
 	const [runner, setRunner] = useState(agent?.runner ?? NEW.runner);
@@ -83,6 +97,7 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 		try {
 			await ctx.call("orch_set_agent", {
 				name,
+				...(like === "" ? {} : { like }),
 				title,
 				runner,
 				host,
@@ -96,6 +111,7 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 					answer: powers.answer,
 					review: powers.review,
 					plan: powers.plan,
+					agents: powers.agents,
 				},
 			});
 			await onDone();
@@ -114,6 +130,42 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 				void save();
 			}}
 		>
+			{!editing && (
+				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-like`}>
+					Like
+					<select
+						aria-label="Like"
+						className="select select-bordered select-sm"
+						id={`${id}-like`}
+						onChange={(event) => {
+							const picked = event.target.value;
+							setLike(picked);
+							const one = agents.find((found) => found.name === picked);
+							if (one !== undefined) {
+								setRunner(one.runner);
+								setHost(one.host);
+								setModel(one.model);
+								setFallbacks(one.fallbacks);
+								setRole(one.role);
+							}
+						}}
+						value={like}
+					>
+						<option value="">Nobody</option>
+						{agents.map((one) => (
+							<option key={one.name} value={one.name}>
+								{one.name}
+							</option>
+						))}
+					</select>
+				</label>
+			)}
+			{!canAdmin && (
+				<p className="text-xs opacity-70" id={`${id}-locked`}>
+					Machine, harness and model come from the agent it is like. Changing them needs a workspace
+					admin.
+				</p>
+			)}
 			<div className="grid gap-3 sm:grid-cols-2">
 				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-name`}>
 					Name
@@ -147,6 +199,7 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 						// that becomes a select under a person's typing would lose what they typed.
 						// Until it answers, the field is disabled and says so.)
 						<input
+							aria-describedby={!canAdmin ? `${id}-locked` : undefined}
 							aria-label="Runner"
 							className="input input-bordered input-sm"
 							disabled
@@ -161,8 +214,10 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 						// not up yet. A select with nothing in it would be a dead end: a person may
 						// still name the runner their agent runs on.)
 						<input
+							aria-describedby={!canAdmin ? `${id}-locked` : undefined}
 							aria-label="Runner"
 							className="input input-bordered input-sm"
+							disabled={!canAdmin}
 							id={`${id}-runner`}
 							onChange={(event) => {
 								setRunner(event.target.value);
@@ -174,8 +229,10 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 						/>
 					) : (
 						<select
+							aria-describedby={!canAdmin ? `${id}-locked` : undefined}
 							aria-label="Runner"
 							className="select select-bordered select-sm"
+							disabled={!canAdmin}
 							id={`${id}-runner`}
 							onChange={(event) => {
 								setRunner(event.target.value);
@@ -196,8 +253,10 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-host`}>
 					Host
 					<select
+						aria-describedby={!canAdmin ? `${id}-locked` : undefined}
 						aria-label="Host"
 						className="select select-bordered select-sm"
+						disabled={!canAdmin}
 						id={`${id}-host`}
 						onChange={(event) => {
 							setHost(event.target.value);
@@ -214,8 +273,10 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-model`}>
 					Model
 					<select
+						aria-describedby={!canAdmin ? `${id}-locked` : undefined}
 						aria-label="Model"
 						className="select select-bordered select-sm"
+						disabled={!canAdmin}
 						id={`${id}-model`}
 						onChange={(event) => {
 							const next = event.target.value;
@@ -237,7 +298,14 @@ export function AgentEditor({ ctx, agent, onDone, onCancel }: AgentEditorProps) 
 						)}
 					</select>
 				</label>
-				<FallbackList models={models} onChange={setFallbacks} primary={model} value={fallbacks} />
+				<FallbackList
+					describedBy={!canAdmin ? `${id}-locked` : undefined}
+					disabled={!canAdmin}
+					models={models}
+					onChange={setFallbacks}
+					primary={model}
+					value={fallbacks}
+				/>
 				<label className="flex flex-col gap-1 text-xs" htmlFor={`${id}-role`}>
 					Role
 					<select

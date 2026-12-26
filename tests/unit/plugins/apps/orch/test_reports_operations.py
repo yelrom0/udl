@@ -47,6 +47,7 @@ from udl.plugins.apps.orch.models import (
 )
 from udl.plugins.apps.orch.plugin import Orch
 from udl.plugins.apps.orch.records import (
+    AgentReport,
     AgentSession,
     Feature,
     FeatureRecords,
@@ -148,6 +149,41 @@ async def test_orch_reports_are_newest_first_in_pages(
     assert [one.text for one in first.reports] == ["Report 2.", "Report 1."]
     assert [one.text for one in second.reports] == ["Report 0."]
     assert second.total == 3
+
+
+async def test_a_late_page_of_two_thousand_reports_reads_ten(
+    hub_service: tuple[UDLService, DBManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _ = hub_service
+    when = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    records = AppRecords(service.db)
+    await records.save_all(
+        [
+            AgentReport(
+                project="udl",
+                author="user:owner",
+                text=f"Report {number}.",
+                at=when + timedelta(seconds=number),
+            )
+            for number in range(2000)
+        ]
+    )
+    read: list[int] = []
+    connection = service.db.database("local")
+    real = connection.list_records
+
+    async def capture(kind: type[AgentReport], query: RecordQuery) -> list[AgentReport]:
+        found = await real(kind, query)
+        if kind is AgentReport:
+            read.append(len(found))
+        return found
+
+    monkeypatch.setattr(connection, "list_records", capture)
+    page = await service.call("orch_reports", {"project": "udl", "limit": 10, "offset": 1990})
+
+    assert isinstance(page, Reports)
+    assert len(page.reports) == 10
+    assert read == [10]
 
 
 async def test_reports_cover_every_project_the_caller_may_read(

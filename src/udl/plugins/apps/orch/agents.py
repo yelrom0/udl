@@ -173,6 +173,8 @@ class ManagerPowers(BaseModel):
     """Its OK is needed before a report's task is ready."""
     plan: bool = False
     """Create and split tasks within the features its reports work on."""
+    agents: bool = False
+    """Make and change agents below it."""
 
 
 def powers_for_statements(statements: Iterable[object]) -> ManagerPowers:
@@ -186,6 +188,7 @@ def powers_for_statements(statements: Iterable[object]) -> ManagerPowers:
         answer=evaluate_for(given, "orch.answers", None, WORKSPACE).allowed,
         review=evaluate_for(given, "orch.review", None, WORKSPACE).allowed,
         plan=evaluate_for(given, "orch.plan", None, WORKSPACE).allowed,
+        agents=evaluate_for(given, "orch.agents", None, WORKSPACE).allowed,
     )
 
 
@@ -245,6 +248,8 @@ class Agent(_Model):
 
     name: Name
     """What it is called (unique; e.g. deepseek-b)."""
+    made_by: Name | None = None
+    """The agent or person that made it (None: made before 62.14, or by udl itself)."""
     owner: Name | None = None
     """The handle of the user who owns it (None: the server's owner)."""
 
@@ -314,7 +319,7 @@ class Agent(_Model):
 
         powers = tuple(
             power
-            for power in ("assign", "answer", "review", "plan")
+            for power in ("assign", "answer", "review", "plan", "agents")
             if getattr(self.manages, power)
         )
         return agent_access_roles(str(self.role), powers)
@@ -506,6 +511,10 @@ class AgentInfo(_Model):
     """The model it switched from, when its session is on another model (44.2)."""
     outages: list[ModelOutageShape] = Field(default_factory=list[ModelOutageShape])
     """The models that are out for it now, earliest back first (44.2)."""
+    can_like: bool = False
+    """Whether the caller may use this agent as `like` (62.14)."""
+    can_control: bool = False
+    """Whether the caller may pause, edit, delete or issue a token for this agent."""
 
 
 class ClearOutageRequest(_Model):
@@ -532,6 +541,10 @@ class Agents(_Model):
     note: str = Field(default="", exclude=True)
     """A hint for the CLI, never part of the API's answer: when more than two gate jobs wait,
     it says so and points at `gates_per_host` (63.6)."""
+    can_make: bool = False
+    """Whether the caller may make or change agents (`orch.agents` on the workspace)."""
+    can_admin: bool = False
+    """Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited)."""
 
 
 class GetAgentRequest(_Model):
@@ -552,6 +565,9 @@ class SetAgentRequest(_Model):
 
     name: Name
     """The agent's name (unique)."""
+    like: Name | None = None
+    """Take how it runs (machine, harness, options, model, fallbacks and limits) from this
+    agent. A maker without `orch.admin` may only use itself, one below it, or one of its own."""
     owner: Name | Literal[""] | None = None
     """The handle of the user who owns it. Left out: kept, or for a new agent whoever makes it;
     `""`: the server's owner (on a hub with an active admin, orch gives such an agent to the
