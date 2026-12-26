@@ -2827,7 +2827,7 @@ class Turns:
                     await stored.ModelOutageRecords(self._records).record(
                         agent.name,
                         current_model,
-                        until=sign_wait if sign_wait is not None else now + agent.fallback_retry,
+                        until=until if until is not None else now + agent.fallback_retry,
                         why=why,
                         since=now,
                     )

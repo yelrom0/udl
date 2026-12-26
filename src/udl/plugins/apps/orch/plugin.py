@@ -3531,12 +3531,36 @@ class Orch(AppPlugin[OrchSettings]):
 
     async def runner_logout(self, request: LogoutRunnerRequest) -> RunnerSignedOut:
         """Sign a harness out (its `confirm` names `<host>/<runner>`, so it is never a typo)."""
+        caller = principals.current_principal.get()
+        if caller is not None:
+            from udl.plugins.apps.orch import reading as orch_reading
+
+            if not await orch_reading.may_use_sign_in(
+                self.service, caller, request.host, request.runner, request.sign_in
+            ):
+                raise NotAllowed(
+                    f"You may not sign out the sign-in {request.sign_in!r} for "
+                    f"{request.runner} on {request.host}",
+                    hint="Ask a workspace admin for access to it.",
+                )
         return await self.harnesses.logout(request)
 
     async def list_sign_ins(self, request: ListSignInsRequest) -> SignInList:
         """Every harness sign-in on the requested machines and harnesses, with its folder,
-        health and the agents that use it (62.12)."""
-        return await self.harnesses.list_sign_ins(request)
+        health and the agents that use it (62.12), only those the caller may use."""
+        listed = await self.harnesses.list_sign_ins(request)
+        caller = principals.current_principal.get()
+        if caller is None:
+            return listed
+        from udl.plugins.apps.orch import reading as orch_reading
+
+        kept: list[SignInInfo] = []
+        for one in listed.items:
+            if await orch_reading.may_use_sign_in(
+                self.service, caller, one.host, one.runner, one.name
+            ):
+                kept.append(one)
+        return SignInList(items=kept)
 
     async def add_sign_in(self, request: AddSignInRequest) -> SignInInfo:
         """Make a named harness sign-in with its own folder under
