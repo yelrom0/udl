@@ -18,7 +18,7 @@ import signal
 import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Final, Literal, overload
+from typing import Any, Final, Literal, overload
 
 # Package Imports
 from pydantic import BaseModel, ConfigDict
@@ -54,29 +54,67 @@ class CancelToken:
             raise Cancelled(message)
 
 
+_BACKGROUND: set[asyncio.Future[Any]] = set()
+"""Tasks left behind after their cleanup grace, held until they end."""
+
+
+def _finished_in_background[T](task: asyncio.Future[T]) -> None:
+    """Log what a cancelled task that outlived its cleanup grace ended with."""
+    _BACKGROUND.discard(task)
+    if task.cancelled():
+        return
+    failure = task.exception()
+    if failure is not None:
+        log.warning("cancelled work failed while finishing in the background", exc_info=failure)
+
+
 async def cancellable[T](
     awaitable: Awaitable[T],
     cancel: CancelToken,
     *,
     interval: float = 0.1,
+    grace: float | None = None,
     message: str = _DOWNLOAD_CANCELLED,
 ) -> T:
     """Await `awaitable`, stopping it (and raising Cancelled, saying `message`) within `interval`
     seconds of `cancel` being cancelled, even if it is stuck waiting (e.g. on a stalled server).
-    If the awaiting task is cancelled, `cancel` is cancelled too."""
+    With `grace`, it waits at most that many seconds for the cancelled work to clean up; work
+    still going after that is logged and left to finish in the background (held in
+    `_BACKGROUND` until it ends). With no `grace`, it waits for the clean-up as before. If the
+    awaiting task is cancelled, `cancel` is cancelled too."""
     task = asyncio.ensure_future(awaitable)
     try:
         while not cancel.cancelled:
             if (await asyncio.wait([task], timeout=interval))[0]:
                 return task.result()
         task.cancel()  # (before its first step, if it never started)
-        await asyncio.wait([task])
+        await _stop_within(task, grace)
     except asyncio.CancelledError:
         cancel.cancel()
         task.cancel()
-        await asyncio.wait([task])
+        await _stop_within(task, grace)
         raise
     raise Cancelled(message)
+
+
+async def _stop_within[T](task: asyncio.Future[T], grace: float | None) -> None:
+    """Wait for a cancelled task to finish, up to `grace` seconds when one is given; log and
+    leave it behind if it does not."""
+    if grace is None:
+        await asyncio.wait({task})
+        if not task.cancelled():
+            task.exception()  # (consumed: a cancelled work's own failure is not the caller's)
+        return
+    done, _ = await asyncio.wait({task}, timeout=grace)
+    if done:
+        if not task.cancelled():
+            task.exception()  # (consumed: a cancelled work's own failure is not the caller's)
+        return
+    log.warning(
+        "cancelled work is still cleaning up after %.1f seconds: left in the background", grace
+    )
+    _BACKGROUND.add(task)
+    task.add_done_callback(_finished_in_background)
 
 
 class ProcessResult(BaseModel):

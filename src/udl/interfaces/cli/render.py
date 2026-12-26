@@ -1337,7 +1337,12 @@ def _text(value: Any) -> str:
     if isinstance(value, enum.Enum):
         return str(value.value)
     if isinstance(value, BaseModel):
-        return ", ".join(f"{name}: {_text(item)}" for name, item in value)
+        parts: list[str] = []
+        for name, item in value:
+            if name == "made_by" and isinstance(item, str) and ":" in item:
+                item = item.split(":", 1)[1]
+            parts.append(f"{name}: {_text(item)}")
+        return ", ".join(parts)
     if isinstance(value, list | tuple | set | frozenset):
         return ", ".join(_text(item) for item in value)  # pyright: ignore[reportUnknownVariableType]
     if isinstance(value, dict):

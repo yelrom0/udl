@@ -251,6 +251,9 @@ def indexed_type(cls: type[Record], name: str) -> tuple[type, bool]:
         annotation = args[0] if len(args) == 1 else None
     if inspect.isclass(annotation) and issubclass(annotation, enum.Enum):
         annotation = str if issubclass(annotation, str) else None
+    elif typing.get_origin(annotation) is typing.Literal:
+        args = typing.get_args(annotation)
+        annotation = str if args and all(isinstance(arg, str) for arg in args) else None
     elif annotation is AwareDatetime:  # (Pydantic's, which is no datetime subclass)
         annotation = datetime
     if not (inspect.isclass(annotation) and issubclass(annotation, _INDEXABLE)):

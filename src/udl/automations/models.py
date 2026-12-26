@@ -301,8 +301,6 @@ class _SubscriptionFields(_Frozen):
     """At most how often its actions run (e.g. 10 per 1h); the rest are skipped."""
     enabled: bool = True
     """Whether it runs anything."""
-    access: list[str] = Field(default_factory=lambda: ["automation-basic"])
-    """The access roles its runs hold (57.4)."""
 
 
 class SetSubscriptionRequest(_SubscriptionFields):
@@ -569,9 +567,6 @@ class SetScheduleRequest(_Frozen):
     """A schedule to save (a new one, or the one of its name changed): when it fires is
     exactly one of cron, every and at."""
 
-    access: list[str] = Field(default_factory=lambda: ["automation-basic"])
-    """The access roles its runs hold (57.4)."""
-
     name: ScheduleName
     """Its name."""
     description: str = ""
@@ -628,9 +623,6 @@ class SetScheduleRequest(_Frozen):
 
 class ScheduleInfo(_Frozen):
     """A schedule."""
-
-    access: list[str] = Field(default_factory=lambda: ["automation-basic"])
-    """The access roles its runs hold (57.4)."""
 
     name: str
     """Its name."""

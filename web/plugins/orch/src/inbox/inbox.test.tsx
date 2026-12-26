@@ -216,6 +216,28 @@ describe("the inbox (29.3)", () => {
 		expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("false");
 	});
 
+	it("draws a blocking question's text as markdown: a list, a table and a command", async () => {
+		const text = [
+			"- first item",
+			"- second item",
+			"",
+			"| name | value |",
+			"| --- | --- |",
+			"| one | two |",
+			"",
+			"```sh",
+			"$ udl serve",
+			"```",
+		].join("\n");
+		await drawn([inbox({ questions: [question({ text })] })]);
+
+		const pinned = card("Blocking");
+		expect(pinned.querySelector("ul li")?.textContent).toContain("first item");
+		expect(pinned.querySelector(".udl-table-wrap table")).not.toBeNull();
+		expect(pinned.querySelector(".udl-code-command")).not.toBeNull();
+		expect(pinned.textContent).toContain("udl serve");
+	});
+
 	it("pins a blocking question on top, with its options as one-click answers", async () => {
 		await drawn();
 
@@ -481,6 +503,53 @@ describe("the inbox (29.3)", () => {
 		expect(actions.getByRole("link", { name: "25.3" }).getAttribute("href")).toBe(
 			"/ui/p/orch/tasks/25.3",
 		);
+	});
+
+	it("links an action's key to its to-do, and its task to the task, never to a task called A-1", async () => {
+		await drawn([
+			inbox({
+				actions: [
+					{
+						key: "A-1",
+						title: "Read the spec",
+						text: "",
+						when: "now",
+						after: null,
+						task: "27.3",
+						agent: null,
+						assignee: "user:daniel",
+					},
+				],
+			}),
+		]);
+
+		const actions = within(card("To action"));
+		expect(actions.getByRole("link", { name: "A-1 Read the spec" }).getAttribute("href")).toBe(
+			"/ui/p/orch/actions#A-1",
+		);
+		expect(actions.getByRole("link", { name: "27.3" }).getAttribute("href")).toBe(
+			"/ui/p/orch/tasks/27.3",
+		);
+		const hrefs = [...document.querySelectorAll("a")].map((one) => one.getAttribute("href") ?? "");
+		expect(hrefs.some((one) => one.includes("/tasks/A-"))).toBe(false);
+	});
+
+	it("does not repeat a question's text under its title when they are the same", async () => {
+		await drawn([
+			inbox({
+				questions: [
+					question({
+						key: "Q-10",
+						title: "The build is broken",
+						text: "The build is broken",
+						blocking: true,
+					}),
+				],
+			}),
+		]);
+
+		const pinned = screen.getByRole("region", { name: "Blocking" });
+		expect(within(pinned).getAllByText("The build is broken")).toHaveLength(1);
 	});
 
 	it("says when every model is out in the agents strip, and draws a model ask without a task link", async () => {

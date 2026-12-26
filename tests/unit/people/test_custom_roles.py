@@ -290,11 +290,11 @@ async def test_statements_ask_for_bindings_and_rules_by_subject_and_load_only_bo
                 reason="",
             )
         )
-        queries: list[tuple[type[object], dict[str, object]]] = []
+        queries: list[tuple[type[object], dict[str, object], dict[str, object]]] = []
         original = AppRecords.list
 
         async def spy[R: Record](self: AppRecords, kind: type[R], query: RecordQuery) -> list[R]:
-            queries.append((kind, dict(query.where)))
+            queries.append((kind, dict(query.where), dict(query.among)))
             return await original(self, kind, query)
 
         monkeypatch.setattr(AppRecords, "list", spy)
@@ -308,16 +308,20 @@ async def test_statements_ask_for_bindings_and_rules_by_subject_and_load_only_bo
         assert evaluate(statements, "decide.merge", "project:udl").allowed
         assert not evaluate(statements, "orch.write", "project:udl").allowed
 
-        binding_where = [where for kind, where in queries if kind is RoleBinding]
-        rule_where = [where for kind, where in queries if kind is AccessRule]
-        role_where = [where for kind, where in queries if kind is CustomRole]
+        binding_where = [(where, among) for kind, where, among in queries if kind is RoleBinding]
+        rule_where = [(where, among) for kind, where, among in queries if kind is AccessRule]
+        role_where = [(where, among) for kind, where, among in queries if kind is CustomRole]
         assert binding_where
-        assert all("subject" in where for where in binding_where)
+        assert all("subject" in where or "subject" in among for where, among in binding_where)
         assert rule_where
-        assert all("subject" in where for where in rule_where)
+        assert all("subject" in where or "subject" in among for where, among in rule_where)
         assert role_where
-        assert all("name" in where for where in role_where)
-        assert {where["name"] for where in role_where} == {"bound"}
+        assert all("name" in where or "name" in among for where, among in role_where)
+        for where, among in role_where:
+            if "name" in where:
+                assert where["name"] == "bound"
+            else:
+                assert among.get("name") == frozenset({"bound"})
 
 
 async def test_a_role_bound_to_a_group_applies_through_the_group(tmp_path: Path) -> None:

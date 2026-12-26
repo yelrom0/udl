@@ -387,8 +387,6 @@ class Schedule(Record):
     saved_by: UUID | None = None
     """The hub user who last saved it (None: saved by the server's key, or before there were
     people: it runs as today)."""
-    access: list[str] = Field(default_factory=lambda: ["automation-basic"])
-    """The access roles its runs hold (57.4); the default is `automation-basic`."""
 
     @classmethod
     def example(cls) -> Self:

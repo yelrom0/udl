@@ -178,7 +178,7 @@ export const InboxPage: Component<RouteProps> = ({ ctx, search }) => {
 				<MergeCard merge={inbox.merge} />
 				<div className="flex flex-col gap-4">
 					<Questions answer={answer} answering={answering} questions={rest} />
-					<ActionsCard actions={actions} />
+					<ActionsCard actions={actions} project={inbox.project} />
 				</div>
 			</div>
 			<footer className="text-xs opacity-60">{`Updated ${ago(inbox.updated_at, now)}`}</footer>

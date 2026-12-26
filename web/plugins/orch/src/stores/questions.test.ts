@@ -61,9 +61,29 @@ describe("the questions store (29.7)", () => {
 		await actEmit(fake, "orch.question.answered");
 		expect(questions(store).map((one) => one.key)).toEqual(["Q-3"]);
 
+		await actEmit(fake, "orch.question.closed");
+		expect(questions(store).map((one) => one.key)).toEqual(["Q-4"]);
+
 		// (And nothing else moves it: another event is not a question's.)
 		await actEmit(fake, "orch.task.ready");
-		expect(questions(store).map((one) => one.key)).toEqual(["Q-3"]);
+		expect(questions(store).map((one) => one.key)).toEqual(["Q-4"]);
+		stop();
+	});
+
+	it("reads again once when the live connection comes back after a break", async () => {
+		const fake = fakeCtx(() => ({ project: "udl", questions: [question("Q-1")] }));
+		const { stop } = questionsStore(fake.ctx);
+		await settle();
+
+		fake.setConnection("connecting");
+		fake.setConnection("live");
+		await settle();
+		await settle();
+
+		expect(fake.calls.map((one) => one.name)).toEqual([
+			"orch_list_questions",
+			"orch_list_questions",
+		]);
 		stop();
 	});
 

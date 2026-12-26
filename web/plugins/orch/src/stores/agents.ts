@@ -5,6 +5,7 @@ import {
 	type AgentInfo,
 	type AgentUsage,
 	agentInfoOf,
+	agentsCapsOf,
 	agentsOf,
 	type MergeList,
 	mergeListOf,
@@ -27,6 +28,9 @@ export interface AgentsState {
 	readonly loaded: boolean;
 	readonly error: string | null;
 	readonly refused: boolean;
+	/** Whether the caller may make agents, and set their bound fields (62.14). */
+	readonly canMake: boolean;
+	readonly canAdmin: boolean;
 }
 
 /**
@@ -61,6 +65,8 @@ export function agentsStore(ctx: UIContext, start?: AgentsState): Loaded<AgentsS
 				loaded: false,
 				error: null,
 				refused: false,
+				canMake: true,
+				canAdmin: true,
 			},
 	);
 	let stopped = false;
@@ -73,12 +79,15 @@ export function agentsStore(ctx: UIContext, start?: AgentsState): Loaded<AgentsS
 				orNone(ctx.call("orch_usage", {})),
 			]);
 			if (!stopped) {
+				const caps = agentsCapsOf(items);
 				store.setState({
 					items: agentsOf(items),
 					usage: usage === undefined ? [] : usagesOf(usage),
 					loaded: true,
 					error: null,
 					refused: false,
+					canMake: caps.canMake,
+					canAdmin: caps.canAdmin,
 				});
 			}
 		},
