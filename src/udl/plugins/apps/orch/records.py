@@ -960,6 +960,12 @@ class AgentSession(Record):
     """The model this session took over from, when it switched (44.1)."""
     switched_at: AwareDatetime | None = None
     """When it switched (the clock's time, 44.1)."""
+    sign_in: SignInName = "Default"
+    """The sign-in this session belongs to (62.12): it never changes within a session."""
+    switched_from_sign_in: str = ""
+    """The sign-in this session took over from, when it switched (62.12)."""
+    switched_sign_in_at: AwareDatetime | None = None
+    """When it switched sign-in (the clock's time, 62.12)."""
     tokens_in: NonNegativeInt = 0
     tokens_out: NonNegativeInt = 0
     cost: Decimal | None = None

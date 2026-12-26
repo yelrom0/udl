@@ -132,6 +132,7 @@ from udl.plugins.apps.orch.events import (
     HOST_UNHEALTHY,
     MENTION_CHANGED,
     MODEL_SWITCHED,
+    SIGN_IN_SWITCHED,
     NOTE_ADDED,
     QUESTION_ANSWERED,
     QUESTION_ASKED,
@@ -1725,6 +1726,7 @@ class Orch(AppPlugin[OrchSettings]):
             AGENT_IDLE,
             AGENT_CHANGED,
             MODEL_SWITCHED,
+            SIGN_IN_SWITCHED,
             HOST_UNHEALTHY,
             HOST_HEALTHY,
             GATE_STARTED,
@@ -3308,6 +3310,8 @@ class Orch(AppPlugin[OrchSettings]):
             current_model=(session.model if session is not None and session.model else agent.model),
             switched_from=session.switched_from if session is not None else "",
             outages=[_outage_shape(one) for one in live],
+            sign_in=session.sign_in if session is not None else "Default",
+            sign_ins=list(agent.sign_ins),
         )
 
     async def clear_outage(self, request: ClearOutageRequest) -> AgentInfo:
@@ -3368,6 +3372,9 @@ class Orch(AppPlugin[OrchSettings]):
             model=session.model,
             switched_from=session.switched_from,
             switched_at=session.switched_at,
+            sign_in=session.sign_in,
+            switched_from_sign_in=session.switched_from_sign_in,
+            switched_sign_in_at=session.switched_sign_in_at,
             tokens_in=session.tokens_in,
             tokens_out=session.tokens_out,
             cost=session.cost,

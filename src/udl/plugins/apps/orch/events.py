@@ -36,6 +36,7 @@ __all__ = [
     "HOST_UNHEALTHY",
     "MENTION_CHANGED",
     "MODEL_SWITCHED",
+    "SIGN_IN_SWITCHED",
     "NOTE_ADDED",
     "QUESTION_ANSWERED",
     "QUESTION_ASKED",
@@ -52,6 +53,7 @@ __all__ = [
     "HostUnhealthy",
     "MentionChanged",
     "ModelSwitched",
+    "SignInSwitched",
     "NoteAdded",
     "QuestionAnswered",
     "QuestionAsked",
@@ -265,6 +267,23 @@ class ModelSwitched(_Model):
     """What the harness said was wrong."""
     until: str | None = None
     """When the old model may be used again, when known."""
+
+
+class SignInSwitched(_Model):
+    """An agent moved to another sign-in because the one it was on was out of quota (62.12)."""
+
+    agent: str
+    """The agent."""
+    task: str = ""
+    """The task it was on, when it was on one."""
+    from_: str = Field(alias="from")
+    """The sign-in it was on."""
+    to: str
+    """The sign-in it moved to."""
+    why: str = ""
+    """What the harness said was wrong."""
+    until: str | None = None
+    """When the old sign-in may be used again, when known."""
 
 
 class AgentChanged(_Model):
@@ -488,6 +507,22 @@ MODEL_SWITCHED: Final = EventType(
     source="orch",
 )
 """What orch publishes when an agent's model is out and it moves to the next (44.1)."""
+
+SIGN_IN_SWITCHED: Final = EventType(
+    name="orch.agent.sign_in_switched",
+    data=SignInSwitched,
+    summary="An agent moved to another sign-in",
+    example=SignInSwitched(
+        agent="deepseek-b",
+        task="62.12",
+        **{"from": "Work", "to": "Personal"},
+        why="out of quota",
+        until="2026-12-23T13:00:00+00:00",
+    ),
+    subject=lambda event: f"{event.agent} switched sign-in from {event.from_} to {event.to}",
+    source="orch",
+)
+"""What orch publishes when an agent's sign-in is out and it moves to the next (62.12)."""
 HOST_UNHEALTHY: Final = EventType(
     name="orch.host.unhealthy",
     data=HostUnhealthy,

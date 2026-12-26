@@ -601,6 +601,12 @@ class Harnesses:
         health = await runner.health()
         return health.model_copy(update={"limited_until": self._limited.get((host, name, sign_in))})
 
+    def limited_until(
+        self, host: str, runner: str, sign_in: str = "Default"
+    ) -> AwareDatetime | None:
+        """When `sign_in`'s quota is back, as the dispatcher last noted it (62.12)."""
+        return self._limited.get((host, runner, sign_in))
+
     def limited(
         self, host: str, runner: str, until: AwareDatetime | None, sign_in: str = "Default"
     ) -> None:

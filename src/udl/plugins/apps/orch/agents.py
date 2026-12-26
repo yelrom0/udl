@@ -440,6 +440,12 @@ class SessionInfo(_Model):
     """The model this session took over from, when it switched (44.1)."""
     switched_at: AwareDatetime | None = None
     """When it switched (the clock's time, 44.1)."""
+    sign_in: str = "Default"
+    """The sign-in this session belongs to (62.12)."""
+    switched_from_sign_in: str = ""
+    """The sign-in this session took over from, when it switched (62.12)."""
+    switched_sign_in_at: AwareDatetime | None = None
+    """When it switched sign-in (the clock's time, 62.12)."""
     tokens_in: NonNegativeInt = 0
     """The tokens it was given, over its turns."""
     tokens_out: NonNegativeInt = 0
@@ -508,6 +514,10 @@ class AgentInfo(_Model):
     """The model it switched from, when its session is on another model (44.2)."""
     outages: list[ModelOutageShape] = Field(default_factory=list[ModelOutageShape])
     """The models that are out for it now, earliest back first (44.2)."""
+    sign_in: str = "Default"
+    """The sign-in its current session uses (62.12)."""
+    sign_ins: list[str] = Field(default_factory=list[str])
+    """The sign-ins it may use, in order (62.12)."""
 
 
 class ClearOutageRequest(_Model):

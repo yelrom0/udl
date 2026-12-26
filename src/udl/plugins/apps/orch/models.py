@@ -2371,6 +2371,8 @@ class AgentLine(_Model):
     models_out_until: AwareDatetime | None = None
     """When every model it may use is out, the earliest time one is back (44.2); None when at
     least one is usable."""
+    sign_in: str = "Default"
+    """The sign-in its current session uses (62.12)."""
 
 
 def agent_line(name: str, role: AgentRole, state: AgentStatus, task: str | None) -> str:
