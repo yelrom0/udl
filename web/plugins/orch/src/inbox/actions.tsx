@@ -11,7 +11,7 @@ const GROUPS: readonly { readonly when: string; readonly title: string }[] = [
 ];
 
 /** One thing only a person can do: its key, what it is, and what it waits on. */
-function Row({ action }: { readonly action: Action }) {
+function Row({ action, project }: { readonly action: Action; readonly project: string }) {
 	return (
 		<li className="flex flex-wrap items-center gap-2 border-base-content/10 border-b py-2 text-sm last:border-b-0">
 			<span className="min-w-0 flex-1">
@@ -23,7 +23,7 @@ function Row({ action }: { readonly action: Action }) {
 						{action.title}
 					</a>
 				) : (
-					<KeyLink kind="task" label={action.key} title={action.title} />
+					<KeyLink kind="action" label={action.key} project={project} title={action.title} />
 				)}
 			</span>
 			{action.after !== null && (
@@ -41,7 +41,13 @@ function Row({ action }: { readonly action: Action }) {
  * What only a person can do (28.2): now, then after, then later — each with what it is and what
  * it waits on. 29.8 gives each its result box and its Done; here they are what the inbox says.
  */
-export function ActionsCard({ actions }: { readonly actions: readonly Action[] }) {
+export function ActionsCard({
+	actions,
+	project,
+}: {
+	readonly actions: readonly Action[];
+	readonly project: string;
+}) {
 	return (
 		<Card count={actions.length} id="actions" page="inbox" title="To action">
 			{actions.length === 0 ? (
@@ -59,7 +65,7 @@ export function ActionsCard({ actions }: { readonly actions: readonly Action[] }
 							</h3>
 							<ul className="flex flex-col">
 								{mine.map((action) => (
-									<Row action={action} key={action.key} />
+									<Row action={action} key={action.key} project={project} />
 								))}
 							</ul>
 						</div>

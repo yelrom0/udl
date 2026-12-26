@@ -9,7 +9,8 @@
  */
 
 import type { UIContext } from "@udl/ui-sdk";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Markdown } from "../markdown";
 import type { Action } from "../model";
 import { workspaceHref } from "../workspace";
 
@@ -40,12 +41,13 @@ function Row({
 		<li
 			aria-invalid={failed || undefined}
 			className="flex flex-col gap-2 border-base-content/10 border-b py-2 text-sm last:border-b-0"
+			id={action.key}
 		>
 			<span className="flex flex-wrap items-baseline gap-2">
 				<span className="badge badge-ghost badge-sm">{action.key}</span>
 				<span className="min-w-0 flex-1">{action.title}</span>
-				{action.text !== "" && <span className="text-xs opacity-70">{action.text}</span>}
 			</span>
+			{action.text !== "" && <Markdown text={action.text} />}
 			{action.task !== null && (
 				<a className="link text-xs" href={workspaceHref(`/ui/p/orch/tasks/${action.task}`)}>
 					{action.task}
@@ -90,6 +92,19 @@ export function Actions({ ctx, actions, project, refresh }: ActionsProps) {
 	const [finishing, setFinishing] = useState<string | null>(null);
 	const [failed, setFailed] = useState<string | null>(null);
 	const [said, setSaid] = useState<string | null>(null);
+	// (Coming in at `#A-1`, from the inbox or the bell: the to-do is scrolled into view, also
+	// when the list only arrives after the page opened.)
+	useEffect(() => {
+		const hash = window.location.hash;
+		if (actions.length === 0 || !hash.startsWith("#")) {
+			return;
+		}
+		const id = decodeURIComponent(hash.slice(1));
+		if (!actions.some((one) => one.key === id)) {
+			return;
+		}
+		document.getElementById(id)?.scrollIntoView({ block: "center" });
+	}, [actions]);
 
 	const finish = async (key: string, result: string): Promise<void> => {
 		setFinishing(key);

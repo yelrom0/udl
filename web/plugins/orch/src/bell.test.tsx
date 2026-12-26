@@ -114,7 +114,7 @@ describe("the bell across workspaces", () => {
 		expect(links[0]?.getAttribute("href")).toBe("/ui/w/beta/p/orch/questions/Q-2");
 		expect(links[1]?.textContent).toContain("Alpha due");
 		expect(links[1]?.textContent).toContain("alpha › p2");
-		expect(links[1]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/actions");
+		expect(links[1]?.getAttribute("href")).toBe("/ui/w/alpha/p/orch/actions#A-1");
 		const merge = links.find((one) => one.textContent?.includes("Beta pull"));
 		expect(merge?.getAttribute("href")).toBe("/ui/w/beta/p/orch/merge#merge-1.1");
 

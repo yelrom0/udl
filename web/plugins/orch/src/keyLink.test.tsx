@@ -51,6 +51,21 @@ describe("<KeyLink>", () => {
 			"/ui/p/orch/tasks/a%2Fb",
 		);
 	});
+
+	it("links an action to the To action page at its own row, with its project and workspace", () => {
+		setProjectCount(2);
+		window.history.replaceState({}, "", "/ui/w/acme/p/orch/inbox");
+		try {
+			render(<KeyLink kind="action" label="A-1" project="udl" />);
+
+			expect(screen.getByRole("link", { name: "A-1" }).getAttribute("href")).toBe(
+				"/ui/w/acme/p/orch/actions?project=udl#A-1",
+			);
+		} finally {
+			window.history.replaceState({}, "", "/");
+			setProjectCount(0);
+		}
+	});
 });
 
 describe("<KeyLink>, with what the page is called", () => {

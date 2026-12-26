@@ -132,6 +132,26 @@ export function waitingHref(line: WaitingLine): string {
 		const hash = line.task === null ? "" : `#merge-${encodeURIComponent(line.task)}`;
 		return `${base("/p/orch/merge")}${hash}`;
 	}
+	if (line.kind === "action") {
+		return `${base("/p/orch/actions")}#${encodeURIComponent(line.key)}`;
+	}
+	if (line.kind === "answer") {
+		const pages: Readonly<Record<string, string>> = {
+			task: "tasks",
+			feature: "features",
+			question: "questions",
+			action: "actions",
+		};
+		const owner = line.owner_kind ?? undefined;
+		if (owner === "action") {
+			return `${base("/p/orch/actions")}#${encodeURIComponent(line.key)}`;
+		}
+		const page = owner === undefined ? undefined : pages[owner];
+		if (page !== undefined) {
+			return base(`/p/orch/${page}/${encodeURIComponent(line.key)}`);
+		}
+		return base("/p/orch/inbox");
+	}
 	if (line.task !== null) {
 		return base(`/p/orch/tasks/${encodeURIComponent(line.task)}`);
 	}
