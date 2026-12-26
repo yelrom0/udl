@@ -5828,6 +5828,7 @@ export interface components {
             session?: string | null;
             /**
              * Text
+             * Format: markdown
              * @description What it says, as markdown.
              */
             text: string;
@@ -14465,6 +14466,7 @@ export interface components {
             session?: string | null;
             /**
              * Text
+             * Format: markdown
              * @description What it says, as markdown (1 to 16 KiB).
              */
             text: string;

@@ -3637,6 +3637,7 @@ ReportText = Annotated[
     str,
     StringConstraints(min_length=1, max_length=REPORT_MAX_BYTES),
     AfterValidator(_report_size),
+    Field(json_schema_extra={"format": "markdown"}),
 ]
 """A report's text: markdown, 1 to 16 KiB."""
 

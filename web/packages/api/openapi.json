@@ -1633,6 +1633,7 @@
           },
           "text": {
             "description": "What it says, as markdown.",
+            "format": "markdown",
             "maxLength": 16384,
             "minLength": 1,
             "title": "Text",
@@ -17073,6 +17074,7 @@
           },
           "text": {
             "description": "What it says, as markdown (1 to 16 KiB).",
+            "format": "markdown",
             "maxLength": 16384,
             "minLength": 1,
             "title": "Text",
