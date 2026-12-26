@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { gotoWorkspace } from "./helpers";
 
@@ -227,10 +228,14 @@ test("a question with every element looks right and copies its commands (45.21)"
 			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
 		).toBe(true);
 		await expectAccessible(page);
-		await page.screenshot({
-			path: `/tmp/opencode/45.21-${testInfo.project.name}-${size}.png`,
-			fullPage: true,
-		});
+		const shots = process.env.UDL_E2E_SHOTS?.trim();
+		if (shots) {
+			mkdirSync(shots, { recursive: true });
+			await page.screenshot({
+				path: `${shots}/45.21-${testInfo.project.name}-${size}.png`,
+				fullPage: true,
+			});
+		}
 	}
 	await page.setViewportSize({ width: 1280, height: 900 });
 
