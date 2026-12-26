@@ -3306,22 +3306,24 @@ class Orch(AppPlugin[OrchSettings]):
             if narrowed_projects != found.projects:
                 found = found.model_copy(update={"projects": narrowed_projects})
             maker_tasks, maker_nudges = await self._maker_limits(agents, agent_maker)
-            limit_tasks = _smallest_limit(
-                baseline.max_open_tasks if baseline is not None else None, maker_tasks
-            )
-            if limit_tasks is not None and found.max_open_tasks > limit_tasks:
-                raise NotAllowed(
-                    f"max_open_tasks {found.max_open_tasks} is more than {limit_tasks}",
-                    hint="Not above the agent it is like, its maker, or the makers above it.",
+            if original is None or found.max_open_tasks != original.max_open_tasks:
+                limit_tasks = _smallest_limit(
+                    baseline.max_open_tasks if baseline is not None else None, maker_tasks
                 )
-            limit_nudges = _smallest_limit(
-                baseline.max_nudges if baseline is not None else None, maker_nudges
-            )
-            if limit_nudges is not None and found.max_nudges > limit_nudges:
-                raise NotAllowed(
-                    f"max_nudges {found.max_nudges} is more than {limit_nudges}",
-                    hint="Not above the agent it is like, its maker, or the makers above it.",
+                if limit_tasks is not None and found.max_open_tasks > limit_tasks:
+                    raise NotAllowed(
+                        f"max_open_tasks {found.max_open_tasks} is more than {limit_tasks}",
+                        hint="Not above the agent it is like, its maker, or the makers above it.",
+                    )
+            if original is None or found.max_nudges != original.max_nudges:
+                limit_nudges = _smallest_limit(
+                    baseline.max_nudges if baseline is not None else None, maker_nudges
                 )
+                if limit_nudges is not None and found.max_nudges > limit_nudges:
+                    raise NotAllowed(
+                        f"max_nudges {found.max_nudges} is more than {limit_nudges}",
+                        hint="Not above the agent it is like, its maker, or the makers above it.",
+                    )
         if owner_changed:
             # (Delete the old owner's tokens before saving: if that fails, the owner stays as it
             # was. The old owner could issue a token in between, so delete them again after.)
