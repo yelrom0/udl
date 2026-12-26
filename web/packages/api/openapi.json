@@ -19330,7 +19330,7 @@
                 "type": "null"
               }
             ],
-            "description": "Take how it runs (machine, harness, options, model, fallbacks and limits) from this\nagent. A maker without `orch.admin` may only use itself, one below it, or one of its own."
+            "description": "Take how it runs (machine, harness, options, model, fallbacks and limits) from this\nagent; a new agent also takes its brief and projects unless given. A maker without\n`orch.admin` may only use itself, one below it, or one of its own."
           },
           "manager": {
             "anyOf": [
