@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Bell } from "./bell";
+import { chooseProjectIn } from "./stores/project";
 import { fakeCtx } from "./testing/fake";
 import {
 	openWorkspace,
 	sortWaiting,
+	useWaiting,
 	type WaitingLine,
 	waitingHref,
 	waitingLinesOf,
@@ -250,5 +252,138 @@ describe("the waiting read", () => {
 		});
 		expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBe(after);
 		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+	});
+});
+
+describe("45.17 review: the waiting read across workspaces", () => {
+	function Lines({ ctx }: { readonly ctx: ReturnType<typeof fakeCtx>["ctx"] }) {
+		const waiting = useWaiting(ctx);
+		return (
+			<div data-testid="lines">
+				{waiting.lines.map((one) => `${one.workspace}:${one.key}`).join(",")}
+			</div>
+		);
+	}
+
+	it("drops the lines of a workspace taken out of the list, and keeps the last list when it cannot be read", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		const lists = [
+			() => new Response(JSON.stringify({ workspaces: ["alpha", "beta"] }), { status: 200 }),
+			() => new Response("no", { status: 503 }),
+			() => new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 }),
+		];
+		let turn = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => (lists[Math.min(turn++, lists.length - 1)] as () => Response)()),
+		);
+		const fake = fakeCtx(async (name, request) => {
+			void request;
+			const workspace = fake.calls.at(-1)?.workspace;
+			if (name !== "orch_waiting") {
+				return {};
+			}
+			return {
+				lines: [{ kind: "question", key: `Q-${workspace}`, title: "T", project: "p" }],
+			};
+		});
+		render(<Lines ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("alpha:Q-alpha,beta:Q-beta");
+		});
+		Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+		document.dispatchEvent(new Event("visibilitychange"));
+		await waitFor(() => {
+			expect(fake.calls.filter((one) => one.name === "orch_waiting").length).toBeGreaterThanOrEqual(
+				4,
+			);
+		});
+		expect(screen.getByTestId("lines").textContent).toBe("alpha:Q-alpha,beta:Q-beta");
+		document.dispatchEvent(new Event("visibilitychange"));
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("alpha:Q-alpha");
+		});
+	});
+
+	it("reads once for ten events at once, and a slow old answer never replaces a newer one", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 })),
+		);
+		let releaseOld = () => {};
+		const old = new Promise<{ lines: unknown[] }>((resolve) => {
+			releaseOld = () =>
+				resolve({ lines: [{ kind: "question", key: "OLD", title: "Old", project: "p" }] });
+		});
+		let waitingCalls = 0;
+		const fake = fakeCtx(async (name) => {
+			if (name !== "orch_waiting") {
+				return {};
+			}
+			waitingCalls += 1;
+			if (waitingCalls === 1) {
+				return old;
+			}
+			return { lines: [{ kind: "question", key: "NEW", title: "New", project: "p" }] };
+		});
+		render(<Lines ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(waitingCalls).toBe(1);
+		});
+		await act(async () => {
+			for (let index = 0; index < 10; index += 1) {
+				fake.emit("orch.question.asked");
+			}
+		});
+		await waitFor(() => {
+			expect(waitingCalls).toBe(2);
+		});
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("alpha:NEW");
+		});
+		await act(async () => {
+			releaseOld();
+			await Promise.resolve();
+		});
+		await waitFor(() => {
+			expect(screen.getByTestId("lines").textContent).toBe("alpha:NEW");
+		});
+		expect(waitingCalls).toBe(2);
+	});
+
+	it("counts the chosen project's questions, or all of them while none is chosen", async () => {
+		window.history.replaceState(null, "", "/ui/w/alpha/p/orch/board");
+		localStorage.clear();
+		localStorage.setItem("udl.orch.project:alpha", "two");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({ workspaces: ["alpha"] }), { status: 200 })),
+		);
+		const fake = fakeCtx(async (name) => {
+			if (name !== "orch_waiting") {
+				return {};
+			}
+			return {
+				lines: [
+					{ kind: "question", key: "Q-1", title: "One", project: "one" },
+					{ kind: "question", key: "Q-2", title: "Two", project: "two" },
+					{ kind: "question", key: "Q-3", title: "Two again", project: "two" },
+				],
+			};
+		});
+		render(<Bell ctx={fake.ctx} />);
+		await waitFor(() => {
+			expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 2 });
+		});
+		await act(async () => {
+			chooseProjectIn("alpha", "one");
+		});
+		expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 1 });
+		await act(async () => {
+			chooseProjectIn("alpha", "");
+		});
+		expect(fake.navCounts.at(-1)).toEqual({ route: "questions", count: 3 });
+		localStorage.clear();
 	});
 });

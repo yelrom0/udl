@@ -8,6 +8,7 @@
 import type { HeaderProps } from "@udl/ui-sdk";
 import type { Component } from "@udl/ui-sdk/react";
 import { useEffect, useState } from "react";
+import { setQuestionCounts } from "./navCount";
 import { chooseProjectIn } from "./stores/project";
 import { openWorkspace, useWaiting, type WaitingLine, waitingHref } from "./waiting";
 import { workspaceHrefIn } from "./workspace";
@@ -32,12 +33,15 @@ export const Bell: Component<HeaderProps> = ({ ctx }) => {
 			? "Nothing waits on you"
 			: `${total} ${total === 1 ? "thing waits" : "things wait"} on you`;
 	const here = openWorkspace();
-	const openQuestions = waiting.lines.filter(
-		(one) => one.kind === "question" && one.workspace === here,
-	).length;
 	useEffect(() => {
-		ctx.setNavCount("questions", openQuestions === 0 ? null : openQuestions);
-	}, [ctx, openQuestions]);
+		const next = new Map<string, number>();
+		for (const one of waiting.lines) {
+			if (one.kind === "question" && one.workspace === here) {
+				next.set(one.project, (next.get(one.project) ?? 0) + 1);
+			}
+		}
+		setQuestionCounts(ctx, next);
+	}, [ctx, waiting.lines, here]);
 	const shown = waiting.lines.slice(0, MOST);
 	const more = waiting.lines.length - shown.length;
 	const inboxWorkspace = shown[0]?.workspace ?? here;

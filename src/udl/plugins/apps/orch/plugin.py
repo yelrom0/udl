@@ -4045,7 +4045,10 @@ class Orch(AppPlugin[OrchSettings]):
         """What waits on the person in this workspace (45.17), across every project they may
         see: the open questions to people, the actions due, and the pulls ready to merge, by
         the inbox's own rule for `who=me`. It reads: nothing changes, and the reads do not grow
-        with the projects or tasks."""
+        with the projects or tasks.
+
+        (A merge line says "ready" only as far as udl knows: no pull is fetched here, so a pull
+        the inbox shows under "coming" — its checks still running — may still be listed here.)"""
         visibility = await _visibility_for(self._permission_service())
         principal = principals.current_principal.get()
         hub = service.hub_db

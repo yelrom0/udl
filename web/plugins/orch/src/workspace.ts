@@ -13,6 +13,11 @@ export function workspaceFromLocation(): string | null {
 	}
 }
 
+/** The workspace the page is showing (`default` when its address has none). */
+export function openWorkspace(): string {
+	return workspaceFromLocation() ?? "default";
+}
+
 /** `base` for `default` (where what is already stored counts), a workspace-scoped key otherwise. */
 export function scopedKey(base: string): string {
 	const workspace = workspaceFromLocation();

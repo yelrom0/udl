@@ -906,3 +906,160 @@ async def test_waiting_shows_a_guest_only_their_own_projects(
         assert any(one.title == "In udl" for one in found.lines)
     finally:
         current_principal.reset(gina)
+
+
+async def _waiting_matches_inbox_for(
+    service: UDLService, who: Principal, projects: list[str]
+) -> None:
+    """Waiting's lines are the inbox's own (`who=me`) over every project the person sees."""
+    token = current_principal.set(who)
+    try:
+        waiting = await service.call("orch_waiting", {})
+        assert isinstance(waiting, Waiting)
+        for project in projects:
+            inbox = await service.call("orch_inbox", {"project": project, "who": "me"})
+            assert isinstance(inbox, Inbox)
+            expected: set[tuple[str, str]] = (
+                {("question", one.key) for one in inbox.questions}
+                | {("action", one.key) for one in inbox.actions}
+                | {("merge", one.task) for one in inbox.merge.ready}
+            )
+            got: set[tuple[str, str]] = {
+                (one.kind, one.key) for one in waiting.lines if one.project == project
+            }
+            assert got == expected
+        assert all(one.project in projects for one in waiting.lines)
+    finally:
+        current_principal.reset(token)
+
+
+async def test_waiting_matches_the_inbox_for_the_owner_a_member_and_a_guest(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.people.records import ProjectRole
+    from udl.plugins.apps.orch.records import ProjectMember as ProjectMemberRecord
+
+    service, hub = hub_service
+    await add_user(hub, "mia", role=Role.MEMBER)
+    await add_user(hub, "gina", role=Role.GUEST)
+    records = AppRecords(service.db)
+    await records.save(Project(name="other", title="Other"))
+    await records.save(ProjectMemberRecord(project="udl", user="gina", role=ProjectRole.MAINTAINER))
+    await records.save(HumanAction(project="udl", key="A-1", title="Unassigned in udl"))
+    await records.save(HumanAction(project="other", key="A-1", title="Unassigned in other"))
+    await QuestionRecords(records).save_question(
+        Question(project="udl", key="Q-1", title="Asked in udl", to="humans")
+    )
+    await QuestionRecords(records).save_question(
+        Question(project="other", key="Q-1", title="Asked in other", to="humans")
+    )
+    await _waiting_matches_inbox_for(
+        service, Principal(kind=PrincipalKind.OWNER, name="owner"), ["udl", "other"]
+    )
+    await _waiting_matches_inbox_for(
+        service, Principal(kind=PrincipalKind.USER, name="mia"), ["udl", "other"]
+    )
+    await _waiting_matches_inbox_for(
+        service, Principal(kind=PrincipalKind.USER, name="gina"), ["udl"]
+    )
+
+
+async def test_waiting_matches_the_inbox_for_an_agent_acting_for_somebody(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.MEMBER)
+    await _agent_with_token(service, hub, "doer", "alice")
+    records = AppRecords(service.db)
+    agents = AgentRecords(records)
+    doer = await agents.agent("doer")
+    assert doer is not None
+    await agents.save_agent(doer.model_copy(update={"role": AgentRole.REVIEWER}))
+    await records.save(Project(name="other", title="Other"))
+    await records.save(
+        HumanAction(project="udl", key="A-1", title="For alice", assignee="user:alice")
+    )
+    await records.save(
+        HumanAction(project="other", key="A-1", title="Also alice", assignee="user:alice")
+    )
+    await QuestionRecords(records).save_question(
+        Question(project="udl", key="Q-1", title="Asked in udl", to="humans")
+    )
+    await QuestionRecords(records).save_question(
+        Question(project="other", key="Q-1", title="Asked in other", to="humans")
+    )
+    who = await tokens_for(service).principal_for(TOKEN)
+    assert who is not None
+    await _waiting_matches_inbox_for(service, who, ["udl", "other"])
+
+
+async def test_waiting_matches_the_inbox_for_an_agent_whose_models_are_all_out(
+    hub_service: tuple[UDLService, DBManager],
+) -> None:
+    from udl.people.records import ProjectRole
+    from udl.plugins.apps.orch.records import ModelOutageRecords
+    from udl.plugins.apps.orch.records import ProjectMember as ProjectMemberRecord
+
+    service, hub = hub_service
+    await add_user(hub, "alice", role=Role.MEMBER)
+    records = AppRecords(service.db)
+    await records.save(Project(name="other", title="Other"))
+    await records.save(
+        ProjectMemberRecord(project="udl", user="alice", role=ProjectRole.CONTRIBUTOR)
+    )
+    await records.save(
+        ProjectMemberRecord(project="other", user="alice", role=ProjectRole.CONTRIBUTOR)
+    )
+    await AgentRecords(records).save_agent(
+        Agent(
+            name="idle",
+            title="Idle",
+            runner="fake",
+            model="one",
+            fallbacks=["two"],
+            owner="alice",
+            brief="Idle.",
+        )
+    )
+    now = datetime.now(UTC)
+    outages = ModelOutageRecords(records)
+    await outages.record("idle", "one", until=now + timedelta(hours=8), why="out", since=now)
+    await outages.record("idle", "two", until=now + timedelta(hours=8), why="out", since=now)
+    await _waiting_matches_inbox_for(
+        service, Principal(kind=PrincipalKind.USER, name="alice"), ["udl", "other"]
+    )
+
+
+async def test_waiting_reads_the_same_number_of_times_with_two_and_with_twenty_projects(
+    hub_service: tuple[UDLService, DBManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.db.records import Record
+
+    service, _hub = hub_service
+    records = AppRecords(service.db)
+    await records.save(Project(name="other", title="Other"))
+    await records.save(HumanAction(project="udl", key="A-1", title="One"))
+    await records.save(HumanAction(project="other", key="A-1", title="Other"))
+    seen: list[type[Record]] = []
+    original = AppRecords.list
+
+    async def spy[R: Record](
+        self: AppRecords, kind: type[R], query: RecordQuery | None = None
+    ) -> list[R]:
+        seen.append(kind)
+        return await original(self, kind, query)
+
+    monkeypatch.setattr(AppRecords, "list", spy)
+    token = current_principal.set(Principal(kind=PrincipalKind.OWNER, name="owner"))
+    try:
+        await service.call("orch_waiting", {})
+        two = len(seen)
+        for index in range(18):
+            await records.save(Project(name=f"p{index:02d}", title=f"P{index}"))
+        seen.clear()
+        await service.call("orch_waiting", {})
+        twenty = len(seen)
+    finally:
+        current_principal.reset(token)
+    assert two > 0
+    assert twenty == two

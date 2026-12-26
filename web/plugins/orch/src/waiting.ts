@@ -9,8 +9,10 @@
 import type { JsonValue, UIContext } from "@udl/ui-sdk";
 import { useEffect, useState } from "react";
 import { asArray, asObject, asText, isRefusal, messageOf } from "./json";
-import { on } from "./stores/once";
-import { workspaceHrefIn } from "./workspace";
+import { coalesced, on } from "./stores/once";
+import { openWorkspace, workspaceHrefIn } from "./workspace";
+
+export { openWorkspace };
 
 /** One thing that waits, in its workspace. */
 export interface WaitingLine {
@@ -56,20 +58,6 @@ const WATCHED: readonly string[] = [
 	"orch.action.needed",
 	"orch.agent.idle",
 ];
-
-/** The workspace the page is showing (`default` when its address has none). */
-export function openWorkspace(): string {
-	const match = /^\/ui\/w\/([^/]+)(?:\/|$)/.exec(window.location.pathname);
-	const name = match?.[1];
-	if (name === undefined) {
-		return "default";
-	}
-	try {
-		return decodeURIComponent(name);
-	} catch {
-		return name;
-	}
-}
 
 /** The lines `orch_waiting` answered for `workspace`. */
 export function waitingLinesOf(workspace: string, value: JsonValue): WaitingLine[] {
@@ -153,6 +141,13 @@ export function waitingHref(line: WaitingLine): string {
 /**
  * Read what waits in every workspace the person may open: all at first, every 60 s while the
  * tab is visible and when it becomes visible; the open workspace again on its live events.
+ * One read at a time for the open workspace and one for all (coalesced), and an answer that
+ * was asked for before a newer one never replaces it. When the list of workspaces no longer
+ * names one, its lines and failure go with it; when the list cannot be read, the last one
+ * known stays.
+ *
+ * (A merge line says "ready" only as far as udl knows: no pull is fetched here, so a pull the
+ * inbox shows under "coming" — its checks still running — may still be listed here.)
  */
 export function useWaiting(ctx: UIContext): WaitingState {
 	const [state, setState] = useState<WaitingState>(NO_WAITING);
@@ -162,10 +157,14 @@ export function useWaiting(ctx: UIContext): WaitingState {
 		const kept = new Map<string, WaitingLine[]>();
 		let failed: string[] = [];
 		const open = openWorkspace();
+		let ticket = 0;
+		const applied = new Map<string, number>();
 
 		const read = async (targets: readonly string[]): Promise<void> => {
+			const asked = ++ticket;
 			const results = await Promise.all(
 				targets.map(async (workspace) => {
+					const mine = asked;
 					try {
 						const value = await ctx.callIn(workspace, "orch_waiting", {});
 						return {
@@ -173,9 +172,16 @@ export function useWaiting(ctx: UIContext): WaitingState {
 							lines: waitingLinesOf(workspace, value),
 							error: null,
 							refused: false,
+							ticket: mine,
 						};
 					} catch (error) {
-						return { workspace, lines: null, error: messageOf(error), refused: isRefusal(error) };
+						return {
+							workspace,
+							lines: null,
+							error: messageOf(error),
+							refused: isRefusal(error),
+							ticket: mine,
+						};
 					}
 				}),
 			);
@@ -183,6 +189,10 @@ export function useWaiting(ctx: UIContext): WaitingState {
 				return;
 			}
 			for (const one of results) {
+				if (one.ticket < (applied.get(one.workspace) ?? 0)) {
+					continue;
+				}
+				applied.set(one.workspace, one.ticket);
 				if (one.lines !== null) {
 					kept.set(one.workspace, one.lines);
 					failed = failed.filter((name) => name !== one.workspace);
@@ -203,33 +213,53 @@ export function useWaiting(ctx: UIContext): WaitingState {
 			});
 		};
 
-		const readAll = async (): Promise<void> => {
+		const readAllNow = async (): Promise<void> => {
 			const list = await readWorkspaceList();
-			known = list === null || list.length === 0 ? [open] : list;
+			if (stopped) {
+				return;
+			}
+			if (list === null) {
+				known = known === null ? [open] : known;
+			} else {
+				known = list.length === 0 ? [open] : list;
+				for (const workspace of [...kept.keys()]) {
+					if (!known.includes(workspace)) {
+						kept.delete(workspace);
+						applied.delete(workspace);
+					}
+				}
+				failed = failed.filter((name) => known?.includes(name));
+			}
 			await read(known);
 		};
 
-		const readOpen = async (): Promise<void> => {
+		const allReads = coalesced(readAllNow);
+		const openReads = coalesced(async () => {
 			if (known === null) {
-				await readAll();
+				await allReads.ask();
+				return;
+			}
+			if (!known.includes(open)) {
 				return;
 			}
 			await read([open]);
-		};
+		});
 
-		void readAll();
+		void allReads.ask();
 		const unsubscribes = on(ctx, WATCHED, () => {
-			void readOpen();
+			void openReads.ask();
 		});
 		const visible = (): void => {
 			if (document.visibilityState === "visible") {
-				void readAll();
+				void allReads.ask();
 			}
 		};
 		const timer = setInterval(visible, 60_000);
 		document.addEventListener("visibilitychange", visible);
 		return () => {
 			stopped = true;
+			allReads.stop();
+			openReads.stop();
 			clearInterval(timer);
 			document.removeEventListener("visibilitychange", visible);
 			for (const unsubscribe of unsubscribes) {
