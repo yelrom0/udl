@@ -2253,6 +2253,11 @@ export interface paths {
         /**
          * Ask the engine whether the guard's tag points at a newer image than it kept.
          * @description Ask the engine whether the guard's tag points at a newer image than it kept.
+         *
+         *     Needs `orch.admin` on the project, like setting a guard. The machine asked must be one
+         *     the project's repositories have a checkout on: that is where udl's container guards run.
+         *     An unexpected error is logged and the answer says only that the machine could not be
+         *     asked.
          */
         post: operations["orch_check_guard_image"];
         delete?: never;
@@ -15609,6 +15614,8 @@ export interface components {
             ai_reads?: boolean | null;
             /** Automations */
             automations?: boolean | null;
+            /** Changed */
+            changed?: boolean | null;
             /** Changes */
             changes?: boolean | null;
             /** Credential */
