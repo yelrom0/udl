@@ -914,9 +914,7 @@ class UDLService:
         result: BaseModel | None = None
         from udl.people.grants import statements_cache
 
-        cache = statements_cache()
-        cache.__enter__()
-        try:
+        with statements_cache(self.clock):
             try:
                 if who is not None and self.workspace is not None:
                     if who.workspace is not None and who.workspace != self.workspace:
@@ -976,9 +974,6 @@ class UDLService:
                         choices=choices,
                         seconds=AUDIT_WRITE_SECONDS * 4,
                     )
-
-        finally:
-            cache.__exit__(None, None, None)
 
     async def _download_ended(self, job: JobInfo) -> None:
         """Publish what came of a download: udl.download.finished, or udl.download.failed."""

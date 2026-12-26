@@ -189,22 +189,29 @@ def powers_for_statements(statements: Iterable[object]) -> ManagerPowers:
     )
 
 
-async def powers_for_access(
-    roles: Iterable[str], *, service: UDLService | None = None, name: str = ""
-) -> ManagerPowers:
-    """The manager powers the access `roles` give, read from the same statements a call is
-    checked with: the built-in roles and, when a service is given, the workspace's own roles
-    and the bindings and rules of `name`."""
-    if service is None:
-        from udl.people.grants import role_statements
+async def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
+    """The manager powers the built-in names in `roles` give; what custom roles and bindings
+    give is read live by `powers_of`, never stored in `manages`."""
+    from udl.people.permissions import workspace_statements
 
-        statements = await role_statements(list(roles), None, hub=None, db=None)
-        return powers_for_statements(statements)
+    return powers_for_statements(
+        [statement for name in roles for statement in workspace_statements(name)]
+    )
+
+
+async def powers_of(service: UDLService, agent: AgentAccess) -> ManagerPowers:
+    """An agent's manager powers, read from the same statements its calls are checked with:
+    the built-in access roles and the workspace's own roles, bindings and rules."""
     from udl.core.service import operation_workspace
     from udl.people.grants import statements_for
     from udl.people.principals import Principal, PrincipalKind
 
-    who = Principal(kind=PrincipalKind.AGENT, name=name, roles=tuple(roles))
+    who = Principal(
+        kind=PrincipalKind.AGENT,
+        name=agent.name,
+        role=str(agent.role),
+        roles=agent.access_roles(),
+    )
     statements = await statements_for(
         who,
         operation_workspace(service),
@@ -213,12 +220,6 @@ async def powers_for_access(
         registry=service.registry,
     )
     return powers_for_statements(statements)
-
-
-async def powers_of(service: UDLService, agent: AgentAccess) -> ManagerPowers:
-    """An agent's manager powers, read from the same statements its calls are checked with:
-    the built-in access roles and the workspace's own roles and bindings."""
-    return await powers_for_access(agent.access_roles(), service=service, name=agent.name)
 
 
 class _Model(BaseModel):

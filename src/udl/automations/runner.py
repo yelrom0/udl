@@ -75,7 +75,7 @@ def _is_owner_refusal(error: BaseException) -> bool:
         ):
             return True
         seen.add(id(current))
-        current = current.__cause__ or current.__context__
+        current = current.__cause__
     return False
 
 
@@ -346,7 +346,9 @@ class ActionRunner:
             await self._failed(run, action, e, logged)
         except Exception as e:
             log.exception("The %s action's run %s failed unexpectedly", action.name, run.id)
-            await self._failed(run, action, ActionFailed(f"{type(e).__name__}: {e}"), logged)
+            failed = ActionFailed(f"{type(e).__name__}: {e}")
+            failed.__cause__ = e
+            await self._failed(run, action, failed, logged)
         else:
             await self._end(
                 run,

@@ -14,10 +14,11 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Final
 
 # Local Imports
+from udl.clock import Clock, SystemClock
 from udl.core.contracts import PermissionService
 from udl.core.operations import OperationRegistry, Touches
 from udl.db.manager import DBManager
@@ -83,27 +84,81 @@ __all__ = [
 ]
 
 
-_STATEMENTS_CACHE: ContextVar[dict[tuple[object, ...], tuple[Statement, ...]] | None] = ContextVar(
-    "udl_statements_cache", default=None
-)
-"""The statements a single operation call has already read, by principal and place; reset at the
-end of `UDLService.call`, so a permission taken away counts from the next call."""
+_CACHE_TTL: Final = timedelta(seconds=5)
+"""How long one entry in a call's statements cache is good for."""
 
-_CEILINGS_CACHE: ContextVar[dict[tuple[object, ...], tuple[Statement, ...] | None] | None] = (
-    ContextVar("udl_ceilings_cache", default=None)
-)
+
+class _CallCache:
+    """What one operation call has already read, by principal and place.
+
+    An object, not a plain dict, because `asyncio.create_task` copies the context: work a call
+    starts shares this object. When the call ends it is emptied and marked closed, and a closed
+    one is neither read nor filled, so a permission taken away counts from the next read even in
+    a task the call left running. An entry also expires after `_CACHE_TTL` (on the service's
+    clock), because some calls run for minutes."""
+
+    def __init__(self, clock: Clock | None = None) -> None:
+        self._clock = clock or SystemClock()
+        self._statements: dict[tuple[object, ...], tuple[tuple[Statement, ...], datetime]] = {}
+        self._ceilings: dict[tuple[object, ...], tuple[tuple[Statement, ...] | None, datetime]] = {}
+        self._closed = False
+
+    def _fresh(self, at: datetime) -> bool:
+        return self._clock.now() - at < _CACHE_TTL
+
+    def get_statements(self, key: tuple[object, ...]) -> tuple[Statement, ...] | None:
+        if self._closed:
+            return None
+        entry = self._statements.get(key)
+        if entry is None:
+            return None
+        value, at = entry
+        if not self._fresh(at):
+            del self._statements[key]
+            return None
+        return value
+
+    def put_statements(self, key: tuple[object, ...], value: tuple[Statement, ...]) -> None:
+        if not self._closed:
+            self._statements[key] = (value, self._clock.now())
+
+    def get_ceiling(self, key: tuple[object, ...]) -> tuple[bool, tuple[Statement, ...] | None]:
+        if self._closed:
+            return False, None
+        entry = self._ceilings.get(key)
+        if entry is None:
+            return False, None
+        value, at = entry
+        if not self._fresh(at):
+            del self._ceilings[key]
+            return False, None
+        return True, value
+
+    def put_ceiling(self, key: tuple[object, ...], value: tuple[Statement, ...] | None) -> None:
+        if not self._closed:
+            self._ceilings[key] = (value, self._clock.now())
+
+    def close(self) -> None:
+        self._closed = True
+        self._statements.clear()
+        self._ceilings.clear()
+
+
+_CALL_CACHE: ContextVar[_CallCache | None] = ContextVar("udl_call_cache", default=None)
+"""The cache of the operation call running in this context (None outside a call)."""
 
 
 @contextmanager
-def statements_cache() -> Generator[None]:
-    """Keep what `statements_for` and `ceiling_for` read for the duration of one call."""
-    statements_token = _STATEMENTS_CACHE.set({})
-    ceilings_token = _CEILINGS_CACHE.set({})
+def statements_cache(clock: Clock | None = None) -> Generator[None]:
+    """Keep what `statements_for` and `ceiling_for` read for one call, on `clock`'s five-second
+    entries; the cache is closed and emptied when the call ends."""
+    cache = _CallCache(clock)
+    token = _CALL_CACHE.set(cache)
     try:
         yield
     finally:
-        _STATEMENTS_CACHE.reset(statements_token)
-        _CEILINGS_CACHE.reset(ceilings_token)
+        cache.close()
+        _CALL_CACHE.reset(token)
 
 
 def _cache_key(
@@ -288,13 +343,15 @@ async def statements_for(
     The last owner of a workspace is never denied by a rule or a custom role. Any other kind
     gets nothing.
     """
-    cache = _STATEMENTS_CACHE.get()
+    cache = _CALL_CACHE.get()
     key = _cache_key(principal, workspace, hub, db, registry, now)
-    if cache is not None and key in cache:
-        return cache[key]
+    if cache is not None:
+        cached = cache.get_statements(key)
+        if cached is not None:
+            return cached
     found = await _statements_for(principal, workspace, hub=hub, db=db, registry=registry, now=now)
     if cache is not None:
-        cache[key] = found
+        cache.put_statements(key, found)
     return found
 
 
@@ -568,10 +625,12 @@ async def ceiling_for(
 ) -> tuple[Statement, ...] | None:
     """The ceiling an agent or automation is held under (57.4): its owner's statements now, or
     None when the caller has no owner (or is not an agent or automation)."""
-    cache = _CEILINGS_CACHE.get()
+    cache = _CALL_CACHE.get()
     key = _cache_key(principal, workspace, hub, db, registry, now)
-    if cache is not None and key in cache:
-        return cache[key]
+    if cache is not None:
+        hit, cached = cache.get_ceiling(key)
+        if hit:
+            return cached
     found_ceiling: tuple[Statement, ...] | None
     if (
         principal.kind not in (PrincipalKind.AGENT, PrincipalKind.SYSTEM)
@@ -604,7 +663,7 @@ async def ceiling_for(
                 now=now,
             )
     if cache is not None:
-        cache[key] = found_ceiling
+        cache.put_ceiling(key, found_ceiling)
     return found_ceiling
 
 
