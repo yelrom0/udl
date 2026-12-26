@@ -5504,6 +5504,10 @@ class Orch(AppPlugin[OrchSettings]):
         reviews: dict[str, list[stored.Review]] = {}
         for review in await stored.ReviewRecords(self.records).for_project(project.name):
             reviews.setdefault(review.task, []).append(review)
+        guard_files: dict[str, list[str]] = {}
+        for job in await stored.GateJobRecords(self.records).jobs(project=project.name):
+            if job.purpose is GatePurpose.PUSH and job.task not in guard_files:
+                guard_files[job.task] = list(job.guard_files)
         return list(
             await asyncio.gather(
                 *(
@@ -5515,6 +5519,7 @@ class Orch(AppPlugin[OrchSettings]):
                         links=links.get(one.key, []),
                         notes=notes.get(one.id, []),
                         reviews=reviews.get(one.key, []),
+                        guard_files=guard_files.get(one.key, []),
                     )
                     for one in shown
                 )
@@ -5531,6 +5536,7 @@ class Orch(AppPlugin[OrchSettings]):
         links: Sequence[stored.Link],
         notes: Sequence[stored.Note],
         reviews: Sequence[stored.Review],
+        guard_files: Sequence[str] = (),
     ) -> MergeRow | None:
         """`task` as a merge list reads it, or None when it has no pull to show (one that is open,
         cancelled, or taken for another agent). `service` is None to read no GitHub (a merged
@@ -5573,15 +5579,8 @@ class Orch(AppPlugin[OrchSettings]):
         asked = reviews[0] if reviews else None
         if asked is not None and link.state.head_sha and asked.head != link.state.head_sha:
             asked = None
-        guard_files: list[str] = []
-        for gate_job in await stored.GateJobRecords(self.records).jobs(
-            project=project.name, task=task.key
-        ):
-            if gate_job.purpose is GatePurpose.PUSH:
-                guard_files = list(gate_job.guard_files)
-                break
         return MergeRow(
-            guard_files=guard_files,
+            guard_files=list(guard_files),
             merger=(
                 MergerState.CHANGES_ASKED
                 if (
