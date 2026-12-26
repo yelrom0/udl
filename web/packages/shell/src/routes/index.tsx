@@ -31,7 +31,7 @@ function Dashboard() {
 	const { sites, downloads } = Route.useLoaderData();
 	return (
 		<section className="my-6">
-			<h1 className="text-2xl font-bold">Dashboard</h1>
+			<h1 className="mb-4 text-2xl font-bold">Dashboard</h1>
 			{/* (A plugin's own full-width cards, first under the title: the orchestrator's Latest.) */}
 			<PluginSlot point="widgets" props={{ slot: "dashboard-top", plugin: UDL }} />
 			<div className="stats mt-4 shadow">

@@ -203,7 +203,6 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 	/** An event or a focus asks only for the newest ones again. */
 	const refreshNewest = useCallback(async () => {
 		sequence.current += 1;
-		olderSequence.current += 1;
 		const mine = sequence.current;
 		try {
 			const answer = await readPage(ctx, page.project, { limit: 10, offset: 0 });
@@ -241,8 +240,20 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 				}
 				const fresh = answer.reports;
 				const freshIds = new Set(fresh.map((one) => one.id));
-				const mergedAll = [...fresh, ...was.reports.filter((one) => !freshIds.has(one.id))];
-				const merged = mergedAll.slice(0, Math.max(answer.total, fresh.length));
+				const holdsAll = fresh.length >= answer.total;
+				const lastFresh = fresh[fresh.length - 1];
+				const lastTime = lastFresh === undefined ? Number.NaN : new Date(lastFresh.at).getTime();
+				const kept = was.reports.filter((one) => {
+					if (freshIds.has(one.id)) {
+						return false;
+					}
+					if (holdsAll || lastFresh === undefined) {
+						return false;
+					}
+					const at = new Date(one.at).getTime();
+					return Number.isNaN(at) || Number.isNaN(lastTime) || at <= lastTime;
+				});
+				const merged = [...fresh, ...kept];
 				const known = new Set(was.reports.map((one) => one.id));
 				const added = fresh.filter((one) => !known.has(one.id)).length;
 				const currentId = was.reports[was.index]?.id;
@@ -524,64 +535,62 @@ export const LatestWidget: Component<WidgetProps> = ({ ctx }) => {
 			onTouchEnd={onTouchEnd}
 			className="udl-card card-body w-full gap-3 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
 		>
-			<div className="flex flex-wrap items-center justify-between gap-2">
+			<div className="flex items-center justify-between gap-2">
 				<h2 className="card-title text-base">Latest</h2>
 				{count > 0 && (
-					<div className="flex flex-wrap items-center gap-1">
-						<span className="inline-flex min-w-28 items-center justify-end gap-1">
-							{!atNewest && (
-								<>
-									<button type="button" className="btn btn-ghost btn-sm" onClick={goNewest}>
-										Newest
-									</button>
-									{state.newCount > 0 && (
-										<span className="badge badge-primary badge-sm">{`${state.newCount} new`}</span>
-									)}
-								</>
-							)}
-						</span>
-						<button
-							type="button"
-							className="btn btn-ghost btn-sm"
-							disabled={atOldest}
-							onClick={() => {
-								go(state.index + 1);
+					<label className="flex items-center gap-1 text-sm">
+						<span className="sr-only">Go to a day</span>
+						<input
+							type="date"
+							aria-label="Go to a day"
+							className="input input-bordered input-sm w-36"
+							min={oldestDay === "" ? undefined : oldestDay}
+							max={today}
+							value={day}
+							onChange={(event) => {
+								pickDay(event.target.value);
 							}}
-						>
-							Older
-						</button>
-						<span className="min-w-20 text-center text-sm opacity-70" aria-live="polite">
-							{`${position} of ${totalShown}`}
-						</span>
-						<button
-							type="button"
-							className="btn btn-ghost btn-sm"
-							disabled={state.index === 0}
-							onClick={() => {
-								go(state.index - 1);
-							}}
-						>
-							Newer
-						</button>
-						{count > 0 && (
-							<label className="flex items-center gap-1 text-sm">
-								<span className="sr-only">Go to a day</span>
-								<input
-									type="date"
-									aria-label="Go to a day"
-									className="input input-bordered input-sm"
-									min={oldestDay === "" ? undefined : oldestDay}
-									max={today}
-									value={day}
-									onChange={(event) => {
-										pickDay(event.target.value);
-									}}
-								/>
-							</label>
-						)}
-					</div>
+						/>
+					</label>
 				)}
 			</div>
+			{count > 0 && (
+				<div className="flex w-full items-center justify-between gap-1">
+					<button
+						type="button"
+						className="btn btn-ghost btn-sm"
+						disabled={atOldest}
+						onClick={() => {
+							go(state.index + 1);
+						}}
+					>
+						Older
+					</button>
+					<span className="min-w-20 text-center text-sm opacity-70" aria-live="polite">
+						{`${position} of ${totalShown}`}
+					</span>
+					<button
+						type="button"
+						className="btn btn-ghost btn-sm"
+						disabled={state.index === 0}
+						onClick={() => {
+							go(state.index - 1);
+						}}
+					>
+						Newer
+					</button>
+				</div>
+			)}
+			{!atNewest && (
+				<div className="flex items-center gap-2">
+					<button type="button" className="btn btn-ghost btn-sm" onClick={goNewest}>
+						Newest
+					</button>
+					{state.newCount > 0 && (
+						<span className="badge badge-primary badge-sm">{`${state.newCount} new`}</span>
+					)}
+				</div>
+			)}
 			{state.error !== null && (
 				<p role="alert" className="text-sm text-error">
 					{state.error}

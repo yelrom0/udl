@@ -191,6 +191,9 @@ class MemoryDatabase(DatabasePlugin):
     async def count_records[R: Record](self, kind: type[R], query: RecordQuery) -> int:
         return len(self._matching(kind, query))
 
+    async def record_ids(self, kind: type[Record], query: RecordQuery) -> set[UUID]:
+        return {record.id for record in self._matching(kind, query)}
+
     async def oldest_record_at[R: Record](
         self, kind: type[R], query: RecordQuery, field: str
     ) -> datetime | None:

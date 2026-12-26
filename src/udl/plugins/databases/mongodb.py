@@ -619,6 +619,15 @@ class MongoDBPlugin(DatabasePlugin):
         with self._errors():
             return int(await collection.count_documents(found))
 
+    async def record_ids(self, kind: type[Record], query: RecordQuery) -> set[UUID]:
+        found = self._record_filter(kind, query)
+        if found is None:
+            return set()
+        collection = await self._records_of(kind)
+        with self._errors():
+            cursor = collection.find(found, {"_id": 1})
+            return {UUID(str(document["_id"])) async for document in cursor}
+
     async def oldest_record_at[R: Record](
         self, kind: type[R], query: RecordQuery, field: str
     ) -> datetime | None:

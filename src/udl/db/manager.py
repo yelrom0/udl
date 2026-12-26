@@ -329,8 +329,11 @@ class DBManager:
         self._check_scope(kind)
         if kind.scope is RecordScope.RUNTIME:
             return await self._on_primary(lambda db: db.count_records(kind, query))
-        answers = await self._read(lambda db: db.count_records(kind, query))
-        return sum(answers)
+        answers = await self._read(lambda db: db.record_ids(kind, query))
+        ids: set[UUID] = set()
+        for answer in answers:
+            ids.update(answer)
+        return len(ids)
 
     async def oldest_record_at[R: Record](
         self, kind: type[R], query: RecordQuery, field: str

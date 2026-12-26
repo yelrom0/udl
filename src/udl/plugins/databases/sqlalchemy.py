@@ -1056,6 +1056,15 @@ class SQLAlchemyDatabase(DatabasePlugin):
             value = (await conn.execute(statement)).scalar_one()
         return int(value)
 
+    async def record_ids(self, kind: type[Record], query: RecordQuery) -> set[UUID]:
+        table = await self._records_of(kind)
+        conditions = self._record_conditions(table, kind, query)
+        if conditions is None:
+            return set()
+        statement = sa.select(table.c.id).where(*conditions)
+        async with self._connection() as conn:
+            return {row[0] for row in await conn.execute(statement)}
+
     async def oldest_record_at[R: Record](
         self, kind: type[R], query: RecordQuery, field: str
     ) -> datetime | None:

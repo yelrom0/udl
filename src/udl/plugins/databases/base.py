@@ -146,6 +146,10 @@ class DatabasePlugin(ABC):
         """How many records of `kind` match `query`, without reading their text."""
 
     @abstractmethod
+    async def record_ids(self, kind: type[Record], query: RecordQuery) -> set[UUID]:
+        """The ids of the records of `kind` matching `query`, without reading their text."""
+
+    @abstractmethod
     async def oldest_record_at[R: Record](
         self, kind: type[R], query: RecordQuery, field: str
     ) -> datetime | None:
