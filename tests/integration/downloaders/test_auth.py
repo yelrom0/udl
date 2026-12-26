@@ -17,11 +17,12 @@ import time
 from pathlib import Path
 
 # Package Imports
+import httpx
 import pytest
 
 # Local Imports
 from support.browser import needs_chromium
-from support.fixture_site import COOKIE_NAME, FixtureSite, Page
+from support.fixture_site import COOKIE_NAME, COOKIE_VALUE, FixtureSite, Page
 from udl.errors import AuthRequired, ErrorCode, NetworkError
 from udl.plugins.downloaders.auth import AuthCookies, browser_login, profile_cookies
 from udl.plugins.downloaders.base import DownloadContext, ProbeContext
@@ -97,15 +98,34 @@ async def test_signing_in_ends_when_the_user_says_so(
     assert COOKIE_NAME in {cookie.name for cookie in cookies}
 
 
+async def test_the_login_page_waits_for_the_cookie_before_it_is_seen(
+    fixture_site: FixtureSite,
+) -> None:
+    fixture_site.login_seen.clear()
+    async with httpx.AsyncClient() as client:
+        page = await client.get(fixture_site.url(Page.LOGIN))
+        assert "/signed-in" in page.text
+        assert not fixture_site.login_seen.is_set()
+    async with httpx.AsyncClient() as client:
+        refused = await client.get(fixture_site.url(Page.SIGNED_IN))
+        assert refused.status_code == 401
+        assert not fixture_site.login_seen.is_set()
+    async with httpx.AsyncClient(cookies={COOKIE_NAME: COOKIE_VALUE}) as client:
+        accepted = await client.get(fixture_site.url(Page.SIGNED_IN))
+        assert accepted.status_code == 200
+        assert accepted.headers["content-type"].startswith("image/")
+    assert fixture_site.login_seen.is_set()
+
+
 async def test_signing_in_ends_when_the_browser_is_closed(
     fixture_site: FixtureSite, profile: Path
 ) -> None:
+    fixture_site.login_seen.clear()
     task = asyncio.create_task(
         browser_login(fixture_site.url(Page.LOGIN), profile_dir=profile, headless=True)
     )
     [pid] = await asyncio.to_thread(chromium_started_by_this_process)
     await asyncio.to_thread(fixture_site.wait_for_login)
-    await asyncio.sleep(0.5)  # (let the page finish loading after the login response)
 
     os.kill(pid, signal.SIGTERM)  # as when the user closes its window
 
