@@ -189,6 +189,21 @@ describe("the agents' store (29.6)", () => {
 		expect(loaded.store.getState().loaded).toBe(true);
 	});
 
+	it("clears the agents when the list is refused", async () => {
+		const fake = fakeCtx(() => {
+			throw Object.assign(new Error("not allowed"), { status: 403 });
+		});
+		const loaded = agentsStore(fake.ctx);
+		await settle();
+
+		const state = loaded.store.getState();
+		expect(state.items).toEqual([]);
+		expect(state.usage).toEqual([]);
+		expect(state.refused).toBe(true);
+		expect(state.error).toBe("not allowed");
+		expect(state.loaded).toBe(true);
+	});
+
 	it("starts without the right to make or administer agents, and takes the answer's", async () => {
 		const fake = fakeCtx((name) => {
 			if (name === "orch_list_agents") {

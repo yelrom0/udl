@@ -7,6 +7,7 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { Logo } from "../components/Logo";
+import { DeviceSignInPanel } from "../people/anotherDevice";
 import { passkeySignInOptions, passkeySignInVerify, said, signInPerson } from "../people/api";
 import { goOnAfter, goOnDestination } from "../people/goOn";
 import { usePeople } from "../people/store";
@@ -122,6 +123,7 @@ function StandaloneLogin({ next }: { next: string | undefined }) {
 function HubLogin({ next, notice }: { next: string | undefined; notice: string | undefined }) {
 	const navigate = useNavigate();
 	const [ownerMode, setOwnerMode] = useState(false);
+	const [deviceMode, setDeviceMode] = useState(false);
 	const [handle, setHandle] = useState("");
 	const [password, setPassword] = useState("");
 	const [code, setCode] = useState("");
@@ -175,6 +177,27 @@ function HubLogin({ next, notice }: { next: string | undefined; notice: string |
 			})
 			.finally(() => setBusy(false));
 	};
+
+	if (deviceMode) {
+		return (
+			<div className="flex min-h-screen items-center justify-center p-4">
+				<div className="card w-full max-w-sm bg-base-200 p-6 shadow">
+					<h1 className="card-title text-2xl">
+						<Logo />
+					</h1>
+					<h2 className="font-semibold">Sign in with another device</h2>
+					<DeviceSignInPanel
+						onSignedIn={async () => {
+							usePeople.getState().resetViewer();
+							session.setState({ state: "signed-in" });
+							await goOnAfter(navigate, next);
+						}}
+						onCancel={() => setDeviceMode(false)}
+					/>
+				</div>
+			</div>
+		);
+	}
 
 	if (ownerMode) {
 		return (
@@ -275,6 +298,14 @@ function HubLogin({ next, notice }: { next: string | undefined; notice: string |
 					onClick={signInWithPasskey}
 				>
 					Use a passkey
+				</button>
+				<button
+					type="button"
+					className="btn btn-outline mt-2 w-full"
+					disabled={busy}
+					onClick={() => setDeviceMode(true)}
+				>
+					Sign in with another device
 				</button>
 				{passkeysSupported() ? null : (
 					<p className="mt-2 text-xs opacity-70">

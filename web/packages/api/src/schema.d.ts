@@ -2274,6 +2274,11 @@ export interface paths {
         /**
          * Ask the engine whether the guard's tag points at a newer image than it kept.
          * @description Ask the engine whether the guard's tag points at a newer image than it kept.
+         *
+         *     Needs `orch.admin` on the project, like setting a guard. The machine asked must be one
+         *     the project's repositories have a checkout on: that is where udl's container guards run.
+         *     An unexpected error is logged and the answer says only that the machine could not be
+         *     asked.
          */
         post: operations["orch_check_guard_image"];
         delete?: never;
@@ -3027,6 +3032,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/mark_answers_seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark the answers to your mentions on an item seen: the page calls this once the
+         * @description Mark the answers to your mentions on an item seen: the page calls this once the
+         *     answer is on screen. Only a person in the browser (or the server's owner) may call it,
+         *     and only their own answers are marked.
+         */
+        post: operations["orch_mark_answers_seen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/merge": {
         parameters: {
             query?: never;
@@ -3522,8 +3549,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Put a failed or stopped mention run back in the queue.
-         * @description Put a failed or stopped mention run back in the queue.
+         * Put a failed or stopped mention run back in the queue, dropping any token it had.
+         * @description Put a failed or stopped mention run back in the queue, dropping any token it had.
+         *     Only the person who asked may try a mention again; an answered, waiting or answering
+         *     run is left as it is.
          */
         post: operations["orch_retry_mention"];
         delete?: never;
@@ -4009,8 +4038,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Stop a mention's answer: it is marked stopped and its token stops working.
-         * @description Stop a mention's answer: it is marked stopped and its token stops working.
+         * Stop a waiting or answering mention's answer: it is marked stopped and its token
+         * @description Stop a waiting or answering mention's answer: it is marked stopped and its token
+         *     stops working. Anyone who may write in the run's project may stop it (an answer costs
+         *     money); an answered, failed or stopped run is left as it is.
          */
         post: operations["orch_stop_mention"];
         delete?: never;
@@ -4929,7 +4960,7 @@ export interface components {
          * @description What kind of change to a person's access a notice is about.
          * @enum {string}
          */
-        AccessNoticeKind: "passkey_added" | "passkey_removed" | "sign_in_reset" | "member_added" | "role_changed" | "member_removed" | "hub_admin_given" | "hub_admin_taken";
+        AccessNoticeKind: "passkey_added" | "passkey_removed" | "sign_in_reset" | "member_added" | "role_changed" | "member_removed" | "hub_admin_given" | "hub_admin_taken" | "signed_in_elsewhere" | "password_added";
         /**
          * AccessNoticeList
          * @description The caller's access notices and how many are unseen.
@@ -6029,6 +6060,17 @@ export interface components {
             key: string;
             /** @description The project it is in (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+        };
+        /**
+         * AnswersSeen
+         * @description How many of your answers were marked seen.
+         */
+        AnswersSeen: {
+            /**
+             * Marked
+             * @description How many runs were marked seen now.
+             */
+            marked: number;
         };
         /**
          * AnyOf
@@ -11327,6 +11369,21 @@ export interface components {
         };
         /** @enum {string} */
         ManagerVerdict: "approve" | "changes";
+        /**
+         * MarkAnswersSeenRequest
+         * @description Marking the answers to your mentions on an item seen (66.2).
+         */
+        MarkAnswersSeenRequest: {
+            /**
+             * Owner
+             * @description What they hang on: a task's, feature's, question's or action's key.
+             */
+            owner: string;
+            /** @description What the answers hang on. */
+            owner_kind: components["schemas"]["OwnerKind"];
+            /** @description The project (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+        };
         /**
          * Me
          * @description The caller: the server's owner, or a person with their workspace, role and scopes.
@@ -30162,6 +30219,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FoundTests"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_mark_answers_seen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkAnswersSeenRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswersSeen"];
                 };
             };
             /** @description Bad Request */

@@ -22,7 +22,7 @@ async def _uses(monkeypatch: pytest.MonkeyPatch, name: str, *statements: Stateme
         return _filter(*statements)
 
     monkeypatch.setattr("udl.people.grants.readable", fake_readable)
-    return await reading.may_use_sign_in(object(), GUEST, "local", "claude-code", name)
+    return await reading.may_use_sign_in(None, GUEST, "local", "claude-code", name)
 
 
 async def test_default_is_allowed_without_a_named_allow(monkeypatch: pytest.MonkeyPatch) -> None:

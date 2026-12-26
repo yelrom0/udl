@@ -73,7 +73,7 @@ from udl.plugins.apps.base import (
 from udl.plugins.apps.orch import actions as acted
 from udl.plugins.apps.orch import agents as agents_shape
 from udl.plugins.apps.orch import gate_jobs as gates_jobs
-from udl.plugins.apps.orch import guard_plan, mentions, name_rewrite, names, transitions
+from udl.plugins.apps.orch import guard_plan, mentions, name_rewrite, names, reading, transitions
 from udl.plugins.apps.orch import health as healths
 from udl.plugins.apps.orch import managers as bosses
 from udl.plugins.apps.orch import merge as merged
@@ -191,6 +191,7 @@ from udl.plugins.apps.orch.models import (
     AgentLine,
     AgentReportInfo,
     AnswerRequest,
+    AnswersSeen,
     AQuestion,
     AskRequest,
     AssignTaskRequest,
@@ -248,6 +249,7 @@ from udl.plugins.apps.orch.models import (
     ListQuestionsRequest,
     ListTasksRequest,
     ManagerVerdict,
+    MarkAnswersSeenRequest,
     Mention,
     Mentionable,
     MentionableList,
@@ -1222,16 +1224,6 @@ async def _host_field_resource(service: PermissionService, request: BaseModel) -
     return WORKSPACE
 
 
-async def _guard_image_resource(service: PermissionService, request: BaseModel) -> Touches:
-    """A guard's project and the host whose engine looks its image up."""
-    project = await _project_resource(service, request)
-    host = getattr(request, "host", None)
-    on = [project]
-    if isinstance(host, str) and host:
-        on.append(f"host:{host}")
-    return Touches(on=tuple(on))
-
-
 async def _gates_resource(service: PermissionService, request: BaseModel) -> Touches | str:
     resources: list[str] = []
     host = getattr(request, "host", None)
@@ -1473,7 +1465,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "set_project": _set_project_resource,
     "set_repo": _project_and_account_resource,
     "list_guards": _project_resource,
-    "check_guard_image": _guard_image_resource,
+    "check_guard_image": _project_resource,
     "set_guard": _project_resource,
     "remove_guard": _project_resource,
     # Tasks and features named by the request.
@@ -1501,6 +1493,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "add_link": _owner_resource,
     "remove_link": _owner_resource,
     "add_note": _owner_resource,
+    "mark_answers_seen": _owner_resource,
     # Questions and human actions take their task's resource, else their project's.
     "answer": _question_resource,
     "close_question": _question_resource,
@@ -2222,7 +2215,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "check_guard_image",
                 title="Ask whether a newer image is out for a guard",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(admin=True),
                 cli=CLISpec(path=(*_GUARDS, "check-image")),
             ),
             cls.operation(
@@ -2338,6 +2331,11 @@ class Orch(AppPlugin[OrchSettings]):
                 ),
             ),
             cls.operation(
+                "mark_answers_seen",
+                title="Mark your mention answers on an item seen",
+                hints=OperationHints(idempotent=True, permission="orch.read"),
+            ),
+            cls.operation(
                 "list_mentionable",
                 title="Models you can ask with @",
                 hints=OperationHints(read_only=True, open_world=True),
@@ -2346,12 +2344,12 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "stop_mention",
                 title="Stop a mention's answer",
-                hints=OperationHints(idempotent=True),
+                hints=OperationHints(idempotent=True, resource=project_resource),
             ),
             cls.operation(
                 "retry_mention",
                 title="Try a failed or stopped mention again",
-                hints=OperationHints(idempotent=True),
+                hints=OperationHints(idempotent=True, resource=project_resource),
             ),
             cls.operation(
                 "report",
@@ -3460,22 +3458,24 @@ class Orch(AppPlugin[OrchSettings]):
             if narrowed_projects != found.projects:
                 found = found.model_copy(update={"projects": narrowed_projects})
             maker_tasks, maker_nudges = await self._maker_limits(agents, agent_maker)
-            limit_tasks = _smallest_limit(
-                baseline.max_open_tasks if baseline is not None else None, maker_tasks
-            )
-            if limit_tasks is not None and found.max_open_tasks > limit_tasks:
-                raise NotAllowed(
-                    f"max_open_tasks {found.max_open_tasks} is more than {limit_tasks}",
-                    hint="Not above the agent it is like, its maker, or the makers above it.",
+            if original is None or found.max_open_tasks != original.max_open_tasks:
+                limit_tasks = _smallest_limit(
+                    baseline.max_open_tasks if baseline is not None else None, maker_tasks
                 )
-            limit_nudges = _smallest_limit(
-                baseline.max_nudges if baseline is not None else None, maker_nudges
-            )
-            if limit_nudges is not None and found.max_nudges > limit_nudges:
-                raise NotAllowed(
-                    f"max_nudges {found.max_nudges} is more than {limit_nudges}",
-                    hint="Not above the agent it is like, its maker, or the makers above it.",
+                if limit_tasks is not None and found.max_open_tasks > limit_tasks:
+                    raise NotAllowed(
+                        f"max_open_tasks {found.max_open_tasks} is more than {limit_tasks}",
+                        hint="Not above the agent it is like, its maker, or the makers above it.",
+                    )
+            if original is None or found.max_nudges != original.max_nudges:
+                limit_nudges = _smallest_limit(
+                    baseline.max_nudges if baseline is not None else None, maker_nudges
                 )
+                if limit_nudges is not None and found.max_nudges > limit_nudges:
+                    raise NotAllowed(
+                        f"max_nudges {found.max_nudges} is more than {limit_nudges}",
+                        hint="Not above the agent it is like, its maker, or the makers above it.",
+                    )
         if owner_changed:
             # (Delete the old owner's tokens before saving: if that fails, the owner stays as it
             # was. The old owner could issue a token in between, so delete them again after.)
@@ -4629,11 +4629,19 @@ class Orch(AppPlugin[OrchSettings]):
                 )
         return found
 
+    async def _may_change_guards(self, project: str) -> bool:
+        """Whether the caller may change this project's guards (`orch.admin` on it)."""
+        service = self.service
+        if service is None:
+            return self._caller_is_admin_or_owner()
+        found = await readable_for(service, "orch.admin")
+        return found.allows(f"project:{project}")
+
     async def list_guards(self, request: ListGuardsRequest) -> Guards:
         """List a project's own guards, or a repo's guards (name -> Guard, or off)."""
         project, repo = await self._guard_place(request.project, request.repo)
         last = await self._guard_last(project.name, repo.name if repo is not None else None)
-        may_change = self._caller_is_admin_or_owner()
+        may_change = await self._may_change_guards(project.name)
         if repo is None:
             names = set(project.guards)
             return Guards(
@@ -4658,7 +4666,12 @@ class Orch(AppPlugin[OrchSettings]):
         )
 
     async def check_guard_image(self, request: CheckGuardImageRequest) -> GuardImageCheck:
-        """Ask the engine whether the guard's tag points at a newer image than it kept."""
+        """Ask the engine whether the guard's tag points at a newer image than it kept.
+
+        Needs `orch.admin` on the project, like setting a guard. The machine asked must be one
+        the project's repositories have a checkout on: that is where udl's container guards run.
+        An unexpected error is logged and the answer says only that the machine could not be
+        asked."""
         from udl.hosts.container import choose_engine
         from udl.hosts.images import inspect_tag_digest, is_digest
 
@@ -4667,6 +4680,18 @@ class Orch(AppPlugin[OrchSettings]):
         found = guards.get(request.name)
         if not isinstance(found, Guard):
             return GuardImageCheck(name=request.name, problem="there is no such container guard")
+        repos = await stored.RepoRecords(self.records).repos(project.name)
+        hosts = sorted({host for one in repos for host in one.checkouts})
+        if request.host not in hosts:
+            if hosts:
+                names = ", ".join(hosts)
+                problem = (
+                    f"The project's repositories have checkouts on: {names}; "
+                    f"not on {request.host!r}."
+                )
+            else:
+                problem = "The project's repositories have no checkouts yet."
+            return GuardImageCheck(name=request.name, image=found.image, problem=problem)
         tag = found.image_tag or (
             found.image if found.image and not is_digest(found.image) else None
         )
@@ -4682,9 +4707,17 @@ class Orch(AppPlugin[OrchSettings]):
             shell = await service.hosts.shell(request.host)
             engine = await choose_engine(shell, host.container_engine)
             digest, problem = await inspect_tag_digest(shell, engine=engine.binary, tag=tag)
-        except Exception as error:  # noqa: BLE001 - (the page shows the one-line reason)
+        except NotAllowed as error:
             return GuardImageCheck(
                 name=request.name, image=found.image, tag=tag, problem=str(error)
+            )
+        except Exception as error:  # noqa: BLE001 - (the text goes to the log only)
+            log.warning("Asking %s about %s failed: %s", request.host, tag, error)
+            return GuardImageCheck(
+                name=request.name,
+                image=found.image,
+                tag=tag,
+                problem="the machine could not be asked",
             )
         if problem is not None:
             return GuardImageCheck(name=request.name, image=found.image, tag=tag, problem=problem)
@@ -4784,7 +4817,6 @@ class Orch(AppPlugin[OrchSettings]):
         ]
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.FEATURE, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.FEATURE, found.id)
-        await self._mark_mention_answers_seen(project, OwnerKind.FEATURE, found.id)
         return FeatureInfo(
             feature=as_shape(Feature, found),
             tasks=[as_shape(Task, one) for one in tasks],
@@ -4905,7 +4937,6 @@ class Orch(AppPlugin[OrchSettings]):
         feature = await stored.FeatureRecords(self.records).feature(project, found.feature)
         links = await LinkRecords(self.records).for_owner(project, OwnerKind.TASK, found.key)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.TASK, found.id)
-        await self._mark_mention_answers_seen(project, OwnerKind.TASK, found.id)
         last_push = await self._last_push(project, found.key)
         return TaskInfo(
             task=as_shape(Task, found),
@@ -5367,15 +5398,7 @@ class Orch(AppPlugin[OrchSettings]):
                     "A reply must be to a note on the same item",
                     hint="Name a note of this task, feature, question or action as `reply_to`.",
                 )
-            current = reply
-            seen: set[UUID] = {current.id}
-            while current.reply_to is not None and current.reply_to not in seen:
-                parent = await notes.get(current.reply_to)
-                if parent is None:
-                    break
-                seen.add(parent.id)
-                current = parent
-            reply_to = current.id
+            reply_to = await notes.root(reply)
         chosen: list[Mention] = []
         if request.mentions:
             offered = await self.list_mentionable(
@@ -5436,48 +5459,54 @@ class Orch(AppPlugin[OrchSettings]):
         return (await self._note_infos([note]))[0]
 
     async def stop_mention(self, request: StopMentionRequest) -> MentionRunInfo:
-        """Stop a mention's answer: it is marked stopped and its token stops working."""
+        """Stop a waiting or answering mention's answer: it is marked stopped and its token
+        stops working. Anyone who may write in the run's project may stop it (an answer costs
+        money); an answered, failed or stopped run is left as it is."""
         runs = stored.MentionRunRecords(self.records)
         found = await runs.get(request.run)
         if found is None:
+            raise DoesNotExist(f"There is no mention run {request.run}")
+        read = await self._read_filter()
+        if not read.allows(f"project:{found.project}"):
             raise DoesNotExist(f"There is no mention run {request.run}")
         if self._mentions is not None:
             stopped = await self._mentions.stop(found)
         else:
-            stopped = found.model_copy(
-                update={
-                    "state": MentionState.STOPPED,
-                    "ended_at": self.clock.now(),
-                    "error": "",
-                }
+            stopped = await mentions.stop_run(
+                runs,
+                stored.MentionTokenRecords(self.records),
+                found,
+                self.clock.now(),
             )
-            await runs.save(stopped)
         return mentions.mention_run_info(stopped)
 
     async def retry_mention(self, request: RetryMentionRequest) -> MentionRunInfo:
-        """Put a failed or stopped mention run back in the queue."""
+        """Put a failed or stopped mention run back in the queue, dropping any token it had.
+        Only the person who asked may try a mention again; an answered, waiting or answering
+        run is left as it is."""
         runs = stored.MentionRunRecords(self.records)
         found = await runs.get(request.run)
         if found is None:
             raise DoesNotExist(f"There is no mention run {request.run}")
+        read = await self._read_filter()
+        if not read.allows(f"project:{found.project}"):
+            raise DoesNotExist(f"There is no mention run {request.run}")
         if _by(_caller()).who != found.asked_by:
             raise NotAllowed("Only the person who asked may try a mention again")
+        if self.service is not None and not await mentions.may_run(
+            self.service, self.records, found
+        ):
+            if not await reading.may(
+                self.service, self.records, found.asked_by, "orch.read", f"project:{found.project}"
+            ):
+                raise NotAllowed("The person who asked can no longer read this project")
+            raise NotAllowed("The person who asked can no longer use harnesses here")
         if self._mentions is not None:
             retried = await self._mentions.retry(found)
         else:
-            retried = found.model_copy(
-                update={
-                    "state": MentionState.WAITING,
-                    "error": "",
-                    "ended_at": None,
-                    "answered_at": None,
-                    "answer_note": None,
-                    "tokens_in": None,
-                    "tokens_out": None,
-                    "cost_usd": None,
-                }
+            retried = await mentions.retry_run(
+                runs, stored.MentionTokenRecords(self.records), found
             )
-            await runs.save(retried)
         return mentions.mention_run_info(retried)
 
     async def _note_infos(self, notes: Sequence[stored.Note]) -> list[NoteInfo]:
@@ -5494,20 +5523,28 @@ class Orch(AppPlugin[OrchSettings]):
             )
         return shaped
 
-    async def _mark_mention_answers_seen(
-        self, project: str, owner_kind: OwnerKind, owner_id: UUID
-    ) -> None:
-        """Mark the caller's answers on an item seen: they opened its page (66.2)."""
-        asked_by = _by(_caller()).name
+    async def mark_answers_seen(self, request: MarkAnswersSeenRequest) -> AnswersSeen:
+        """Mark the answers to your mentions on an item seen: the page calls this once the
+        answer is on screen. Only a person in the browser (or the server's owner) may call it,
+        and only their own answers are marked."""
+        who = _caller()
+        if not principals.browser_caller(who):
+            raise NotAllowed("Only a person in the browser may mark their answers seen")
+        project = await self._project(request.project)
+        owners = await self._owner_ids(project, request.owner_kind, request.owner)
+        asked_by = _by(who).name
         runs = stored.MentionRunRecords(self.records)
         now = self.clock.now()
-        for run in await runs.for_owner(project, owner_kind, owner_id):
+        marked = 0
+        for run in await runs.for_owner(project, request.owner_kind, owners[0]):
             if (
                 run.state is MentionState.ANSWERED
                 and run.asked_by == asked_by
                 and run.seen_at is None
             ):
                 await runs.save(run.model_copy(update={"seen_at": now}))
+                marked += 1
+        return AnswersSeen(marked=marked)
 
     async def list_mentionable(
         self, request: ListMentionableRequest, *, service: UDLService
@@ -5518,9 +5555,12 @@ class Orch(AppPlugin[OrchSettings]):
         await self._project(request.project)
         found: list[Mentionable] = []
         not_offered: list[str] = []
-        if service.allows_local():
+        who = principals.current_principal.get()
+        may_harness = who is None or await reading.principal_may_mention_harness(service, who)
+        if service.allows_local() and may_harness:
             try:
-                runners = await self.list_runners(ListRunnersRequest())
+                detail = await service.call("orch_list_runners", {})
+                runners = RunnerStatusList.model_validate(detail.model_dump())
             except UDLError, PluginError, ValidationError, SecretStoreError:
                 runners = None
             if runners is not None:
@@ -6077,7 +6117,6 @@ class Orch(AppPlugin[OrchSettings]):
         shaped: list[Action] = []
         for one in found:
             said = await notes.for_owner(OwnerKind.ACTION, one.id)
-            await self._mark_mention_answers_seen(project, OwnerKind.ACTION, one.id)
             shaped.append(_action(one).model_copy(update={"notes": await self._note_infos(said)}))
         return Actions(project=project, actions=shaped)
 
@@ -6283,7 +6322,6 @@ class Orch(AppPlugin[OrchSettings]):
         thread = await questions.thread(found)
         named = await asked.named(questions, found)
         notes = await stored.NoteRecords(self.records).for_owner(OwnerKind.QUESTION, found.id)
-        await self._mark_mention_answers_seen(project, OwnerKind.QUESTION, found.id)
         return AQuestion(
             question=_question(found),
             thread=[Message(text=one.text, author=one.author, at=one.at) for one in thread],
@@ -6598,9 +6636,9 @@ class Orch(AppPlugin[OrchSettings]):
             )
         answers: list[MentionAnswer] = []
         asked_by = _by(_caller()).name
-        for run in await stored.MentionRunRecords(self.records).answered_for(asked_by):
-            if run.project != project or run.seen_at is not None or run.answer_note is None:
-                continue
+        for run in await stored.MentionRunRecords(self.records).answered_for(
+            asked_by, project=project, unseen=True
+        ):
             answers.append(
                 MentionAnswer(
                     run=run.id,
@@ -6813,8 +6851,10 @@ class Orch(AppPlugin[OrchSettings]):
                 )
             )
         # (Unseen mention answers asked by this person (66.2): one read across their projects.)
-        for run in await stored.MentionRunRecords(self.records).answered_for(_by(_caller()).name):
-            if run.project not in visible or run.seen_at is not None or run.answer_note is None:
+        for run in await stored.MentionRunRecords(self.records).answered_for(
+            _by(_caller()).name, unseen=True
+        ):
+            if run.project not in visible:
                 continue
             answer_name = run.name or run.model.name or run.model.model
             answered_title = (
