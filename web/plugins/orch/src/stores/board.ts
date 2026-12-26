@@ -129,7 +129,7 @@ export function boardStore(ctx: UIContext, wanted = "", start?: BoardState): Loa
 			return {
 				partErrors,
 				arrived: { ...was.arrived, [part]: true },
-				error: partErrors.features ?? null,
+				error: was.refused ? was.error : (partErrors.features ?? null),
 				refused: was.refused,
 				refusedParts: was.refusedParts ?? [],
 			};

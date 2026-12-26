@@ -223,6 +223,33 @@ describe("pages kept while the tab is open", () => {
 		}
 	});
 
+	it("keeps the refusal's message when another part fails with a network error afterwards", async () => {
+		for (const failedPart of ["agents", "features"] as const) {
+			let refuse = true;
+			const fake = fakeCtx((name) => ANSWERS[name] as never);
+			const real = fake.ctx.call;
+			fake.ctx.call = async (call, request) => {
+				if (refuse && call === "orch_list_tasks") {
+					throw Object.assign(new Error("no"), {
+						status: 403,
+						info: { code: "not_allowed", message: "no" },
+					});
+				}
+				if (refuse && call === `orch_list_${failedPart}`) {
+					// (The refused part is heard first; the network failure comes after it.)
+					await settle();
+					throw new Error("the network is down");
+				}
+				return real(call, request);
+			};
+			const view = renderHook(() => useBoard(fake.ctx, "udl"));
+			await waitFor(() => expect(view.result.current.refused).toBe(true));
+			await waitFor(() => expect(view.result.current.arrived[failedPart]).toBe(true));
+			expect(view.result.current.error).toBe("no");
+			view.unmount();
+		}
+	});
+
 	it("begins with the project it was asked for when the features fail", async () => {
 		const fake = fakeCtx((name, request) => {
 			if (name === "orch_list_features") {
