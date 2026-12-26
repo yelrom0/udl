@@ -3725,7 +3725,7 @@ async def test_every_look_shows_the_same_three_numbers(tmp_path: Path) -> None:
         _bob, cookie = await passkey_person(client, hub, auth)
         started = await start_device_sign_in(client)
         link, number = started["link"], started["number"]
-        looks = []
+        looks: list[list[str]] = []
         for _ in range(3):
             inspected = await client.post(
                 "/auth/device/inspect", json={"link": link}, headers=write_headers(cookie)
