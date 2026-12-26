@@ -998,6 +998,86 @@ async def test_rename_follows_sessions_and_remove_refuses_a_running_one(
         )
 
 
+async def test_rename_follows_sessions_even_after_the_agents_list_changed(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import records as orch_records
+    from udl.plugins.apps.orch.agents import SessionState
+    from udl.plugins.runners.base import SessionRef
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    session = await hosts.service.db.upsert_record(
+        orch_records.AgentSession(
+            agent="gone",
+            project="udl",
+            ref=SessionRef(runner="claude-code", id="s1", cwd="/w", host="local"),
+            sign_in="Work",
+            state=SessionState.RUNNING,
+        )
+    )
+    await hosts.harnesses.rename_sign_in(
+        RenameSignInRequest(host="local", runner="claude-code", name="Work", new_name="Office")
+    )
+    from udl.db.records import RecordQuery
+
+    found = await hosts.service.db.list_records(
+        orch_records.AgentSession, RecordQuery(where={"agent": "gone"})
+    )
+    assert [one.sign_in for one in found if one.id == session.id] == ["Office"]
+
+
+async def test_default_sign_in_lists_the_agents_with_no_list(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from udl.plugins.apps.orch import records as orch_records
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    await hosts.service.db.upsert_record(
+        orch_records.Agent(name="plain", title="Plain", runner="claude-code")
+    )
+    listed = await hosts.harnesses.list_sign_ins(
+        ListSignInsRequest(host="local", runner="claude-code")
+    )
+    default = next(one for one in listed.items if one.name == "Default")
+    assert default.agents == ["plain"]
+
+
+async def test_a_link_above_udl_sign_ins_is_not_refused(
+    hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import secrets as secrets_module
+
+    _use_home(monkeypatch, tmp_path)
+    script_claude(hosts.shell("local"))
+    real = tmp_path / "real"
+    real.mkdir()
+    linked_home = tmp_path / "home-link"
+    linked_home.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(Path, "home", lambda: linked_home)
+
+    def _token_hex(_size: int) -> str:
+        return "12345678"
+
+    monkeypatch.setattr(secrets_module, "token_hex", _token_hex)
+    made = await hosts.harnesses.add_sign_in(
+        AddSignInRequest(host="local", runner="claude-code", name="Work")
+    )
+    assert await asyncio.to_thread(Path(made.folder).is_dir)
+
+
+async def test_opencode_keeps_tool_credentials_for_its_agents() -> None:
+    from udl.plugins.runners.opencode import OpenCode
+
+    kept = {"GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "GOOGLE_CLOUD_PROJECT"}
+    assert kept.isdisjoint(OpenCode.auth_variables)
+    assert "OPENAI_API_KEY" in OpenCode.auth_variables
+
+
 async def test_a_second_console_sign_in_without_a_key_is_refused(
     hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
