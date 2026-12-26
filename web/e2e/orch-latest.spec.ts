@@ -137,6 +137,8 @@ test("at 360 an older report stays while a new one arrives and a table does not 
 	const newestBox = await latest.getByRole("button", { name: "Newest", exact: true }).boundingBox();
 	const articleBox = await latest.locator("article").first().boundingBox();
 	expect((newestBox?.y ?? 0) + (newestBox?.height ?? 0)).toBeLessThanOrEqual(articleBox?.y ?? 0);
+	expect(Math.abs((newestBox?.y ?? 0) - (titleBox?.y ?? 0))).toBeLessThan(24);
+	expect((newestBox?.x ?? 0) + (newestBox?.width ?? 0)).toBeLessThanOrEqual(dateBox?.x ?? 0);
 
 	await latest.getByRole("button", { name: /Newest/ }).click();
 	await expect(latest).toContainText(`Fourth ${stamp}`);

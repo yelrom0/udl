@@ -750,6 +750,38 @@ describe("LatestWidget", () => {
 		expect(screen.queryByText("Report number 11")).toBeNull();
 	});
 
+	it("starts over with the fresh ones when more than ten new ones came at once", async () => {
+		const { fake, state } = setup(Array.from({ length: 12 }, (_, index) => report(12 - index)));
+		renderLatest(fake.ctx);
+		await waitFor(() => {
+			expect(screen.getByText("Report number 12")).toBeTruthy();
+		});
+		state.reports = [
+			...Array.from({ length: 12 }, (_, index) => report(24 - index)),
+			...state.reports,
+		];
+		act(() => {
+			window.dispatchEvent(new Event("focus"));
+		});
+		await waitFor(() => {
+			expect(screen.getByText("Report number 24")).toBeTruthy();
+		});
+		expect(screen.getByText("1 of 24")).toBeTruthy();
+		for (let step = 0; step < 9; step += 1) {
+			fireEvent.click(screen.getByRole("button", { name: "Older" }));
+			await act(async () => {
+				await Promise.resolve();
+			});
+		}
+		await waitFor(() => {
+			expect(screen.getByText("Report number 15")).toBeTruthy();
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Older" }));
+		await waitFor(() => {
+			expect(screen.getByText("Report number 14")).toBeTruthy();
+		});
+	});
+
 	it("refreshes an empty list without a current report", async () => {
 		const { fake, requests } = setup([]);
 		renderLatest(fake.ctx);
