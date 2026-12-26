@@ -97,6 +97,16 @@ def add_web_routes(app: FastAPI, settings: Settings, dist: Path | None = None) -
     async def asset(request: Request) -> Response:
         return file_response(built / "assets", request.path_params["path"], cache=_IMMUTABLE)
 
+    async def favicon(request: Request) -> Response:
+        # (For pages that name no icon of their own; the built UI's own .ico, and 404 without
+        # a build.)
+        return file_response(
+            built,
+            "favicon.ico",
+            cache=_NO_CACHE,
+            if_none_match=request.headers.get("if-none-match"),
+        )
+
     async def plugin_file(request: Request) -> Response:
         bundle = plugin_dir(
             settings, request.app.state.service.registry, request.path_params["name"]
@@ -158,6 +168,7 @@ def add_web_routes(app: FastAPI, settings: Settings, dist: Path | None = None) -
 
     for route in (
         Route("/", root, methods=["GET"]),
+        Route("/favicon.ico", favicon, methods=["GET"]),
         Route("/ui/assets/{path:path}", asset, methods=["GET"]),
         Route("/ui/plugins.json", plugins, methods=["GET"]),
         Route("/ui/generated.json", generated_json, methods=["GET"]),

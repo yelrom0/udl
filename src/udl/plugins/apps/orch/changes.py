@@ -198,6 +198,7 @@ def change_kinds() -> tuple[ChangeKind, ...]:
         ChangeKind("orch_task", "orch.read", _task_feature, plugin="orch"),
         ChangeKind("orch_link", "orch.read", _link, plugin="orch"),
         ChangeKind("orch_action", "orch.read", _action, plugin="orch"),
+        ChangeKind("orch_report", "orch.read", _project_named, plugin="orch"),
         ChangeKind("orch_question", "orch.read", _question, plugin="orch"),
         ChangeKind("orch_message", "orch.read", _message, plugin="orch"),
         ChangeKind("orch_note", "orch.read", _note, plugin="orch"),

@@ -174,6 +174,8 @@ class ManagerPowers(BaseModel):
     """Its OK is needed before a report's task is ready."""
     plan: bool = False
     """Create and split tasks within the features its reports work on."""
+    agents: bool = False
+    """Make and change agents below it."""
 
 
 def powers_for_statements(statements: Iterable[object]) -> ManagerPowers:
@@ -187,12 +189,13 @@ def powers_for_statements(statements: Iterable[object]) -> ManagerPowers:
         answer=evaluate_for(given, "orch.answers", None, WORKSPACE).allowed,
         review=evaluate_for(given, "orch.review", None, WORKSPACE).allowed,
         plan=evaluate_for(given, "orch.plan", None, WORKSPACE).allowed,
+        agents=evaluate_for(given, "orch.agents", None, WORKSPACE).allowed,
     )
 
 
 def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
-    """The manager powers the built-in access `roles` give, read by the one permission engine
-    (57.4): each power is on when its named permission is allowed on the workspace."""
+    """The manager powers the built-in names in `roles` give; what custom roles and bindings
+    give is read live by `powers_of`, never stored in `manages`."""
     from udl.people.permissions import workspace_statements
 
     return powers_for_statements(
@@ -202,7 +205,7 @@ def powers_for_access(roles: Iterable[str]) -> ManagerPowers:
 
 async def powers_of(service: UDLService, agent: AgentAccess) -> ManagerPowers:
     """An agent's manager powers, read from the same statements its calls are checked with:
-    the built-in access roles and the workspace's own roles and bindings."""
+    the built-in access roles and the workspace's own roles, bindings and rules."""
     from udl.core.service import operation_workspace
     from udl.people.grants import statements_for
     from udl.people.principals import Principal, PrincipalKind
@@ -246,6 +249,8 @@ class Agent(_Model):
 
     name: Name
     """What it is called (unique; e.g. deepseek-b)."""
+    made_by: Name | None = None
+    """The agent or person that made it (None: made before 62.14, or by udl itself)."""
     owner: Name | None = None
     """The handle of the user who owns it (None: the server's owner)."""
 
@@ -315,14 +320,18 @@ class Agent(_Model):
 
         powers = tuple(
             power
-            for power in ("assign", "answer", "review", "plan")
+            for power in ("assign", "answer", "review", "plan", "agents")
             if getattr(self.manages, power)
         )
         return agent_access_roles(str(self.role), powers)
 
     def powers(self) -> ManagerPowers:
-        """The manager powers its access roles give (57.4), agreeing with `manages`."""
-        return powers_for_access(self.access_roles())
+        """The manager powers its built-in access roles give (57.4), agreeing with `manages`."""
+        from udl.people.permissions import workspace_statements
+
+        return powers_for_statements(
+            [statement for name in self.access_roles() for statement in workspace_statements(name)]
+        )
 
     def status(
         self,
@@ -503,6 +512,10 @@ class AgentInfo(_Model):
     """The model it switched from, when its session is on another model (44.2)."""
     outages: list[ModelOutageShape] = Field(default_factory=list[ModelOutageShape])
     """The models that are out for it now, earliest back first (44.2)."""
+    can_like: bool = False
+    """Whether the caller may use this agent as `like` (62.14)."""
+    can_control: bool = False
+    """Whether the caller may pause, edit, delete or issue a token for this agent."""
 
 
 class ClearOutageRequest(_Model):
@@ -529,6 +542,10 @@ class Agents(_Model):
     note: str = Field(default="", exclude=True)
     """A hint for the CLI, never part of the API's answer: when more than two gate jobs wait,
     it says so and points at `gates_per_host` (63.6)."""
+    can_make: bool = False
+    """Whether the caller may make or change agents (`orch.agents` on the workspace)."""
+    can_admin: bool = False
+    """Whether the caller may set the bound fields of an agent (`orch.admin`, unlimited)."""
 
 
 class GetAgentRequest(_Model):
@@ -549,6 +566,9 @@ class SetAgentRequest(_Model):
 
     name: Name
     """The agent's name (unique)."""
+    like: Name | None = None
+    """Take how it runs (machine, harness, options, model, fallbacks and limits) from this
+    agent. A maker without `orch.admin` may only use itself, one below it, or one of its own."""
     owner: Name | Literal[""] | None = None
     """The handle of the user who owns it. Left out: kept, or for a new agent whoever makes it;
     `""`: the server's owner (on a hub with an active admin, orch gives such an agent to the

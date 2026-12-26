@@ -239,6 +239,7 @@ async def test_the_api_connects_an_oauth_account_through_its_callback(
 
     assert page.status_code == 200
     assert page.headers["content-type"].startswith("text/html")
+    assert '<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />' in page.text
     assert "fake:work is connected" in page.text
     account = await stored(harness)
     assert account.status is AccountStatus.CONNECTED
@@ -309,8 +310,10 @@ async def test_a_callback_to_no_authorization_is_refused(
     used = await api.get(back)
 
     assert unknown.status_code == 403
+    assert '<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />' in unknown.text
     assert "udl could not connect the account" in unknown.text
     assert first.status_code == 200
+    assert '<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />' in first.text
     assert used.status_code == 403
 
 

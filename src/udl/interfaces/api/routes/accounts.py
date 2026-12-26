@@ -23,7 +23,12 @@ from udl.errors import NotAllowed, UDLError
 
 def _page(message: str, hint: str | None = None) -> str:
     more = f"<p>{html.escape(hint)}</p>" if hint else ""
-    return f"<!doctype html><title>udl</title><p>{html.escape(message)}</p>{more}"
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8" />'
+        "<title>udl</title>"
+        '<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml" />'
+        f"</head><body><p>{html.escape(message)}</p>{more}</body></html>"
+    )
 
 
 async def callback(request: Request) -> Response:

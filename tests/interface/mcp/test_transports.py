@@ -27,6 +27,7 @@ from support.operations import service_operations
 from udl.config import APISettings
 from udl.core.models import ConfigInfo
 from udl.errors import ErrorCode, ErrorInfo
+from udl.people.ai_setup import setup_for
 from udl.plugins.runners.base import McpEndpoint, SessionSpec
 from udl.plugins.runners.claude_code import _mcp_config  # pyright: ignore[reportPrivateUsage]  (the runner's own)
 
@@ -65,8 +66,6 @@ def test_udl_mcp_serves_the_tools_on_stdio_on_its_service(
     assert result.stdout == ""  # (stdout is the protocol's)
     [(tools, config)] = served
     assert tools == [name for name, op in service_operations().items() if op.hints.mcp]
-    from udl.people.ai_setup import setup_for
-
     assert setup_for(base_url=None, workspace="default", hub=False).check_operation in tools
     assert config.settings.max_per_site == 5
 

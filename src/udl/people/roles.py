@@ -24,7 +24,7 @@ from udl.db.manager import DBManager
 from udl.db.models import utcnow
 from udl.db.records import RecordQuery
 from udl.errors import ConfigError, DoesNotExist, NotAllowed
-from udl.people.grants import statements_for
+from udl.people.grants import restrict_statement, statements_for, statements_of_subjects
 from udl.people.permissions import (
     BUILT_IN_ROLES,
     catalogue,
@@ -43,7 +43,7 @@ from udl.people.records import (
     RoleName,
     RoleSubject,
 )
-from udl.people.resources import HUB, covers, intersect, overlaps
+from udl.people.resources import HUB, covers, overlaps
 
 if TYPE_CHECKING:
     from udl.automations.apps import AppSupervisor
@@ -54,7 +54,6 @@ __all__ = [
     "AccessContext",
     "RoleView",
     "Roles",
-    "effective_allows",
     "effective_statements",
     "ensure_may_change",
     "ensure_may_give",
@@ -198,7 +197,14 @@ async def ensure_may_change(
             "Only a person may change roles, bindings or access rules",
             hint="Ask a person with people.admin to do it.",
         )
-    workspace = context.workspace or "default"
+    from udl.core.service import operation_workspace
+
+    workspace = operation_workspace(context)
+    if workspace is None:
+        raise NotAllowed(
+            "This change needs a workspace",
+            hint="Use the service for the workspace you are working in.",
+        )
     before_map = _statement_map(before)
     after_map = _statement_map(after)
     added = [statement for key, statement in after_map.items() if key not in before_map]
@@ -252,56 +258,14 @@ async def ensure_may_give(
     await ensure_may_change(service, permissions, [], allows)
 
 
-def effective_allows(statements: Sequence[Statement], resource: str) -> list[Statement]:
-    """The allow statements `resource` limits to what it covers (for the giving check of a
-    binding)."""
-    effective: list[Statement] = []
-    for statement in statements:
-        if statement.effect != "allow":
-            continue
-        if resource == WORKSPACE and all(pattern != HUB for pattern in statement.resources):
-            effective.append(statement)
-            continue
-        kept: list[str] = []
-        for pattern in statement.resources:
-            intersected = intersect(pattern, resource)
-            if intersected is not None and intersected not in kept:
-                kept.append(intersected)
-        if kept:
-            limited = tuple(kept)
-            effective.append(
-                statement
-                if limited == statement.resources
-                else statement.model_copy(update={"resources": limited})
-            )
-    return effective
-
-
-def _effective_statements(statements: Sequence[Statement], resource: str) -> list[Statement]:
-    """`statements` limited to where `resource` also matches, for allows and denies."""
-    effective: list[Statement] = []
-    for statement in statements:
-        if resource == WORKSPACE and all(pattern != HUB for pattern in statement.resources):
-            effective.append(statement)
-            continue
-        kept: list[str] = []
-        for pattern in statement.resources:
-            intersected = intersect(pattern, resource)
-            if intersected is not None and intersected not in kept:
-                kept.append(intersected)
-        if kept:
-            limited = tuple(kept)
-            effective.append(
-                statement
-                if limited == statement.resources
-                else statement.model_copy(update={"resources": limited})
-            )
-    return effective
-
-
 def effective_statements(statements: Sequence[Statement], resource: str) -> list[Statement]:
-    """Public name for the effective allow and deny statements of a binding's resource."""
-    return _effective_statements(statements, resource)
+    """`statements` limited to where `resource` also matches, for allows and denies."""
+    limited: list[Statement] = []
+    for statement in statements:
+        one = restrict_statement(statement, resource)
+        if one is not None:
+            limited.append(one)
+    return limited
 
 
 async def group_statements(
@@ -314,36 +278,7 @@ async def group_statements(
     """The active statements a group's own role bindings and access rules give its members."""
     db = context.hub_db or context.db
     current = now or utcnow()
-    subject = f"group:{group}"
-    bindings = await db.list_records(
-        RoleBinding, RecordQuery(where={"workspace": workspace, "subject": subject})
-    )
-    rules = await db.list_records(
-        AccessRule, RecordQuery(where={"workspace": workspace, "subject": subject})
-    )
-    statements: list[Statement] = []
-    custom: dict[str, CustomRole] = {}
-    for binding in bindings:
-        if binding.expires_at is not None and binding.expires_at <= current:
-            continue
-        if binding.role in BUILT_IN_ROLES:
-            role_statements = BUILT_IN_ROLES[binding.role]
-        else:
-            if binding.role not in custom:
-                found = await db.list_records(
-                    CustomRole,
-                    RecordQuery(where={"workspace": workspace, "name": binding.role}, limit=1),
-                )
-                if not found:
-                    continue
-                custom[binding.role] = found[0]
-            role_statements = tuple(custom[binding.role].statements)
-        statements.extend(_effective_statements(role_statements, binding.resource))
-    for rule in rules:
-        if rule.expires_at is not None and rule.expires_at <= current:
-            continue
-        statements.append(rule.statement)
-    return statements
+    return await statements_of_subjects(db, workspace, (f"group:{group}",), current)
 
 
 class Roles:

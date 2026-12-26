@@ -97,7 +97,9 @@ export function Pinned({ question, answering, answer }: QuestionProps) {
 					{question.title}
 				</a>
 				{question.text !== "" && question.text !== question.title && (
-					<Markdown compact lines={3} text={question.text} />
+					<div className="text-sm opacity-80">
+						<Markdown compact lines={3} text={question.text} />
+					</div>
 				)}
 				<About question={question} />
 				<Answers answer={answer} answering={answering} question={question} />
