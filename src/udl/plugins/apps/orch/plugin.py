@@ -1214,16 +1214,6 @@ async def _host_field_resource(service: PermissionService, request: BaseModel) -
     return WORKSPACE
 
 
-async def _guard_image_resource(service: PermissionService, request: BaseModel) -> Touches:
-    """A guard's project and the host whose engine looks its image up."""
-    project = await _project_resource(service, request)
-    host = getattr(request, "host", None)
-    on = [project]
-    if isinstance(host, str) and host:
-        on.append(f"host:{host}")
-    return Touches(on=tuple(on))
-
-
 async def _gates_resource(service: PermissionService, request: BaseModel) -> Touches | str:
     resources: list[str] = []
     host = getattr(request, "host", None)
@@ -1439,7 +1429,7 @@ ORCH_RESOURCES: Final[dict[str, ResourceRule]] = {
     "set_project": _set_project_resource,
     "set_repo": _project_and_account_resource,
     "list_guards": _project_resource,
-    "check_guard_image": _guard_image_resource,
+    "check_guard_image": _project_resource,
     "set_guard": _project_resource,
     "remove_guard": _project_resource,
     # Tasks and features named by the request.
@@ -2128,7 +2118,7 @@ class Orch(AppPlugin[OrchSettings]):
             cls.operation(
                 "check_guard_image",
                 title="Ask whether a newer image is out for a guard",
-                hints=OperationHints(read_only=True),
+                hints=OperationHints(admin=True),
                 cli=CLISpec(path=(*_GUARDS, "check-image")),
             ),
             cls.operation(
@@ -4437,11 +4427,19 @@ class Orch(AppPlugin[OrchSettings]):
                 )
         return found
 
+    async def _may_change_guards(self, project: str) -> bool:
+        """Whether the caller may change this project's guards (`orch.admin` on it)."""
+        service = self.service
+        if service is None:
+            return self._caller_is_admin_or_owner()
+        found = await readable_for(service, "orch.admin")
+        return found.allows(f"project:{project}")
+
     async def list_guards(self, request: ListGuardsRequest) -> Guards:
         """List a project's own guards, or a repo's guards (name -> Guard, or off)."""
         project, repo = await self._guard_place(request.project, request.repo)
         last = await self._guard_last(project.name, repo.name if repo is not None else None)
-        may_change = self._caller_is_admin_or_owner()
+        may_change = await self._may_change_guards(project.name)
         if repo is None:
             names = set(project.guards)
             return Guards(
@@ -4466,7 +4464,12 @@ class Orch(AppPlugin[OrchSettings]):
         )
 
     async def check_guard_image(self, request: CheckGuardImageRequest) -> GuardImageCheck:
-        """Ask the engine whether the guard's tag points at a newer image than it kept."""
+        """Ask the engine whether the guard's tag points at a newer image than it kept.
+
+        Needs `orch.admin` on the project, like setting a guard. The machine asked must be one
+        the project's repositories have a checkout on: that is where udl's container guards run.
+        An unexpected error is logged and the answer says only that the machine could not be
+        asked."""
         from udl.hosts.container import choose_engine
         from udl.hosts.images import inspect_tag_digest, is_digest
 
@@ -4475,6 +4478,18 @@ class Orch(AppPlugin[OrchSettings]):
         found = guards.get(request.name)
         if not isinstance(found, Guard):
             return GuardImageCheck(name=request.name, problem="there is no such container guard")
+        repos = await stored.RepoRecords(self.records).repos(project.name)
+        hosts = sorted({host for one in repos for host in one.checkouts})
+        if request.host not in hosts:
+            if hosts:
+                names = ", ".join(hosts)
+                problem = (
+                    f"The project's repositories have checkouts on: {names}; "
+                    f"not on {request.host!r}."
+                )
+            else:
+                problem = "The project's repositories have no checkouts yet."
+            return GuardImageCheck(name=request.name, image=found.image, problem=problem)
         tag = found.image_tag or (
             found.image if found.image and not is_digest(found.image) else None
         )
@@ -4490,9 +4505,17 @@ class Orch(AppPlugin[OrchSettings]):
             shell = await service.hosts.shell(request.host)
             engine = await choose_engine(shell, host.container_engine)
             digest, problem = await inspect_tag_digest(shell, engine=engine.binary, tag=tag)
-        except Exception as error:  # noqa: BLE001 - (the page shows the one-line reason)
+        except NotAllowed as error:
             return GuardImageCheck(
                 name=request.name, image=found.image, tag=tag, problem=str(error)
+            )
+        except Exception as error:  # noqa: BLE001 - (the text goes to the log only)
+            log.warning("Asking %s about %s failed: %s", request.host, tag, error)
+            return GuardImageCheck(
+                name=request.name,
+                image=found.image,
+                tag=tag,
+                problem="the machine could not be asked",
             )
         if problem is not None:
             return GuardImageCheck(name=request.name, image=found.image, tag=tag, problem=problem)

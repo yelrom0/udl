@@ -15,7 +15,9 @@ from udl.errors import DoesNotExist, NotAllowed
 from udl.people.principals import Principal, PrincipalKind, current_principal
 from udl.plugins.apps.base import AppRecords
 from udl.plugins.apps.orch.models import (
+    CheckGuardImageRequest,
     Guard,
+    GuardImageCheck,
     Guards,
     ListGuardsRequest,
     ProjectInfo,
@@ -40,6 +42,10 @@ async def test_guards_operations_have_their_models_and_hints() -> None:
     assert offered["set_guard"].response is Guards
     assert offered["set_guard"].hints.admin is True
     assert offered["set_guard"].hints.resource is project_resource
+    assert offered["check_guard_image"].request is CheckGuardImageRequest
+    assert offered["check_guard_image"].response is GuardImageCheck
+    assert offered["check_guard_image"].hints.admin is True
+    assert offered["check_guard_image"].hints.resource is project_resource
     assert offered["remove_guard"].request is RemoveGuardRequest
     assert offered["remove_guard"].response is DeletedShape
     assert offered["remove_guard"].hints.destructive is True
@@ -396,3 +402,64 @@ async def test_list_guards_answers_each_guards_last_result(service: UDLService) 
     assert last.seconds == 2.5
     assert last.task == "F-1.1"
     assert last.when is not None
+
+
+async def test_checking_a_guard_image_asks_only_a_machine_with_a_checkout(
+    service: UDLService,
+) -> None:
+    await service.call(
+        "orch_set_guard",
+        {
+            "project": "udl",
+            "name": "box",
+            "guard": {
+                "run_in": "container",
+                "command": ["true"],
+                "image": "python@sha256:" + "a" * 64,
+                "image_tag": "python:3.12",
+            },
+        },
+    )
+    for host in ("elsewhere", "nowhere"):
+        answer = await service.call(
+            "orch_check_guard_image",
+            {"project": "udl", "name": "box", "host": host},
+        )
+        assert isinstance(answer, GuardImageCheck)
+        assert answer.problem is not None
+        assert host in answer.problem
+        assert "local" in answer.problem
+
+
+async def test_an_unexpected_error_asking_the_machine_is_logged_not_shown(
+    service: UDLService,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await service.call(
+        "orch_set_guard",
+        {
+            "project": "udl",
+            "name": "box",
+            "guard": {
+                "run_in": "container",
+                "command": ["true"],
+                "image": "python@sha256:" + "a" * 64,
+                "image_tag": "python:3.12",
+            },
+        },
+    )
+
+    async def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("private engine details")
+
+    monkeypatch.setattr("udl.hosts.container.choose_engine", broken)
+    with caplog.at_level("WARNING"):
+        answer = await service.call(
+            "orch_check_guard_image",
+            {"project": "udl", "name": "box", "host": "local"},
+        )
+    assert isinstance(answer, GuardImageCheck)
+    assert answer.problem == "the machine could not be asked"
+    assert "private engine details" in caplog.text
+    assert "private engine details" not in (answer.problem or "")

@@ -19553,6 +19553,17 @@
             ],
             "title": "Automations"
           },
+          "changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed"
+          },
           "changes": {
             "anyOf": [
               {
@@ -36171,7 +36182,7 @@
     },
     "/plugins/orch/check_guard_image": {
       "post": {
-        "description": "Ask the engine whether the guard's tag points at a newer image than it kept.",
+        "description": "Ask the engine whether the guard's tag points at a newer image than it kept.\n\nNeeds `orch.admin` on the project, like setting a guard. The machine asked must be one\nthe project's repositories have a checkout on: that is where udl's container guards run.\nAn unexpected error is logged and the answer says only that the machine could not be\nasked.",
         "operationId": "orch_check_guard_image",
         "requestBody": {
           "content": {
