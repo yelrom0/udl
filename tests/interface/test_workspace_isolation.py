@@ -12,6 +12,7 @@ import inspect
 import re
 import uuid
 from collections.abc import Iterator
+from datetime import date
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -470,6 +471,8 @@ def _placeholder(name: str, annotation: object) -> object:
         return "isolated-placeholder"
     if name == "project":
         return "udl"
+    if annotation is date:
+        return date(2026, 1, 2)
     if name == "events":
         return ["custom.probe"]
     if name == "actions":
