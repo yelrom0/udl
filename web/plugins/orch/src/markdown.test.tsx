@@ -543,6 +543,60 @@ describe("<Markdown> references (45.22)", () => {
 		expect(container.querySelector("pre")?.textContent).toContain("45.19");
 	});
 
+	it("keeps a known reference linked when the same text asks for a new one", async () => {
+		const task20 = {
+			...task,
+			ref: "45.20",
+			key: "45.20",
+			title: "Other",
+			url: "udl:task/udl/45.20",
+		};
+		const fake = fakeCtx((name, request) => {
+			if (name !== "orch_references") {
+				return {};
+			}
+			const refs = Array.isArray(request.refs) ? request.refs : [];
+			return {
+				project: "udl",
+				refs: refs.map((ref) => (ref === "45.19" ? task : task20)),
+			};
+		});
+		const first = render(<Markdown ctx={fake.ctx} project="udl" text={"See 45.19."} />);
+		await screen.findByRole("link", { name: "45.19" });
+		first.unmount();
+		render(<Markdown ctx={fake.ctx} project="udl" text={"See 45.19 and 45.20."} />);
+
+		await screen.findByRole("link", { name: "45.20" });
+		expect(screen.getByRole("link", { name: "45.19" })).toBeTruthy();
+		const asked = fake.calls.filter((call) => call.name === "orch_references");
+		expect(asked).toHaveLength(2);
+		expect(asked[1]?.request.refs).toEqual(["45.20"]);
+	});
+
+	it("keeps a known reference linked when the next call fails", async () => {
+		let calls = 0;
+		const fake = fakeCtx((name, request) => {
+			if (name !== "orch_references") {
+				return {};
+			}
+			calls += 1;
+			if (calls > 1) {
+				throw new Error("down");
+			}
+			const refs = Array.isArray(request.refs) ? request.refs : [];
+			return { project: "udl", refs: refs.map(() => task) };
+		});
+		const first = render(<Markdown ctx={fake.ctx} project="udl" text={"See 45.19."} />);
+		await screen.findByRole("link", { name: "45.19" });
+		first.unmount();
+		const second = render(<Markdown ctx={fake.ctx} project="udl" text={"See 45.19 and 45.20."} />);
+
+		await new Promise((resolve) => setTimeout(resolve, 120));
+		expect(screen.getByRole("link", { name: "45.19" })).toBeTruthy();
+		expect(screen.queryByRole("link", { name: "45.20" })).toBeNull();
+		expect(second.container.textContent).toContain("45.20");
+	});
+
 	it("keeps a sanitised text sanitised while linking it", async () => {
 		const fake = answering();
 		const { container } = render(

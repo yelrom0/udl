@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit, urlunsplit
 
 # Package Imports
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 # Local Imports
 from udl.automations.events import EventType
@@ -249,6 +249,8 @@ class _Review(BaseModel):
     model_config = ConfigDict(extra="ignore", from_attributes=True)
 
     state: str = ""
+    author: str = ""
+    submitted_at: AwareDatetime | None = None
 
 
 class _PullDetail(BaseModel):
@@ -265,13 +267,30 @@ class _PullDetail(BaseModel):
 
 
 def _review_word(reviews: list[_Review]) -> PullReviewWord:
-    """One word for a pull's reviews: approved, changes, pending or none."""
-    states = {one.state.upper() for one in reviews if one.state}
+    """One word for a pull's reviews: approved, changes, pending or none.
+
+    The newest APPROVED, CHANGES_REQUESTED or DISMISSED review of each author counts; a
+    comment changes nothing."""
+    decisive = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
+    newest: dict[str, tuple[tuple[int, int], str]] = {}
+    pending = False
+    for index, review in enumerate(reviews):
+        state = review.state.upper()
+        if state == "PENDING":
+            pending = True
+        if state not in decisive:
+            continue
+        at = int(review.submitted_at.timestamp() * 1_000_000) if review.submitted_at else 0
+        key = (at, index)
+        current = newest.get(review.author)
+        if current is None or key > current[0]:
+            newest[review.author] = (key, state)
+    states = {state for _, state in newest.values()}
     if "CHANGES_REQUESTED" in states:
         return "changes"
     if "APPROVED" in states:
         return "approved"
-    if "PENDING" in states:
+    if pending:
         return "pending"
     return "none"
 
@@ -299,11 +318,6 @@ def pull_state_of(detail: object) -> PullState:
         review=_review_word(raw.reviews),
         unverified=raw.head_unverified or "",
     )
-
-
-def _pull_state(detail: object) -> PullState:
-    """`pull_state_of` (the name the refresh below has always called it)."""
-    return pull_state_of(detail)
 
 
 def _state_word(state: str) -> PullStateWord:
@@ -336,7 +350,7 @@ async def refresh_pull(
         if account is not None:
             request["account"] = account
     detail = await github.call("github_get_pull", request)
-    return link.model_copy(update={"state": _pull_state(detail)})
+    return link.model_copy(update={"state": pull_state_of(detail)})
 
 
 async def on_github_pr(

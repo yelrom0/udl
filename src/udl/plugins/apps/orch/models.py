@@ -3576,3 +3576,6 @@ class References(_Model):
     """The project the text is in."""
     refs: list[Reference] = Field(default_factory=list[Reference])
     """The references found, in the order they were asked for (missing ones are left out)."""
+    later: list[str] = Field(default_factory=list[str])
+    """The references not looked up this time (the budget, the time or a failure): they may be
+    asked again."""

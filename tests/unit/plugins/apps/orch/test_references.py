@@ -13,7 +13,8 @@ import pytest
 from pydantic import ValidationError
 
 # Local Imports
-from udl.plugins.apps.orch.models import ReferencesRequest, Totals
+from udl.plugins.apps.orch.links import pull_state_of
+from udl.plugins.apps.orch.models import ReferencesRequest
 from udl.plugins.apps.orch.references import (
     GitHubAddress,
     canonical_udl,
@@ -24,7 +25,7 @@ from udl.plugins.apps.orch.references import (
     parse_key,
     parse_number,
     plain_summary,
-    progress_words,
+    safe_reference,
 )
 
 
@@ -237,20 +238,19 @@ def test_a_summary_is_cut_at_its_limit_and_has_nothing_when_empty() -> None:
     assert plain_summary(None) is None
 
 
-@pytest.mark.parametrize(
-    ("totals", "want"),
-    [
-        (Totals(tasks=0), "No tasks yet"),
-        (Totals(tasks=2, points=5, points_merged=2), "2 of 5 points"),
-        (Totals(tasks=2, tasks_merged=1, unsized=2), "1 of 2 tasks"),
-        (
-            Totals(tasks=3, tasks_merged=1, unsized=1, points=2, points_merged=2),
-            "1 of 3 tasks · 1 without a size",
-        ),
-    ],
-)
-def test_a_feature_s_progress_is_said_in_45_19_s_words(totals: Totals, want: str) -> None:
-    assert progress_words(totals) == want
+def test_a_summary_is_cut_to_4000_characters_before_its_patterns_run() -> None:
+    text = "a" * 4000 + "<b>bbbb</b>"
+
+    assert plain_summary(text, 5000) == "a" * 4000
+
+
+@pytest.mark.parametrize("value", ["feat/a..b", "feat/a?b", "feat/a#b", "feat/a\x00b"])
+def test_unsafe_reference_text_is_refused(value: str) -> None:
+    assert safe_reference(value) is False
+
+
+def test_safe_reference_text_is_allowed() -> None:
+    assert safe_reference("feat/45.22-text-links/src/a.py") is True
 
 
 def test_a_summary_has_no_control_or_direction_characters() -> None:
@@ -264,3 +264,48 @@ def test_a_references_request_takes_at_most_200_short_refs() -> None:
         ReferencesRequest(project="udl", refs=["F-1.1"] * 201)
     with pytest.raises(ValidationError):
         ReferencesRequest(project="udl", refs=["x" * 501])
+
+
+def test_a_review_s_word_is_each_authors_newest_verdict() -> None:
+    old = "2026-12-20T10:00:00+00:00"
+    new = "2026-12-21T10:00:00+00:00"
+
+    def word(reviews: list[dict[str, str]]) -> str:
+        return pull_state_of({"state": "open", "reviews": reviews}).review
+
+    assert (
+        word(
+            [
+                {"state": "CHANGES_REQUESTED", "author": "a", "submitted_at": old},
+                {"state": "APPROVED", "author": "a", "submitted_at": new},
+            ]
+        )
+        == "approved"
+    )
+    assert (
+        word(
+            [
+                {"state": "CHANGES_REQUESTED", "author": "a", "submitted_at": old},
+                {"state": "COMMENTED", "author": "a", "submitted_at": new},
+            ]
+        )
+        == "changes"
+    )
+    assert (
+        word(
+            [
+                {"state": "CHANGES_REQUESTED", "author": "a", "submitted_at": old},
+                {"state": "DISMISSED", "author": "a", "submitted_at": new},
+            ]
+        )
+        == "none"
+    )
+    assert (
+        word(
+            [
+                {"state": "APPROVED", "author": "a", "submitted_at": old},
+                {"state": "CHANGES_REQUESTED", "author": "b", "submitted_at": old},
+            ]
+        )
+        == "changes"
+    )

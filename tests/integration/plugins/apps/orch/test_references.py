@@ -20,7 +20,7 @@ from pydantic import SecretStr
 # Local Imports
 from support.engine import registry as base_registry
 from support.engine import settings
-from support.github import BASE, FakeGitHub
+from support.github import BASE, FakeGitHub, repo_body
 from support.interfaces import Harness
 from udl.core.service import UDLService
 from udl.db.records import Record, RecordQuery
@@ -62,12 +62,14 @@ from udl.plugins.integrations.github.plugin import GitHubIntegration
 from udl.plugins.registry import APPS, INTEGRATIONS
 
 REPO: str = "acme/widgets"
+OTHER: str = "acme/other"
 TOKEN: str = "token-work"  # noqa: S105 - (a fake's own)
 
 
 @pytest.fixture
 async def references_service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, FakeGitHub]]:
     fake = FakeGitHub(token=TOKEN)
+    fake.repos.setdefault(OTHER, repo_body(OTHER))
     harness = Harness(tmp_path)
     harness.registry.register(INTEGRATIONS, GitHubIntegration)
     harness.registry.register(APPS, Orch)
@@ -79,7 +81,7 @@ async def references_service(tmp_path: Path) -> AsyncIterator[tuple[UDLService, 
                 integration="github",
                 name="work",
                 method=ConnectMethod.TOKENS,
-                options={"api_url": BASE, "repos": [REPO]},
+                options={"api_url": BASE, "repos": [REPO, OTHER]},
                 tokens={"token": SecretStr(TOKEN)},
             )
         )
@@ -134,6 +136,11 @@ def _seed_github(fake: FakeGitHub, committed: datetime) -> None:
     )
     fake.set_branch(REPO, "feat/x", "abc123", ["src/udl/hub/app.py"])
     fake.set_branch(REPO, "main", "def456", ["src/udl/hub/app.py", "README.md"])
+    fake.open_pull(repo=OTHER, number=70, title="Other pull", head="feat/other", sha="abc1234d")
+    fake.add_issue(OTHER, 71, title="Other issue", body="Other body")
+    fake.add_commit(OTHER, "abc1234d", message="Other commit")
+    fake.set_branch(OTHER, "feat/other", "abc1234d", ["src/other.py"])
+    fake.set_branch(OTHER, "main", "abc1234d", ["src/other.py"])
 
 
 async def test_each_reference_in_a_text_is_resolved_in_order(
@@ -476,6 +483,7 @@ async def test_github_answers_are_cached_and_a_slow_one_is_left_out(
     )
     assert time.monotonic() - started < 2.5
     assert [one.ref for one in slow.refs] == ["F-1.1"]
+    assert slow.later == ["https://github.com/acme/widgets/issues/12"]
 
     fake.delay = 0.0
     again = References.model_validate(
@@ -496,6 +504,7 @@ async def test_many_github_refs_make_at_most_a_few_requests(
         sha = f"{index:07x}a"
         fake.add_commit(REPO, sha, message=f"Commit {index}")
         refs.append(f"https://github.com/{REPO}/commit/{sha}")
+    fake.calls.clear()
 
     answer = References.model_validate(
         await service.call("orch_references", {"project": "udl", "refs": refs})
@@ -503,6 +512,165 @@ async def test_many_github_refs_make_at_most_a_few_requests(
 
     assert len(fake.calls) <= 18
     assert len(answer.refs) == 16
+
+
+async def test_a_repository_that_is_not_the_projects_is_not_asked_about(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = references_service
+    before = len(fake.calls)
+    refs = [
+        f"https://github.com/{OTHER}/pull/70",
+        f"https://github.com/{OTHER}/issues/71",
+        f"https://github.com/{OTHER}/commit/abc1234d",
+        f"https://github.com/{OTHER}/tree/feat/other",
+        f"https://github.com/{OTHER}/blob/feat/other/src/other.py",
+    ]
+
+    answer = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": refs})
+    )
+
+    assert answer.refs == []
+    assert len(fake.calls) == before
+
+
+async def test_a_stored_link_to_another_repository_is_kept(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = references_service
+    records = AppRecords(service.db)
+    url = f"https://github.com/{OTHER}/pull/70"
+    await LinkRecords(records).add(
+        project="udl",
+        owner_kind=OwnerKind.TASK,
+        owner="F-1.1",
+        kind="pull",
+        url=url,
+        title="Stored other",
+    )
+    before = len(fake.calls)
+
+    answer = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": [url]})
+    )
+
+    assert [(one.ref, one.title, one.url) for one in answer.refs] == [(url, "Stored other", url)]
+    assert len(fake.calls) == before
+
+
+async def test_a_disconnected_account_is_not_asked_about(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = references_service
+    records = AppRecords(service.db)
+    await ProjectRecords(records).save_project(Project(name="otherproj", title="Other"))
+    await RepoRecords(records).save_repo(
+        Repo(
+            project="otherproj",
+            name="other",
+            github=OTHER,
+            account="github:work",
+            base_branch="main",
+        )
+    )
+    await service.call("disconnect_account", {"account": "github:work"})
+    before = len(fake.calls)
+    refs = [
+        f"https://github.com/{OTHER}/pull/70",
+        f"https://github.com/{OTHER}/issues/71",
+        f"https://github.com/{OTHER}/commit/abc1234d",
+        f"https://github.com/{OTHER}/tree/feat/other",
+        f"https://github.com/{OTHER}/blob/feat/other/src/other.py",
+        "#70",
+    ]
+
+    answer = References.model_validate(
+        await service.call("orch_references", {"project": "otherproj", "refs": refs})
+    )
+
+    assert answer.refs == []
+    assert len(fake.calls) == before
+
+
+async def test_three_refs_read_only_what_they_name_in_a_project_of_800_tasks(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, _fake = references_service
+    refs = ["F-1.1", "Q-1", "https://github.com/acme/widgets/pull/7"]
+
+    async def count() -> tuple[int, int]:
+        queries = 0
+        reads = 0
+        original = service.db.list_records
+
+        async def listing(kind: type[Record], query: RecordQuery) -> list[Record]:
+            nonlocal queries, reads
+            queries += 1
+            found = list(await original(kind, query))
+            reads += len(found)
+            return found
+
+        service.db.list_records = listing
+        try:
+            await service.call("orch_references", {"project": "udl", "refs": refs})
+        finally:
+            service.db.list_records = original
+        return queries, reads
+
+    await service.call("orch_references", {"project": "udl", "refs": refs})
+    small_queries, _small_reads = await count()
+    records = AppRecords(service.db)
+    await TaskRecords(records).save_all(
+        [
+            Task(project="udl", feature="F-1", key=f"F-1.{100 + index}", title=f"Task {index}")
+            for index in range(800)
+        ]
+    )
+    big_queries, big_reads = await count()
+    assert big_queries == small_queries
+    assert big_reads < 20
+
+
+async def test_later_names_refs_not_looked_up_for_the_budget(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = references_service
+    refs = [f"https://github.com/{REPO}/pull/{number}" for number in range(7, 11)]
+    for number in range(7, 11):
+        fake.open_pull(repo=REPO, number=number, title=f"Pull {number}")
+
+    answer = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": refs})
+    )
+
+    assert len(answer.refs) == 2
+    assert answer.later == refs[2:]
+
+
+async def test_invalid_branches_paths_and_commits_are_not_references(
+    references_service: tuple[UDLService, FakeGitHub],
+) -> None:
+    service, fake = references_service
+    before = len(fake.calls)
+    refs = [
+        "feat/../other",
+        "feat/a?b",
+        "feat/a#b",
+        "src/../secret.py",
+        "src/a?b.py",
+        "src/a#b.py",
+        f"https://github.com/{REPO}/blob/feat/x/../secret.py",
+        f"https://github.com/{REPO}/blob/feat/x/src/a?b.py",
+        f"https://github.com/{REPO}/commit/not-a-sha",
+    ]
+
+    answer = References.model_validate(
+        await service.call("orch_references", {"project": "udl", "refs": refs})
+    )
+
+    assert answer.refs == []
+    assert len(fake.calls) == before
 
 
 def hub_settings() -> HubSettings:
@@ -519,6 +687,7 @@ async def guest_references_service(
     tmp_path: Path,
 ) -> AsyncIterator[tuple[UDLService, User, FakeGitHub]]:
     fake = FakeGitHub(token=TOKEN)
+    fake.repos.setdefault(OTHER, repo_body(OTHER))
     plugins = base_registry()
     plugins.register(INTEGRATIONS, GitHubIntegration)
     plugins.register(APPS, Orch)
@@ -538,7 +707,7 @@ async def guest_references_service(
                 integration="github",
                 name="work",
                 method=ConnectMethod.TOKENS,
-                options={"api_url": BASE, "repos": [REPO]},
+                options={"api_url": BASE, "repos": [REPO, OTHER]},
                 tokens={"token": SecretStr(TOKEN)},
             )
         )

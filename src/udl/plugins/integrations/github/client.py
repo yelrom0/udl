@@ -28,6 +28,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import ClassVar, Final, Literal, Protocol
+from urllib.parse import quote
 
 # Package Imports
 import httpx
@@ -276,11 +277,13 @@ class GitHubClient:
 
     async def get_branch(self, repo: str, branch: str) -> GhBranch:
         """One branch (GET /repos/{repo}/branches/{branch})."""
-        return await self._get(f"/repos/{repo_name(repo)}/branches/{branch}", GhBranch)
+        quoted = quote(branch, safe="/")
+        return await self._get(f"/repos/{repo_name(repo)}/branches/{quoted}", GhBranch)
 
     async def list_paths(self, repo: str, ref: str) -> GhTree:
         """The files of a branch or commit (GET /repos/{repo}/git/trees/{ref}?recursive=1)."""
-        path = f"/repos/{repo_name(repo)}/git/trees/{ref}?recursive=1"
+        quoted = quote(ref, safe="/")
+        path = f"/repos/{repo_name(repo)}/git/trees/{quoted}?recursive=1"
         return await self._get(path, GhTree)
 
     async def pulls_if_changed(
