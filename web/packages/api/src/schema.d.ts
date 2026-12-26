@@ -2348,6 +2348,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/plugins/orch/delete_report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete a supervisor's report (45.33): its author or somebody who may write to its
+         * @description Delete a supervisor's report (45.33): its author or somebody who may write to its
+         *     project may do so.
+         */
+        post: operations["orch_delete_report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/plugins/orch/drop_action": {
         parameters: {
             query?: never;
@@ -3300,6 +3321,47 @@ export interface paths {
          *     An agent says its piece only on a question it asked or one asked of it.
          */
         post: operations["orch_reply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Write a supervisor's report (45.33): what is going on, for the project's dashboard.
+         * @description Write a supervisor's report (45.33): what is going on, for the project's dashboard.
+         */
+        post: operations["orch_report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plugins/orch/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Supervisor reports, newest first, in pages (45.33), for one project or for every
+         * @description Supervisor reports, newest first, in pages (45.33), for one project or for every
+         *     project the caller may read (whole projects only).
+         */
+        post: operations["orch_reports"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5482,6 +5544,54 @@ export interface components {
             usage: string;
         };
         /**
+         * AgentReportInfo
+         * @description A supervisor's report as an operation answers it (45.33).
+         */
+        AgentReportInfo: {
+            /** @description The agent that wrote it, when an agent did. */
+            agent?: components["schemas"]["Name"] | null;
+            /**
+             * At
+             * Format: date-time
+             * @description When it was written.
+             */
+            at: string;
+            /**
+             * Author
+             * @description Who wrote it: an agent's name, or `user:<handle>`.
+             * @default
+             */
+            author: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description Its id.
+             */
+            id: string;
+            /**
+             * Period From
+             * @description The start of the period it covers.
+             */
+            period_from?: string | null;
+            /**
+             * Period To
+             * @description The end of the period it covers.
+             */
+            period_to?: string | null;
+            /** @description The project it is about. */
+            project: components["schemas"]["Name"];
+            /**
+             * Session
+             * @description The session the agent wrote it in, when it has one.
+             */
+            session?: string | null;
+            /**
+             * Text
+             * @description What it says, as markdown.
+             */
+            text: string;
+        };
+        /**
          * AgentRole
          * @description What an agent does: implements tasks, manages agents, or reviews their work.
          * @enum {string}
@@ -7308,6 +7418,18 @@ export interface components {
             name: components["schemas"]["Name"];
             /** @description Its project's name (None: the only one, while udl has one). */
             project?: components["schemas"]["Name"] | null;
+        };
+        /**
+         * DeleteReportRequest
+         * @description Deleting a supervisor's report (45.33).
+         */
+        DeleteReportRequest: {
+            /**
+             * Id
+             * Format: uuid
+             * @description The report's id.
+             */
+            id: string;
         };
         /** Deleted */
         Deleted: {
@@ -13284,6 +13406,89 @@ export interface components {
             tests?: {
                 [key: string]: components["schemas"]["TestCommand"];
             };
+        };
+        /**
+         * ReportRequest
+         * @description Writing a supervisor's report (45.33).
+         */
+        ReportRequest: {
+            /**
+             * Period From
+             * @description The start of the period it covers.
+             */
+            period_from?: string | null;
+            /**
+             * Period To
+             * @description The end of the period it covers.
+             */
+            period_to?: string | null;
+            /** @description The project (None: the only one, while udl has one). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Session
+             * @description The agent's session, when it writes from one.
+             */
+            session?: string | null;
+            /**
+             * Text
+             * @description What it says, as markdown (1 to 16 KiB).
+             */
+            text: string;
+        };
+        /**
+         * Reports
+         * @description Supervisor reports, newest first (45.33).
+         */
+        Reports: {
+            /**
+             * Newer
+             * @description How many reports are newer than `until` (0 without `until`).
+             * @default 0
+             */
+            newer: number;
+            /**
+             * Oldest At
+             * @description The oldest report's time, for a date field's first day.
+             */
+            oldest_at?: string | null;
+            /** @description The project asked for, or None for every project. */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Reports
+             * @description The page of reports, newest first.
+             */
+            reports?: components["schemas"]["AgentReportInfo"][];
+            /**
+             * Total
+             * @description How many reports there are in all, before the page.
+             * @default 0
+             */
+            total: number;
+        };
+        /**
+         * ReportsRequest
+         * @description Asking for supervisor reports, newest first, in pages (45.33).
+         */
+        ReportsRequest: {
+            /**
+             * Limit
+             * @description How many to list at most (at most 100).
+             * @default 50
+             */
+            limit: number;
+            /**
+             * Offset
+             * @description How many to skip first.
+             * @default 0
+             */
+            offset: number;
+            /** @description The project they are of (None: every project the caller may read). */
+            project?: components["schemas"]["Name"] | null;
+            /**
+             * Until
+             * @description Only reports whose `at` is before this time (the end of a local day).
+             */
+            until?: string | null;
         };
         RequestURL: string;
         /**
@@ -26855,6 +27060,84 @@ export interface operations {
             };
         };
     };
+    orch_delete_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Deleted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
     orch_drop_action: {
         parameters: {
             query?: never;
@@ -30216,6 +30499,162 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Message"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentReportInfo"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorInfo"];
+                };
+            };
+        };
+    };
+    orch_reports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reports"];
                 };
             };
             /** @description Bad Request */

@@ -387,6 +387,7 @@ async def test_without_a_build_the_shell_says_to_build_it(
         assert_ui_headers(answer)
     # (An inline style would be refused by the CSP, and logged as a violation on every load.)
     assert "style=" not in shell.text
+    assert "font.css" not in shell.text
     assert asset.status_code == 404
 
 
@@ -445,3 +446,10 @@ def test_the_wheel_holds_the_built_ui(tmp_path: Path) -> None:
     assert any(name.startswith("udl/interfaces/web/dist/assets/") for name in names)
     for icon in ICONS:
         assert f"udl/interfaces/web/dist/{icon}" in names
+
+
+@pytest.mark.skipif(not (DIST / "index.html").is_file(), reason="the UI is not built (make web)")
+def test_inter_s_licence_sits_beside_the_built_fonts() -> None:
+    licence = (PUBLIC.parent / "src" / "fonts" / "inter" / "LICENSE").read_bytes()
+    assert (DIST / "assets" / "LICENSE").read_bytes() == licence
+    assert (DIST / "api-docs" / "LICENSE").read_bytes() == licence

@@ -733,6 +733,47 @@ async def test_records_are_listed_from_every_connection_newest_first(
     assert found == [newer]
 
 
+async def test_one_live_database_counts_without_reading_ids(
+    registry: PluginRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with make_manager(registry, conn("primary", 0, primary=True)) as db:
+        for name in ("a", "b", "c"):
+            await db.upsert_record(note(name, created_at=T0))
+        connection = db.database("primary")
+
+        async def no_ids(*args: object, **kwargs: object) -> set[UUID]:
+            raise AssertionError("one live database counts in the database, not by ids")
+
+        monkeypatch.setattr(connection, "record_ids", no_ids)
+        counted = await db.count_records(Note, RecordQuery())
+
+    assert counted == 3
+
+
+async def test_records_are_counted_once_across_a_primary_and_a_mirror(
+    registry: PluginRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with make_manager(
+        registry,
+        conn("primary", 0, primary=True),
+        conn("mirror", 10),
+        write_policy=WritePolicy.ALL,
+    ) as db:
+        three = [note("a", created_at=T0), note("b", created_at=T0), note("c", created_at=T0)]
+        for record in three:
+            await db.upsert_record(record)
+        for name in ("primary", "mirror"):
+            connection = db.database(name)
+
+            async def no_texts(*args: object, **kwargs: object) -> list[Note]:
+                raise AssertionError("count_records must not read record texts")
+
+            monkeypatch.setattr(connection, "list_records", no_texts)
+        counted = await db.count_records(Note, RecordQuery())
+
+    assert counted == 3
+
+
 async def test_records_are_written_by_the_write_policy(registry: PluginRegistry) -> None:
     async with make_manager(
         registry, conn("a", 0), conn("b", 10), write_policy=WritePolicy.ALL
