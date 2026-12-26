@@ -3096,8 +3096,7 @@ export interface paths {
         /**
          * The models in use: every model with an activity row or an agent on it, how many open
          * @description The models in use: every model with an activity row or an agent on it, how many open
-         *     tasks run on it now, and when it was last used. Each kind is read once, not once per
-         *     model.
+         *     tasks run on it now, and when it was last used.
          */
         post: operations["orch_models_in_use"];
         delete?: never;

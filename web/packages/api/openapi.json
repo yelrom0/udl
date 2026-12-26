@@ -40286,7 +40286,7 @@
     },
     "/plugins/orch/models_in_use": {
       "post": {
-        "description": "The models in use: every model with an activity row or an agent on it, how many open\ntasks run on it now, and when it was last used. Each kind is read once, not once per\nmodel.",
+        "description": "The models in use: every model with an activity row or an agent on it, how many open\ntasks run on it now, and when it was last used.",
         "operationId": "orch_models_in_use",
         "responses": {
           "200": {
