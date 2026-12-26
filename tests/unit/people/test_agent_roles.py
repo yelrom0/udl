@@ -182,9 +182,12 @@ def test_automation_basic_allows_every_operation_an_operation_action_may_call() 
 
     statements = workspace_statements("automation-basic")
     ops = list(OperationRegistry.discover(PluginRegistry.discover(builtin_only=True)))
+    agent_making = set(POWERS["agent-makes-agents"])
     for op in ops:
         allowed = evaluate(statements, required_permission(op), "workspace").allowed
-        if not op.hints.admin and op.hints.mcp:
+        if op.name in agent_making:
+            assert not allowed, op.name
+        elif not op.hints.admin and op.hints.mcp:
             assert allowed, op.name
     for permission in (
         "settings.admin",
@@ -194,5 +197,6 @@ def test_automation_basic_allows_every_operation_an_operation_action_may_call() 
         "workspace.owners",
         "automations.admin",
         "decide.grant",
+        "orch.agents",
     ):
         assert not evaluate(statements, permission, "workspace").allowed, permission
