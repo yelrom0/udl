@@ -43,6 +43,20 @@ describe("<Markdown>", () => {
 		expect(document.querySelector("p")?.getAttribute("style")).toBeNull();
 	});
 
+	it("drops the contents of script, style and noscript instead of showing them as text", () => {
+		render(
+			<Markdown
+				text={
+					"<script>evilScript()</script><style>body { color: red; }</style><noscript>evilNoScript()</noscript>"
+				}
+			/>,
+		);
+
+		expect(screen.queryByText(/evilScript/)).toBeNull();
+		expect(screen.queryByText(/color: red/)).toBeNull();
+		expect(screen.queryByText(/evilNoScript/)).toBeNull();
+	});
+
 	it("copies a code block, says Copied for a moment to the eye and a screen reader", async () => {
 		const writeText = vi.fn(async () => undefined);
 		clipboard({ writeText });
@@ -71,11 +85,12 @@ describe("<Markdown>", () => {
 		expect(screen.getByText("udl --help").tagName).toBe("CODE");
 	});
 
-	it("lets a long command scroll inside its block, not the page", () => {
+	it("lets a long code block scroll inside its block, not the page, and be reachable by keyboard", () => {
 		render(<Markdown text={`\`\`\`\n${"x".repeat(400)}\n\`\`\``} />);
 
 		const pre = screen.getByText("x".repeat(400)).closest("pre");
 		expect(pre?.className).toContain("overflow-x-auto");
+		expect(pre?.getAttribute("tabindex")).toBe("0");
 	});
 
 	it("gives each block in a numbered list its own button and keeps the list whole", async () => {
@@ -145,7 +160,7 @@ describe("<Markdown> formatted text (45.21)", () => {
 		expect(wrapper?.querySelector(".udl-code-head")?.contains(button)).toBe(true);
 		fireEvent.click(button);
 		await waitFor(() => {
-			expect(writeText).toHaveBeenCalledWith("udl status\nudl --help\n");
+			expect(writeText).toHaveBeenCalledWith("udl status\nudl --help");
 		});
 	});
 
@@ -166,18 +181,18 @@ describe("<Markdown> formatted text (45.21)", () => {
 		expect(document.querySelector(".udl-code-prompt")).not.toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
 		await waitFor(() => {
-			expect(writeText).toHaveBeenCalledWith("udl status\n");
+			expect(writeText).toHaveBeenCalledWith("udl status");
 		});
 	});
 
-	it("copies several lines of a command exactly, trailing blanks included", async () => {
+	it("copies a command without a line break at its end, keeping breaks between lines and spaces", async () => {
 		const writeText = vi.fn(async () => undefined);
 		clipboard({ writeText });
 		render(<Markdown text={"```sh\ncd web  \npnpm build\n\n```"} />);
 
 		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
 		await waitFor(() => {
-			expect(writeText).toHaveBeenCalledWith("cd web  \npnpm build\n\n");
+			expect(writeText).toHaveBeenCalledWith("cd web  \npnpm build");
 		});
 	});
 
@@ -188,7 +203,7 @@ describe("<Markdown> formatted text (45.21)", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
 		await waitFor(() => {
-			expect(writeText).toHaveBeenCalledWith("echo $HOME\n");
+			expect(writeText).toHaveBeenCalledWith("echo $HOME");
 		});
 	});
 
@@ -201,7 +216,7 @@ describe("<Markdown> formatted text (45.21)", () => {
 		expect(document.querySelector(".udl-code-console")).not.toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Copy code block" }));
 		await waitFor(() => {
-			expect(writeText).toHaveBeenCalledWith("udl status\nudl orch list\n");
+			expect(writeText).toHaveBeenCalledWith("udl status\nudl orch list");
 		});
 	});
 
