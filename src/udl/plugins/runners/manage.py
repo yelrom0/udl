@@ -1032,22 +1032,25 @@ class Harnesses:
                 hint="Pick another name, or sign in to it.",
             )
         if request.runner == "claude-code":
-            try:
-                default_runner = await self.runner(request.host, request.runner)
-                health = await self._health(request.host, request.runner, default_runner, "Default")
-            except _ASK_FAILED:
-                health = None
-            if (
-                health is not None
-                and health.signed_in
-                and health.auth_method == "console"
-                and not health.api_key_source
-            ):
-                raise NotAllowed(
-                    "Claude Code's Console sign-in without an API key cannot be kept apart from "
-                    "another sign-in",
-                    hint="Use a Claude subscription sign-in, or set an API key for Console.",
-                )
+            existing_names = ["Default", *[one.name for one in existing]]
+            for existing_name in existing_names:
+                try:
+                    existing_runner = await self.runner(request.host, request.runner, existing_name)
+                    health = await self._health(
+                        request.host, request.runner, existing_runner, existing_name
+                    )
+                except _ASK_FAILED:
+                    continue
+                if (
+                    health.signed_in
+                    and health.auth_method == "console"
+                    and not health.api_key_source
+                ):
+                    raise NotAllowed(
+                        "Claude Code's Console sign-in without an API key cannot be kept apart "
+                        "from another sign-in",
+                        hint="Use a Claude subscription sign-in, or set an API key for Console.",
+                    )
         found = await self._service.hosts.get(request.host)
         shell = self._service.hosts.shell_of(found)
         home = await self._home(found, shell)
