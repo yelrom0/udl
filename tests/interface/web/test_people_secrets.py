@@ -340,6 +340,39 @@ async def test_no_password_code_or_token_is_logged_or_stored(
         recovery_cookie = session_cookie(recovery)
         remember("session cookie from recovery sign-in", recovery_cookie)
 
+        # 2b. Signing in another device: its token, code and session cookie.
+        device_started = await client.post(
+            "/auth/device/start",
+            json={},
+            headers={"Origin": ORIGIN, "User-Agent": "Firefox/120.0"},
+        )
+        assert device_started.status_code == 200, device_started.text
+        device_body = device_started.json()
+        device_token = device_body["token"]
+        device_code = device_body["code"]
+        remember("device sign-in token", device_token)
+        remember("device sign-in code", device_code)
+        remember("device sign-in raw code", device_code.replace("-", ""))
+        device_inspect = await client.post(
+            "/auth/device/inspect",
+            json={"code": device_code},
+            headers=write_headers(sign_in_cookie),
+        )
+        assert device_inspect.status_code == 200, device_inspect.text
+        device_approve = await client.post(
+            "/auth/device/approve",
+            json={"token": device_token},
+            headers=write_headers(sign_in_cookie),
+        )
+        assert device_approve.status_code == 200, device_approve.text
+        device_claimed = await client.post(
+            "/auth/device/status",
+            json={"token": device_token},
+            headers={"Origin": ORIGIN},
+        )
+        assert device_claimed.status_code == 200, device_claimed.text
+        remember("session cookie from another device", session_cookie(device_claimed))
+
         # 3. Changing the password, a new TOTP secret, new recovery codes, and signing in with
         # them.
         new_password = "New Password 32.12 #5!"  # noqa: S105
@@ -677,6 +710,20 @@ async def test_no_password_code_or_token_is_logged_or_stored(
             ("/auth/account/tokens", {}),
             ("/auth/account/tokens", {"name": ""}),
             ("/auth/account/tokens", {"name": too_long_name}),
+            # signing in another device
+            ("/auth/device/status", {}),
+            ("/auth/device/status", {"token": ""}),
+            ("/auth/device/status", {"token": too_long_token}),
+            ("/auth/device/inspect", {}),
+            ("/auth/device/inspect", {"token": "", "code": ""}),
+            ("/auth/device/inspect", {"token": too_long_token}),
+            ("/auth/device/inspect", {"code": too_long_code}),
+            ("/auth/device/inspect", {"token": "x", "code": "y"}),
+            ("/auth/device/approve", {}),
+            ("/auth/device/approve", {"token": "", "code": ""}),
+            ("/auth/device/approve", {"token": too_long_token}),
+            ("/auth/device/approve", {"code": too_long_code}),
+            ("/auth/device/approve", {"token": "x", "code": "y"}),
             # passkeys
             ("/auth/passkeys/register/options", {}),
             ("/auth/passkeys/register/options", {"user": ""}),

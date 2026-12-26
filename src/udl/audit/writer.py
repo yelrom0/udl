@@ -801,6 +801,40 @@ async def audit_password_added(
     )
 
 
+async def audit_device_sign_in(
+    *,
+    state: AuditState,
+    db: DBManager,
+    log_name: str,
+    audit: AuditSettings,
+    clock: Clock,
+    who: Principal | None,
+    handle: str,
+    choices: AuditChoices | None = None,
+) -> None:
+    """Record that a signed-in person approved signing in another device (57.11): who did
+    it, and nothing of the code or the token."""
+    if choices is None:
+        enabled, choices = await audit_switch(state, audit)
+        if not enabled:
+            return
+    if not choices.sign_ins:
+        return
+    await _record_browser_change(
+        state=state,
+        db=db,
+        log_name=log_name,
+        audit=audit,
+        clock=clock,
+        who=who,
+        action="account.signed_in_with_device",
+        choices=choices,
+        text=_text_reader([], True),
+        request={},
+        target=AuditTarget(kind="user", key=handle),
+    )
+
+
 def _config_entry(log_name: str, *, action: str, clock: Clock, audit: AuditSettings) -> AuditEntry:
     at = clock.now()
     retention = audit.retention
