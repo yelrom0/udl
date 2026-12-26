@@ -206,6 +206,29 @@ export const AgentPage: Component<RouteProps> = ({ ctx, params, search }) => {
 						>
 							Edit
 						</button>
+						<button
+							className="btn btn-xs btn-ghost text-error"
+							disabled={busy}
+							onClick={() => {
+								void (async () => {
+									if (!(await ctx.confirm(`Delete ${agent.name}?`, { ok: "Delete" }))) {
+										return;
+									}
+									setBusy(true);
+									try {
+										await ctx.call("orch_delete_agent", { name: agent.name });
+										ctx.navigate(workspaceHref("/ui/p/orch/agents"));
+									} catch (failure) {
+										ctx.toast(messageOf(failure), "error");
+									} finally {
+										setBusy(false);
+									}
+								})();
+							}}
+							type="button"
+						>
+							Delete
+						</button>
 					</div>
 					{token !== null && (
 						<div className="rounded-lg border border-warning/40 bg-warning/10 p-2 text-xs">

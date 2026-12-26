@@ -1,5 +1,6 @@
+import { mkdirSync } from "node:fs";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
-import { gotoWorkspace, SIGNED_IN } from "./helpers";
+import { API_KEY, acceptPasswordInvite, gotoWorkspace, hub, SIGNED_IN, unique } from "./helpers";
 
 /**
  * 29.6's proof, in a real browser: the agents' page draws who reports to whom from the humans
@@ -444,12 +445,176 @@ test("a new agent may be made like another, and says who made it, at 360 (62.14)
 	await form.getByLabel("Name").fill(made);
 	await form.getByLabel("Title").fill("Made like another");
 	await form.getByLabel("Like").selectOption(agent);
-	await form.getByRole("button", { name: "Save" }).click();
+	const shots = process.env.UDL_E2E_SHOTS?.trim();
+	const theme =
+		(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) ??
+		testInfo.project.name;
+	if (shots) {
+		mkdirSync(shots, { recursive: true });
+		await page.screenshot({
+			path: `${shots}/62.14-form-admin-${theme}-360.png`,
+			fullPage: true,
+		});
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.goto("/ui/p/orch/agents");
+		await page.getByRole("button", { name: "New agent" }).click();
+		const wideForm = page.getByRole("form", { name: "New agent" });
+		await wideForm.getByLabel("Name").fill(made);
+		await wideForm.getByLabel("Title").fill("Made like another");
+		await wideForm.getByLabel("Like").selectOption(agent);
+		await page.screenshot({
+			path: `${shots}/62.14-form-admin-${theme}-1280.png`,
+			fullPage: true,
+		});
+		await wideForm.getByRole("button", { name: "Save" }).click();
+	} else {
+		await form.getByRole("button", { name: "Save" }).click();
+	}
 	await expect(named(page, "The humans' reports").locator(`[aria-label="${made}"]`)).toBeVisible({
 		timeout: 15_000,
 	});
+	await page.setViewportSize({ width: 360, height: 800 });
 	await gotoWorkspace(page, `/ui/p/orch/agents/${made}`);
 	await expect(page.locator(".udl-plugin-slot").last()).toContainText("made by");
+	if (shots) {
+		const agentTheme =
+			(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) ??
+			testInfo.project.name;
+		await page.screenshot({
+			path: `${shots}/62.14-agent-page-${agentTheme}-360.png`,
+			fullPage: true,
+		});
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.goto(`/ui/p/orch/agents/${made}`);
+		await expect(page.locator(".udl-plugin-slot").last()).toContainText("made by");
+		await page.screenshot({
+			path: `${shots}/62.14-agent-page-${agentTheme}-1280.png`,
+			fullPage: true,
+		});
+		await page.setViewportSize({ width: 360, height: 800 });
+		await page.goto(`/ui/p/orch/agents/${made}`);
+		await expect(page.locator(".udl-plugin-slot").last()).toContainText("made by");
+	}
 	const width = await page.evaluate(() => document.documentElement.scrollWidth);
 	expect(width).toBeLessThanOrEqual(360);
+});
+
+test("a member with agent-makes-agents makes, changes, pauses and deletes an agent; without it there is no New agent", async ({
+	page,
+}, testInfo) => {
+	const { url } = hub();
+	const handle = unique("maker");
+	const maker = `maker-${handle}`;
+	const agent = `mine-${handle}`;
+	const headers = { "Content-Type": "application/json", "X-API-Key": API_KEY };
+	const seeded = await fetch(`${url}/plugins/orch/set_project`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({ name: "udl", title: "udl" }),
+	});
+	expect(seeded.ok, await seeded.text()).toBe(true);
+	await acceptPasswordInvite(page, handle, "correct horse battery", { name: "Mona" });
+	const madeAgent = await fetch(`${url}/plugins/orch/set_agent`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({
+			name: agent,
+			title: "My own agent",
+			runner: "claude-code",
+			role: "implementer",
+			projects: ["udl"],
+			owner: handle,
+		}),
+	});
+	expect(madeAgent.ok, await madeAgent.text()).toBe(true);
+	const bound = await fetch(`${url}/bindings`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({
+			subject: `user:${handle}`,
+			role: "agent-makes-agents",
+			resource: "workspace",
+		}),
+	});
+	expect(bound.ok, await bound.text()).toBe(true);
+	const worker = await fetch(`${url}/bindings`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({
+			subject: `user:${handle}`,
+			role: "agent-worker",
+			resource: "workspace",
+		}),
+	});
+	expect(worker.ok, await worker.text()).toBe(true);
+	await gotoWorkspace(page, `${url}/ui/p/orch/agents`);
+	await expect(page.getByRole("button", { name: "New agent" })).toBeVisible();
+	await page.getByRole("button", { name: "New agent" }).click();
+	const form = page.getByRole("form", { name: "New agent" });
+	await form.getByLabel("Name").fill(maker);
+	await form.getByLabel("Title").fill("Made by a member");
+	await form.getByLabel("Like").selectOption(agent);
+	await expect(form.getByLabel("Like").locator("option")).toHaveCount(2);
+	await expect(form.getByLabel("Runner")).toBeDisabled();
+	const shots = process.env.UDL_E2E_SHOTS?.trim();
+	if (shots) {
+		mkdirSync(shots, { recursive: true });
+		const theme =
+			(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) ??
+			testInfo.project.name;
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.screenshot({
+			path: `${shots}/62.14-form-member-${theme}-1280.png`,
+			fullPage: true,
+		});
+		await page.setViewportSize({ width: 360, height: 800 });
+		await page.goto(`${url}/ui/w/default/p/orch/agents`);
+		await page.getByRole("button", { name: "New agent" }).click();
+		const phoneForm = page.getByRole("form", { name: "New agent" });
+		await phoneForm.getByLabel("Name").fill(maker);
+		await phoneForm.getByLabel("Title").fill("Made by a member");
+		await phoneForm.getByLabel("Like").selectOption(agent);
+		await page.screenshot({
+			path: `${shots}/62.14-form-member-${theme}-360.png`,
+			fullPage: true,
+		});
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.goto(`${url}/ui/w/default/p/orch/agents`);
+		await page.getByRole("button", { name: "New agent" }).click();
+		const wideForm = page.getByRole("form", { name: "New agent" });
+		await wideForm.getByLabel("Name").fill(maker);
+		await wideForm.getByLabel("Title").fill("Made by a member");
+		await wideForm.getByLabel("Like").selectOption(agent);
+	}
+	const [saved] = await Promise.all([
+		page.waitForResponse((r) => r.url().includes("/plugins/orch/set_agent")),
+		form.getByRole("button", { name: "Save" }).click(),
+	]);
+	expect(saved.ok(), await saved.text()).toBe(true);
+	await expect(named(page, "The humans' reports").locator(`[aria-label="${maker}"]`)).toBeVisible({
+		timeout: 15_000,
+	});
+	await gotoWorkspace(page, `${url}/ui/p/orch/agents/${maker}`);
+	await page.getByRole("button", { name: "Edit", exact: true }).click();
+	const editForm = page.getByRole("form", { name: `Edit ${maker}` });
+	await expect(editForm).toBeVisible();
+	await editForm.getByLabel("Title").fill("Changed by a member");
+	const [edited] = await Promise.all([
+		page.waitForResponse((r) => r.url().includes("/plugins/orch/set_agent")),
+		editForm.getByRole("button", { name: "Save" }).click(),
+	]);
+	expect(edited.ok(), await edited.text()).toBe(true);
+	await expect(page.locator(".udl-plugin-slot").last()).toContainText("Changed by a member");
+	await page.getByRole("button", { name: "Pause", exact: true }).click();
+	await page.getByRole("button", { name: "Delete", exact: true }).click();
+	await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+	await expect(page).not.toHaveURL(new RegExp(`/agents/${maker}$`));
+});
+
+test("a member without agent-makes-agents has no New agent", async ({ page }) => {
+	const { url } = hub();
+	const handle = unique("plain");
+	await acceptPasswordInvite(page, handle, "correct horse battery", { name: "Plain" });
+	await gotoWorkspace(page, `${url}/ui/p/orch/agents`);
+	await expect(page.getByRole("button", { name: "New agent" })).toHaveCount(0);
 });
