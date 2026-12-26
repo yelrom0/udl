@@ -3479,8 +3479,12 @@ async def test_a_wrong_number_ends_the_device_sign_in_request(tmp_path: Path) ->
         assert refused.status_code == 401, refused.text
         assert "number" in refused.text.lower()
         ended = await device_status(client, waiting)
-        assert ended.status_code == 404
-        assert "message" in ended.json()
+        assert ended.status_code == 200, ended.text
+        assert ended.json() == {
+            "state": "refused",
+            "message": "The sign-in was refused on the other device.",
+        }
+        assert (await device_status(client, waiting)).status_code == 404
         again = await client.post(
             "/auth/device/approve",
             json={"link": link, "number": number},
@@ -3679,3 +3683,90 @@ async def test_the_audit_log_leaves_out_device_sign_in_when_sign_ins_are_off(
         assert approved.status_code == 200, approved.text
         entries = await AuditLog(hub, "hub").entries()
     assert not [one for one in entries if one.action == "account.signed_in_with_device"]
+
+
+async def test_every_look_shows_the_same_three_numbers(tmp_path: Path) -> None:
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, _clock, _app):
+        _bob, cookie = await passkey_person(client, hub, auth)
+        started = await start_device_sign_in(client)
+        link, number = started["link"], started["number"]
+        looks = []
+        for _ in range(3):
+            inspected = await client.post(
+                "/auth/device/inspect", json={"link": link}, headers=write_headers(cookie)
+            )
+            assert inspected.status_code == 200, inspected.text
+            looks.append(inspected.json()["numbers"])
+        assert looks[0] == looks[1] == looks[2]
+        assert len(set(looks[0])) == 3
+        assert number in looks[0]
+
+
+async def test_two_people_approving_at_once_approve_once_and_audit_once(tmp_path: Path) -> None:
+    from udl.audit.log import AuditLog
+
+    auth = authenticator()
+    async with hub_client(tmp_path) as (client, hub, _harness, clock, _app):
+        turned_on = await client.post("/hub/audit", json={"enabled": True}, headers=HEADERS)
+        assert turned_on.status_code == 200, turned_on.text
+        _bob, bob_cookie = await passkey_person(client, hub, auth)
+        signed_in = await sign_in(client, clock)
+        assert signed_in.status_code == 200, signed_in.text
+        alice_cookie = session_cookie(signed_in)
+        client.cookies.clear()
+        started = await start_device_sign_in(client)
+        link, number = started["link"], started["number"]
+        first, second = await asyncio.gather(
+            client.post(
+                "/auth/device/approve",
+                json={"link": link, "number": number},
+                headers=write_headers(bob_cookie),
+            ),
+            client.post(
+                "/auth/device/approve",
+                json={"link": link, "number": number},
+                headers=write_headers(alice_cookie),
+            ),
+        )
+        assert sorted([first.status_code, second.status_code]) == [200, 404], (
+            first.text,
+            second.text,
+        )
+        entries = await AuditLog(hub, "hub").entries()
+        signed = [one for one in entries if one.action == "account.signed_in_with_device"]
+        assert len(signed) == 1
+        records = await hub.list_records(PersonSession, RecordQuery())
+        assert len([one for one in records if one.signed_in_with == "another_device"]) == 1
+
+
+async def test_starting_again_from_the_same_browser_replaces_its_waiting_request(
+    tmp_path: Path,
+) -> None:
+    async with hub_client(tmp_path) as (client, _hub, _harness, _clock, _app):
+        first = await start_device_sign_in(client)
+        waiting = first["waiting"]
+        for _ in range(5):
+            started = await client.post(
+                "/auth/device/start",
+                json={},
+                headers={
+                    "Origin": ORIGIN,
+                    "User-Agent": FIREFOX_UA,
+                    "Cookie": f"{DEVICE_WAITING_COOKIE}={waiting}",
+                },
+            )
+            assert started.status_code == 200, started.text
+            waiting = waiting_cookie(started)
+        assert (await device_status(client, first["waiting"])).status_code == 404
+        assert (await device_status(client, waiting)).json() == {"state": "pending"}
+        # Replacing the browser's own request does not free a place for another browser
+        # from the same address beyond the limit.
+        for _ in range(4):
+            await start_device_sign_in(client)
+        refused = await client.post(
+            "/auth/device/start",
+            json={},
+            headers={"Origin": ORIGIN, "User-Agent": FIREFOX_UA},
+        )
+        assert refused.status_code == 429, refused.text

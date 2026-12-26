@@ -116,13 +116,15 @@ export function DeviceSignInPanel({
 						On the device where you are already signed in, open Settings → Account → Sign in another
 						device, or scan this QR code with its camera:
 					</p>
-					<QrCode text={started.url} label="QR code to sign in with another device" />
+					<div className="flex justify-center">
+						<QrCode text={started.url} label="QR code to sign in with another device" />
+					</div>
 					<div className="text-center">
-						<p className="text-xs opacity-70">Number shown on the other device</p>
+						<p className="text-xs opacity-70">Choose this number on the other device</p>
 						<p className="text-4xl font-mono tracking-wider">{started.number}</p>
 					</div>
-					<div>
-						<p className="text-xs opacity-70">Code</p>
+					<div className="text-center">
+						<p className="text-xs opacity-70">Or type this code there</p>
 						<code className="break-all rounded-box bg-base-100 px-2 py-1 text-2xl font-mono tracking-wider">
 							{started.code}
 						</code>
@@ -142,9 +144,11 @@ export function DeviceSignInPanel({
 				</button>
 			)}
 			{onCancel === undefined ? null : (
-				<button type="button" className="btn btn-sm btn-ghost" onClick={onCancel}>
-					Cancel
-				</button>
+				<div className="flex justify-center">
+					<button type="button" className="btn btn-sm btn-ghost" onClick={onCancel}>
+						Cancel
+					</button>
+				</div>
 			)}
 		</div>
 	);
@@ -340,8 +344,8 @@ export function AnotherDevicePage() {
 					</div>
 				</dl>
 				<p className="mt-3 text-sm opacity-75">
-					Only approve if you started signing in on that device. You may be asked to confirm it's
-					you.
+					Only approve if you started signing in on that device. Nobody from udl asks you for a
+					code. You may be asked to confirm it's you.
 				</p>
 				{problem === null ? null : (
 					<p role="alert" className="mt-2 text-sm text-error">

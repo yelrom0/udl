@@ -219,6 +219,7 @@ class _DeviceSignInPending:
     browser: str
     address: str
     number: str
+    numbers: list[str]
     asked_at: datetime
     expires_at: datetime
     approved_by: UUID | None = None
@@ -610,7 +611,8 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             attempt.succeeded()
             return found, False
 
-    def three_numbers(right: str) -> list[str]:
+    def draw_numbers(right: str) -> list[str]:
+        """The right number and two wrong ones, drawn once and shown in this order."""
         numbers = [right]
         while len(numbers) < 3:
             other = f"{secrets.randbelow(90) + 10}"
@@ -1715,6 +1717,13 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         check_write_origin(settings, request.method, request.headers)
         prune_device_sign_ins()
         client = client_of(request)
+        # A browser that asks again replaces the request it was already waiting on, so
+        # reloading the page does not fill up the address's limit.
+        previous = request.cookies.get(DEVICE_WAITING_COOKIE)
+        if previous:
+            old = pending_by_waiting(previous)
+            if old is not None:
+                device_sign_ins.pop(old.waiting_hash, None)
         waiting_from_address = sum(
             1 for pending in device_sign_ins.values() if pending.address == client
         )
@@ -1743,6 +1752,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             browser=browser_label(request.headers.get("user-agent")),
             address=client,
             number=number,
+            numbers=draw_numbers(number),
             asked_at=asked_at,
             expires_at=expires_at,
         )
@@ -1850,7 +1860,7 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
             "expires_at": pending.expires_at.isoformat(),
         }
         if via_link:
-            found["numbers"] = three_numbers(pending.number)
+            found["numbers"] = list(pending.numbers)
         return JSONResponse(found, headers=_NO_STORE)
 
     async def device_approve(request: Request) -> Response:
@@ -1875,13 +1885,19 @@ def add_people_routes(app: FastAPI, settings: Settings) -> None:
         if via_link:
             async with lockout.attempt(user.handle, client) as attempt:
                 if body.number is None or not hmac.compare_digest(body.number, pending.number):
-                    device_sign_ins.pop(pending.waiting_hash, None)
+                    pending.refused = True
                     attempt.failed()
                     raise Unauthorized(
                         "That number is not the one shown on the other device",
                         hint="The sign-in request has ended; start again on that device.",
                     )
                 attempt.succeeded()
+        # (Waiting in the lockout above may have let another answer land first.)
+        if pending.approved_by is not None or pending.refused:
+            raise DoesNotExist(
+                "This sign-in request was already answered",
+                hint=BAD_DEVICE_REQUEST_HINT,
+            )
         pending.approved_by = user.id
         pending.approver_session = session.id
         await audit_device_sign_in(

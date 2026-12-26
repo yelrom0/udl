@@ -5745,6 +5745,8 @@ describe("signing in with another device", () => {
 			draw("/ui/login");
 			fireEvent.click(await screen.findByRole("button", { name: "Sign in with another device" }));
 			expect(await screen.findByText("ABCD-EFGH")).toBeTruthy();
+			expect(screen.getByText("Or type this code there")).toBeTruthy();
+			expect(screen.getByText("Choose this number on the other device")).toBeTruthy();
 			expect(screen.getByText("42")).toBeTruthy();
 			expect(
 				screen.getByRole("img", { name: "QR code to sign in with another device" }),
@@ -5911,6 +5913,7 @@ describe("signing in with another device", () => {
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 		expect(await screen.findByText("Safari on iPhone")).toBeTruthy();
+		expect(screen.getByText(/Nobody from udl asks you for a code\./)).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "It isn't me" }));
 		expect(await screen.findByText(/was refused/)).toBeTruthy();
 		const approved = calls.find((call) => call.path === "/auth/device/approve");

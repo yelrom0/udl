@@ -1090,6 +1090,8 @@ test("signs in with another device from two browsers at 1280 and 360", async ({
 				url: string;
 			};
 			await expect(waiting.getByText(startedBody.code)).toBeVisible();
+			await expect(waiting.getByText("Or type this code there")).toBeVisible();
+			await expect(waiting.getByText("Choose this number on the other device")).toBeVisible();
 			await expect(waiting.getByText(startedBody.number, { exact: true })).toBeVisible();
 			await expect(
 				waiting.getByRole("img", { name: "QR code to sign in with another device" }),
@@ -1136,7 +1138,8 @@ test("signs in with another device from two browsers at 1280 and 360", async ({
 				await page.getByRole("button", { name: "Continue" }).click();
 				await expect(page.getByText("Chrome on Linux")).toBeVisible();
 				await expect(page.getByText("127.0.0.1")).toBeVisible();
-				await shot(page, "approve", width);
+				await expect(page.getByText(/Nobody from udl asks you for a code\./)).toBeVisible();
+				await shot(page, "approve-code", width);
 				await page.getByRole("button", { name: "Approve sign-in" }).click();
 			}
 			await expect(page.getByText("Chrome on Linux is now signed in.")).toBeVisible();
